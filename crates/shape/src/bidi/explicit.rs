@@ -1,5 +1,7 @@
 //! Rules BD9, P2 and P3, and X1 to X9: matching isolates, the paragraph level
 //! and the explicit embedding levels.
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::charge;
 use super::class::{BidiClass, Level};
@@ -114,6 +116,14 @@ struct Status {
 /// The deepest isolate depth tracked: deeper isolates share it.
 pub(super) const MAX_ISOLATE_DEPTH: u8 = 124;
 
+/// The values assigned to each character by explicit resolution.
+#[derive(Debug)]
+pub(super) struct Resolved<'a> {
+    pub(super) types: &'a mut [BidiClass],
+    pub(super) levels: &'a mut [Level],
+    pub(super) depths: &'a mut [u8],
+}
+
 /// Rules X1 to X9 over the first `end` characters of a paragraph, up to its
 /// first paragraph separator: the explicit level of every character, the class
 /// the overrides and FSI resolution give it (BN in `types` for the characters
@@ -138,18 +148,16 @@ pub(super) const MAX_ISOLATE_DEPTH: u8 = 124;
 ///   leaves the depth as it is.
 /// - A PDI keeps its class inside an override.
 /// - A PDI that closes no isolate becomes ON.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the pass fills distinct output slices"
-)]
 pub(super) fn levels(
     classes: &[BidiClass],
     end: usize,
     partner: &[Partner],
     paragraph_level: u8,
-    types: &mut [BidiClass],
-    levels: &mut [Level],
-    depths: &mut [u8],
+    Resolved {
+        types,
+        levels,
+        depths,
+    }: Resolved<'_>,
     work: &mut WorkBudget,
 ) -> Result<()> {
     charge(work, end)?;
@@ -324,28 +332,35 @@ mod tests {
         assert_eq!(first_strong(&classes, &partner, 0, 3, &mut work), Ok(None));
     }
 
-    #[test]
-    fn embeddings_stop_at_125() {
+    fn resolve(classes: &[BidiClass]) -> (Vec<BidiClass>, Vec<Level>, Vec<u8>) {
         let budget = Budget::new(1 << 16).unwrap();
         let mut partner = BudgetVec::new(&budget);
         let mut work = WorkBudget::new(10_000);
-        let mut classes = vec![Rle; 70];
-        classes.extend([Lri, L, Pdi, L]);
-        match_isolates(&classes, &mut partner, &mut work).unwrap();
-        let mut types = classes.clone();
+        match_isolates(classes, &mut partner, &mut work).unwrap();
+        let mut types = classes.to_vec();
         let mut out = vec![Level(0); classes.len()];
         let mut depths = vec![0; classes.len()];
         levels(
-            &classes,
+            classes,
             classes.len(),
             &partner,
             0,
-            &mut types,
-            &mut out,
-            &mut depths,
+            Resolved {
+                types: &mut types,
+                levels: &mut out,
+                depths: &mut depths,
+            },
             &mut work,
         )
         .unwrap();
+        (types, out, depths)
+    }
+
+    #[test]
+    fn embeddings_stop_at_125() {
+        let mut classes = vec![Rle; 70];
+        classes.extend([Lri, L, Pdi, L]);
+        let (types, out, depths) = resolve(&classes);
         // 63 RLEs reach level 125; the isolate overflows, yet deepens what
         // follows until its PDI.
         assert_eq!(out[70].0, 125);
@@ -357,9 +372,6 @@ mod tests {
 
     #[test]
     fn pdf_under_an_isolate_keeps_overflowed_embeddings() {
-        let budget = Budget::new(1 << 16).unwrap();
-        let mut partner = BudgetVec::new(&budget);
-        let mut work = WorkBudget::new(10_000);
         // 62 isolates reach level 124, the LRE overflows, and the RLE after
         // its PDF stays off as well; inside an embedding the PDF frees it.
         for (prefix, level) in [(&[Lri; 62][..], 124), (&[Lri; 61][..], 125)] {
@@ -368,21 +380,7 @@ mod tests {
                 classes.push(Lre);
             }
             classes.extend([Lre, Pdf, Rle, On]);
-            match_isolates(&classes, &mut partner, &mut work).unwrap();
-            let mut types = classes.clone();
-            let mut out = vec![Level(0); classes.len()];
-            let mut depths = vec![0; classes.len()];
-            levels(
-                &classes,
-                classes.len(),
-                &partner,
-                0,
-                &mut types,
-                &mut out,
-                &mut depths,
-                &mut work,
-            )
-            .unwrap();
+            let (_, out, _) = resolve(&classes);
             assert_eq!(out.last().unwrap().0, level);
         }
     }

@@ -10,7 +10,6 @@
 //! deterministic.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::json::{self, Value};
@@ -19,26 +18,27 @@ use crate::sha256;
 /// The manifest at `path` and the SHA-256 of its bytes.
 pub fn read(root: &Path, path: &Path) -> Result<(Value, String), String> {
     if path.exists() {
-        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = crate::files::read(path)?;
         let text = std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let value = json::parse(text).map_err(|e| format!("{}: {e}", path.display()))?;
         return Ok((value, sha256::hex(&bytes)));
     }
     let value =
         generated(root, path).ok_or_else(|| format!("{}: no such manifest", path.display()))??;
-    Ok((value.clone(), sha256::hex(canonical(&value).as_bytes())))
+    let bytes = expanded_bytes(path, &value);
+    Ok((value, sha256::hex(bytes.as_bytes())))
 }
 
 /// Whether the required comparison prepares and checks configured AAC workloads.
 pub(crate) fn configured_aac_runner(contract: &Value) -> bool {
-    contract.get("runner").and_then(Value::as_str) == Some("cargo xtask codecs aac-access-units")
+    json::string_field(contract, "runner") == Some("cargo xtask codecs aac-access-units")
 }
 
 /// Check the declared membership and pin coverage before a required report.
 pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), String> {
     let configured_aac = configured_aac_runner(contract);
     if configured_aac
-        && manifest.get("schema").and_then(Value::as_str) != Some("triergon.codecs.workloads.v1")
+        && json::string_field(manifest, "schema") != Some("triergon.codecs.workloads.v1")
     {
         return Err("configured AAC corpus is not a codec workload list".into());
     }
@@ -50,16 +50,11 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
         .ok_or("required manifest has no cases")?;
     let mut ids = BTreeSet::new();
     let mut profiles = BTreeSet::new();
-    let work_fields = contract
-        .get("worker_operation")
-        .and_then(Value::as_str)
+    let work_fields = json::string_field(contract, "worker_operation")
         .map(|_| super::comparison::work_fields(contract))
         .transpose()?;
     let per_target = crate::generators::pinned_per_target(contract);
-    let targets = contract
-        .get("required_targets")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let targets = json::items(contract, "required_targets");
     if work_fields.is_some() && per_target && targets.is_empty() {
         return Err("per-target pins need required targets".into());
     }
@@ -82,9 +77,7 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
         );
     }
     for case in cases {
-        let id = case
-            .get("id")
-            .and_then(Value::as_str)
+        let id = json::string_field(case, "id")
             .filter(|id| !id.is_empty())
             .ok_or("required manifest has a case without an ID")?;
         if !ids.insert(id) {
@@ -99,7 +92,7 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
                      reference fold"
                 ));
             }
-            if let Some(profile) = case.get("profile").and_then(Value::as_str) {
+            if let Some(profile) = json::string_field(case, "profile") {
                 profiles.insert(profile.to_owned());
             }
             continue;
@@ -109,7 +102,7 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
                 super::validation::hash(case, key).map_err(|error| format!("{id}: {error}"))?;
             }
             if !matches!(
-                case.get("operation").and_then(Value::as_str),
+                json::string_field(case, "operation"),
                 Some("audio-aac-access-units" | "audio-aac-access-units-compat")
             ) || case.get("iterations") != contract.get("iterations")
             {
@@ -118,7 +111,7 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
                 ));
             }
         }
-        if let Some(profile) = case.get("profile").and_then(Value::as_str) {
+        if let Some(profile) = json::string_field(case, "profile") {
             profiles.insert(profile.to_owned());
         }
         if contract.get("oracle").is_some() {
@@ -191,6 +184,16 @@ pub fn canonical(value: &Value) -> String {
     json::to_python(value, Some(2)) + "\n"
 }
 
+/// The sealed bytes for an expanded manifest at its registered path.
+pub(crate) fn expanded_bytes(path: &Path, value: &Value) -> String {
+    let id = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    super::view_corpus::canonical(id, value)
+}
+
 /// The files a manifest is made from: itself, or the pins it takes and what the
 /// rows are generated from.
 pub fn sources(root: &Path, path: &Path) -> Vec<PathBuf> {
@@ -209,12 +212,30 @@ pub fn sources(root: &Path, path: &Path) -> Vec<PathBuf> {
             .iter()
             .map(|f| root.join(f))
             .collect(),
+        None if view_pins(path, contract.as_ref()).is_some() => {
+            super::view_corpus::sources(root, path.with_file_name("pins.json"))
+        }
         None => vec![path.with_file_name("pins.json")],
     }
 }
 
-/// The generated manifest for a `corpus.json` path beside a generated feature's
-/// contract.
+/// Save the folds without materializing a corpus whose case grid is generated.
+pub(crate) fn save(path: &Path, listing: &Value) -> Result<(), String> {
+    if path.is_file() {
+        return super::report::save_checkpoint(path, listing);
+    }
+    let contract = json::read(&path.with_file_name("contract.json"))?;
+    let pins = view_pins(path, Some(&contract)).ok_or("use the feature's own recorder")?;
+    super::view_corpus::save(&pins, listing)
+}
+
+fn view_pins(path: &Path, contract: Option<&Value>) -> Option<PathBuf> {
+    let pins = path.with_file_name("pins.json");
+    (contract.is_some_and(|doc| crate::generators::for_contract(doc).is_none()) && pins.is_file())
+        .then_some(pins)
+}
+
+/// The generated manifest at the registered corpus path for a feature.
 pub(crate) fn generated(root: &Path, path: &Path) -> Option<Result<Value, String>> {
     if path.file_name().is_none_or(|n| n != "corpus.json")
         || !path.with_file_name("contract.json").is_file()
@@ -226,6 +247,9 @@ pub(crate) fn generated(root: &Path, path: &Path) -> Option<Result<Value, String
         Ok(document) => document,
         Err(error) => return Some(Err(error)),
     };
+    if let Some(pins) = view_pins(path, Some(&document)) {
+        return Some(super::view_corpus::read(root, id, &pins));
+    }
     let generator = crate::generators::for_contract(&document)?;
     Some(generator.manifest(root, id))
 }

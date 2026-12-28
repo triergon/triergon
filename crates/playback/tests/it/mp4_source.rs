@@ -70,7 +70,7 @@ fn all17_frozen_mp4_controls_keep_independent_original_source_gold() {
 }
 
 #[test]
-fn actual_mp4_native_order_stays_distinct_from_all_source_facts() {
+fn mp4_demux_order_preserves_independent_source_facts() {
     let raw = include_bytes!("../fixtures/mp4/r-multitrack.mov");
     let (mut p, _) = mp4(raw, View::Demux, 7, 1).unwrap();
     if let Some(plan) = p.engine().and_then(Engine::mp4_plan) {
@@ -187,7 +187,7 @@ fn fragments_without_tfdt_continue_from_an_empty_table_at_zero() {
 }
 
 #[test]
-fn source_and_native_clock_delivery_are_explicit_independent_views() {
+fn source_and_demux_clock_delivery_are_explicit_independent_views() {
     let raw = include_bytes!("../fixtures/ts/pts-negative-against-dts.ts");
     let (mut strict, _) = ts(raw, PacketFormat::Ts188, 7, SourceTimePolicy::Unanchored).unwrap();
     let source = collect(&mut strict, 1).unwrap();
@@ -197,7 +197,7 @@ fn source_and_native_clock_delivery_are_explicit_independent_views() {
         e.source_pts.unwrap().status,
         SourceTimeStatus::AnchorBoundMissing
     );
-    assert!(e.source_pts.unwrap().exact.is_none());
+    assert!(e.source_pts.unwrap().exact().is_none());
     assert_eq!(e.demux_clock.unwrap().pts90, Some((1_i128 << 33) - 2));
     assert_eq!(e.demux_clock.unwrap().dts90, Some(3));
     assert!(
@@ -218,7 +218,7 @@ fn source_and_native_clock_delivery_are_explicit_independent_views() {
 }
 
 #[test]
-fn front_moov_mp4_streams_real_samples_without_source_seek_or_preloading_mdat() {
+fn front_moov_mp4_streams_samples_without_source_seek_or_preloading_mdat() {
     let raw = include_bytes!("../fixtures/mp4/r-front-stco.mov");
     for q in [1, 7, 4096] {
         let (selected, b, calls) = probe(raw, q, true);
@@ -232,9 +232,9 @@ fn front_moov_mp4_streams_real_samples_without_source_seek_or_preloading_mdat() 
         let at = opened.input.position();
         assert!(at < raw.len() as u64);
         let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-        while !index.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+        bounded("MP4 plan", || index.poll(&mut WorkBudget::new(1), &off())).unwrap();
         let plan = index.finish().unwrap();
-        let mut player = Player::new(
+        let mut player = QueuedPlayer::new_queued(
             Engine::mp4(opened.input, plan, 1 << 20).unwrap(),
             opened.source,
             Selection::All,

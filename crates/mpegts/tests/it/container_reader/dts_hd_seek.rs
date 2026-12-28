@@ -1,6 +1,9 @@
 //! Structural recovery controls; the external FATE test also checks decoded PCM.
 use super::*;
 use crate::sha256;
+use crate::support::seek_options;
+use std::num::NonZeroUsize;
+use triergon_mpegts::reader::{PesSource, SourceEventView};
 
 #[derive(Debug)]
 struct SeekResult {
@@ -153,10 +156,10 @@ fn new_reader(pool: &Budget, bytes: &[u8], format: PacketFormat, selected: bool)
         length: Some(bytes.len() as u64),
         random_access: true,
     };
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         format,
         descriptor_namespace: audio_eof_namespace(),
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     if selected {
         Reader::new_with_packet_tracks(pool, ID, caps, limits, 4096, &[TrackId(PID.into())])
@@ -229,11 +232,9 @@ fn same_packets(actual: &[Packet], expected: &[Packet]) {
     }
 }
 
-fn same_pes(
-    actual: &triergon_mpegts::reader::SourceEvent,
-    expected: &triergon_mpegts::reader::SourceEvent,
-) {
-    let (TraceEvent::Pes(actual), TraceEvent::Pes(expected)) = (actual.event(), expected.event())
+fn same_pes(actual: &PesSource, expected: &PesSource) {
+    let (SourceEventView::Pes(actual), SourceEventView::Pes(expected)) =
+        (actual.event(), expected.event())
     else {
         panic!("expected original PES");
     };
@@ -389,7 +390,7 @@ fn tracked_xll_inputs_preserve_both_landings_policies_and_indexed_suffixes() {
             } else {
                 assert!(matches!(packet.access_unit(), AccessUnit::DtsExtension(_)));
             }
-            let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+            let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                 panic!("expected source PES");
             };
             assert!(pes.header.data_alignment_indicator);
@@ -412,7 +413,7 @@ fn tracked_xll_inputs_preserve_both_landings_policies_and_indexed_suffixes() {
                     policy,
                 };
                 if ordinal == 0 {
-                    reader.request_seek_and_index(request, 8).unwrap();
+                    reader.request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(8))).unwrap();
                 } else {
                     reader.request_seek(request).unwrap();
                 }
@@ -760,7 +761,9 @@ fn xll_index_keeps_the_last_entry_on_a_tied_timestamp() {
         target: clock(90_500),
         policy: SeekPolicy::PlaybackPreroll,
     };
-    reader.request_seek_and_index(request, 8).unwrap();
+    reader
+        .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(8)))
+        .unwrap();
     for indexed in [false, true] {
         if indexed {
             reader.request_seek(request).unwrap();
@@ -867,7 +870,9 @@ fn fate_lossless_only_entries_decode_the_exact_pcm_suffix() {
             policy: SeekPolicy::PlaybackPreroll,
         };
         if ordinal == 0 {
-            reader.request_seek_and_index(request, 8).unwrap();
+            reader
+                .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(8)))
+                .unwrap();
         } else {
             reader.request_seek(request).unwrap();
         }
@@ -964,7 +969,12 @@ fn mode_zero_separate_core_xll_preserves_full_suffix_and_history_refusal() {
                     policy,
                 };
                 if ordinal == 0 {
-                    reader.request_seek_and_index(request, 8).unwrap();
+                    reader
+                        .request_seek_with_options(
+                            request,
+                            seek_options(None, None, NonZeroUsize::new(8)),
+                        )
+                        .unwrap();
                 } else {
                     reader.request_seek(request).unwrap();
                 }

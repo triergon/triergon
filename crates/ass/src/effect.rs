@@ -1,21 +1,21 @@
 //! The `Banner` and `Scroll` transition effects of the event effect field.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use triergon_raster::compat::libass::float_max;
+use triergon_core::ordered_max;
 
 use crate::c_long::atoi;
 
-/// Which way a transition moves the text.
+/// Which way a transition moves the text, by libass's number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScrollDirection {
     /// `Banner` with its left-to-right flag.
-    LeftToRight,
+    LeftToRight = 0,
     /// `Banner`.
-    RightToLeft,
+    RightToLeft = 1,
     /// `Scroll down`.
-    TopToBottom,
+    TopToBottom = 2,
     /// `Scroll up`.
-    BottomToTop,
+    BottomToTop = 3,
 }
 
 /// A scrolling event at one time.
@@ -31,7 +31,7 @@ pub struct Scroll {
 
 impl Scroll {
     /// A banner, which moves horizontally.
-    pub const fn is_horizontal(&self) -> bool {
+    pub(crate) const fn is_horizontal(&self) -> bool {
         self.band.is_none()
     }
 }
@@ -61,7 +61,7 @@ pub(crate) fn transition(
     // truncating in storage pixels.
     let shift = |delay: i32, layout: i32, play: i32| {
         let scale = f64::from(layout) / f64::from(play);
-        let delay = f64::from(float_max(f64::from(delay) / scale, 1.0) as i32) * scale;
+        let delay = f64::from(ordered_max(f64::from(delay) / scale, 1.0) as i32) * scale;
         elapsed as f64 / delay
     };
     if effect.starts_with(b"Banner;") {

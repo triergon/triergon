@@ -135,7 +135,7 @@ fn main() {
             continue;
         }
         match dec.decode(&rest[..len], &mut frame) {
-            Ok(()) => {
+            Ok(_) => {
                 if first.is_none() {
                     first = Some((
                         frame.sample_rate,
@@ -150,13 +150,13 @@ fn main() {
                 }
                 let n = frame.samples_per_channel;
                 if !null {
-                    interleaved.clear();
-                    for i in 0..n {
-                        for p in &frame.planes {
-                            interleaved.extend_from_slice(&p[i].to_le_bytes());
-                        }
-                    }
-                    sink.write_all(&interleaved).expect("write");
+                    triergon_harness_protocol::pcm::write_f32le(
+                        &frame.planes,
+                        n,
+                        &mut interleaved,
+                        &mut sink,
+                    )
+                    .expect("write");
                 }
                 frames += 1;
                 total += n;

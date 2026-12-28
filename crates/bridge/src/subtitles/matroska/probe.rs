@@ -1,10 +1,23 @@
 //! The bitmap subtitle clock for an explicitly buffered stream-probe prefix.
 use super::{MatroskaBitmapSource, MatroskaBitmapTrack, MatroskaDvbPacket};
-use crate::matroska::{DemuxPacketTiming, PacketClock, ProbeTimeline, Timeline};
 use crate::subtitles::bitmap::BitmapInput;
+use crate::timeline::{MatroskaPacketTiming, PacketClock, ProbeTimeline, Timeline};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{BudgetVec, Error, Result, WorkBudget};
-use triergon_playback::Output;
+use triergon_matroska::{Event as MkvEvent, TypedPacket};
+use triergon_playback::{Event, Output};
+
+fn selected_packet<'a>(
+    track: &MatroskaBitmapTrack,
+    output: &'a Output,
+) -> Result<Option<&'a TypedPacket>> {
+    let Event::Matroska(MkvEvent::Packet(packet)) = output.event() else {
+        return Ok(None);
+    };
+    Ok(track
+        .check_source(output.packet_scope(), packet, output.delivery())?
+        .then_some(packet))
+}
 
 #[derive(Debug)]
 struct Row {
@@ -26,17 +39,14 @@ pub struct MatroskaBitmapClockProbe<'track, 'prefix> {
 
 impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
     /// A probe over `prefix`, the buffered stream-probe outputs in order. Fails with
-    /// `Limit` above `maximum_outputs` outputs.
+    /// `Policy` above `maximum_outputs` outputs.
     pub fn new(
         track: &'track MatroskaBitmapTrack,
         prefix: &'prefix [Output],
         maximum_outputs: usize,
     ) -> Result<Self> {
         if prefix.len() > maximum_outputs {
-            return Err(Error::Limit {
-                requested: prefix.len(),
-                maximum: maximum_outputs,
-            });
+            return Err(Error::Policy("Matroska bitmap clock probe output count"));
         }
         Ok(Self {
             track,
@@ -60,9 +70,9 @@ impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
             if !work.try_charge(1) {
                 return Ok(false);
             }
-            if let Some(packet) = self.track.selected_packet(output)? {
+            if let Some(packet) = selected_packet(self.track, output)? {
                 let mut next = self.clock;
-                let clock = next.push(self.rows.len(), DemuxPacketTiming::demux(packet)?)?;
+                let clock = next.push(self.rows.len(), MatroskaPacketTiming::demux(packet)?)?;
                 self.rows
                     .try_push(Row {
                         output: self.cursor,
@@ -95,6 +105,9 @@ impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
             .prefix
             .get(output_index)
             .ok_or(Error::Invalid("Matroska probe output index"))?;
+        let Some(packet) = selected_packet(self.track, output)? else {
+            return Ok(None);
+        };
         let Ok(index) = self
             .rows
             .as_slice()
@@ -102,10 +115,6 @@ impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
         else {
             return Ok(None);
         };
-        let packet = self
-            .track
-            .selected_packet(output)?
-            .ok_or(Error::SourceMismatch)?;
         self.track
             .make_input(
                 packet,
@@ -124,9 +133,9 @@ impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
         output_index: usize,
         sequence: u64,
     ) -> Result<Option<MatroskaDvbPacket>> {
-        self.track.check_dvb()?;
+        let config = self.track.check_dvb()?;
         self.packet(output_index, sequence)?
-            .map(|input| self.track.bind_dvb(input))
+            .map(|input| self.track.bind_dvb(config, input))
             .transpose()
     }
 
@@ -154,11 +163,11 @@ impl MatroskaBitmapLiveClock<'_> {
         output: &Output,
         sequence: u64,
     ) -> Result<Option<(BitmapInput<MatroskaBitmapSource>, Timeline)>> {
-        let Some(packet) = self.track.selected_packet(output)? else {
+        let Some(packet) = selected_packet(self.track, output)? else {
             return Ok(None);
         };
         let mut next = self.timeline;
-        let clock = next.push(DemuxPacketTiming::demux(packet)?)?;
+        let clock = next.push(MatroskaPacketTiming::demux(packet)?)?;
         let clock = next.resolve(clock)?;
         Ok(Some((
             self.track
@@ -188,11 +197,11 @@ impl MatroskaBitmapLiveClock<'_> {
         output: &Output,
         sequence: u64,
     ) -> Result<Option<MatroskaDvbPacket>> {
-        self.track.check_dvb()?;
+        let config = self.track.check_dvb()?;
         let Some((packet, next)) = self.prepare(output, sequence)? else {
             return Ok(None);
         };
-        let packet = self.track.bind_dvb(packet)?;
+        let packet = self.track.bind_dvb(config, packet)?;
         self.timeline = next;
         Ok(Some(packet))
     }

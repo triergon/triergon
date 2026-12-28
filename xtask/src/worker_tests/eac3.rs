@@ -55,10 +55,7 @@ pub(super) fn run(root: &Path) -> Outcome {
     let mut matched = 0;
     let mut stock_matches = 0;
     for (case, fold) in cases.iter().zip(folds) {
-        let name = case
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("missing file")?;
+        let name = case.text("file")?;
         let file = scratch.path().join(name);
         let c = trace(&candidate, "ts-au-trace", &file, &[&188, &7, &"--atsc"])?;
         let r = trace(
@@ -107,7 +104,7 @@ pub(super) fn run(root: &Path) -> Outcome {
             && summary.get("digest") == Some(&Value::int(fold))
             && summary.get("packets") == Some(&Value::int(3))
             && summary.get("eof") == Some(&Value::Bool(true))
-            && reference.get("refusal").and_then(Value::as_str) == Some("");
+            && json::string_field(reference, "refusal") == Some("");
         let stock_ok = same_fold(&stock);
         matched += usize::from(ok);
         stock_matches += usize::from(stock_ok);

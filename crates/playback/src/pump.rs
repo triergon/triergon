@@ -3,8 +3,9 @@
 //! it, and the output's storage, until it reports the feed's token complete; a full or
 //! failed sink hands the same feed back.
 use crate::{
-    Output, Player, Progress, Result, SeekIntent, Selection, TrackKey,
-    mp4::{Mp4DemuxSeekCommand, Mp4SyncSeekCommand},
+    Output, Progress, QueuedPlayer, Result, SeekIntent, Selection, TrackKey,
+    mp4::catalogue::CatalogueChange,
+    mp4::{Mp4Catalogue, Mp4DemuxSeekCommand, Mp4SyncSeekCommand, RetiredCatalogue},
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use triergon_core::source::Source;
@@ -108,6 +109,24 @@ pub enum PumpStep {
     /// The pump stopped.
     Stopped,
 }
+/// Progress of a catalogue switch or a seek that uses a replacement catalogue.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the retired catalogue stays in its original charged storage"
+)]
+pub enum CatalogueStep {
+    /// More work is needed before the switch can start.
+    Yield,
+    /// A pending or accepted feed must retire before the switch can start.
+    InFlight {
+        /// The number of outstanding feeds.
+        count: usize,
+    },
+    /// The switch completed and the previous catalogue was retired.
+    Committed(RetiredCatalogue),
+}
+
 /// Where a [`Pump`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Run {
@@ -118,15 +137,10 @@ enum Run {
     Stopped,
 }
 
-enum CatalogueChange<'a> {
-    Replace(Selection),
-    ProgressiveSeek(crate::mp4::catalogue::RangeSeek<'a>),
-}
-
 /// Moves a player's outputs into a sink, with a bounded number of feeds in flight.
 #[derive(Debug)]
 pub struct Pump<S: Source, T: Sink> {
-    player: Option<Player<S>>,
+    player: QueuedPlayer<S>,
     sink: Option<T>,
     identity: usize,
     credits: BudgetVec<Option<FeedToken>>,
@@ -137,31 +151,29 @@ pub struct Pump<S: Source, T: Sink> {
 impl<S: Source, T: Sink> Pump<S, T> {
     /// A pump with up to `maximum_in_flight` feeds in flight. Fails with `Invalid`
     /// unless that is 1 to [`MAXIMUM_IN_FLIGHT`].
-    pub fn new(player: Player<S>, sink: T, maximum_in_flight: usize) -> Result<Self> {
+    pub fn new(
+        player: impl Into<QueuedPlayer<S>>,
+        sink: T,
+        maximum_in_flight: usize,
+    ) -> Result<Self> {
         if maximum_in_flight == 0 || maximum_in_flight > MAXIMUM_IN_FLIGHT {
             return Err(Error::Invalid("pump in-flight policy"));
         }
+        let player = player.into();
         let pool = player.budget();
-        let mut identity = NEXT_PUMP.load(Ordering::Relaxed);
-        loop {
-            let next = identity.checked_add(1).ok_or(Error::Overflow)?;
-            match NEXT_PUMP.compare_exchange_weak(
-                identity,
-                next,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(observed) => identity = observed,
-            }
-        }
+        #[allow(
+            deprecated,
+            reason = "fetch_update supports the workspace minimum Rust version"
+        )]
+        let identity = NEXT_PUMP
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |identity| {
+                identity.checked_add(1)
+            })
+            .map_err(|_| Error::Overflow)?;
         let mut credits = BudgetVec::new(pool);
-        credits.try_reserve_exact(maximum_in_flight)?;
-        for _ in 0..maximum_in_flight {
-            credits.try_push(None).map_err(|e| e.error)?;
-        }
+        credits.try_extend_with(maximum_in_flight, |_| None)?;
         Ok(Self {
-            player: Some(player),
+            player,
             sink: Some(sink),
             identity,
             credits,
@@ -171,8 +183,8 @@ impl<S: Source, T: Sink> Pump<S, T> {
         })
     }
     /// The player the pump drives.
-    pub fn player(&self) -> Option<&Player<S>> {
-        self.player.as_ref()
+    pub fn player(&self) -> &QueuedPlayer<S> {
+        &self.player
     }
     /// The sink the pump feeds.
     pub fn sink(&self) -> Option<&T> {
@@ -201,7 +213,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             return Err(Error::Closed);
         }
         if !matches!(
-            self.player.as_ref().ok_or(Error::Closed)?.state(),
+            self.player.state(),
             crate::State::Running | crate::State::Paused
         ) {
             return Err(Error::Closed);
@@ -210,7 +222,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             self.stop();
             return Err(error);
         }
-        self.player.as_mut().ok_or(Error::Closed)?.pause(paused)?;
+        self.player.pause(paused)?;
         self.run = if paused { Run::Paused } else { Run::Running };
         Ok(())
     }
@@ -222,25 +234,22 @@ impl<S: Source, T: Sink> Pump<S, T> {
         track: TrackKey,
         target: Time,
         selection: Selection,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
     ) -> Result<bool> {
-        if c.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) {
             self.stop();
             return Err(Error::Cancelled);
         }
         if self.run == Run::Stopped {
             return Err(Error::Closed);
         }
-        let player = self.player.as_mut().ok_or(Error::Closed)?;
-        if !player.seek_and_select(track, target, selection, w, c)? {
+        let Some(intent) = self
+            .player
+            .apply_seek(track, target, selection, None, work, cancel)?
+        else {
             return Ok(false);
-        }
-        let intent = player
-            .seek_intent()
-            .ok_or(Error::Invalid("missing accepted seek intent"))?;
-        // The intent tells the sink where the seek lands; packet times still come
-        // from the player.
+        };
         if let Err(error) = self.sink.as_mut().ok_or(Error::Closed)?.reset(&intent) {
             self.stop();
             return Err(error);
@@ -255,58 +264,68 @@ impl<S: Source, T: Sink> Pump<S, T> {
         Ok(true)
     }
     /// Replaces the player's MP4 catalogue with `next` and switches the sink to it.
-    /// Fails with `Backpressure` while a feed is in flight or pending; a refusal keeps
-    /// the player, its source and every feed as they were.
+    /// Returns [`CatalogueStep::InFlight`] while a feed is in flight or pending.
+    /// A refusal leaves the player, source and feeds as they were.
     pub fn replace_mp4_catalogue(
         &mut self,
-        next: &mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &mut Option<Mp4Catalogue<S>>,
         selection: Selection,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::RetiredCatalogue>>
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
-        self.commit_catalogue_change(next, CatalogueChange::Replace(selection), w, c)
+        self.commit_catalogue_change(next, CatalogueChange::Replace(selection), work, cancel)
     }
 
     /// Applies a source-clock seek that switches a progressive player to `next`, a
     /// complete range index of the same entity, fencing earlier sink callbacks.
     pub fn apply_mp4_progressive_sync_seek(
         &mut self,
-        next: &mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &mut Option<Mp4Catalogue<S>>,
         command: &Mp4SyncSeekCommand,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::RetiredCatalogue>>
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
-        self.commit_catalogue_change(next, CatalogueChange::ProgressiveSeek(command.seek()), w, c)
+        self.commit_catalogue_change(
+            next,
+            CatalogueChange::ProgressiveSeek(command.seek()),
+            work,
+            cancel,
+        )
     }
 
     /// Applies a demux-clock seek that switches a progressive player to `next`, a
     /// complete range index of the same entity, fencing earlier sink callbacks.
     pub fn apply_mp4_progressive_demux_seek(
         &mut self,
-        next: &mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &mut Option<Mp4Catalogue<S>>,
         command: &Mp4DemuxSeekCommand,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::RetiredCatalogue>>
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
-        self.commit_catalogue_change(next, CatalogueChange::ProgressiveSeek(command.seek()), w, c)
+        self.commit_catalogue_change(
+            next,
+            CatalogueChange::ProgressiveSeek(command.seek()),
+            work,
+            cancel,
+        )
     }
 
     fn commit_catalogue_change(
         &mut self,
-        next: &mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &mut Option<Mp4Catalogue<S>>,
         change: CatalogueChange<'_>,
         w: &mut WorkBudget,
         c: &AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::RetiredCatalogue>>
+    ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
@@ -317,32 +336,21 @@ impl<S: Source, T: Sink> Pump<S, T> {
             return Err(Error::Closed);
         }
         if w.remaining() == 0 {
-            return Ok(None);
+            return Ok(CatalogueStep::Yield);
         }
         let outstanding = self.in_flight() + usize::from(self.pending.is_some());
         if outstanding != 0 {
-            return Err(Error::Backpressure(triergon_core::Backpressure {
-                requested: outstanding,
-                available: 0,
-            }));
+            return Ok(CatalogueStep::InFlight { count: outstanding });
         }
-        let player = self.player.as_mut().ok_or(Error::Closed)?;
-        let transaction = match change {
-            CatalogueChange::Replace(selection) => {
-                player.prepare_mp4_catalogue(next, selection, w, c)?
-            }
-            CatalogueChange::ProgressiveSeek(seek) => {
-                player.prepare_progressive_commit(next, seek, w, c)?
-            }
-        };
-        let Some(transaction) = transaction else {
-            return Ok(None);
+        let Some(transaction) = self.player.prepare_catalogue_change(next, change, w, c)? else {
+            return Ok(CatalogueStep::Yield);
         };
         let sink = self.sink.as_mut().ok_or(Error::Closed)?;
         if let Err(error) = sink.prepare_catalogue(transaction.next_engine()?) {
             sink.abandon_catalogue();
             return Err(error);
         }
+        let intent = transaction.seek.map(|(intent, _)| intent);
         let (retired, boundary) = match transaction.commit_with_boundary() {
             Ok(result) => result,
             Err(error) => {
@@ -354,17 +362,13 @@ impl<S: Source, T: Sink> Pump<S, T> {
         if self.run == Run::Ended {
             self.run = Run::Running;
         }
-        let intent = match change {
-            CatalogueChange::Replace(_) => None,
-            CatalogueChange::ProgressiveSeek(seek) => Some(seek.intent),
-        };
         if let Some(intent) = intent
             && let Err(error) = sink.reset(&intent)
         {
             self.stop();
             return Err(error);
         }
-        Ok(Some(retired))
+        Ok(CatalogueStep::Committed(retired))
     }
     fn complete(&mut self, w: &mut WorkBudget) -> Result<PumpStep> {
         if !w.try_charge(1) {
@@ -385,35 +389,31 @@ impl<S: Source, T: Sink> Pump<S, T> {
             Ok(PumpStep::StaleCompletion)
         }
     }
-    /// Completes, feeds or produces within `w`. Cancellation and a player failure stop
+    /// Completes, feeds or produces within `work`. Cancellation and a player failure stop
     /// the pump.
-    pub fn step(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<PumpStep> {
-        if c.load(Ordering::Relaxed) {
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PumpStep> {
+        if cancel.load(Ordering::Relaxed) {
             self.stop();
             return Err(Error::Cancelled);
         }
         match self.run {
             Run::Stopped => return Ok(PumpStep::Stopped),
             Run::Paused => return Ok(PumpStep::Paused),
-            _ if w.remaining() == 0 => return Ok(PumpStep::Yield),
+            _ if work.remaining() == 0 => return Ok(PumpStep::Yield),
             Run::Ended if self.in_flight() == 0 => return Ok(PumpStep::Ended),
-            Run::Ended => return self.complete(w),
+            Run::Ended => return self.complete(work),
             Run::Running => {}
         }
-        if let Some(feed) = self.pending.as_ref() {
-            let player = self.player.as_ref().ok_or(Error::Closed)?;
-            if !player.current(&feed.output) {
-                self.pending = None;
+        if let Some(feed) = self.pending.take() {
+            if !self.player.current(&feed.output) {
                 return Err(Error::Invalid("retired producer output"));
             }
             let Some(slot) = self.credits.as_slice().iter().position(Option::is_none) else {
-                return self.complete(w);
+                self.pending = Some(feed);
+                return self.complete(work);
             };
-            if !w.try_charge(1) {
-                return Ok(PumpStep::Yield);
-            }
+            work.try_charge(1);
             let token = feed.token.clone();
-            let feed = self.pending.take().ok_or(Error::Closed)?;
             match self.sink.as_mut().ok_or(Error::Closed)?.submit(feed) {
                 Submission::Accepted(receipt) if receipt == token => {
                     self.credits.as_mut_slice()[slot] = Some(token);
@@ -439,13 +439,11 @@ impl<S: Source, T: Sink> Pump<S, T> {
             }
         }
         if self.in_flight() == self.credits.len() {
-            return self.complete(w);
+            return self.complete(work);
         }
-        let player = self.player.as_mut().ok_or(Error::Closed)?;
+        let player = &mut self.player;
         if let Some(output) = player.pop() {
-            if !w.try_charge(1) {
-                return Err(Error::Invalid("work admission changed after pop"));
-            }
+            work.try_charge(1);
             self.ordinal = self.ordinal.checked_add(1).ok_or(Error::Overflow)?;
             self.pending = Some(Feed {
                 token: FeedToken {
@@ -456,7 +454,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             });
             return Ok(PumpStep::Produced);
         }
-        match player.advance_ready(w, c) {
+        match player.advance_ready(work, cancel) {
             Ok(Progress::Ended) => {
                 self.run = Run::Ended;
                 Ok(PumpStep::Yield)
@@ -479,9 +477,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             return;
         }
         // The source closes before the sink stops and the feeds drop.
-        if let Some(player) = self.player.as_mut() {
-            player.stop();
-        }
+        self.player.stop();
         if let Some(sink) = self.sink.as_mut() {
             sink.stop();
         }
@@ -494,7 +490,6 @@ impl<S: Source, T: Sink> Pump<S, T> {
     /// Stops the pump and returns its sink.
     pub fn into_sink(mut self) -> Result<T> {
         self.stop();
-        self.player = None;
         self.sink.take().ok_or(Error::Closed)
     }
 }

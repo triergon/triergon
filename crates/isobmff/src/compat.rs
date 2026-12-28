@@ -18,29 +18,33 @@ pub mod mov {
     pub(crate) mod encoded_edits;
     pub(crate) mod encoded_metadata;
     pub(crate) mod encoded_recovery;
-    pub(crate) mod encoded_recovery_context;
     pub(crate) mod encoded_stream;
     pub(crate) mod field_recovery;
     pub(crate) mod front_movie;
     pub(crate) mod index;
+    mod named_constructors;
     pub(crate) mod pcm_packets;
     pub(crate) mod physical_read;
+    mod range_read;
     pub(crate) mod view;
 
     pub mod clock {
         //! Exact and stored packet times, track time bases and the clocks used
         //! by [`seekable_head_precedes`] to compare packets across tracks.
         pub use super::clocks::{
-            ClockField, MediaClock, MediaClockCause, SchedulingClock, SourceTimeBase,
+            ClockField, MediaClock, MediaClockCause, SchedulingClock, check_signed_decode_runs,
         };
         pub use super::cursor::{ClockOrigin, PredecessorClock, seekable_head_precedes};
+        pub use crate::movie::SourceTimeBase;
     }
 
     pub mod packets {
-        //! [`PacketCursor`] reproduces the demuxer's packet order across tracks.
+        //! [`PacketCursor`] reproduces the demuxer's packet order across tracks; a
+        //! [`PacketSource`] says what its tracks cover of their file.
         //! Use [`PacketProjector`] for a single sample and [`StreamView`] for stream metadata.
         pub use super::cursor::{
-            DemuxProfile, DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, ResumePoint,
+            CompleteSource, DemuxTrack, EditPlans, FrontMedia, PacketCursor, PacketLimits,
+            PacketOccurrence, PacketSource, ResumePoint, TrackSelection,
         };
         pub use super::view::{PacketProjector, PacketView, StreamView};
     }
@@ -51,16 +55,15 @@ pub mod mov {
         //! [`EditCursor`] repeats, trims and shifts one track's samples as the demuxer
         //! applies its edit list. Encoded tracks go through [`EncodedEditJob`], which
         //! scans the track's metadata once and returns an [`EncodedEditPlan`] for
-        //! [`PacketCursor::new_encoded_regular`](super::packets::PacketCursor::new_encoded_regular)
-        //! or [`PacketCursor::new_front_with_encoded_edits`](super::packets::PacketCursor::new_front_with_encoded_edits).
+        //! a complete or forward-only [`PacketSource`](super::packets::PacketSource).
         pub use super::cursor::EditIdentity;
-        pub use super::demux_edits::DemuxEditsJob;
+        pub use super::demux_edits::{DemuxEditsJob, DemuxMovie};
         pub use super::edit_list::{DurationBasis, EditCursor, EditLimits, EditOccurrence};
         pub use super::encoded_edits::{
             EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditPlan,
-            fragment_aac::FragmentAacTrimJob,
+            EncodedEditView, fragment_aac::FragmentAacTrimJob,
         };
-        pub use super::view::ProjectedEdit;
+        pub use crate::movie::ProjectedEdit;
     }
 
     pub mod seek {
@@ -76,9 +79,9 @@ pub mod mov {
     pub mod front {
         //! Forward-only movies whose metadata comes first.
         //!
-        //! [`PacketCursor::new_front_source`](super::packets::PacketCursor::new_front_source)
-        //! and [`new_front_regular`](super::packets::PacketCursor::new_front_regular)
-        //! read a nonseekable input from its start. [`FrontTrack`] keeps one track's
+        //! A [`PacketCursor`](super::packets::PacketCursor) over a
+        //! [`PacketSource::Front`](super::packets::PacketSource::Front) reads a
+        //! nonseekable input from its start. [`FrontTrack`] keeps one track's
         //! clock across [`FrontFragment`]s, and a [`FrontSample`] names the
         //! [`FrontReadBoundary`] up to which its payload can be read.
         pub use super::front_movie::{FrontFragment, FrontReadBoundary, FrontSample, FrontTrack};
@@ -89,12 +92,12 @@ pub mod mov {
         //!
         //! [`EncodedStreamJob`] reads one sample entry and returns an [`EncodedStream`]:
         //! the demuxer's stream view, the source description and the metadata it reads
-        //! from the movie. Its constructors select what it admits: `new` the first
-        //! description, `new_description` one of several, `new_description_with_metadata`
-        //! QuickTime sound entries and legacy metadata, `new_description_with_contexts`
-        //! the receiver's reading of a `wave` box. An
-        //! [`EncodedEditJob`](super::edits::EncodedEditJob) from
-        //! `new_with_recovery_groups` adds the `roll` and `prol` groups of the table.
+        //! from the movie. An [`EncodedEntryView`] selects which entries it admits: ISO
+        //! entries only, QuickTime sound entries and legacy metadata, the demuxer's reading
+        //! of a faulty `wave` box, or everything range playback reads. The
+        //! [`EncodedEditView`](super::edits::EncodedEditView) of an
+        //! [`EncodedEditJob`](super::edits::EncodedEditJob) selects the side tables it
+        //! reads, among them the `roll` and `prol` groups.
         //!
         //! [`EncodedInitial`] and [`EncodedConfigSequence`] follow the configuration of a
         //! track with more than one description.
@@ -104,58 +107,23 @@ pub mod mov {
         pub use super::encoded_contexts::{SourceProfileFault, WaveObservation};
         pub use super::encoded_metadata::{
             EncodedCreationSource, EncodedSelection, EncodedSource, HandlerSource, LanguageCause,
-            LanguageSource, SoundV1Source,
+            LanguageSource,
         };
-        pub use super::encoded_recovery::{RecoveryFacts, RecoveryGroup};
-        pub use super::encoded_recovery_context::RecoveryObservation;
-        pub use super::encoded_stream::{EncodedEntryKind, EncodedStream, EncodedStreamJob};
+        pub use super::encoded_recovery::{RecoveryFacts, RecoveryGroup, RecoveryObservation};
+        pub use super::encoded_stream::{
+            EncodedEntryKind, EncodedEntryView, EncodedStream, EncodedStreamJob,
+        };
+        pub use crate::quicktime::SoundV1Source;
     }
 
-    pub mod recovery {
-        //! Malformed-MOV recovery.
-        //!
-        //! Strict parsing refuses these files; the types here read what the demuxer
-        //! reads from them and keep the strict error beside the result.
-        //!
-        //! - Field recovery. [`RecoveryTrackHeader`] accepts a zero timescale and
-        //!   [`PartialSampleReader`] or
-        //!   [`SampleReader::poll_recovery`](crate::payload::SampleReader::poll_recovery)
-        //!   return the part of a sample that exists ([`ShortSample`]).
-        //! - Run recovery. [`RunRecoveryBuilder`] accepts overlong timing and sync
-        //!   tables and a decode table one sample short. [`RunRecoveryTable`] keeps the
-        //!   raw tables with their
-        //!   [`RunCoverage`] and reads the usable prefix through
-        //!   [`RecoveryPacketCursor`] and [`RecoveryIndexCursor`].
-        //! - Direct recovery. [`RunRecoveryBuilder::new_direct`] also accepts a zero
-        //!   first description, and [`DirectPacketCursor`] reports packets declared
-        //!   past the physical end of the file.
-        //! - Description recovery. [`DescriptionRecoveryBuilder`] accepts invalid
-        //!   description rows. [`DescriptionPacketCursor`] reports a
-        //!   [`DescriptionEvent`] for each declaration, including those the demuxer
-        //!   drops from its catalogue, and [`PhysicalReader`] reads an event's bytes at
-        //!   the physical end of the file.
-        pub use super::field_recovery::{
-            PartialSampleReader, PayloadBounds, RecoveredPayload, RecoverySampleExtent,
-            RecoverySampleRead, RecoveryTrackHeader, ShortSample,
-        };
-        pub use super::physical_read::{PhysicalPayload, PhysicalRead, PhysicalReader};
-        pub use crate::table::recovery::{
-            DescriptionAssociation, DescriptionContext, DescriptionEmission, DescriptionEvent,
-            DescriptionIndexCursor, DescriptionIndexEntry, DescriptionIndexEvent,
-            DescriptionPacketCursor, DescriptionRead, DescriptionRecoveryBuilder,
-            DescriptionRecoveryTable, DescriptionRowDiagnostic, DirectAssociation, DirectContext,
-            DirectIndexCursor, DirectIndexEntry, DirectOccurrence, DirectPacketCursor, DirectRead,
-            InitialDescriptionDiagnostic, RecoveryIndexCursor, RecoveryIndexEntry,
-            RecoveryOccurrence, RecoveryPacketCursor, RecoverySourceCursor, RunCoverage, RunKind,
-            RunRecoveryBuilder, RunRecoveryTable, SyncDiagnostic,
-        };
-    }
+    pub mod recovery;
 
     pub mod pcm {
         //! [`PcmCursor`] groups QuickTime PCM samples into demux packets.
         //! [`PcmReader`] reads the grouped payloads.
         pub use super::pcm_packets::{
-            PcmCursor, PcmDescription, PcmLimits, PcmPacket, PcmPayload, PcmReader, PcmStream,
+            PcmCursor, PcmLimits, PcmPacket, PcmPayload, PcmReader, PcmStream,
         };
+        pub use crate::quicktime::PcmDescription;
     }
 }

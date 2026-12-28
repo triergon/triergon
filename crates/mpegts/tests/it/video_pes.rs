@@ -26,6 +26,7 @@ fn demux(ts: &[u8]) -> (Vec<Pes>, usize) {
         DescriptorNamespace::Unspecified,
     )
     .unwrap();
+    assert_eq!(stream.selected_program(), None);
     let cancel = AtomicBool::new(false);
     let (mut pes, mut faults) = (Vec::new(), 0);
     loop {
@@ -48,6 +49,7 @@ fn demux(ts: &[u8]) -> (Vec<Pes>, usize) {
                     input.finish(request.source, request.token).unwrap();
                 }
             }
+            Step::Ready(TraceEvent::Pat(_)) => assert_eq!(stream.selected_program(), Some(1)),
             Step::Ready(TraceEvent::Pes(p)) if p.pid == 0x100 => {
                 pes.push((p.header.pts_raw33, p.payload().flatten().copied().collect()));
             }
@@ -73,7 +75,8 @@ fn muxed(stream_type: u8) -> Vec<u8> {
             3003 * i64::from(n),
             n == 0,
             &mut ts,
-        );
+        )
+        .unwrap();
     }
     for packet in ts.chunks_exact_mut(188) {
         let pid = (u16::from(packet[1] & 0x1f) << 8) | u16::from(packet[2]);

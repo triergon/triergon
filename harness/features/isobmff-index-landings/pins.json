@@ -1,0 +1,10 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "3dcef03cf81f9af194cfe3a10836b8e8cc9f20ed0efb7eaee630367966583935",
+  "pins": {
+    "tfra-landings": {"expected": {"packets": 3, "bytes": 0, "digest": 3124904122001}},
+    "tfra-shifted-landings": {"expected": {"packets": 3, "bytes": 0, "digest": 3124904308001}},
+    "sidx-v0-landings": {"expected": {"packets": 3, "bytes": 0, "digest": 2954416290505137857}},
+    "sidx-v1-landings": {"expected": {"packets": 3, "bytes": 0, "digest": 2974721920347412673}}
+  }
+}

@@ -11,16 +11,13 @@ use triergon_mpegts::compat::pes::{
 };
 use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::{
-    CodecIdentification, Descriptor, DescriptorNamespace, Descriptors, DvbNamespaceEvidence,
-    PmtReader, ProgramMap, Section, SectionAssembler, TableStep,
+    CodecIdentification, Descriptor, DescriptorNamespace, Descriptors, PmtReader, ProgramMap,
+    Section, SectionAssembler, TableStep,
 };
-#[cfg(feature = "reference-trace")]
-use triergon_mpegts::reference_trace::dvb::DvbViewProfile;
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
 
-const DVB: DescriptorNamespace =
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+const DVB: DescriptorNamespace = DescriptorNamespace::Dvb;
 const SINGLE: [u8; 10] = [0x59, 8, b'e', b'n', b'g', 0x14, 0x12, 0x34, 0xab, 0xcd];
 
 fn descriptor(raw: &[u8]) -> Descriptor<'_> {
@@ -490,11 +487,7 @@ fn unknown_namespace_keeps_even_malformed_private_tag_bodies_opaque() {
     assert_eq!(TrackInfo::codec(stream), CodecId::Other);
     assert_eq!(stream.codec_tag(), [6]);
     #[cfg(feature = "reference-trace")]
-    assert!(
-        stream
-            .dvb_single_service_view(DvbViewProfile::SingleService)
-            .is_err()
-    );
+    assert!(stream.dvb_single_service_view().is_err());
 }
 
 #[test]
@@ -554,11 +547,7 @@ fn registration_or_private_specifier_does_not_infer_a_dvb_namespace() {
         CodecIdentification::DvbSubtitles
     );
     #[cfg(feature = "reference-trace")]
-    assert!(
-        stream
-            .dvb_single_service_view(DvbViewProfile::SingleService)
-            .is_err()
-    );
+    assert!(stream.dvb_single_service_view().is_err());
     // Source context TLVs stay in order; no global private-tag interpretation.
 }
 
@@ -567,9 +556,7 @@ fn registration_or_private_specifier_does_not_infer_a_dvb_namespace() {
 fn single_service_demux_view_keeps_its_source() {
     let parsed = map(&[], 6, &SINGLE, DVB);
     let stream = &parsed.streams.as_slice()[0];
-    let view = stream
-        .dvb_single_service_view(DvbViewProfile::SingleService)
-        .unwrap();
+    let view = stream.dvb_single_service_view().unwrap();
     assert_eq!(view.bytes, [0x12, 0x34, 0xab, 0xcd, 0x14]);
     assert_eq!(view.source.language_code, *b"eng");
     assert_eq!(
@@ -582,7 +569,7 @@ fn single_service_demux_view_keeps_its_source() {
     #[cfg(feature = "reference-trace")]
     assert_eq!(
         parsed.streams.as_slice()[0]
-            .dvb_single_service_view(DvbViewProfile::SingleService)
+            .dvb_single_service_view()
             .unwrap()
             .bytes,
         [0x12, 0x34, 0x12, 0x34, 0x14]
@@ -609,11 +596,7 @@ fn multi_service_and_repeated_tlvs_never_select_a_first_demux_service() {
             (descriptors, services)
         );
         #[cfg(feature = "reference-trace")]
-        assert!(
-            stream
-                .dvb_single_service_view(DvbViewProfile::SingleService)
-                .is_err()
-        );
+        assert!(stream.dvb_single_service_view().is_err());
     }
 }
 
@@ -634,11 +617,7 @@ fn conflicting_dvb_audio_signals_do_not_silently_win_or_disappear() {
         assert_eq!(selected_track_kind(stream, None), MediaKind::Subtitle);
         assert_eq!(stream.descriptor_bytes.as_ref(), raw);
         #[cfg(feature = "reference-trace")]
-        assert!(
-            stream
-                .dvb_single_service_view(DvbViewProfile::SingleService)
-                .is_err()
-        );
+        assert!(stream.dvb_single_service_view().is_err());
     }
 }
 
@@ -702,7 +681,7 @@ fn pmt_dvb_summary_is_work_bounded_cancellable_charged_and_owned() {
     #[cfg(feature = "reference-trace")]
     assert_eq!(
         parsed.streams.as_slice()[0]
-            .dvb_single_service_view(DvbViewProfile::SingleService)
+            .dvb_single_service_view()
             .unwrap()
             .bytes,
         [0x12, 0x34, 0xab, 0xcd, 0x14]
@@ -725,10 +704,7 @@ fn duplicate_descriptors_are_counted_against_the_same_source_limit() {
     let mut reader = PmtReader::new_with_namespace(&source, &pool, limits, DVB).unwrap();
     assert_eq!(
         finish(&mut reader).unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("MPEG-TS descriptor count")
     );
 }
 
@@ -844,9 +820,7 @@ fn six_dvb_carriers_keep_pes_envelopes_raw33_absent_dts_and_service_epochs() {
         );
         #[cfg(feature = "reference-trace")]
         {
-            let view = stream
-                .dvb_single_service_view(DvbViewProfile::SingleService)
-                .unwrap();
+            let view = stream.dvb_single_service_view().unwrap();
             assert_eq!(view.bytes, [0, 1, 0, 2, *kind]);
             assert_eq!(view.source.language_code, *b"eng");
         }

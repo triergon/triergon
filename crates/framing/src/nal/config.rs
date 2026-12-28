@@ -2,11 +2,11 @@ use crate::retryable;
 use crate::{
     BuildStep,
     nal::{Codec, Framing, NalUnit, ParameterSetKind, ReaderLimits, reader::AnnexBNalReader},
+    record_input,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
-    Budget, BudgetVec, Bytes, Error, InputWindow, Result, SourceCapabilities, SourceId, Step,
-    WorkBudget,
+    Budget, BudgetVec, Bytes, Error, Result, SourceCapabilities, SourceId, Step, WorkBudget,
 };
 
 /// How the source bytes of a [`Configuration`] are encoded.
@@ -248,7 +248,7 @@ impl AnnexBConfigParser {
     ///
     /// Fails with [`Error::Unsupported`] for a NAL unit that is not a parameter set of
     /// the codec; [`Error::Invalid`] for a source that holds no parameter set;
-    /// [`Error::Limit`] past `maximum_parameter_sets`; the errors of
+    /// [`Error::Policy`] past `maximum_parameter_sets`; the errors of
     /// [`NalReader::step`](crate::nal::NalReader::step) for the Annex B framing;
     /// [`Error::Cancelled`] when `cancel` is set. [`Error::Backpressure`] and
     /// [`Error::Allocation`] are retryable: the parser keeps its progress. Every other
@@ -308,16 +308,9 @@ impl AnnexBConfigParser {
                         "configuration NAL is outside the bounded parameter-set types",
                     ))?;
                 if read.parameters.len() >= self.limits.maximum_parameter_sets {
-                    return Err(Error::Limit {
-                        requested: read
-                            .parameters
-                            .len()
-                            .checked_add(1)
-                            .ok_or(Error::Overflow)?,
-                        maximum: self.limits.maximum_parameter_sets,
-                    });
+                    return Err(Error::Policy("Annex B parameter set count"));
                 }
-                let unit = unit.configuration_view(&self.pool, &read.source)?;
+                let unit = unit.configuration_view(&read.source)?;
                 if let Err(rejected) = read.parameters.try_push(ParameterSet { kind, unit }) {
                     read.pending = Some(rejected.value.unit);
                     return Err(rejected.error);
@@ -328,26 +321,10 @@ impl AnnexBConfigParser {
             match reader.step(work, cancel)? {
                 Step::Ready(unit) => read.pending = Some(unit.into()),
                 Step::Yield => return Ok(BuildStep::Yield),
-                Step::NeedInput(request) => {
-                    let start = usize::try_from(request.offset).map_err(|_| Error::Overflow)?;
-                    if start == source.len() {
-                        reader.finish(request.source, request.token)?;
-                    } else {
-                        let remaining = source.len().checked_sub(start).ok_or(Error::Overflow)?;
-                        let count = remaining.min(request.maximum);
-                        if count == 0 {
-                            return Err(Error::Invalid("zero configuration input request"));
-                        }
-                        let end = start.checked_add(count).ok_or(Error::Overflow)?;
-                        let window = InputWindow::new(
-                            request.source,
-                            request.token,
-                            request.offset,
-                            source.slice(start..end)?,
-                        )?;
-                        reader.provide(&window)?;
-                    }
-                }
+                Step::NeedInput(request) => match record_input::window(source, &request)? {
+                    Some(window) => reader.provide(&window)?,
+                    None => reader.finish(request.source, request.token)?,
+                },
                 Step::End(_) => {
                     if read.parameters.is_empty() {
                         return Err(Error::Invalid("configuration has no parameter sets"));

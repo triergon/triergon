@@ -1,6 +1,6 @@
 //! The push reader over a random-access source, shared by the unit and integration
 //! tests. Library names resolve at `crate::`, as in the other kits.
-use crate::{Limits, PayloadOwnership, Reader};
+use crate::{Limits, PayloadOwnership, Reader, ReaderOptions};
 use triergon_core::{Budget, SourceCapabilities, SourceId};
 
 /// A push reader over a random-access source of `length` bytes (`None`: not known
@@ -16,13 +16,10 @@ pub(crate) fn source_reader(
         length,
         random_access: true,
     };
-    Reader::new_with_payload_ownership(
+    Reader::with_options(
         pool,
         SourceId(28001),
-        capabilities,
-        limits,
-        window,
-        ownership,
+        ReaderOptions::new(capabilities, limits, window).with_payload_ownership(ownership),
     )
     .unwrap()
 }

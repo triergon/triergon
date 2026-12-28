@@ -1,8 +1,10 @@
 //! Small ordinary SimpleBlock transaction. Header grammar, track validation,
 //! packet time/fields, source owners and publication use the batch's helpers.
 //! Non-plain cases promote their already validated facts to the full batch.
+//! The phases that only charge work keep the batch's work units on this path.
 use super::*;
 use std::mem::size_of;
+use std::num::NonZeroU64;
 
 #[derive(Debug)]
 enum SimplePhase {
@@ -26,17 +28,15 @@ pub(crate) enum SimpleProgress {
     Ready,
     Finished,
     Promote,
-    Backpressure { requested: usize, available: usize },
+    Backpressure(triergon_core::Backpressure),
 }
 
 #[derive(Debug)]
 pub(crate) struct SimplePacketJob {
     source: SharedBytes,
-    configuration: Option<Configuration>,
-    block_bytes: usize,
     phase: SimplePhase,
     cluster_ticks: u64,
-    scale: u64,
+    scale: NonZeroU64,
     number: u64,
     offset: i16,
     flags: u8,
@@ -49,44 +49,14 @@ impl SimplePacketJob {
     pub(crate) fn new(
         source: SharedBytes,
         cluster_ticks: u64,
-        scale: u64,
-        configuration: Configuration,
-        limits: Limits,
-        pool: &Budget,
-    ) -> Result<Self> {
-        validate_batch_input(&source, &configuration, limits, scale, pool)?;
-        Ok(Self::prepared(
-            source,
-            cluster_ticks,
-            scale,
-            Some(configuration),
-            limits,
-        ))
-    }
-    /// The containing Reader retains the same immutable configuration while
-    /// this plain job is live. Seek/reset replace the job before replacing it.
-    pub(crate) fn new_borrowed(
-        source: SharedBytes,
-        cluster_ticks: u64,
-        scale: u64,
+        scale: NonZeroU64,
         configuration: &Configuration,
         limits: Limits,
         pool: &Budget,
     ) -> Result<Self> {
-        validate_batch_input(&source, configuration, limits, scale, pool)?;
-        Ok(Self::prepared(source, cluster_ticks, scale, None, limits))
-    }
-    fn prepared(
-        source: SharedBytes,
-        cluster_ticks: u64,
-        scale: u64,
-        configuration: Option<Configuration>,
-        limits: Limits,
-    ) -> Self {
-        Self {
+        validate_batch_input(&source, configuration, limits, pool)?;
+        Ok(Self {
             source,
-            configuration,
-            block_bytes: limits.block_bytes,
             phase: SimplePhase::Header,
             cluster_ticks,
             scale,
@@ -97,41 +67,22 @@ impl SimplePacketJob {
             track: 0,
             staged: None,
             failed: false,
-        }
-    }
-    fn configuration<'a>(
-        &'a self,
-        borrowed: Option<&'a Configuration>,
-    ) -> Result<&'a Configuration> {
-        self.configuration
-            .as_ref()
-            .or(borrowed)
-            .required("missing packet configuration")
-    }
-    pub(crate) fn own_configuration(
-        &mut self,
-        configuration: Option<&Configuration>,
-    ) -> Result<()> {
-        if self.configuration.is_none() {
-            self.configuration = Some(
-                configuration
-                    .required("missing packet configuration")?
-                    .clone(),
-            );
-        }
-        Ok(())
+        })
     }
     pub(crate) fn needs_batch(&self) -> bool {
         matches!(self.phase, SimplePhase::Promote)
     }
     /// Caller has observed Promote after the Header/Track admissions.
     /// Infallible assembly only; no source parsing, allocation or charged work.
-    pub(crate) fn take_batch(&mut self, limits: Limits) -> PacketBatchJob {
+    pub(crate) fn take_batch(
+        &mut self,
+        configuration: &Configuration,
+        limits: Limits,
+    ) -> PacketBatchJob {
         PacketBatchJob {
             source: std::mem::take(&mut self.source),
-            configuration: self.configuration.take(),
+            configuration: Some(configuration.clone()),
             limits,
-            simple: true,
             phase: Phase::StartLace,
             side: SideJob::Idle,
             lace: None,
@@ -149,54 +100,28 @@ impl SimplePacketJob {
             flags: self.flags,
             track: self.track,
             staged: Staged::Single(self.staged.take()),
-            frame: 0,
             publish: 0,
-            restore: None,
             ready: SharedBytes::default(),
             decoded_capacity: 0,
             failed: self.failed,
         }
     }
-    #[cfg(test)]
-    pub(crate) fn step_compact(
-        &mut self,
-        prefix: Option<RecoveryCutoff>,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<SimpleProgress> {
-        self.step_compact_borrowing(None, prefix, work, cancel)
-    }
     pub(crate) fn step_compact_borrowing(
         &mut self,
-        borrowed: Option<&Configuration>,
+        configuration: &Configuration,
         prefix: Option<RecoveryCutoff>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<SimpleProgress> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
-        }
-        let result = self.advance(borrowed, prefix, work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(SimpleProgress::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(
+            self,
+            SimpleProgress,
+            self.advance(configuration, prefix, work, cancel)
+        )
     }
     fn advance(
         &mut self,
-        borrowed: Option<&Configuration>,
+        configuration: &Configuration,
         prefix: Option<RecoveryCutoff>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -212,9 +137,7 @@ impl SimplePacketJob {
             self.number = parsed.number;
             self.offset = parsed.offset;
             self.flags = parsed.flags;
-            self.payload = 0_usize
-                .checked_add(parsed.payload_start)
-                .ok_or(Error::Overflow)?..self.source.len();
+            self.payload = parsed.payload_start..self.source.len();
             self.phase = SimplePhase::Track;
         }
         while matches!(self.phase, SimplePhase::Track) {
@@ -222,8 +145,7 @@ impl SimplePacketJob {
             if !work.try_charge(1) {
                 return Ok(SimpleProgress::Yield);
             }
-            let Some(track) = block_track(self.configuration(borrowed)?, self.track, self.number)?
-            else {
+            let Some(track) = block_track(configuration, self.track, self.number)? else {
                 self.track += 1;
                 continue;
             };
@@ -266,8 +188,7 @@ impl SimplePacketJob {
             if !work.try_charge(1) {
                 return Ok(SimpleProgress::Yield);
             }
-            let track = &self.configuration(borrowed)?.tracks()[self.track];
-            crate::step::check_byte_limit(0, self.block_bytes)?;
+            let track = configuration.track(self.track)?;
             let fields = FrameParameters {
                 cluster_ticks: self.cluster_ticks,
                 offset: self.offset,
@@ -277,9 +198,6 @@ impl SimplePacketJob {
                 frames: 1,
             }
             .fields(self.track, track, self.flags & 0x80 != 0, 0)?;
-            if self.staged.is_some() {
-                return Err(Error::Invalid("single packet already staged"));
-            }
             let storage = std::mem::take(&mut self.source);
             let range = 0..storage.len();
             self.staged = Some(fields.finish(PacketData { storage, range }));
@@ -296,7 +214,7 @@ impl SimplePacketJob {
             }
             if let Some(cutoff) = prefix {
                 let packet = self.staged.as_ref().required("missing staged packet")?;
-                let kind = self.configuration(borrowed)?.tracks()[packet.track].kind;
+                let kind = configuration.track(packet.track)?.kind;
                 if !keep_recovery_packet(kind, packet, cutoff)? {
                     self.staged = None;
                     self.phase = SimplePhase::Done;
@@ -313,88 +231,39 @@ impl SimplePacketJob {
             SimplePhase::Ready => Ok(SimpleProgress::Ready),
             SimplePhase::Done => Ok(SimpleProgress::Finished),
             SimplePhase::Promote => Ok(SimpleProgress::Promote),
-            _ => Err(Error::Invalid("unfinished SimpleBlock phase")),
+            _ => Err(Error::Internal("unfinished SimpleBlock phase")),
         }
     }
     #[cfg(test)]
     pub(crate) fn step_ready(
         &mut self,
+        configuration: &Configuration,
         prefix: Option<RecoveryCutoff>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<()>> {
-        Ok(match self.step_compact(prefix, work, cancel)? {
-            SimpleProgress::Yield | SimpleProgress::Promote => ParseStep::Yield,
-            SimpleProgress::Ready => ParseStep::Event(()),
-            SimpleProgress::Finished => ParseStep::Finished,
-            SimpleProgress::Backpressure {
-                requested,
-                available,
-            } => ParseStep::Backpressure {
-                requested,
-                available,
+        Ok(
+            match self.step_compact_borrowing(configuration, prefix, work, cancel)? {
+                SimpleProgress::Yield | SimpleProgress::Promote => ParseStep::Yield,
+                SimpleProgress::Ready => ParseStep::Event(()),
+                SimpleProgress::Finished => ParseStep::Finished,
+                SimpleProgress::Backpressure(pressure) => ParseStep::Backpressure(pressure),
             },
-        })
+        )
     }
-    fn take_packet_ready(&mut self) -> Result<Packet> {
+    pub(crate) fn take_packet_ready(&mut self) -> Result<Packet> {
         if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if !matches!(self.phase, SimplePhase::Ready) {
             self.failed = true;
-            return Err(Error::Invalid("packet is not ready"));
+            return Err(Error::Internal("packet is not ready"));
         }
         let Some(packet) = self.staged.take() else {
             self.failed = true;
-            return Err(Error::Invalid("missing staged packet"));
+            return Err(Error::Internal("missing staged packet"));
         };
         self.phase = SimplePhase::Done;
-        Ok(packet)
-    }
-    #[inline(always)]
-    pub(crate) fn take_ready(&mut self) -> Result<TypedPacket> {
-        let packet = self.take_packet_ready()?;
-        let Some(configuration) = self.configuration.take() else {
-            self.failed = true;
-            return Err(Error::Invalid("missing packet configuration"));
-        };
-        Ok(TypedPacket {
-            packet,
-            configuration,
-            group: None,
-        })
-    }
-    /// Typed callers still receive a charged immutable snapshot, even when a
-    /// preceding legacy call left this job pending under resource pressure.
-    #[inline(always)]
-    pub(crate) fn take_ready_borrowing(
-        &mut self,
-        borrowed: Option<&Configuration>,
-    ) -> Result<TypedPacket> {
-        if self.configuration.is_some() {
-            return self.take_ready();
-        }
-        let packet = self.take_packet_ready()?;
-        let Some(borrowed) = borrowed else {
-            self.failed = true;
-            return Err(Error::Invalid("missing packet configuration"));
-        };
-        let configuration = borrowed.clone();
-        Ok(TypedPacket {
-            packet,
-            configuration,
-            group: None,
-        })
-    }
-    /// Plain SimpleBlocks have no group state or additions. The same staged
-    /// packet already contains the validated timing/source facts and owner.
-    #[inline(always)]
-    pub(crate) fn take_legacy_ready(&mut self) -> Result<Packet> {
-        let packet = self.take_packet_ready()?;
-        let configuration = self.configuration.take();
-        drop(configuration);
         Ok(packet)
     }
 }
@@ -406,7 +275,6 @@ crate::storage::usage::storage!(SimplePacketJob, |s| [
     } else {
         &s.source
     },
-    s.configuration,
     crate::storage::usage::Packets(std::slice::from_ref(&s.staged)),
     matches!(s.phase, SimplePhase::Store).then_some(&s.source),
 ]);

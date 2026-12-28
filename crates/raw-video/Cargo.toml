@@ -9,12 +9,12 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+triergon-bitstream = { path = "../bitstream" }
 triergon-core = { path = "../core" }
 triergon-framing = { path = "../framing" }
-triergon-playback = { path = "../playback" }
 
 [dev-dependencies]
-triergon-mpegts = { path = "../mpegts" }
+triergon-harness-test-support = { path = "../harness-protocol/test-support" }
 
 [lints]
 workspace = true

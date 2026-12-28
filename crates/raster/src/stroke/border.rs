@@ -135,10 +135,11 @@ impl<'a> Border<'a> {
 
     /// Replaces the first point of the current contour of `sides` with that
     /// side's point.
-    pub(super) fn move_first_point(&mut self, points: BySide<Vector>, sides: Sides) {
+    pub(super) fn move_first_point(&mut self, points: BySide<Vector>, sides: Sides) -> Result<()> {
         for side in sides.iter() {
-            self.outlines[side].set_point(self.contour_start[side], points[side]);
+            self.outlines[side].set_point(self.contour_start[side], points[side])?;
         }
+        Ok(())
     }
 
     /// Closes the current contour of `sides`; the next contour of either side

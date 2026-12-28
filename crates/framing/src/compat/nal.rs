@@ -20,8 +20,12 @@
 //!
 //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
+pub mod access;
 mod packet;
 mod packet_config;
+mod split;
+
+pub use split::AccessUnitSplitter;
 
 use crate::avc::config::profile_extension_required;
 use crate::{
@@ -231,15 +235,17 @@ pub struct AvcRecordParser {
     inner: AvcConfigParser,
     raw: Bytes,
     refusal: NalConfigurationRefusal,
-    update_role: bool,
-    rejection_taken: bool,
+    update_rejection: Option<UpdateRejection>,
 }
+#[derive(Clone, Copy)]
+struct UpdateRejection;
+
 impl std::fmt::Debug for AvcRecordParser {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AvcRecordParser")
             .field("parser", &self.inner)
-            .field("update", &self.update_role)
+            .field("update_rejection_pending", &self.update_rejection.is_some())
             .field("strict_source_refusal", &self.strict_source_refusal())
             .finish_non_exhaustive()
     }
@@ -268,7 +274,7 @@ impl AvcRecordParser {
         limits: AvcConfigLimits,
         update_role: bool,
     ) -> Result<Self> {
-        let inner = AvcConfigParser::new_receiver(pool, source, raw.clone(), limits)?;
+        let inner = AvcConfigParser::with_filter_acceptance(pool, source, raw.clone(), limits)?;
         let refusal = if raw.len() >= 6 && raw[0] == 1 && raw[4] & 3 == 2 {
             NalConfigurationRefusal::AvcWidthThree
         } else {
@@ -278,8 +284,7 @@ impl AvcRecordParser {
             inner,
             raw,
             refusal,
-            update_role,
-            rejection_taken: false,
+            update_rejection: update_role.then_some(UpdateRejection),
         })
     }
     /// A parser for `raw`, the nonempty `new_extradata` side data of a packet,
@@ -313,7 +318,8 @@ impl AvcRecordParser {
     /// Fails with [`Error::Unsupported`] for a `configurationVersion` other than 1;
     /// [`Error::Truncated`] for a record that ends inside its fixed bytes, its SPS and
     /// PPS arrays or an SPS extension entry; [`Error::Invalid`] for a NAL length of
-    /// zero and a refused NAL header; [`Error::Limit`] past `maximum_nals` or
+    /// zero and a refused NAL header; [`Error::Policy`] past `maximum_nals`;
+    /// [`Error::Limit`] past
     /// `maximum_nal_bytes`; [`Error::Cancelled`] when `cancel` is set.
     /// [`Error::Backpressure`] and [`Error::Allocation`] are retryable: the parser
     /// keeps its progress. Every other error is final and returned again by each later
@@ -353,14 +359,14 @@ impl AvcRecordParser {
         // A complete AVC record needs its six-byte prefix and a PPS count. Only a
         // record that ends before its PPS count is rejected with its packet; every
         // other failure is the parser's own.
-        if !self.update_role || self.rejection_taken || self.raw.len() >= 7 {
+        if self.update_rejection.is_none() || self.raw.len() >= 7 {
             return None;
         }
         let error = self.inner.failure()?;
         if error != Error::Truncated || self.raw.first().copied() != Some(1) {
             return None;
         }
-        self.rejection_taken = true;
+        self.update_rejection.take()?;
         Some(AvcUpdateRejection {
             raw: self.raw.clone(),
             source: self.inner.source(),
@@ -390,7 +396,7 @@ impl HevcRecordParser {
         limits: HvcConfigLimits,
     ) -> Result<Self> {
         Ok(Self {
-            inner: HvcConfigParser::new_observed_width(pool, source, raw, limits)?,
+            inner: HvcConfigParser::with_filter_acceptance(pool, source, raw, limits)?,
         })
     }
     /// Parses the record. One work unit reads at most the 23 fixed bytes, one
@@ -399,7 +405,8 @@ impl HevcRecordParser {
     /// Fails with [`Error::Unsupported`] for a `configurationVersion` other than 1;
     /// [`Error::Truncated`] for a record that ends inside its fixed bytes, an array
     /// header or a NAL unit; [`Error::Invalid`] for a NAL length of zero and a refused
-    /// NAL header; [`Error::Limit`] past `maximum_arrays`, `maximum_nals` or
+    /// NAL header; [`Error::Policy`] past `maximum_arrays` or `maximum_nals`;
+    /// [`Error::Limit`] past
     /// `maximum_nal_bytes`; [`Error::Cancelled`] when `cancel` is set.
     /// [`Error::Backpressure`] and [`Error::Allocation`] are retryable: the parser
     /// keeps its progress. Every other error is final and returned again by each later

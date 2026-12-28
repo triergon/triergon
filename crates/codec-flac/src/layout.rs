@@ -2,13 +2,15 @@
 //! mask a VORBIS_COMMENT block may carry.
 use triergon_codec::{ChannelLayout, Speaker, flac_order};
 
+use crate::DecodeError;
+
 /// The layout of `channels` coded channels without a channel mask.
 ///
 /// The channel order is RFC 9639 section 9.1.3's. FFmpeg names its five- and six-channel
 /// surround pair side left/right (`5.0(side)`, `5.1(side)`) where the RFC says
 /// "back/surround", and so does this decoder. Every order is already ascending, so
 /// coded channel `i` is plane `i`.
-pub(crate) fn default_layout(channels: u8) -> ChannelLayout {
+pub(crate) fn default_layout(channels: u8) -> Result<ChannelLayout, DecodeError> {
     use Speaker::{FrontCenter, FrontLeft, FrontRight, LowFrequency, SideLeft, SideRight};
     let speakers: &[Speaker] = match channels {
         5 => &[FrontLeft, FrontRight, FrontCenter, SideLeft, SideRight],
@@ -20,39 +22,10 @@ pub(crate) fn default_layout(channels: u8) -> ChannelLayout {
             SideLeft,
             SideRight,
         ],
-        _ => flac_order(usize::from(channels)).unwrap_or_default(),
+        _ => flac_order(usize::from(channels)).ok_or(DecodeError::Invalid("channel count"))?,
     };
-    ChannelLayout::new(speakers.iter().copied()).unwrap_or_default()
+    ChannelLayout::new(speakers.iter().copied()).ok_or(DecodeError::Invalid("channel count"))
 }
-
-/// The WAVEFORMATEXTENSIBLE speakers, in mask bit order (bit `i` is `SPEAKERS[i]`).
-const SPEAKERS: [Speaker; 18] = {
-    use Speaker::{
-        BackCenter, BackLeft, BackRight, FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight,
-        FrontRightOfCenter, LowFrequency, SideLeft, SideRight, TopBackCenter, TopBackLeft,
-        TopBackRight, TopCenter, TopFrontCenter, TopFrontLeft, TopFrontRight,
-    };
-    [
-        FrontLeft,
-        FrontRight,
-        FrontCenter,
-        LowFrequency,
-        BackLeft,
-        BackRight,
-        FrontLeftOfCenter,
-        FrontRightOfCenter,
-        BackCenter,
-        SideLeft,
-        SideRight,
-        TopCenter,
-        TopFrontLeft,
-        TopFrontCenter,
-        TopFrontRight,
-        TopBackLeft,
-        TopBackCenter,
-        TopBackRight,
-    ]
-};
 
 /// The layout a `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` comment gives `channels` channels.
 ///
@@ -62,15 +35,14 @@ const SPEAKERS: [Speaker; 18] = {
 /// the channels then follow ascending mask bits. Every other value is ignored.
 pub(crate) fn masked_layout(vorbis_comment: &[u8], channels: u8) -> Option<ChannelLayout> {
     let mask = parse_c_integer(channel_mask_comment(vorbis_comment)?)?;
-    if mask == 0 || mask >> SPEAKERS.len() != 0 || mask.count_ones() != u32::from(channels) {
+    const WAVE_SPEAKERS: u8 = 18;
+    if mask == 0 || mask >> WAVE_SPEAKERS != 0 || mask.count_ones() != u32::from(channels) {
         return None;
     }
     ChannelLayout::new(
-        SPEAKERS
-            .iter()
-            .enumerate()
-            .filter(|(bit, _)| mask >> bit & 1 != 0)
-            .map(|(_, &speaker)| speaker),
+        (0..WAVE_SPEAKERS)
+            .filter(|bit| mask >> bit & 1 != 0)
+            .filter_map(Speaker::from_bit),
     )
 }
 
@@ -190,11 +162,11 @@ mod tests {
     #[test]
     fn defaults_are_ffmpeg_flac_layouts() {
         assert_eq!(
-            names(Some(default_layout(6))),
+            names(default_layout(6).ok()),
             Some(vec!["FL", "FR", "FC", "LFE", "SL", "SR"])
         );
         for channels in 1..=8 {
-            let layout = default_layout(channels);
+            let layout = default_layout(channels).unwrap();
             assert_eq!(layout.channels(), usize::from(channels));
             assert!(
                 layout.speakers().is_sorted(),

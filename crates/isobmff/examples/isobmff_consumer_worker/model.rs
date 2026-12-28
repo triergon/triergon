@@ -18,7 +18,8 @@ use triergon_isobmff::{
     BuildStatus, CursorStatus, Limits, Next, Sample,
     boxes::{BoxEvent, BoxHeader, BoxReader, BoxView, MediaDataPolicy},
     compat::mov::{
-        packets::{DemuxProfile, DemuxTrack, PacketCursor, PacketLimits, StreamView},
+        clock::check_signed_decode_runs,
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource, StreamView},
         recovery::{
             DescriptionContext, DescriptionRead, DescriptionRecoveryBuilder, PartialSampleReader,
             PayloadBounds, RecoveryTrackHeader,
@@ -30,9 +31,7 @@ use triergon_isobmff::{
     movie::{EditList, MovieHeader, SampleDescription, TrackHeader},
     payload::{SampleReader, SourcePacket},
     reference_trace::mov::{
-        fragment_clock::{FragmentClockProfile, check_signed_decode_runs},
-        sample_entry::{RawVisualEntriesJob, SampleEntryHeaderProfile},
-        transport::{RawVideoTransportBuilder, RawVideoTransportProfile},
+        sample_entry::RawVisualEntriesJob, transport::RawVideoTransportBuilder,
     },
     sample_groups::{
         RecoveryDescriptions, RecoveryKind, RecoveryMappings, RecoveryScope, RecoverySyntax,
@@ -843,7 +842,6 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                     &table,
                     &self.budget,
                     context,
-                    RawVideoTransportProfile,
                 )?;
                 while transport.poll(&mut WorkBudget::new(self.quantum), &self.cancel)?
                     != BuildStatus::Ready
@@ -946,18 +944,14 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
             return Err(Error::Truncated.into());
         }
         if matches!(operation, DemuxOperation::Open | DemuxOperation::Index) {
-            check_signed_decode_runs(model.fragments.as_slice(), FragmentClockProfile)?;
+            check_signed_decode_runs(model.fragments.as_slice())?;
         }
         let mut tracks = BudgetVec::new(&self.budget);
         let mut streams = BudgetVec::new(&self.budget);
         let movie_base = model.movie.time_base()?;
         for record in model.records.as_slice() {
-            let mut entries = RawVisualEntriesJob::new(
-                &record.header,
-                &record.table,
-                Limits::default(),
-                SampleEntryHeaderProfile,
-            );
+            let mut entries =
+                RawVisualEntriesJob::new(&record.header, &record.table, Limits::default());
             while entries.poll(&mut WorkBudget::new(self.quantum), &self.cancel)?
                 != BuildStatus::Ready
             {}
@@ -998,12 +992,12 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                 return Err(Error::Invalid("native seek track ID absent").into());
             }
             if r.after_eof {
-                let mut cursor = PacketCursor::new_complete_source(
+                let mut cursor = PacketCursor::with_source(
                     &self.budget,
                     tracks.as_slice(),
                     model.media.as_slice(),
                     PacketLimits::default(),
-                    DemuxProfile::NoParseNoFillin,
+                    PacketSource::COMPLETE,
                 )?;
                 loop {
                     match cursor.poll(&mut WorkBudget::new(self.quantum), &self.cancel)? {
@@ -1039,7 +1033,6 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                 u32::try_from(r.track).map_err(|_| Error::Unsupported("native signed track ID"))?,
                 r.ticks,
                 SeekLimits::default(),
-                DemuxProfile::NoParseNoFillin,
             )?;
             while job.poll(&mut WorkBudget::new(self.quantum), &self.cancel)? != BuildStatus::Ready
             {
@@ -1075,12 +1068,12 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                 trace.as_deref_mut(),
             )?
         } else {
-            let mut cursor = PacketCursor::new_complete_source(
+            let mut cursor = PacketCursor::with_source(
                 &self.budget,
                 tracks.as_slice(),
                 model.media.as_slice(),
                 PacketLimits::default(),
-                DemuxProfile::NoParseNoFillin,
+                PacketSource::COMPLETE,
             )?;
             let result = self.deliver_rows(
                 model,
@@ -1206,13 +1199,7 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
             let mut index = if let Some(cursor) = completed_packets {
                 IndexCursor::replay_track(cursor, track.track_id, limits.max_entries)?
             } else {
-                IndexCursor::new_complete_source(
-                    &self.budget,
-                    *track,
-                    model.media.as_slice(),
-                    limits,
-                    DemuxProfile::NoParseNoFillin,
-                )?
+                IndexCursor::new(&self.budget, *track, model.media.as_slice(), limits, None)?
             };
             demux_index_stream(i, track.track_id, stats, trace.as_deref_mut(), || {
                 loop {
@@ -1580,7 +1567,7 @@ mod input_refill {
         let trailing = parent(b"\0\0\0\x19moov\0\0\0\x08trak\0\0\0\x08trak\0");
         assert!(matches!(
             child(&trailing, b"trak"),
-            Err(Failure::Core(Error::Truncated))
+            Err(Failure::Core(Error::Invalid("child box exceeds parent")))
         ));
     }
 

@@ -1,8 +1,7 @@
 use std::sync::atomic::AtomicBool;
 use triergon_bridge::matroska::{
     MatroskaDolbyLimits, MatroskaFeedLimits, MatroskaFeedPacket, MatroskaFeedPayload,
-    MatroskaFeedSetup, MatroskaHevcDolbyFeed, MatroskaHevcDolbyLimits, MatroskaHevcDolbyPacket,
-    MatroskaHevcDolbyPayload, MatroskaHevcDolbySetup, MatroskaTrackFeed,
+    MatroskaFeedSetup, MatroskaTrackFeed,
 };
 use triergon_core::{
     Budget, Bytes, Error, InputWindow, SourceCapabilities, SourceId, Step, Time, WorkBudget,
@@ -16,8 +15,8 @@ use triergon_framing::{
 };
 use triergon_matroska::{Configuration, ElementEvent, Event as MkvEvent};
 use triergon_playback::{
-    ByteSource, Delivery, Engine, Event, Output, Player, PlayerPolicy, Progress, Selection,
-    SourceOwner, TrackKey,
+    ByteSource, Delivery, Engine, Event, Output, Player, PlayerPolicy, Progress, QueuedPlayer,
+    Selection, SourceOwner, TrackKey,
 };
 
 const ID: SourceId = SourceId(172);
@@ -40,13 +39,28 @@ const LIMITS: MatroskaFeedLimits = MatroskaFeedLimits {
         maximum_comment_bytes: 64,
     },
     aac_output_bytes: 8191,
+    hevc_config: HvcConfigLimits {
+        maximum_record_bytes: 8192,
+        maximum_arrays: 16,
+        maximum_nals: 64,
+        maximum_nal_bytes: 4096,
+    },
+    hevc_packet: AvcAnnexBLimits {
+        maximum_packet_bytes: 32768,
+        maximum_output_bytes: 49152,
+        maximum_nals: 64,
+    },
+    dolby_packet: MatroskaDolbyLimits {
+        maximum_packet_bytes: 16384,
+        maximum_syncframes: 8,
+    },
 };
 
-fn player(quantum: usize) -> (Player<ByteSource>, Budget) {
+fn player(quantum: usize) -> (QueuedPlayer<ByteSource>, Budget) {
     player_with_input(INPUT, quantum)
 }
 
-fn player_with_input(input: &[u8], quantum: usize) -> (Player<ByteSource>, Budget) {
+fn player_with_input(input: &[u8], quantum: usize) -> (QueuedPlayer<ByteSource>, Budget) {
     player_with_policy(input, quantum, PlayerPolicy::default())
 }
 
@@ -54,7 +68,7 @@ fn player_with_policy(
     input: &[u8],
     quantum: usize,
     policy: PlayerPolicy,
-) -> (Player<ByteSource>, Budget) {
+) -> (QueuedPlayer<ByteSource>, Budget) {
     player_with_ownership(
         input,
         quantum,
@@ -68,10 +82,10 @@ fn player_with_ownership(
     quantum: usize,
     policy: PlayerPolicy,
     ownership: triergon_matroska::PayloadOwnership,
-) -> (Player<ByteSource>, Budget) {
+) -> (QueuedPlayer<ByteSource>, Budget) {
     let (engine, source, pool) = matroska_source(input, quantum, ownership);
     (
-        Player::new(engine, source, Selection::All, policy).unwrap(),
+        QueuedPlayer::new_queued(engine, source, Selection::All, policy).unwrap(),
         pool,
     )
 }
@@ -82,16 +96,18 @@ fn matroska_source(
     ownership: triergon_matroska::PayloadOwnership,
 ) -> (Engine, SourceOwner<ByteSource>, Budget) {
     let pool = Budget::new(2 << 20).unwrap();
-    let reader = triergon_matroska::Reader::new_with_payload_ownership(
+    let reader = triergon_matroska::Reader::with_options(
         &pool,
         ID,
-        SourceCapabilities {
-            length: Some(input.len() as u64),
-            random_access: true,
-        },
-        triergon_matroska::Limits::default(),
-        4096,
-        ownership,
+        triergon_matroska::ReaderOptions::new(
+            SourceCapabilities {
+                length: Some(input.len() as u64),
+                random_access: true,
+            },
+            triergon_matroska::Limits::default(),
+            4096,
+        )
+        .with_payload_ownership(ownership),
     )
     .unwrap();
     let engine = Engine::matroska(reader);
@@ -142,12 +158,12 @@ fn frame<'a>(feed: &'a MatroskaTrackFeed, packet: &'a Output) -> MatroskaFeedPac
     panic!("frame stalled")
 }
 
-fn collect(player: &mut Player<ByteSource>) -> Vec<Output> {
+fn collect(player: &mut QueuedPlayer<ByteSource>) -> Vec<Output> {
     collect_with_work(player, 17)
 }
 
 fn collect_with_work<S: triergon_playback::Source>(
-    player: &mut Player<S>,
+    player: &mut QueuedPlayer<S>,
     work_units: u64,
 ) -> Vec<Output> {
     let cancel = AtomicBool::new(false);
@@ -199,7 +215,7 @@ const SUPERSEDED_AAC_LC: [(&[u8], &[u8], bool); 5] = [
 
 #[test]
 fn superseded_aac_lc_tracks_discover_and_frame_every_packet() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
     };
     use triergon_core::container::{CodecId, TrackInfo};
@@ -226,7 +242,7 @@ fn superseded_aac_lc_tracks_discover_and_frame_every_packet() {
             .expect("superseded AAC discovery stalled");
         assert_eq!(cutoff, MatroskaDiscoveryCutoff::StreamsReady);
         let mut discovered = discovery.finish().unwrap();
-        let tail = collect_with_work(&mut discovered.player, 1);
+        let tail = crate::collect_direct(&mut discovered.player, 1).unwrap();
         let mut feed = None;
         let mut gold =
             include_bytes!("../../../playback/tests/fixtures/mkv-feed/aac-lc.feed").as_slice();
@@ -264,7 +280,7 @@ fn superseded_aac_lc_tracks_discover_and_frame_every_packet() {
 #[test]
 fn access_units_frame_superseded_aac_lc_from_the_matroska_track_or_a_supplied_record() {
     use triergon_core::container::PacketInfo;
-    use triergon_framing::access::{AccessUnitLimits, AccessUnits};
+    use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits};
 
     // The neutral track view has no Audio element; the Matroska configuration has.
     let cancel = AtomicBool::new(false);
@@ -281,13 +297,8 @@ fn access_units_frame_superseded_aac_lc_from_the_matroska_track_or_a_supplied_re
         for output in &events {
             if let Event::Matroska(MkvEvent::Configuration(configuration)) = output.event() {
                 let track = &configuration.tracks()[0];
-                assert!(matches!(
-                    AccessUnits::for_track(&pool, track, AccessUnitLimits::default()),
-                    Err(Error::Unsupported(
-                        "Matroska AAC track without an initialization record"
-                    ))
-                ));
                 let limits = AccessUnitLimits::default();
+                assert!(AccessUnits::for_track(&pool, track, limits).is_ok());
                 let mut setup = if record {
                     // AAC-LC, 48000 Hz, stereo
                     AccessUnits::with_record(&pool, track, &[0x11, 0x90], limits)
@@ -315,8 +326,40 @@ fn access_units_frame_superseded_aac_lc_from_the_matroska_track_or_a_supplied_re
 }
 
 #[test]
+fn matroska_access_units_require_a_configuration_for_raw_aac() {
+    use triergon_core::container::{CodecId, TrackInfo};
+    use triergon_framing::compat::nal::access::AccessUnitLimits;
+
+    let bytes = include_bytes!("../../../playback/tests/fixtures/mkv-feed/three-tracks.mkv");
+    let (mut player, pool) = player_with_input(bytes, 7);
+    let events = collect(&mut player);
+    let mut track = events
+        .iter()
+        .find_map(|output| {
+            if let Event::Matroska(MkvEvent::Configuration(configuration)) = output.event() {
+                configuration
+                    .tracks()
+                    .iter()
+                    .find(|track| track.codec() == CodecId::Aac)
+            } else {
+                None
+            }
+        })
+        .unwrap()
+        .clone();
+    assert!(!track.configuration().is_empty());
+    track.codec_private = triergon_matroska::SharedBytes::default();
+    assert!(matches!(
+        triergon_bridge::matroska::access_units(&pool, &track, AccessUnitLimits::default()),
+        Err(Error::Unsupported(
+            "Matroska AAC track without an initialization record"
+        ))
+    ));
+}
+
+#[test]
 fn superseded_aac_lc_refuses_a_channel_count_without_an_adts_layout() {
-    use triergon_framing::access::AccessUnitLimits;
+    use triergon_framing::compat::nal::access::AccessUnitLimits;
 
     let input = include_bytes!(
         "../../../playback/tests/fixtures/mkv-feed/aac-mpeg4-lc-ambiguous-layout.mkv"
@@ -474,31 +517,13 @@ const HEVC_DOLBY_INPUT: &[u8] =
     include_bytes!("../../../playback/tests/fixtures/mkv-feed/hevc-dolby.mkv");
 const HEVC_DOLBY_GOLD: &[u8] =
     include_bytes!("../../../playback/tests/fixtures/mkv-feed/hevc-dolby.feed");
-const HEVC_DOLBY_LIMITS: MatroskaHevcDolbyLimits = MatroskaHevcDolbyLimits {
-    hevc_config: HvcConfigLimits {
-        maximum_record_bytes: 8192,
-        maximum_arrays: 16,
-        maximum_nals: 64,
-        maximum_nal_bytes: 4096,
-    },
-    hevc_packet: AvcAnnexBLimits {
-        maximum_packet_bytes: 32768,
-        maximum_output_bytes: 49152,
-        maximum_nals: 64,
-    },
-    dolby_packet: MatroskaDolbyLimits {
-        maximum_packet_bytes: 16384,
-        maximum_syncframes: 8,
-    },
-};
 
 fn hevc_dolby_setup(
     pool: &Budget,
     configuration: &Configuration,
     track: usize,
-) -> MatroskaHevcDolbyFeed {
-    let mut setup =
-        MatroskaHevcDolbySetup::new(pool, ID, configuration, track, HEVC_DOLBY_LIMITS).unwrap();
+) -> MatroskaTrackFeed {
+    let mut setup = MatroskaFeedSetup::new(pool, ID, configuration, track, LIMITS).unwrap();
     let cancel = AtomicBool::new(false);
     assert!(matches!(
         setup.step(&mut WorkBudget::new(0), &cancel).unwrap(),
@@ -520,10 +545,7 @@ fn hevc_dolby_setup(
     panic!("setup stalled")
 }
 
-fn hevc_dolby_frame<'a>(
-    feed: &'a MatroskaHevcDolbyFeed,
-    event: &'a Output,
-) -> MatroskaHevcDolbyPacket<'a> {
+fn hevc_dolby_frame<'a>(feed: &'a MatroskaTrackFeed, event: &'a Output) -> MatroskaFeedPacket<'a> {
     let mut job = feed.packet(event).unwrap().unwrap();
     let cancel = AtomicBool::new(false);
     assert!(matches!(
@@ -584,15 +606,18 @@ fn matroska_hevc_ac3_and_eac3_match_complete_feed_packets_and_source_pts() {
                     let size = u32::from_be_bytes(header[11..15].try_into().unwrap()) as usize;
                     assert_eq!(output.payload.byte_len(), size);
                     match &output.payload {
-                        MatroskaHevcDolbyPayload::Hevc(unit) => {
+                        MatroskaFeedPayload::Hevc(unit) => {
                             assert_eq!(track, 0);
                             assert_eq!(header[10] != 0, unit.is_random_access());
                         }
-                        MatroskaHevcDolbyPayload::Dolby { family, raw } => {
+                        MatroskaFeedPayload::Dolby { family, raw } => {
                             assert_eq!(*family, [Ac3Family::Ac3, Ac3Family::Eac3][track - 1]);
                             assert!(std::ptr::eq(*raw, packet.packet.data.as_ref()));
                             #[cfg(feature = "reference-trace")]
                             assert_eq!(output.demux_duration_ns().unwrap(), Some(32_000_000));
+                        }
+                        MatroskaFeedPayload::Avc(_) | MatroskaFeedPayload::Aac { .. } => {
+                            panic!("unexpected AVC or AAC on the selected HEVC/Dolby track")
                         }
                     }
                     let (mut expected, after) = rest.split_at(size);
@@ -613,7 +638,7 @@ fn matroska_hevc_ac3_and_eac3_match_complete_feed_packets_and_source_pts() {
 }
 
 #[test]
-fn matroska_native_video_clocks_preserve_unknown_and_source_timing() {
+fn matroska_demux_video_clocks_preserve_unknown_and_source_timing() {
     let avc =
         include_bytes!("../../../playback/tests/fixtures/mkv-feed/avc-reordered-discovery.mkv");
     let hevc = include_bytes!(
@@ -726,20 +751,17 @@ fn matroska_video_seek_gate_admits_the_cue_keyframe_and_preserves_preroll() {
     assert!(MatroskaVideoSeekGate::new(intent, foreign_receipt).is_err());
     assert!(gate.admits(foreign_receipt).is_err());
 
-    let mut skipped = 0;
+    let video_packets = resumed
+        .iter()
+        .filter(|output| output.event().track() == Some(video))
+        .count();
     let admitted: Vec<_> = resumed
         .iter()
-        .filter(|output| {
-            let admit = gate.admits(output).unwrap();
-            if !admit && output.event().track() == Some(video) {
-                assert_eq!(output.delivery(), Delivery::DecodeOnly { until: target });
-                skipped += 1;
-            }
-            admit
-        })
+        .filter(|output| gate.admits(output).unwrap())
         .collect();
     assert!(gate.landed());
-    assert_eq!((skipped, admitted.len()), (4, 48));
+    assert_eq!(video_packets, 48);
+    assert_eq!(admitted.len(), video_packets);
 
     let Event::Matroska(MkvEvent::Packet(landing)) = admitted[0].event() else {
         panic!("missing landing packet");
@@ -1026,13 +1048,14 @@ fn shared_source_blocks_preserve_the_feed_and_keep_the_full_owner_charged() {
 
 #[test]
 fn direct_player_defers_queue_storage_and_retries_fifo_pressure() {
-    let (mut eager, eager_pool) = player(4096);
+    let (mut queued, _) = player(4096);
     let (engine, source, pool) =
         matroska_source(INPUT, 4096, triergon_matroska::PayloadOwnership::OwnedExact);
     let policy = PlayerPolicy::default();
-    let mut direct = Player::new_direct(engine, source, Selection::All, policy).unwrap();
+    let before_open = pool.used();
+    let mut direct = QueuedPlayer::new_queued(engine, source, Selection::All, policy).unwrap();
     let queue_charge = policy.slots * size_of::<Option<Output>>();
-    assert_eq!(eager_pool.used() - pool.used(), queue_charge);
+    assert_eq!(pool.used(), before_open);
 
     let cancel = AtomicBool::new(false);
     let blocker = pool.reserve(pool.available()).unwrap();
@@ -1045,7 +1068,7 @@ fn direct_player_defers_queue_storage_and_retries_fifo_pressure() {
     assert!(direct.pending_request().is_none());
     drop(blocker);
 
-    let expected = collect(&mut eager);
+    let expected = collect(&mut queued);
     let mut slot = None;
     for _ in 0..2048 {
         let _ = direct.read_output(&mut slot, &mut work, &cancel).unwrap();
@@ -1097,14 +1120,7 @@ fn matroska_feed_setup_reuses_charged_initialization_under_pool_pressure() {
         let pressure = pool.reserve(pool.limit() - pool.used()).unwrap();
         for &track in tracks {
             assert!(!configuration.initialization(track).unwrap().data.is_empty());
-            if input == INPUT {
-                assert!(MatroskaFeedSetup::new(&pool, ID, configuration, track, LIMITS).is_ok());
-            } else {
-                assert!(
-                    MatroskaHevcDolbySetup::new(&pool, ID, configuration, track, HEVC_DOLBY_LIMITS)
-                        .is_ok()
-                );
-            }
+            assert!(MatroskaFeedSetup::new(&pool, ID, configuration, track, LIMITS).is_ok());
         }
         drop(pressure);
     }
@@ -1112,7 +1128,7 @@ fn matroska_feed_setup_reuses_charged_initialization_under_pool_pressure() {
 
 #[test]
 fn compact_discovery_replays_every_output_and_reduces_prefix_storage() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscovery, MatroskaDiscoveryLimits,
         MatroskaDiscoveryStep, MatroskaStartupSource,
     };
@@ -1197,7 +1213,7 @@ fn compact_discovery_replays_every_output_and_reduces_prefix_storage() {
 
 #[test]
 fn hevc_discovery_checks_repeated_parameter_sets() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits,
         MatroskaDiscoveryStep,
     };
@@ -1279,7 +1295,7 @@ fn hevc_discovery_checks_repeated_parameter_sets() {
 
 #[test]
 fn hevc_repeated_configuration_preserves_packet_clocks() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits,
         MatroskaDiscoveryStep,
     };
@@ -1307,7 +1323,7 @@ fn hevc_repeated_configuration_preserves_packet_clocks() {
         assert_eq!(cutoff, MatroskaDiscoveryCutoff::StreamsReady);
         let mut discovered = discovery.finish().unwrap();
         let mut events: Vec<_> = discovered.prefix.into_outputs().collect();
-        events.extend(collect_with_work(&mut discovered.player, 17));
+        events.extend(crate::collect_direct(&mut discovered.player, 17).unwrap());
         let configuration = events
             .iter()
             .find_map(|output| match output.event() {
@@ -1349,7 +1365,7 @@ fn hevc_repeated_configuration_preserves_packet_clocks() {
 
 #[test]
 fn av_discovery_hands_off_before_pgs_and_delivers_every_late_packet() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryStep,
     };
 
@@ -1363,7 +1379,7 @@ fn av_discovery_hands_off_before_pgs_and_delivers_every_late_packet() {
         source,
         Selection::All,
         PlayerPolicy::default(),
-        triergon_bridge::matroska::MatroskaDiscoveryLimits::default(),
+        triergon_bridge::compat::matroska::MatroskaDiscoveryLimits::default(),
     )
     .unwrap();
     let mut confirmed = false;
@@ -1463,7 +1479,7 @@ fn matroska_integral_packet_delivery_preserves_fractional_seek_targets() {
 
 #[test]
 fn matroska_dolby_clock_matches_pinned_startup_and_forward_lace_timestamps() {
-    use triergon_bridge::matroska::MatroskaPacketTiming;
+    use triergon_bridge::compat::matroska::MatroskaPacketTiming;
 
     let cases: &[(&[u8], usize, u64, &[i64])] = &[
         (
@@ -1527,7 +1543,7 @@ fn matroska_dolby_clock_matches_pinned_startup_and_forward_lace_timestamps() {
             })
             .unwrap();
         let feed = hevc_dolby_setup(&pool, configuration, 0);
-        let mut probe = feed.demux_dolby_clock_probe(&pool, count).unwrap().unwrap();
+        let mut probe = feed.demux_audio_clock_probe(&pool, count).unwrap().unwrap();
         for (ordinal, output) in packets.by_ref().take(count).enumerate() {
             let packet = hevc_dolby_frame(&feed, output);
             assert_eq!(probe.push(&packet).unwrap(), ordinal);
@@ -1557,7 +1573,7 @@ fn matroska_dolby_clock_matches_pinned_startup_and_forward_lace_timestamps() {
 
 #[test]
 fn matroska_aac_clock_matches_pinned_mixed_rates_from_probe_through_eof() {
-    use triergon_bridge::matroska::MatroskaPacketTiming;
+    use triergon_bridge::compat::matroska::MatroskaPacketTiming;
 
     let fixture =
         include_bytes!("../../../playback/tests/fixtures/mkv-feed/audio-mixed-discovery.mkv");
@@ -1576,14 +1592,14 @@ fn matroska_aac_clock_matches_pinned_mixed_rates_from_probe_through_eof() {
     ];
     for &(track, duration_ns, expected) in cases {
         let feed = setup(&pool, configuration, track);
-        assert!(feed.demux_aac_clock_probe(&pool, 4097).is_err());
+        assert!(feed.demux_audio_clock_probe(&pool, 4097).is_err());
         let foreign = Budget::new(1 << 20).unwrap();
-        assert!(feed.demux_aac_clock_probe(&foreign, 2).is_err());
+        assert!(feed.demux_audio_clock_probe(&foreign, 2).is_err());
         let mut packets = outputs.iter().filter(|output| {
             matches!(output.event(), Event::Matroska(MkvEvent::Packet(packet))
                 if packet.packet.track == track)
         });
-        let mut probe = feed.demux_aac_clock_probe(&pool, 2).unwrap().unwrap();
+        let mut probe = feed.demux_audio_clock_probe(&pool, 2).unwrap().unwrap();
         for (ordinal, output) in packets.by_ref().take(2).enumerate() {
             let packet = frame(&feed, output);
             assert_eq!(probe.push(&packet).unwrap(), ordinal);
@@ -1611,7 +1627,7 @@ fn matroska_aac_clock_matches_pinned_mixed_rates_from_probe_through_eof() {
 
 #[test]
 fn matroska_dolby_source_clock_preserves_damaged_ac3_before_decoder_admission() {
-    use triergon_bridge::matroska::MatroskaPacketTiming;
+    use triergon_bridge::compat::matroska::MatroskaPacketTiming;
 
     let fixture =
         include_bytes!("../../../playback/tests/fixtures/mkv-feed/audio-bad-first-discovery.mkv");
@@ -1639,7 +1655,7 @@ fn matroska_dolby_source_clock_preserves_damaged_ac3_before_decoder_admission() 
     let cancel = AtomicBool::new(false);
     assert!(frame.step(&mut WorkBudget::new(4096), &cancel).is_err());
 
-    let mut probe = feed.demux_dolby_clock_probe(&pool, 1).unwrap().unwrap();
+    let mut probe = feed.demux_audio_clock_probe(&pool, 1).unwrap().unwrap();
     assert_eq!(probe.push_source(source).unwrap(), 0);
     let prefix = probe.finish();
     let expected = |pts_ns| MatroskaPacketTiming {
@@ -1678,7 +1694,7 @@ fn player_refuses_a_matroska_reader_that_has_read_input() {
         )
     };
     let player = |engine, pool: &Budget| {
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             source(pool),
             Selection::All,
@@ -1707,7 +1723,7 @@ fn player_refuses_a_matroska_reader_that_has_read_input() {
 
 #[test]
 fn compact_replay_prepares_the_same_aac_spans_as_the_output_feed() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
     };
 

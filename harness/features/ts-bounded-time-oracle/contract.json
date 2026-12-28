@@ -32,47 +32,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "legacy-absent-dts",
-        "negative-wrap",
-        "positive-wrap",
-        "inclusive-bound",
-        "outside-one-pcr-tick",
-        "fractional-anchor-boundary",
-        "half-period",
-        "half-period-fraction",
-        "wrong-clock-epoch"
-      ],
       "cause": "The independent timestamp oracle provides parity only."
     },
     {
       "bound": "heap",
-      "cases": [
-        "legacy-absent-dts",
-        "negative-wrap",
-        "positive-wrap",
-        "inclusive-bound",
-        "outside-one-pcr-tick",
-        "fractional-anchor-boundary",
-        "half-period",
-        "half-period-fraction",
-        "wrong-clock-epoch"
-      ],
       "cause": "The independent timestamp oracle provides parity only."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "legacy-absent-dts",
-        "negative-wrap",
-        "positive-wrap",
-        "inclusive-bound",
-        "outside-one-pcr-tick",
-        "fractional-anchor-boundary",
-        "half-period",
-        "half-period-fraction",
-        "wrong-clock-epoch"
-      ],
       "cause": "The independent timestamp oracle provides parity only."
     }
   ]

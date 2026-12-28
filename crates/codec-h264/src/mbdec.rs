@@ -4,14 +4,31 @@
 use crate::SliceError;
 use crate::cabac::{CBF_CAT_OFF, Cabac, off};
 use crate::cavlc;
-use crate::mbinfo::*;
+use crate::mbinfo::{
+    BLOCK_CB_DC, BLOCK_LUMA_DC, BlockPattern, CBF_ALL, CBF_CB_DC, CBF_CR_DC, CBF_LUMA_DC,
+    CodedBlocks, Kind, NonzeroLuma,
+};
+use crate::picture::{RefIdentity, RefIndex};
 use crate::slice::SliceType;
 use crate::slicedec::SliceDecoder;
-use crate::tables::*;
+use crate::tables::{
+    B_MB_TYPES, B_SUB_TYPES, BLK_TO_RASTER, CBP_400, CBP_420, FIELD4, FIELD8_I, IDENT4,
+    PartPrediction, QPC_TABLE, SubShape, ZIGZAG4, ZIGZAG8_I,
+};
 use triergon_bitstream::BitReader;
 
 fn inval(s: &'static str) -> SliceError {
     SliceError::Invalid(s)
+}
+
+/// The syntax element `raw` when it is below `limit`, compared before it is narrowed.
+#[inline(always)]
+fn below<T: TryFrom<u32>>(raw: u32, limit: u32, what: &'static str) -> Result<T, SliceError> {
+    if raw < limit {
+        T::try_from(raw).map_err(|_| inval(what))
+    } else {
+        Err(inval(what))
+    }
 }
 
 /// Parsed macroblock syntax (scratch, reused).
@@ -24,9 +41,9 @@ pub(crate) struct MbData {
     pub(crate) modes: [i8; 16],
     /// prev_intra_pred_mode_flag / rem per block (None = predicted).
     pub(crate) rem: [Option<u8>; 16],
-    pub(crate) sub: [u8; 4],
-    /// Prediction kind per partition (16x16: [0]; 16x8/8x16: [0..2]; 8x8: per 8x8, 0 = direct).
-    pub(crate) part_pred: [u8; 4],
+    pub(crate) sub: [SubShape; 4],
+    /// Prediction kind per partition (16x16: [0]; 16x8/8x16: [0..2]; 8x8: per 8x8, direct or an explicit list).
+    pub(crate) part_pred: [PartPrediction; 4],
     pub(crate) ref_idx: [[i8; 4]; 2],
     /// mvd per partition slot: [list][8x8 index * 4 + sub partition].
     pub(crate) mvd: [[[i32; 2]; 16]; 2],
@@ -35,12 +52,13 @@ pub(crate) struct MbData {
     pub(crate) coef: [i32; 384],
     /// Luma DC (raster of 4x4 blocks), Cb DC 16..20, Cr DC 20..24.
     pub(crate) dc: [i32; 24],
-    /// Bits: luma 4x4 raster with coefficients (0..15), chroma AC 16..23.
+    /// Nonzero transform blocks: luma 4x4 raster (bits 0–15), chroma AC (16–23),
+    /// Cb/Cr DC (29–30) and luma DC (31).
     pub(crate) blk: u32,
     /// Luma 8x8 blocks with coefficients (transform 8x8).
     pub(crate) b8: u8,
     pub(crate) total: [u8; 24],
-    pub(crate) cbf: u32,
+    pub(crate) cbf: CodedBlocks,
     pub(crate) qp_delta: i32,
 }
 
@@ -60,8 +78,8 @@ impl MbData {
             chroma_mode: 0,
             modes: [2; 16],
             rem: [None; 16],
-            sub: [0; 4],
-            part_pred: [0; 4],
+            sub: [SubShape::Full; 4],
+            part_pred: [PartPrediction::Direct; 4],
             ref_idx: [[-1; 4]; 2],
             mvd: [[[0; 2]; 16]; 2],
             coef: [0; 384],
@@ -69,9 +87,24 @@ impl MbData {
             blk: 0,
             b8: 0,
             total: [0; 24],
-            cbf: 0,
+            cbf: CodedBlocks::default(),
             qp_delta: 0,
         }
+    }
+
+    /// Clears the syntax that skipped and coded macroblocks both set.
+    #[inline(always)]
+    fn start(&mut self, kind: Kind) {
+        self.kind = kind;
+        self.cbp = 0;
+        self.t8x8 = false;
+        self.blk = 0;
+        self.b8 = 0;
+        self.total = [0; 24];
+        self.cbf = CodedBlocks::default();
+        self.ref_idx = [[-1; 4]; 2];
+        self.mvd = [[[0; 2]; 16]; 2];
+        self.part_pred = [PartPrediction::Direct; 4];
     }
 }
 
@@ -85,19 +118,29 @@ fn set_type(mb: &mut MbData, st: SliceType, mb_type: u32) -> Result<bool, SliceE
         SliceType::P | SliceType::SP => match mb_type {
             0 => {
                 mb.kind = Kind::P16x16;
-                mb.part_pred[0] = PRED_L0;
+                mb.part_pred[0] = PartPrediction::List0;
             }
             1 => {
                 mb.kind = Kind::P16x8;
-                mb.part_pred = [PRED_L0, PRED_L0, 0, 0];
+                mb.part_pred = [
+                    PartPrediction::List0,
+                    PartPrediction::List0,
+                    PartPrediction::Direct,
+                    PartPrediction::Direct,
+                ];
             }
             2 => {
                 mb.kind = Kind::P8x16;
-                mb.part_pred = [PRED_L0, PRED_L0, 0, 0];
+                mb.part_pred = [
+                    PartPrediction::List0,
+                    PartPrediction::List0,
+                    PartPrediction::Direct,
+                    PartPrediction::Direct,
+                ];
             }
             3 | 4 => {
                 mb.kind = Kind::P8x8;
-                mb.part_pred = [PRED_L0; 4];
+                mb.part_pred = [PartPrediction::List0; 4];
             }
             5..=30 => set_intra_type(mb, mb_type - 5)?,
             _ => return Err(inval("P mb_type")),
@@ -111,7 +154,7 @@ fn set_type(mb: &mut MbData, st: SliceType, mb_type: u32) -> Result<bool, SliceE
                     1 => Kind::B16x8,
                     _ => Kind::B8x16,
                 };
-                mb.part_pred = [p0, p1, 0, 0];
+                mb.part_pred = [p0, p1, PartPrediction::Direct, PartPrediction::Direct];
             }
             22 => mb.kind = Kind::B8x8,
             23..=48 => set_intra_type(mb, mb_type - 23)?,
@@ -153,7 +196,7 @@ pub(crate) trait Entropy {
     /// selects the predicted mode.
     fn luma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> Option<u8>;
     /// intra_chroma_pred_mode, before its range check.
-    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u8;
+    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u32;
     /// coded_block_pattern of a macroblock that is (`intra`) or is not intra predicted.
     fn coded_block_pattern(
         &mut self,
@@ -171,7 +214,7 @@ pub(crate) trait Entropy {
         x: i32,
         y: i32,
         nref: i32,
-    ) -> i32;
+    ) -> u32;
     /// mvd_lX of the (sub-)partition whose top-left luma sample is (x, y).
     fn mv_difference(&mut self, d: &mut SliceDecoder<'_>, list: usize, x: i32, y: i32) -> [i32; 2];
     /// residual() of the current macroblock (7.3.5.3).
@@ -205,8 +248,8 @@ impl Entropy for Cavlc {
         }
     }
     #[inline(always)]
-    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u8 {
-        d.br.ue() as u8
+    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u32 {
+        d.br.ue()
     }
     #[inline(always)]
     fn coded_block_pattern(
@@ -232,8 +275,8 @@ impl Entropy for Cavlc {
         d.br.se()
     }
     #[inline(always)]
-    fn ref_index(&mut self, d: &mut SliceDecoder<'_>, _: usize, _: i32, _: i32, nref: i32) -> i32 {
-        te(&mut d.br, (nref - 1) as u32) as i32
+    fn ref_index(&mut self, d: &mut SliceDecoder<'_>, _: usize, _: i32, _: i32, nref: i32) -> u32 {
+        te(&mut d.br, (nref - 1) as u32)
     }
     #[inline(always)]
     fn mv_difference(&mut self, d: &mut SliceDecoder<'_>, _: usize, _: i32, _: i32) -> [i32; 2] {
@@ -274,7 +317,7 @@ impl Entropy for Cabac<'_> {
         self.intra_pred_mode().map(|v| v as u8)
     }
     #[inline(always)]
-    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u8 {
+    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u32 {
         d.cabac_chroma_mode(self)
     }
     #[inline(always)]
@@ -286,9 +329,9 @@ impl Entropy for Cabac<'_> {
         self.mb_qp_delta(d.prev_qp_delta_nz as usize)
     }
     #[inline(always)]
-    fn ref_index(&mut self, d: &mut SliceDecoder<'_>, list: usize, x: i32, y: i32, _: i32) -> i32 {
+    fn ref_index(&mut self, d: &mut SliceDecoder<'_>, list: usize, x: i32, y: i32, _: i32) -> u32 {
         let inc = d.ref_idx_inc_at(list, x, y);
-        self.ref_idx(inc) as i32
+        self.ref_idx(inc)
     }
     #[inline(always)]
     fn mv_difference(&mut self, d: &mut SliceDecoder<'_>, list: usize, x: i32, y: i32) -> [i32; 2] {
@@ -385,7 +428,7 @@ impl SliceDecoder<'_> {
         c.decision(off::T8X8 + inc) == 1
     }
 
-    fn cabac_chroma_mode(&self, c: &mut Cabac<'_>) -> u8 {
+    fn cabac_chroma_mode(&self, c: &mut Cabac<'_>) -> u32 {
         let ct = |n: Option<usize>| match n {
             Some(n) => {
                 let m = &self.pic.mbs[n];
@@ -394,7 +437,7 @@ impl SliceDecoder<'_> {
             None => 0,
         };
         let inc = ct(self.mb_a()) + ct(self.mb_b());
-        c.intra_chroma_pred_mode(inc) as u8
+        c.intra_chroma_pred_mode(inc)
     }
 
     fn cabac_cbp(&self, c: &mut Cabac<'_>) -> u8 {
@@ -417,7 +460,7 @@ impl SliceDecoder<'_> {
                             } else if m.kind.is_skip() {
                                 1
                             } else {
-                                ((m.cbp >> nb8) & 1 == 0) as usize
+                                (!m.cbp.has_luma(nb8)) as usize
                             }
                         }
                     }
@@ -441,7 +484,7 @@ impl SliceDecoder<'_> {
                         } else if m.kind.is_skip() {
                             0
                         } else {
-                            let c = m.cbp >> 4;
+                            let c = m.cbp.chroma();
                             (if bin == 0 { c != 0 } else { c == 2 }) as usize
                         }
                     }
@@ -467,46 +510,48 @@ impl SliceDecoder<'_> {
                 if m.kind == Kind::IPcm {
                     1
                 } else {
-                    ((m.cbf & bit) != 0) as usize
+                    m.cbf.intersects(bit) as usize
                 }
             }
         }
     }
 
-    /// coded_block_flag ctxIdxInc for luma 4x4 block at raster (bx, by) (cat 1, 2) using cbf of
-    /// the current MB (`cur_cbf`) for in-MB neighbours.
-    fn cbf_inc_luma(&self, bx: i32, by: i32, cur_cbf: u32, intra: bool) -> usize {
-        let mut inc = 0;
-        for (k, (xn, yn)) in [(bx * 4 - 1, by * 4), (bx * 4, by * 4 - 1)]
-            .into_iter()
-            .enumerate()
-        {
-            let c = match self.loc(xn, yn, 16, 16) {
-                None => intra as usize,
-                Some((n, xw, yw)) => {
-                    let bit = 1u32 << ((yw / 4) * 4 + xw / 4);
-                    if n == self.cur {
-                        ((cur_cbf & bit) != 0) as usize
-                    } else {
-                        self.cbf_cond(Some(n), bit, intra)
-                    }
-                }
-            };
-            inc += c << k;
-        }
-        inc
+    /// The macroblock holding the neighbouring sample (xN, yN) of a luma (`N` 16) or chroma
+    /// (`N` 8, component `comp`) block grid, and the index of its 4x4 block among a
+    /// macroblock's 24: luma raster 0–15, then four per chroma component from 16.
+    #[inline(always)]
+    fn nb_block<const N: i32>(&self, comp: usize, xn: i32, yn: i32) -> Option<(usize, usize)> {
+        let (n, xw, yw) = self.loc(xn, yn, N, N)?;
+        let raster = ((yw / 4) * (N / 4) + xw / 4) as usize;
+        Some((
+            n,
+            if N == 16 {
+                raster
+            } else {
+                16 + comp * 4 + raster
+            },
+        ))
     }
 
-    fn cbf_inc_chroma_ac(&self, comp: usize, bx: i32, by: i32, cur_cbf: u32, intra: bool) -> usize {
+    /// coded_block_flag ctxIdxInc of the 4x4 block (bx, by) of a luma (`N` 16, cat 1 and 2)
+    /// or chroma AC (`N` 8, cat 4) grid, using `cur_cbf` for blocks in the current MB.
+    fn cbf_inc_4x4<const N: i32>(
+        &self,
+        comp: usize,
+        bx: i32,
+        by: i32,
+        cur_cbf: u32,
+        intra: bool,
+    ) -> usize {
         let mut inc = 0;
         for (k, (xn, yn)) in [(bx * 4 - 1, by * 4), (bx * 4, by * 4 - 1)]
             .into_iter()
             .enumerate()
         {
-            let c = match self.loc(xn, yn, 8, 8) {
+            let c = match self.nb_block::<N>(comp, xn, yn) {
                 None => intra as usize,
-                Some((n, xw, yw)) => {
-                    let bit = 1u32 << (16 + comp * 4 + ((yw / 4) * 2 + xw / 4) as usize);
+                Some((n, r)) => {
+                    let bit = 1u32 << r;
                     if n == self.cur {
                         ((cur_cbf & bit) != 0) as usize
                     } else {
@@ -531,27 +576,19 @@ impl SliceDecoder<'_> {
             let r = (by * 4 + bx) as usize;
             return (self.mb.total[r - 1] as i32 + self.mb.total[r - 4] as i32 + 1) >> 1;
         }
-        let get = |xn: i32, yn: i32| -> Option<i32> {
-            let (n, xw, yw) = self.loc(xn, yn, 16, 16)?;
-            let r = ((yw / 4) * 4 + xw / 4) as usize;
-            if n == self.cur {
-                Some(self.mb.total[r] as i32)
-            } else {
-                Some(self.pic.mbs[n].nz[r] as i32)
-            }
-        };
-        nc_combine(get(bx * 4 - 1, by * 4), get(bx * 4, by * 4 - 1))
+        self.nc_4x4::<16>(0, bx, by)
     }
 
-    fn nc_chroma(&self, comp: usize, bx: i32, by: i32) -> i32 {
-        let get = |xn: i32, yn: i32| -> Option<i32> {
-            let (n, xw, yw) = self.loc(xn, yn, 8, 8)?;
-            let r = 16 + comp * 4 + ((yw / 4) * 2 + xw / 4) as usize;
-            if n == self.cur {
-                Some(self.mb.total[r] as i32)
+    /// nC (9.2.1) of the 4x4 block (bx, by) of a luma (`N` 16) or chroma AC (`N` 8) grid.
+    fn nc_4x4<const N: i32>(&self, comp: usize, bx: i32, by: i32) -> i32 {
+        let get = |xn: i32, yn: i32| {
+            let (n, r) = self.nb_block::<N>(comp, xn, yn)?;
+            let total = if n == self.cur {
+                self.mb.total[r]
             } else {
-                Some(self.pic.mbs[n].nz[r] as i32)
-            }
+                self.pic.mbs[n].nz[r]
+            };
+            Some(i32::from(total))
         };
         nc_combine(get(bx * 4 - 1, by * 4), get(bx * 4, by * 4 - 1))
     }
@@ -563,18 +600,9 @@ impl SliceDecoder<'_> {
     pub(crate) fn decode_coded_mb<E: Entropy>(&mut self, e: &mut E) -> Result<(), SliceError> {
         let st = self.s.sh.slice_type;
         let mb = &mut self.mb;
-        mb.kind = Kind::None;
-        mb.cbp = 0;
-        mb.t8x8 = false;
+        mb.start(Kind::None);
         mb.chroma_mode = 0;
-        mb.blk = 0;
-        mb.b8 = 0;
-        mb.total = [0; 24];
-        mb.cbf = 0;
         mb.qp_delta = 0;
-        mb.ref_idx = [[-1; 4]; 2];
-        mb.mvd = [[[0; 2]; 16]; 2];
-        mb.part_pred = [0; 4];
         mb.modes = [2; 16];
         mb.rem = [None; 16];
         let mb_type = e.mb_type(self)?;
@@ -589,26 +617,18 @@ impl SliceDecoder<'_> {
             // sub_mb_pred()
             for i in 0..4 {
                 let v = e.sub_mb_type(self, kind == Kind::B8x8);
-                if (kind == Kind::P8x8 && v > 3) || v > 12 {
-                    return Err(inval("sub_mb_type"));
-                }
-                self.mb.sub[i] = v as u8;
-                if kind == Kind::P8x8 {
-                    self.mb.part_pred[i] = PRED_L0;
-                    if v != 0 {
-                        no_sub_8x8_smaller = false;
-                    }
+                let (shape, prediction) = if kind == Kind::P8x8 {
+                    (
+                        *SubShape::ALL.get(v as usize).ok_or(inval("sub_mb_type"))?,
+                        PartPrediction::List0,
+                    )
                 } else {
-                    let (shape, pred) = B_SUB_TYPES[v as usize];
-                    self.mb.part_pred[i] = pred;
-                    if v == 0 {
-                        if !self.s.direct_8x8_inference {
-                            no_sub_8x8_smaller = false;
-                        }
-                    } else if shape != 0 {
-                        no_sub_8x8_smaller = false;
-                    }
-                }
+                    *B_SUB_TYPES.get(v as usize).ok_or(inval("sub_mb_type"))?
+                };
+                self.mb.sub[i] = shape;
+                self.mb.part_pred[i] = prediction;
+                no_sub_8x8_smaller &= shape == SubShape::Full
+                    || (prediction == PartPrediction::Direct && self.s.direct_8x8_inference);
             }
             self.parse_ref_mvd_8x8(e, p8x8ref0)?;
         } else if kind.is_intra() {
@@ -630,11 +650,7 @@ impl SliceDecoder<'_> {
                 }
             }
             if self.s.chroma {
-                let m = e.chroma_pred_mode(self);
-                if m > 3 {
-                    return Err(inval("intra_chroma_pred_mode"));
-                }
-                self.mb.chroma_mode = m;
+                self.mb.chroma_mode = below(e.chroma_pred_mode(self), 4, "intra_chroma_pred_mode")?;
             }
         } else if kind != Kind::BDirect {
             self.parse_ref_mvd_parts(e)?;
@@ -678,7 +694,7 @@ impl SliceDecoder<'_> {
             let nref = self.s.sh.num_ref_idx_active[list] as i32 * (1 + field_dbl as i32);
             for p in 0..nparts {
                 let pred = self.mb.part_pred[p];
-                if pred & (1 << list) == 0 {
+                if !pred.uses_list(list) {
                     continue;
                 }
                 let r = if nref > 1 {
@@ -687,28 +703,20 @@ impl SliceDecoder<'_> {
                 } else {
                     0
                 };
-                if r >= nref {
-                    return Err(inval("ref_idx"));
-                }
+                let r = below(r, nref as u32, "ref_idx")?;
                 let r8 = self.part_8x8s(p);
                 for &k in r8 {
-                    self.mb.ref_idx[list][k] = r as i8;
+                    self.mb.ref_idx[list][k] = r;
                 }
             }
         }
         for list in 0..2 {
             for p in 0..nparts {
-                if self.mb.part_pred[p] & (1 << list) == 0 {
+                if !self.mb.part_pred[p].uses_list(list) {
                     continue;
                 }
                 let (x, y, w, h) = self.part_rect(p);
-                let mvd = self.read_mvd(e, list, x, y)?;
-                // Store mvd for all 4x4 blocks of the partition.
-                for by in y / 4..(y + h) / 4 {
-                    for bx in x / 4..(x + w) / 4 {
-                        self.mb.mvd[list][(by * 4 + bx) as usize] = mvd;
-                    }
-                }
+                self.read_mvd(e, list, x, y, w, h)?;
             }
         }
         Ok(())
@@ -751,14 +759,10 @@ impl SliceDecoder<'_> {
         p8x8ref0: bool,
     ) -> Result<(), SliceError> {
         let field_dbl = self.pic.mbaff && self.field_mb();
-        let is_b = self.mb.kind == Kind::B8x8;
         for list in 0..2 {
             let nref = self.s.sh.num_ref_idx_active[list] as i32 * (1 + field_dbl as i32);
             for i in 0..4 {
-                if is_b && self.mb.sub[i] == 0 {
-                    continue;
-                }
-                if self.mb.part_pred[i] & (1 << list) == 0 {
+                if !self.mb.part_pred[i].uses_list(list) {
                     continue;
                 }
                 let r = if nref > 1 && !p8x8ref0 {
@@ -766,48 +770,21 @@ impl SliceDecoder<'_> {
                 } else {
                     0
                 };
-                if r >= nref {
-                    return Err(inval("ref_idx"));
-                }
-                self.mb.ref_idx[list][i] = r as i8;
+                self.mb.ref_idx[list][i] = below(r, nref as u32, "ref_idx")?;
             }
         }
         for list in 0..2 {
             for i in 0..4 {
-                if is_b && self.mb.sub[i] == 0 {
-                    continue;
-                }
-                if self.mb.part_pred[i] & (1 << list) == 0 {
+                if !self.mb.part_pred[i].uses_list(list) {
                     continue;
                 }
                 let x0 = (i as i32 & 1) * 8;
                 let y0 = (i as i32 >> 1) * 8;
-                let shape = if is_b {
-                    B_SUB_TYPES[self.mb.sub[i] as usize].0
-                } else {
-                    self.mb.sub[i]
-                };
-                let (sw, sh_) = match shape {
-                    0 => (8, 8),
-                    1 => (8, 4),
-                    2 => (4, 8),
-                    _ => (4, 4),
-                };
-                for s in 0..SUB_PARTS[shape as usize] {
-                    let (sx, sy) = match shape {
-                        0 => (0, 0),
-                        1 => (0, s as i32 * 4),
-                        2 => (s as i32 * 4, 0),
-                        _ => ((s as i32 & 1) * 4, (s as i32 >> 1) * 4),
-                    };
-                    let x = x0 + sx;
-                    let y = y0 + sy;
-                    let mvd = self.read_mvd(e, list, x, y)?;
-                    for by in y / 4..(y + sh_) / 4 {
-                        for bx in x / 4..(x + sw) / 4 {
-                            self.mb.mvd[list][(by * 4 + bx) as usize] = mvd;
-                        }
-                    }
+                let shape = self.mb.sub[i];
+                let (sw, sh_) = shape.dimensions();
+                for sub in 0..shape.count() {
+                    let (sx, sy) = shape.offset(sub);
+                    self.read_mvd(e, list, x0 + sx, y0 + sy, sw, sh_)?;
                 }
             }
         }
@@ -826,15 +803,16 @@ impl SliceDecoder<'_> {
                     let (r, direct, skip_or_intra, nfield) = if n == self.cur {
                         (
                             self.mb.ref_idx[list][b8] as i32,
-                            self.mb.kind == Kind::B8x8 && self.mb.sub[b8] == 0,
+                            self.mb.kind == Kind::B8x8
+                                && self.mb.part_pred[b8] == PartPrediction::Direct,
                             false,
                             !cur_frame,
                         )
                     } else {
                         let m = &self.pic.mbs[n];
                         (
-                            self.pic.motion.ref_idx[list][n * 4 + b8] as i32,
-                            m.direct8 & (1 << b8) != 0,
+                            self.pic.motion.ref_idx[list][n * 4 + b8].signed(),
+                            m.direct8.contains(b8),
                             m.kind.is_skip() || m.kind.is_intra(),
                             m.field,
                         )
@@ -852,23 +830,31 @@ impl SliceDecoder<'_> {
         inc
     }
 
-    /// Read mvd_lX for the (sub-)partition with top-left (x, y) (CAVLC se(v) / CABAC UEG3).
-    /// 7.4.5.1 bounds its horizontal component to -8192..8191.75 luma samples, and its
-    /// vertical one to less; a component outside the horizontal bound is refused. Motion
-    /// vectors are stored in 16 bits, so a prediction plus such a difference stays in range.
+    /// Read mvd_lX for the `w`×`h` (sub-)partition with top-left (x, y) (CAVLC se(v) / CABAC
+    /// UEG3) and store it for each of its 4x4 blocks. 7.4.5.1 bounds its horizontal component
+    /// to -8192..8191.75 luma samples, and its vertical one to less; a component outside the
+    /// horizontal bound is refused. Motion vectors are stored in 16 bits, so a prediction plus
+    /// such a difference stays in range.
     fn read_mvd<E: Entropy>(
         &mut self,
         e: &mut E,
         list: usize,
         x: i32,
         y: i32,
-    ) -> Result<[i32; 2], SliceError> {
+        w: i32,
+        h: i32,
+    ) -> Result<(), SliceError> {
         const RANGE: core::ops::RangeInclusive<i32> = -(8192 * 4)..=8192 * 4 - 1;
         let mvd = e.mv_difference(self, list, x, y);
         if !(RANGE.contains(&mvd[0]) && RANGE.contains(&mvd[1])) {
             return Err(inval("mvd out of range"));
         }
-        Ok(mvd)
+        for by in y / 4..(y + h) / 4 {
+            for bx in x / 4..(x + w) / 4 {
+                self.mb.mvd[list][(by * 4 + bx) as usize] = mvd;
+            }
+        }
+        Ok(())
     }
 
     fn read_cabac_mvd(&self, c: &mut Cabac<'_>, list: usize, x: i32, y: i32) -> [i32; 2] {
@@ -909,29 +895,23 @@ impl SliceDecoder<'_> {
     // ------------------------------------------------------------------ residual
 
     /// residual() in CABAC (7.3.5.3 with 7.3.5.3.3).
+    /// Luma DC, luma AC and chroma share one arithmetic decoding state in syntax order.
     #[inline(never)]
     fn residual_cabac(&mut self, c: &mut Cabac<'_>) {
         let kind = self.mb.kind;
         let cbp = self.mb.cbp;
         let field = self.field_mb();
-        let scan4: &[u8; 16] = if field { &FIELD4 } else { &ZIGZAG4 };
-        let scan8: &[u8; 64] = if field { &FIELD8 } else { &ZIGZAG8 };
         let intra = kind.is_intra();
-        let mut levels = [0i32; 64];
         if kind == Kind::I16x16 {
-            levels[..16].fill(0);
             let inc = self.cbf_inc_mb(CBF_LUMA_DC, true);
             let n = if c.decision(off::CBF + CBF_CAT_OFF[0] + inc) == 1 {
-                self.mb.cbf |= CBF_LUMA_DC;
-                c.residual(0, field, 16, &mut levels)
+                self.mb.cbf.insert(CBF_LUMA_DC);
+                c.residual(0, field, &mut self.mb.dc[..16])
             } else {
                 0
             };
             if n > 0 {
-                for k in 0..16 {
-                    self.mb.dc[scan4[k] as usize] = levels[k];
-                }
-                self.mb.blk |= 1 << 31; // luma DC present marker
+                self.mb.blk |= BLOCK_LUMA_DC;
             }
         }
         for b8 in 0..4usize {
@@ -939,12 +919,8 @@ impl SliceDecoder<'_> {
                 continue;
             }
             if self.mb.t8x8 {
-                levels.fill(0);
-                let n = c.residual(5, field, 64, &mut levels);
                 let base = b8 * 64;
-                for k in 0..64 {
-                    self.mb.coef[base + scan8[k] as usize] = levels[k];
-                }
+                let n = c.residual(5, field, &mut self.mb.coef[base..base + 64]);
                 if n > 0 {
                     self.mb.b8 |= 1 << b8;
                 }
@@ -953,7 +929,7 @@ impl SliceDecoder<'_> {
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let r = (by + dy) * 4 + bx + dx;
                     self.mb.total[r] = n as u8;
-                    self.mb.cbf |= 1 << r;
+                    self.mb.cbf.insert(1 << r);
                 }
                 continue;
             }
@@ -961,47 +937,34 @@ impl SliceDecoder<'_> {
                 let r = BLK_TO_RASTER[b8 * 4 + i4] as usize;
                 let bx = (r % 4) as i32;
                 let by = (r / 4) as i32;
-                levels[..16].fill(0);
-                let max = if kind == Kind::I16x16 { 15 } else { 16 };
+                let base = r * 16;
                 let cat = if kind == Kind::I16x16 { 1 } else { 2 };
-                let inc = self.cbf_inc_luma(bx, by, self.mb.cbf, intra);
+                let inc = self.cbf_inc_4x4::<16>(0, bx, by, self.mb.cbf.0, intra);
                 let n = if c.decision(off::CBF + CBF_CAT_OFF[cat] + inc) == 1 {
-                    self.mb.cbf |= 1 << r;
-                    c.residual(cat, field, max, &mut levels)
+                    self.mb.cbf.insert(1 << r);
+                    c.residual(cat, field, &mut self.mb.coef[base..base + 16])
                 } else {
                     0
                 };
                 self.mb.total[r] = n as u8;
-                if n == 0 {
-                    continue;
+                if n > 0 {
+                    self.mb.blk |= 1 << r;
                 }
-                let base = r * 16;
-                if kind == Kind::I16x16 {
-                    for k in 0..15 {
-                        self.mb.coef[base + scan4[k + 1] as usize] = levels[k];
-                    }
-                } else {
-                    for k in 0..16 {
-                        self.mb.coef[base + scan4[k] as usize] = levels[k];
-                    }
-                }
-                self.mb.blk |= 1 << r;
             }
         }
         if self.s.chroma && cbp >> 4 != 0 {
             for comp in 0..2usize {
-                levels[..4].fill(0);
+                let dc = 16 + comp * 4;
                 let bit = if comp == 0 { CBF_CB_DC } else { CBF_CR_DC };
                 let inc = self.cbf_inc_mb(bit, intra);
                 let n = if c.decision(off::CBF + CBF_CAT_OFF[3] + inc) == 1 {
-                    self.mb.cbf |= bit;
-                    c.residual(3, field, 4, &mut levels)
+                    self.mb.cbf.insert(bit);
+                    c.residual(3, field, &mut self.mb.dc[dc..dc + 4])
                 } else {
                     0
                 };
                 if n > 0 {
-                    self.mb.dc[16 + comp * 4..20 + comp * 4].copy_from_slice(&levels[..4]);
-                    self.mb.blk |= 1 << (29 + comp);
+                    self.mb.blk |= BLOCK_CB_DC << comp;
                 }
             }
             if cbp >> 4 == 2 {
@@ -1010,19 +973,13 @@ impl SliceDecoder<'_> {
                         let bx = (k & 1) as i32;
                         let by = (k >> 1) as i32;
                         let base = 256 + comp * 64 + k * 16;
-                        levels[..16].fill(0);
-                        let inc = self.cbf_inc_chroma_ac(comp, bx, by, self.mb.cbf, intra);
+                        let inc = self.cbf_inc_4x4::<8>(comp, bx, by, self.mb.cbf.0, intra);
                         let n = if c.decision(off::CBF + CBF_CAT_OFF[4] + inc) == 1 {
-                            self.mb.cbf |= 1 << (16 + comp * 4 + k);
-                            c.residual(4, field, 15, &mut levels)
+                            self.mb.cbf.insert(1 << (16 + comp * 4 + k));
+                            c.residual(4, field, &mut self.mb.coef[base..base + 16])
                         } else {
                             0
                         };
-                        if n > 0 {
-                            for j in 0..15 {
-                                self.mb.coef[base + scan4[j + 1] as usize] = levels[j];
-                            }
-                        }
                         self.mb.total[16 + comp * 4 + k] = n as u8;
                         if n > 0 {
                             self.mb.blk |= 1 << (16 + comp * 4 + k);
@@ -1034,6 +991,7 @@ impl SliceDecoder<'_> {
     }
 
     /// residual() in CAVLC (7.3.5.3 with 7.3.5.3.2).
+    /// Each block records its coefficient count before decoding blocks that use it as a neighbour.
     #[inline(never)]
     fn residual_cavlc(&mut self) -> Result<(), SliceError> {
         let kind = self.mb.kind;
@@ -1042,19 +1000,10 @@ impl SliceDecoder<'_> {
         let scan4: &[u8; 16] = if field { &FIELD4 } else { &ZIGZAG4 };
         if kind == Kind::I16x16 {
             let nc = self.nc_luma(0, 0);
-            let n = cavlc::residual_block(
-                &mut self.br,
-                self.vlc,
-                nc,
-                &mut self.mb.dc[..16],
-                scan4,
-                0,
-                15,
-                16,
-            )
-            .ok_or(inval("Intra16x16DCLevel"))?;
+            let n = cavlc::residual_block(&mut self.br, self.vlc, nc, &mut self.mb.dc[..16], scan4)
+                .ok_or(inval("Intra16x16DCLevel"))?;
             if n > 0 {
-                self.mb.blk |= 1 << 31; // luma DC present marker
+                self.mb.blk |= BLOCK_LUMA_DC;
             }
         }
         for b8 in 0..4usize {
@@ -1066,48 +1015,18 @@ impl SliceDecoder<'_> {
                 let bx = (r % 4) as i32;
                 let by = (r / 4) as i32;
                 let nc = self.nc_luma(bx, by);
-                let n = if self.mb.t8x8 {
+                let (dst, scan): (&mut [i32], &[u8]) = if self.mb.t8x8 {
                     // CAVLC 8x8: interleaved 4x4 blocks (7.3.5.3.2).
-                    let map: &[u8; 16] = if field { &FIELD8_I[i4] } else { &ZIGZAG8_I[i4] };
+                    let map = if field { &FIELD8_I[i4] } else { &ZIGZAG8_I[i4] };
                     let base = b8 * 64;
-                    cavlc::residual_block(
-                        &mut self.br,
-                        self.vlc,
-                        nc,
-                        &mut self.mb.coef[base..base + 64],
-                        map,
-                        0,
-                        15,
-                        16,
-                    )
-                    .ok_or(inval("residual_block"))?
-                } else if kind == Kind::I16x16 {
-                    let base = r * 16;
-                    cavlc::residual_block(
-                        &mut self.br,
-                        self.vlc,
-                        nc,
-                        &mut self.mb.coef[base..base + 16],
-                        &scan4[1..],
-                        0,
-                        14,
-                        15,
-                    )
-                    .ok_or(inval("residual_block"))?
+                    (&mut self.mb.coef[base..base + 64], map)
                 } else {
                     let base = r * 16;
-                    cavlc::residual_block(
-                        &mut self.br,
-                        self.vlc,
-                        nc,
-                        &mut self.mb.coef[base..base + 16],
-                        scan4,
-                        0,
-                        15,
-                        16,
-                    )
-                    .ok_or(inval("residual_block"))?
+                    let first = usize::from(kind == Kind::I16x16);
+                    (&mut self.mb.coef[base..base + 16], &scan4[first..])
                 };
+                let n = cavlc::residual_block(&mut self.br, self.vlc, nc, dst, scan)
+                    .ok_or(inval("residual_block"))?;
                 self.mb.total[r] = n as u8;
                 if n == 0 {
                     continue;
@@ -1121,21 +1040,17 @@ impl SliceDecoder<'_> {
         }
         if self.s.chroma && cbp >> 4 != 0 {
             for comp in 0..2usize {
-                let mut levels = [0i32; 4];
+                let dc = 16 + comp * 4;
                 let n = cavlc::residual_block(
                     &mut self.br,
                     self.vlc,
                     -1,
-                    &mut levels,
+                    &mut self.mb.dc[dc..dc + 4],
                     &IDENT4,
-                    0,
-                    3,
-                    4,
                 )
                 .ok_or(inval("ChromaDCLevel"))?;
                 if n > 0 {
-                    self.mb.dc[16 + comp * 4..20 + comp * 4].copy_from_slice(&levels);
-                    self.mb.blk |= 1 << (29 + comp);
+                    self.mb.blk |= BLOCK_CB_DC << comp;
                 }
             }
             if cbp >> 4 == 2 {
@@ -1144,16 +1059,13 @@ impl SliceDecoder<'_> {
                         let bx = (k & 1) as i32;
                         let by = (k >> 1) as i32;
                         let base = 256 + comp * 64 + k * 16;
-                        let nc = self.nc_chroma(comp, bx, by);
+                        let nc = self.nc_4x4::<8>(comp, bx, by);
                         let n = cavlc::residual_block(
                             &mut self.br,
                             self.vlc,
                             nc,
                             &mut self.mb.coef[base..base + 16],
                             &scan4[1..],
-                            0,
-                            14,
-                            15,
                         )
                         .ok_or(inval("ChromaACLevel"))?;
                         self.mb.total[16 + comp * 4 + k] = n as u8;
@@ -1186,30 +1098,32 @@ impl SliceDecoder<'_> {
         let buf = &mut self.pic.buf;
         for y in 0..16 {
             let o = g.off_y + y * g.stride_y;
-            buf.y[o..o + 16].copy_from_slice(&samples[y * 16..y * 16 + 16]);
+            buf.planes[0].data[o..o + 16].copy_from_slice(&samples[y * 16..y * 16 + 16]);
         }
         if self.s.chroma {
             for y in 0..8 {
                 let o = g.off_c + y * g.stride_c;
-                buf.cb[o..o + 8].copy_from_slice(&samples[256 + y * 8..256 + y * 8 + 8]);
-                buf.cr[o..o + 8].copy_from_slice(&samples[320 + y * 8..320 + y * 8 + 8]);
+                buf.planes[1].data[o..o + 8]
+                    .copy_from_slice(&samples[256 + y * 8..256 + y * 8 + 8]);
+                buf.planes[2].data[o..o + 8]
+                    .copy_from_slice(&samples[320 + y * 8..320 + y * 8 + 8]);
             }
         }
         // mb_qp_delta is not present: QPY unchanged; I_PCM uses qP = 0 for deblocking.
         self.prev_qp_delta_nz = false;
         let cur = self.cur;
-        let qpc0 = [self.qpc_for(0, 0) as i8, self.qpc_for(0, 1) as i8];
+        let qpc0 = self.qpc_pair(0);
         let info = &mut self.pic.mbs[cur];
         info.kind = Kind::IPcm;
-        info.cbp = 0x2F;
+        info.cbp = BlockPattern(0x2F);
         info.qp = 0;
         info.qpc = qpc0;
         info.nz = [16; 24];
-        info.cbf = CBF_ALL;
+        info.cbf = CodedBlocks(CBF_ALL);
         info.modes = [2; 16];
-        info.nzmask = 0xFFFF;
+        info.nzmask = NonzeroLuma(u16::MAX);
         info.chroma_mode = 0;
-        self.mark_intra_motion();
+        self.reset_motion(true);
     }
 
     pub(crate) fn qpc_for(&self, qp: i32, comp: usize) -> i32 {
@@ -1217,21 +1131,22 @@ impl SliceDecoder<'_> {
         QPC_TABLE[qpi as usize] as i32
     }
 
-    /// Store "intra" in the motion arrays for the current MB.
-    pub(crate) fn mark_intra_motion(&mut self) {
+    /// QPc of both chroma components, as the macroblock records them.
+    fn qpc_pair(&self, qp: i32) -> [i8; 2] {
+        [self.qpc_for(qp, 0) as i8, self.qpc_for(qp, 1) as i8]
+    }
+
+    /// Clear the current MB's motion (no reference, zero vectors) and record whether it is
+    /// intra predicted.
+    pub(crate) fn reset_motion(&mut self, intra: bool) {
         let cur = self.cur;
         let m = &mut self.pic.motion;
         for l in 0..2 {
             m.mv[l][cur * 16..cur * 16 + 16].fill([0, 0]);
-            m.ref_idx[l][cur * 4..cur * 4 + 4].fill(-1);
-            m.ref_id[l][cur * 4..cur * 4 + 4].fill(-1);
+            m.ref_idx[l][cur * 4..cur * 4 + 4].fill(RefIndex::default());
+            m.ref_id[l][cur * 4..cur * 4 + 4].fill(RefIdentity::default());
         }
-        m.mb_flags[cur] = crate::picture::MBF_INTRA
-            | if self.pic.mbs[cur].field {
-                crate::picture::MBF_FIELD
-            } else {
-                0
-            };
+        m.mb_flags[cur] = crate::picture::MacroblockFlags::new(intra, self.pic.mbs[cur].field);
     }
 
     // ------------------------------------------------------------------ reconstruction
@@ -1245,16 +1160,15 @@ impl SliceDecoder<'_> {
             let info = &mut self.pic.mbs[cur];
             info.kind = kind;
             info.t8x8 = self.mb.t8x8;
-            info.cbp = self.mb.cbp;
+            info.cbp = BlockPattern(self.mb.cbp);
             info.qp = qp as i8;
             info.chroma_mode = self.mb.chroma_mode;
             info.nz = self.mb.total;
             info.cbf = self.mb.cbf;
         }
-        let qpc = [self.qpc_for(qp, 0), self.qpc_for(qp, 1)];
-        self.pic.mbs[cur].qpc = [qpc[0] as i8, qpc[1] as i8];
+        self.pic.mbs[cur].qpc = self.qpc_pair(qp);
         if kind.is_intra() {
-            self.mark_intra_motion();
+            self.reset_motion(true);
             self.pic.mbs[cur].mvd = [[[0; 2]; 16]; 2];
             self.intra_mb()?;
         } else {
@@ -1271,7 +1185,7 @@ impl SliceDecoder<'_> {
                 self.pic.mbs[cur].mvd = mvd;
             }
             self.inter_mb()?;
-            self.residual_inter(qp, qpc);
+            self.residual_inter(qp);
         }
         self.finish_nzmask();
         Ok(())
@@ -1301,7 +1215,7 @@ impl SliceDecoder<'_> {
                 }
             }
         }
-        self.pic.mbs[cur].nzmask = m;
+        self.pic.mbs[cur].nzmask = NonzeroLuma(m);
     }
 
     /// Decode a skipped macroblock (P_Skip / B_Skip).
@@ -1309,17 +1223,7 @@ impl SliceDecoder<'_> {
         let cur = self.cur;
         let is_b = self.s.sh.slice_type == SliceType::B;
         let kind = if is_b { Kind::BSkip } else { Kind::PSkip };
-        let mb = &mut self.mb;
-        mb.kind = kind;
-        mb.cbp = 0;
-        mb.t8x8 = false;
-        mb.blk = 0;
-        mb.b8 = 0;
-        mb.total = [0; 24];
-        mb.cbf = 0;
-        mb.ref_idx = [[-1; 4]; 2];
-        mb.mvd = [[[0; 2]; 16]; 2];
-        mb.part_pred = [0; 4];
+        self.mb.start(kind);
         self.geom = self.geom_of(cur);
         self.prev_qp_delta_nz = false;
         let qp = self.qp;
@@ -1328,10 +1232,9 @@ impl SliceDecoder<'_> {
             info.kind = kind;
             info.qp = qp as i8;
         }
-        let qpc = [self.qpc_for(qp, 0), self.qpc_for(qp, 1)];
-        self.pic.mbs[cur].qpc = [qpc[0] as i8, qpc[1] as i8];
+        self.pic.mbs[cur].qpc = self.qpc_pair(qp);
         self.inter_mb()?;
-        self.pic.mbs[cur].nzmask = 0;
+        self.pic.mbs[cur].nzmask = NonzeroLuma::default();
         Ok(())
     }
 }
@@ -1343,5 +1246,19 @@ fn nc_combine(a: Option<i32>, b: Option<i32>) -> i32 {
         (Some(a), None) => a,
         (None, Some(b)) => b,
         (None, None) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::below;
+
+    #[test]
+    fn a_syntax_element_is_range_checked_at_its_coded_width() {
+        assert_eq!(below::<i8>(1, 2, "ref_idx").ok(), Some(1));
+        assert_eq!(below::<u8>(3, 4, "intra_chroma_pred_mode").ok(), Some(3));
+        // 256 and 0xffff_ff00 narrow to 0, a legal value of either element.
+        assert!(below::<u8>(256, 4, "intra_chroma_pred_mode").is_err());
+        assert!(below::<i8>(0xffff_ff00, 2, "ref_idx").is_err());
     }
 }

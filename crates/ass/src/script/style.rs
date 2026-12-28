@@ -4,8 +4,8 @@
 use std::num::NonZeroI32;
 use std::ops::{Index, IndexMut};
 
+use triergon_core::ordered_max;
 use triergon_core::{Budget, Result};
-use triergon_raster::compat::libass::float_max;
 
 use crate::number::{header_int, strtod};
 use crate::strings::Strings;
@@ -17,7 +17,7 @@ pub struct Encoding(Option<NonZeroI32>);
 
 impl Encoding {
     /// Reads a script encoding. The value -1 selects paragraph bidi direction.
-    pub const fn from_raw(value: i32) -> Self {
+    pub(crate) const fn from_raw(value: i32) -> Self {
         // Complement the script value so -1 uses the zero niche.
         Self(NonZeroI32::new(!value))
     }
@@ -28,12 +28,6 @@ impl Encoding {
             Some(value) => Some(!value.get()),
             None => None,
         }
-    }
-}
-
-impl From<Encoding> for i64 {
-    fn from(encoding: Encoding) -> Self {
-        i64::from(encoding.charset().unwrap_or(-1))
     }
 }
 
@@ -64,9 +58,14 @@ impl Rgba {
         self.0 as u8
     }
 
+    /// Opacity: 0 is invisible, 255 opaque.
+    pub const fn opacity(self) -> u8 {
+        255 - self.a()
+    }
+
     /// The colour with its alpha replaced.
     #[must_use]
-    pub const fn with_alpha(self, alpha: u8) -> Self {
+    pub(crate) const fn with_alpha(self, alpha: u8) -> Self {
         Self(self.0 & 0xffff_ff00 | alpha as u32)
     }
 }
@@ -132,27 +131,27 @@ impl IndexMut<ColourSlot> for Colours {
 pub enum HAlign {
     /// Neither left, centre nor right, as a v4+ style alignment of 0 or a style
     /// override can leave it.
-    None,
+    None = 0,
     /// Left.
-    Left,
+    Left = 1,
     /// Centred.
-    Center,
+    Center = 2,
     /// Right.
-    Right,
+    Right = 3,
 }
 
 /// The vertical part of an [`Alignment`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VAlign {
     /// The subtitle position, at the bottom.
-    Bottom,
+    Bottom = 0,
     /// Top.
-    Top,
+    Top = 1,
     /// Centred.
-    Middle,
+    Middle = 2,
     /// Both vertical bits, which only a style override sets; libass places it
     /// as neither.
-    TopAndMiddle,
+    TopAndMiddle = 3,
 }
 
 /// Where an event is anchored: two bits of horizontal and two of vertical
@@ -191,7 +190,7 @@ impl Alignment {
     /// The alignment from numeric-keypad numbering, as `\an` and v4+ styles
     /// write it: 1 to 9, negative values by their magnitude, larger values
     /// wrapping horizontally and staying at the top.
-    pub const fn from_numpad(value: i32) -> Self {
+    pub(crate) const fn from_numpad(value: i32) -> Self {
         let value = if value < -i32::MAX {
             2
         } else {
@@ -211,19 +210,7 @@ impl Alignment {
 
     /// The alignment's bits, as [`Alignment::from_bits`] reads them.
     pub const fn bits(self) -> i32 {
-        let horizontal = match self.horizontal {
-            HAlign::None => 0,
-            HAlign::Left => 1,
-            HAlign::Center => 2,
-            HAlign::Right => 3,
-        };
-        let vertical = match self.vertical {
-            VAlign::Bottom => 0,
-            VAlign::Top => 4,
-            VAlign::Middle => 8,
-            VAlign::TopAndMiddle => 12,
-        };
-        horizontal | vertical
+        (self.horizontal as i32) | ((self.vertical as i32) << 2)
     }
 }
 
@@ -234,18 +221,18 @@ impl Alignment {
 pub enum Justify {
     /// Lines are justified as the event is aligned.
     #[default]
-    Auto,
+    Auto = 0,
     /// Lines start at the left of the event's box.
-    Left,
+    Left = 1,
     /// Lines are centred in the event's box.
-    Center,
+    Center = 2,
     /// Lines end at the right of the event's box.
-    Right,
+    Right = 3,
 }
 
 impl Justify {
     /// The justification of a `Justify` value.
-    pub const fn from_value(value: i32) -> Self {
+    pub(crate) const fn from_value(value: i32) -> Self {
         match value {
             1 => Self::Left,
             2 => Self::Center,
@@ -437,11 +424,6 @@ impl Field {
     }
 }
 
-/// A colour field: a header integer with its bytes swapped.
-pub(crate) fn header_colour(s: &[u8]) -> Rgba {
-    Rgba((header_int(s) as u32).swap_bytes())
-}
-
 impl Style {
     /// The style libass gives every track before its own styles, from
     /// VSFilter's defaults.
@@ -504,14 +486,13 @@ impl Style {
         self.strings.get(1).unwrap_or_default()
     }
 
-    pub(crate) fn set_names(&mut self, budget: &Budget, name: &[u8], font: &[u8]) -> Result<()> {
-        self.strings = Strings::new(budget, [Some(name), Some(font)])?;
-        Ok(())
+    /// The style's name with another font family, for [`Style::set_names`].
+    pub(super) fn names_with_font(&self, budget: &Budget, font: &[u8]) -> Result<Strings<2>> {
+        Strings::new(budget, [Some(self.name()), Some(font)])
     }
 
-    pub(crate) fn set_font_name(&mut self, budget: &Budget, value: &[u8]) -> Result<()> {
-        self.strings = self.strings.with(budget, 1, value)?;
-        Ok(())
+    pub(super) fn set_names(&mut self, names: Strings<2>) {
+        self.strings = names;
     }
 
     /// Sets clamped alphas for the primary, secondary and outline colours and
@@ -519,15 +500,11 @@ impl Style {
     pub(crate) fn set_alpha(&mut self, front: i32, back: i32) {
         let front = front.clamp(0, 255) as u8;
         let back = back.clamp(0, 255) as u8;
-        let colours = &mut self.colours;
-        for slot in [
-            ColourSlot::Primary,
-            ColourSlot::Secondary,
-            ColourSlot::Outline,
-        ] {
-            colours[slot] = colours[slot].with_alpha(front);
+        let c = &mut self.colours;
+        for colour in [&mut c.primary, &mut c.secondary, &mut c.outline] {
+            *colour = colour.with_alpha(front);
         }
-        colours.back = colours.back.with_alpha(back);
+        c.back = c.back.with_alpha(back);
     }
 
     /// Assigns a numeric field from its text, as a style line or override does
@@ -537,7 +514,7 @@ impl Style {
         let float = || strtod(token).0;
         let int = || header_int(token);
         match field {
-            Field::Colour(slot) => self.colours[slot] = header_colour(token),
+            Field::Colour(slot) => self.colours[slot] = Rgba((int() as u32).swap_bytes()),
             Field::FontSize => self.font_size = float(),
             Field::Bold => self.bold = Bold(int()),
             Field::Italic => self.italic = Italic(int()),
@@ -563,11 +540,11 @@ impl Style {
 
     /// The normalisation libass applies after reading a style line.
     pub(crate) fn finish_line(&mut self) {
-        self.scale_x = float_max(self.scale_x, 0.0) / 100.0;
-        self.scale_y = float_max(self.scale_y, 0.0) / 100.0;
-        self.spacing = float_max(self.spacing, 0.0);
-        self.outline = float_max(self.outline, 0.0);
-        self.shadow = float_max(self.shadow, 0.0);
+        self.scale_x = ordered_max(self.scale_x, 0.0) / 100.0;
+        self.scale_y = ordered_max(self.scale_y, 0.0) / 100.0;
+        self.spacing = ordered_max(self.spacing, 0.0);
+        self.outline = ordered_max(self.outline, 0.0);
+        self.shadow = ordered_max(self.shadow, 0.0);
         self.bold = Bold(i32::from(self.bold.0 != 0));
         self.italic = Italic(i32::from(self.italic.0 != 0));
     }

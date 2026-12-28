@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ebml::{cat, element as e, float64, header, int8, uint as u, vint};
-use crate::files::write;
+use crate::files::{unhex, write};
 use crate::json::{self, Value};
 use crate::pyrandom::PyRandom;
 use crate::sha256;
@@ -30,9 +30,16 @@ pub struct Paths {
 }
 
 impl Paths {
+    pub(crate) fn at(root: &Path) -> Self {
+        Self {
+            root: root.into(),
+            out: root.into(),
+        }
+    }
+
     pub(crate) fn fixtures(&self, dir: &str) -> Result<PathBuf, String> {
         let path = self.out.join(".research").join(dir);
-        fs::create_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::make_directory(&path)?;
         Ok(path)
     }
 
@@ -54,6 +61,14 @@ pub fn generate_all(paths: &Paths) -> Result<Vec<String>, String> {
         colour(paths, &source)?,
         catalogue(paths, &source)?,
         crate::matroska_views::generate(&paths.out)?,
+        crate::codec_views::generate_bits(paths)?,
+        format!(
+            "Generated {} font store scripts",
+            crate::fixtures::font_store::generate(paths)?.len()
+        ),
+        crate::playback_views::generate(paths)?,
+        crate::isobmff_views::seek::generate_controls(paths)?,
+        crate::isobmff_views::packets::generate(paths)?,
         playback_capsules(paths)?,
         subtitle_palette_fixtures(paths)?,
         mp4_range(paths)?,
@@ -72,7 +87,7 @@ fn dts_view_fixtures(paths: &Paths) -> Result<String, String> {
     // Gate images supply the pinned streams. Scratch and fixture-only runs
     // generate just the authored subset without that external input.
     if paths.root == paths.out && paths.root.join(".research/codec-derived/dts").is_dir() {
-        crate::framing_views::main(&paths.root, &["fixtures".into(), "dts".into()])?;
+        crate::views::fixtures(&paths.root, crate::views::Family::Framing, Some("dts"))?;
         Ok("Prepared authored and pinned DTS view fixtures".into())
     } else {
         crate::framing_views::dts::gate_fixtures(&paths.root, &paths.out)?;
@@ -110,7 +125,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     let seed = paths
         .root
         .join("crates/isobmff/tests/fixtures/encoded-edit/original.mp4");
-    let control = fs::read(&seed).map_err(|e| format!("{}: {e}", seed.display()))?;
+    let control = crate::files::read(&seed)?;
     if sha256::hex(&control) != "7f2f92cb0e7a97920828fc9f79daeec2471a58d990572305d7aa08c30fb512fd" {
         return Err("MP4 range seed changed".into());
     }
@@ -119,13 +134,13 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     // Move 256 ticks between them, preserving total duration and media bytes.
     variable[83_729..83_733].copy_from_slice(&1272_u32.to_be_bytes());
     variable[83_745..83_749].copy_from_slice(&272_u32.to_be_bytes());
-    write(&output.join(CONTROL), &control)?;
-    write(&output.join(VARIABLE), &variable)?;
+    write(output.join(CONTROL), &control)?;
+    write(output.join(VARIABLE), &variable)?;
     let seed = paths
         .root
         .join("crates/playback/tests/fixtures/mp4")
         .join(FRAGMENTED);
-    let fragmented = fs::read(&seed).map_err(|e| format!("{}: {e}", seed.display()))?;
+    let fragmented = crate::files::read(&seed)?;
     if sha256::hex(&fragmented)
         != "a258b6b9f59997eff8fb806503d1ca42c70f9be2d3cb81aa60c80fc319be5fe7"
     {
@@ -134,8 +149,8 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     let mut rescaled = fragmented.clone();
     // Use a 44.1 kHz mdhd clock with the original 48 kHz AAC configuration.
     rescaled[833..837].copy_from_slice(&44_100_u32.to_be_bytes());
-    write(&output.join(FRAGMENTED), &fragmented)?;
-    write(&output.join(RESCALED), &rescaled)?;
+    write(output.join(FRAGMENTED), &fragmented)?;
+    write(output.join(RESCALED), &rescaled)?;
     let mut cases: Vec<_> = [
         (
             "regular-open",
@@ -234,7 +249,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
         .root
         .join("crates/isobmff/tests/fixtures/range-encoded-edits")
         .join(opus_file);
-    let opus = fs::read(&seed).map_err(|e| format!("{}: {e}", seed.display()))?;
+    let opus = crate::files::read(&seed)?;
     if sha256::hex(&opus) != "109d8d19991c550fc5381c26c8a7fe9f1f006fa400a80d84ea31675cc0e0c18a" {
         return Err("MP4 Opus seed changed".into());
     }
@@ -272,11 +287,11 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     ] {
         crop[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
     }
-    write(&output.join(opus_file), &opus)?;
-    write(&output.join(boundary_file), &boundary)?;
-    write(&output.join(tail_file), &tail)?;
-    write(&output.join(rescaled_file), &rescaled)?;
-    write(&output.join(crop_file), &crop)?;
+    write(output.join(opus_file), &opus)?;
+    write(output.join(boundary_file), &boundary)?;
+    write(output.join(tail_file), &tail)?;
+    write(output.join(rescaled_file), &rescaled)?;
+    write(output.join(crop_file), &crop)?;
     cases.extend([
         mp4_range_case(
             "opus-open",
@@ -334,8 +349,8 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     // Request six preceding packets in the seed's Opus roll description.
     long_roll[2872..2874].copy_from_slice(&(-6_i16).to_be_bytes());
     let composition = mp4_opus_composition_fixture(&opus);
-    write(&output.join(long_roll_file), &long_roll)?;
-    write(&output.join(composition_file), &composition)?;
+    write(output.join(long_roll_file), &long_roll)?;
+    write(output.join(composition_file), &composition)?;
     cases.extend([
         mp4_range_case(
             "opus-recovery-start",
@@ -379,8 +394,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
         .root
         .join("crates/playback/tests/fixtures/mp4")
         .join(surround_file);
-    let surround =
-        fs::read(&surround_seed).map_err(|e| format!("{}: {e}", surround_seed.display()))?;
+    let surround = crate::files::read(&surround_seed)?;
     if sha256::hex(&surround) != "5f94b5c969cd70d5b98facc5e32cc587036591a39de4291b035edeb9a11762b5"
     {
         return Err("QuickTime surround AAC range seed changed".into());
@@ -389,8 +403,8 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     // Replace the optional wave format and marker atoms with free boxes of equal size.
     minimal_wave[1989..1993].copy_from_slice(b"free");
     minimal_wave[2001..2005].copy_from_slice(b"free");
-    write(&output.join(surround_file), &surround)?;
-    write(&output.join(minimal_wave_file), &minimal_wave)?;
+    write(output.join(surround_file), &surround)?;
+    write(output.join(minimal_wave_file), &minimal_wave)?;
     let open = (289, 174_560, 8_952_730_278_029_084_733);
     let seek = (145, 85_958, 4_047_899_442_073_086_333);
     cases.extend([
@@ -419,13 +433,12 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     ]);
     let reordered_file = "avc-aac-quicktime-reordered.mov";
     let reordered_seed = surround_seed.with_file_name(reordered_file);
-    let reordered =
-        fs::read(&reordered_seed).map_err(|e| format!("{}: {e}", reordered_seed.display()))?;
+    let reordered = crate::files::read(&reordered_seed)?;
     if sha256::hex(&reordered) != "946ac59417d07672df8b151a4c24093d1cc241453c8a9835cafe5fdb1aa3ed0b"
     {
         return Err("Reordered QuickTime AAC range seed changed".into());
     }
-    write(&output.join(reordered_file), &reordered)?;
+    write(output.join(reordered_file), &reordered)?;
     cases.extend([
         mp4_range_case(
             "quicktime-aac-reordered-open",
@@ -444,14 +457,13 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     ]);
     let fragmented_file = "avc-aac-quicktime-fragmented.mov";
     let fragmented_seed = surround_seed.with_file_name(fragmented_file);
-    let fragmented =
-        fs::read(&fragmented_seed).map_err(|e| format!("{}: {e}", fragmented_seed.display()))?;
+    let fragmented = crate::files::read(&fragmented_seed)?;
     if sha256::hex(&fragmented)
         != "be592508645005099c312154a45504c5bb5be002d9616cc94af399394e493b83"
     {
         return Err("Fragmented QuickTime AAC range seed changed".into());
     }
-    write(&output.join(fragmented_file), &fragmented)?;
+    write(output.join(fragmented_file), &fragmented)?;
     cases.extend([
         mp4_range_case(
             "quicktime-aac-fragmented-open",
@@ -470,14 +482,13 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     ]);
     let eight_channel_file = "avc-aac-quicktime-7-1.mov";
     let eight_channel_seed = surround_seed.with_file_name(eight_channel_file);
-    let eight_channel = fs::read(&eight_channel_seed)
-        .map_err(|e| format!("{}: {e}", eight_channel_seed.display()))?;
+    let eight_channel = crate::files::read(&eight_channel_seed)?;
     if sha256::hex(&eight_channel)
         != "005afe6563563ff5af1eee044f68759a188fe75079cf9e74745d43d5b2231c3c"
     {
         return Err("QuickTime 7.1 AAC range seed changed".into());
     }
-    write(&output.join(eight_channel_file), &eight_channel)?;
+    write(output.join(eight_channel_file), &eight_channel)?;
     cases.extend([
         mp4_range_case(
             "quicktime-aac-7-1-open",
@@ -499,11 +510,11 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
         .root
         .join("crates/playback/tests/fixtures/mp4")
         .join(hinted_file);
-    let hinted = fs::read(&hinted_seed).map_err(|e| format!("{}: {e}", hinted_seed.display()))?;
+    let hinted = crate::files::read(&hinted_seed)?;
     if sha256::hex(&hinted) != "93188e58d7231bd9d90d97af6db4a0813cbaf2645cc577ca27b5ed94f7975273" {
         return Err("RTP hint MP4 range seed changed".into());
     }
-    write(&output.join(hinted_file), &hinted)?;
+    write(output.join(hinted_file), &hinted)?;
     cases.extend([
         mp4_range_case(
             "rtp-hints-open",
@@ -525,12 +536,11 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
         .root
         .join("crates/playback/tests/fixtures/mp4")
         .join(program_file);
-    let program =
-        fs::read(&program_seed).map_err(|error| format!("{}: {error}", program_seed.display()))?;
+    let program = crate::files::read(&program_seed)?;
     if sha256::hex(&program) != "94d4bb82ba6895b4b1de5408ea028b0643eaf838a211724343ab6d09ff9c7cd9" {
         return Err("AAC program range seed changed".into());
     }
-    write(&output.join(program_file), &program)?;
+    write(output.join(program_file), &program)?;
     cases.extend([
         mp4_range_case(
             "aac-program-open",
@@ -574,11 +584,11 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
             .root
             .join("crates/playback/tests/fixtures/mp4")
             .join(&file);
-        let bytes = fs::read(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+        let bytes = crate::files::read(&source)?;
         if sha256::hex(&bytes) != hash {
             return Err(format!("Fragmented subtitle range seed changed: {file}"));
         }
-        write(&output.join(&file), &bytes)?;
+        write(output.join(&file), &bytes)?;
         for ((operation, target), expected) in [
             ("open", None),
             ("seek-start", Some("0")),
@@ -599,7 +609,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     }
     let leading_video_file = "avc-leading-edit.mp4";
     let leading_video = leading_video_edit_fixture(&control);
-    write(&output.join(leading_video_file), &leading_video)?;
+    write(output.join(leading_video_file), &leading_video)?;
     cases.extend([
         mp4_range_case(
             "leading-video-edit-open",
@@ -634,7 +644,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     let mut trimmed = leading_video.clone();
     // Start the media edit exactly on the second sync sample's source CTS.
     trimmed[81_782..81_786].copy_from_slice(&18_672_u32.to_be_bytes());
-    write(&output.join(trimmed_file), &trimmed)?;
+    write(output.join(trimmed_file), &trimmed)?;
     cases.extend([
         mp4_range_case(
             "leading-video-edit-trimmed-open",
@@ -653,7 +663,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     ]);
     let unrepresentable_file = "avc-unrepresentable-edit.mp4";
     let unrepresentable = wide_video_edit_fixture(&leading_video, (1_u64 << 59) - 64, 4_000);
-    write(&output.join(unrepresentable_file), &unrepresentable)?;
+    write(output.join(unrepresentable_file), &unrepresentable)?;
     cases.push(mp4_range_case(
         "unrepresentable-video-edit-audio-only",
         unrepresentable_file,
@@ -676,7 +686,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     let duration = u32::from_be_bytes(exact_clock[span.clone()].try_into().expect("edit duration"));
     exact_clock[span].copy_from_slice(&(duration * 16).to_be_bytes());
     let signed_endpoint = wide_video_edit_fixture(&exact_clock, i64::MAX as u64 - 64_000, 64_000);
-    write(&output.join(signed_endpoint_file), &signed_endpoint)?;
+    write(output.join(signed_endpoint_file), &signed_endpoint)?;
     cases.push(mp4_range_case(
         "signed-video-edit-endpoint-audio-only",
         signed_endpoint_file,
@@ -690,7 +700,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     // second sync sample, leaving a reordered decode tail.
     short[81_778..81_782].copy_from_slice(&84_u32.to_be_bytes());
     short[81_782..81_786].copy_from_slice(&18_672_u32.to_be_bytes());
-    write(&output.join(short_file), &short)?;
+    write(output.join(short_file), &short)?;
     cases.push(mp4_range_case(
         "leading-video-edit-short-reordered",
         short_file,
@@ -706,7 +716,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
             .join(overlapping_file),
     )
     .map_err(|error| format!("{overlapping_file}: {error}"))?;
-    write(&output.join(overlapping_file), &overlapping)?;
+    write(output.join(overlapping_file), &overlapping)?;
     cases.extend([
         mp4_range_case(
             "leading-video-edit-overlapping-sync-open",
@@ -727,11 +737,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     let count = cases.len();
     paths.manifest(
         "features/mp4-range/corpus.json",
-        &Value::object([
-            ("schema", Value::int(1)),
-            ("directory", Value::str(".research/mp4-range-fixtures")),
-            ("cases", Value::Array(cases)),
-        ]),
+        &crate::fixtures::Rows::from(cases).manifest(".research/mp4-range-fixtures"),
     )?;
     Ok(format!("MP4 range corpus: {count} playback comparisons"))
 }
@@ -827,10 +833,7 @@ fn mp4_range_expected((packets, bytes, digest): (u32, u32, u64)) -> Value {
 
 fn mp4_range_fate_cases(root: &Path) -> Result<Vec<Value>, String> {
     let registry = json::read(&root.join("harness/fate/samples.json"))?;
-    let samples = registry
-        .get("samples")
-        .and_then(Value::as_array)
-        .ok_or("missing FATE sample registry")?;
+    let samples = registry.list("samples")?;
     let mut cases = Vec::new();
     for (file, operations) in [
         (
@@ -867,8 +870,8 @@ fn mp4_range_fate_cases(root: &Path) -> Result<Vec<Value>, String> {
         let path = format!("fate/{file}");
         let sha256 = samples
             .iter()
-            .find(|sample| sample.get("path").and_then(Value::as_str) == Some(&path))
-            .and_then(|sample| sample.get("sha256").and_then(Value::as_str))
+            .find(|sample| json::string_field(sample, "path") == Some(&path))
+            .and_then(|sample| json::string_field(sample, "sha256"))
             .ok_or_else(|| format!("missing FATE sample hash for {file}"))?;
         for (id, target, expected) in operations {
             cases.push(Value::object([
@@ -889,7 +892,7 @@ fn mp4_range_fate_cases(root: &Path) -> Result<Vec<Value>, String> {
 fn mp4_range_entries(paths: &Paths, output: &Path) -> Result<Vec<Value>, String> {
     let seed = |name: &str, expected: &str| {
         let file = paths.root.join("crates/playback/tests/fixtures").join(name);
-        let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+        let bytes = crate::files::read(&file)?;
         if sha256::hex(&bytes) != expected {
             return Err(format!("MP4 range seed changed: {name}"));
         }
@@ -944,7 +947,7 @@ fn mp4_range_entries(paths: &Paths, output: &Path) -> Result<Vec<Value>, String>
         }
         entry.copy_from_slice(tag.as_bytes());
         let file = format!("{tag}.mp4");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         cases.push(mp4_range_case(
             &format!("{tag}-open"),
             &file,
@@ -976,16 +979,6 @@ pub(crate) fn authored(name: &str, file: &str, data: &[u8], extra: Vec<(&str, Va
     Value::object(row)
 }
 
-fn hex(text: &str) -> Result<Vec<u8>, String> {
-    if !text.len().is_multiple_of(2) {
-        return Err("odd-length hex".into());
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|e| e.to_string()))
-        .collect()
-}
-
 /// Packets and codec configuration of the recorded reference trace.
 pub struct Source {
     data: Value,
@@ -1002,10 +995,7 @@ impl Source {
     }
 
     fn list(&self, key: &str) -> &[Value] {
-        self.data
-            .get(key)
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        json::items(&self.data, key)
     }
 
     fn packet(&self, keep: impl Fn(&Value) -> bool) -> Result<Vec<u8>, String> {
@@ -1014,10 +1004,7 @@ impl Source {
             .iter()
             .find(|p| keep(p))
             .ok_or("no matching source packet")?;
-        hex(packet
-            .get("payload")
-            .and_then(Value::as_str)
-            .ok_or("packet without payload")?)
+        unhex(packet.text("payload")?)
     }
 
     fn track_field(&self, keep: impl Fn(&Value) -> bool, field: &str) -> Result<Vec<u8>, String> {
@@ -1026,10 +1013,7 @@ impl Source {
             .iter()
             .find(|t| keep(t))
             .ok_or("no matching source track")?;
-        hex(track
-            .get(field)
-            .and_then(Value::as_str)
-            .ok_or("track without codec private data")?)
+        unhex(track.text(field)?)
     }
 
     fn on_track(index: i64) -> impl Fn(&Value) -> bool {
@@ -1134,15 +1118,9 @@ fn base(paths: &Paths) -> Result<String, String> {
     let seeds = paths.root.join("harness/fixtures/encoded");
     let canonical = json::read(&seeds.join("manifest.json"))?;
     let mut cases = Vec::new();
-    for case in canonical
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for case in json::items(&canonical, "cases") {
         let field = |key: &str| {
-            case.get(key)
-                .and_then(Value::as_str)
-                .ok_or(format!("canonical case without {key}"))
+            json::string_field(case, key).ok_or(format!("canonical case without {key}"))
         };
         let (id, name, sha) = (field("id")?, field("file")?, field("sha256")?);
         if name.contains('/') || name.contains('\\') || name == ".." || name.is_empty() {
@@ -1154,7 +1132,7 @@ fn base(paths: &Paths) -> Result<String, String> {
         }
         let path = output.join(name);
         if path.exists() {
-            let cached = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let cached = crate::files::read(&path)?;
             if sha256::hex(&cached) != sha {
                 return Err(format!("cached fixture changed: {name}"));
             }
@@ -1165,7 +1143,7 @@ fn base(paths: &Paths) -> Result<String, String> {
     }
     for profile in STRUCTURAL {
         let name = format!("{profile}.mkv");
-        write(&output.join(&name), &structural(profile))?;
+        write(output.join(&name), structural(profile))?;
         cases.push((profile.to_owned(), name));
     }
     let mut rows = Vec::new();
@@ -1270,7 +1248,7 @@ fn header_removal(paths: &Paths, source: &Source) -> Result<String, String> {
     ] {
         let data = header_removal_case(source, scope, lace, aac)?;
         let file = format!("{name}.mkv");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(name, &file, &data, vec![]));
     }
     let count = rows.len();
@@ -1323,6 +1301,12 @@ fn deflate(data: &[u8], kind: Kind) -> Result<Vec<u8>, String> {
     }
 }
 
+pub(crate) fn zlib_payload() -> Vec<u8> {
+    let mut unit = b"bounded zlib track, signed timestamps, cues and decoder preroll. ".to_vec();
+    unit.extend(0..32u8);
+    unit.repeat(256)
+}
+
 pub fn zlib_case(source: &Source, c: ZlibCase) -> Result<Vec<u8>, String> {
     let mut payload = if c.empty {
         Vec::new()
@@ -1330,10 +1314,7 @@ pub fn zlib_case(source: &Source, c: ZlibCase) -> Result<Vec<u8>, String> {
         let mut rng = PyRandom::new(1951);
         (0..32_768).map(|_| rng.byte()).collect()
     } else {
-        let mut unit =
-            b"bounded zlib track, signed timestamps, cues and decoder preroll. ".to_vec();
-        unit.extend(0..32u8);
-        unit.repeat(256)
+        zlib_payload()
     };
     if c.aac {
         payload = source.audio_packet()?;
@@ -1476,7 +1457,7 @@ fn zlib_matrix(paths: &Paths, source: &Source) -> Result<String, String> {
     for (name, case) in matrix {
         let data = zlib_case(source, case)?;
         let file = format!("{name}.mkv");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(&name, &file, &data, vec![]));
     }
     let contract = delivery_contract(
@@ -1830,7 +1811,7 @@ fn seek(paths: &Paths, source: &Source) -> Result<String, String> {
     for (name, case) in cases {
         let data = seek_case(source, case)?;
         let file = format!("{name}.mkv");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(
             name,
             &file,
@@ -1886,7 +1867,7 @@ fn seek(paths: &Paths, source: &Source) -> Result<String, String> {
         let name = format!("cues-opus-{detail}");
         let data = subtitle_recovery_lace(source, block_ticks, duration, second_audio, tick_ms, 0)?;
         let file = format!("{name}.mkv");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(
             &name,
             &file,
@@ -1897,7 +1878,7 @@ fn seek(paths: &Paths, source: &Source) -> Result<String, String> {
     let name = "cues-opus-before-first-keyframe";
     let file = format!("{name}.mkv");
     let data = subtitle_recovery_lace(source, 1000, None, None, 20, 1000)?;
-    write(&output.join(&file), &data)?;
+    write(output.join(&file), &data)?;
     rows.push(authored(
         name,
         &file,
@@ -2210,7 +2191,7 @@ fn colour(paths: &Paths, source: &Source) -> Result<String, String> {
     for (name, fields, extra, tracks) in colour_profiles() {
         let data = colour_case(source, fields.as_ref(), &extra, tracks)?;
         let file = format!("{name}.mkv");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(&name, &file, &data, vec![]));
     }
     let count = rows.len();
@@ -2829,7 +2810,7 @@ fn catalogue(paths: &Paths, source: &Source) -> Result<String, String> {
     for profile in catalogue_profiles()? {
         let data = catalogue_case(source, &profile)?;
         let file = format!("{}.mkv", profile.name);
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(&profile.name, &file, &data, vec![]));
     }
     let count = rows.len();
@@ -2868,15 +2849,10 @@ fn playback_capsules(paths: &Paths) -> Result<String, String> {
     let text = fs::read_to_string(paths.root.join(PLAYBACK_CORPUS))
         .map_err(|e| format!("{PLAYBACK_CORPUS}: {e}"))?;
     let manifest = json::parse(&text).map_err(|e| format!("{PLAYBACK_CORPUS}: {e}"))?;
-    let rows = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("playback manifest has no cases")?;
+    let rows = manifest.list("cases")?;
     for row in rows {
         let field = |key: &str| {
-            row.get(key)
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("playback case without {key}"))
+            json::string_field(row, key).ok_or_else(|| format!("playback case without {key}"))
         };
         let id = field("id")?;
         let source_path = field("source")?;
@@ -2895,13 +2871,10 @@ fn playback_capsules(paths: &Paths) -> Result<String, String> {
             return Err(format!("{id}: capsule differs from the manifest"));
         }
         let file = field("file")?;
-        if Path::new(file)
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+        if !crate::files::plain(file) {
             return Err(format!("{id}: file escapes the corpus"));
         }
-        write(&output.join(file), &capsule)?;
+        write(output.join(file), &capsule)?;
     }
     Ok(format!("Built {} playback capsules", rows.len()))
 }

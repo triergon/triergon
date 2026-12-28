@@ -7,16 +7,18 @@
 //! makes turns the track's packets into [`BitmapInput`]s for the
 //! [`DvdReceiver`](crate::subtitles::bitmap::DvdReceiver).
 use crate::subtitles::bitmap::{BitmapInput, BitmapScope, DvdBridgeConfig};
+use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::container::{Delivery, PacketScope};
 use triergon_core::{Error, Result, WorkBudget};
-use triergon_isobmff::config::{ConfigurationLimits, ObjectTypeScan};
-use triergon_playback::{
-    Delivery, Event, Output, TrackKey,
-    mp4::{Mp4Event, Mp4Packet},
+use triergon_isobmff::{
+    config::{ConfigurationLimits, ObjectTypeScan},
+    movie::{SampleDescription, SourceTimeBase},
+    payload::SourcePacket,
 };
 use triergon_subtitles::{compat, pgs::Clock};
 
-/// The object type of DVD subpicture streams.
-const OBJECT_TYPE_VOBSUB: u8 = 0xe0;
+/// The MPEG-4 object type of a DVD subpicture (`mp4s`) sample entry.
+pub const OBJECT_TYPE_VOBSUB: u8 = 0xe0;
 
 /// Reads one DVD subtitle track's sample entry.
 #[derive(Debug)]
@@ -27,31 +29,43 @@ pub struct Mp4DvdSetup {
 }
 
 impl Mp4DvdSetup {
-    /// Bind from a current MP4 packet output of the track.
-    pub fn new(output: &Output, limits: ConfigurationLimits) -> Result<Self> {
-        let Event::Mp4(Mp4Event::Packet(packet)) = output.event() else {
-            return Err(Error::Invalid("MP4 DVD track needs an MP4 packet"));
-        };
-        let configuration = &packet.configuration;
-        if configuration.track.handler != *b"subp" || configuration.description.format != *b"mp4s" {
+    /// Starts reading the sample entry selected for a DVD subtitle track.
+    /// The handler must be `subp` and the sample entry must be `mp4s`.
+    pub fn from_description(
+        source: PacketScope<'_>,
+        track: u32,
+        handler: [u8; 4],
+        revision: u64,
+        description: &SampleDescription,
+        limits: ConfigurationLimits,
+    ) -> Result<Self> {
+        if handler != *b"subp" || description.format != *b"mp4s" {
             return Err(Error::Unsupported(
                 "MP4 DVD track requires a subp mp4s entry",
             ));
         }
         Ok(Self {
-            scan: ObjectTypeScan::new(&configuration.description, limits)?,
+            scan: ObjectTypeScan::new(description, limits)?,
             scope: BitmapScope {
-                source: output.source_id(),
-                track: u64::from(configuration.track.track_id),
-                generation: output.generation(),
-                configuration: configuration.revision,
+                source: source.source,
+                track: u64::from(track),
+                generation: source.generation,
+                configuration: revision,
             },
-            epoch: output.epoch(),
+            epoch: source.epoch,
         })
     }
 
-    /// The track once its entry is read; `None` to yield.
-    pub fn poll(&mut self, work: &mut WorkBudget) -> Result<Option<Mp4DvdTrack>> {
+    /// The track once its entry is read; `None` to yield. `Cancelled` leaves
+    /// the setup where it was.
+    pub fn step(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Mp4DvdTrack>> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let Some((object_type, specific)) = self.scan.poll(work)? else {
             return Ok(None);
         };
@@ -76,6 +90,19 @@ impl Mp4DvdSetup {
     }
 }
 
+/// The selection and media clock of an ISO BMFF subtitle sample.
+#[derive(Clone, Copy, Debug)]
+pub struct SelectedSample {
+    /// Track ID of the source sample.
+    pub track: u32,
+    /// Revision of its sample description.
+    pub configuration: u64,
+    /// The track's media timescale.
+    pub clock: SourceTimeBase,
+    /// Whether this packet is delivered and how.
+    pub delivery: Delivery,
+}
+
 /// One DVD subtitle track of an MP4 movie and its decoder settings.
 #[derive(Debug)]
 pub struct Mp4DvdTrack {
@@ -95,47 +122,48 @@ impl Mp4DvdTrack {
         self.config.clone()
     }
 
-    /// The track's packet in `output` on its media clock, `None` for another
-    /// track or an unselected one. The packet keeps its source facts.
-    pub fn packet(&self, output: &Output, sequence: u64) -> Result<Option<BitmapInput<Mp4Packet>>> {
-        let track = u32::try_from(self.scope.track).map_err(|_| Error::Overflow)?;
-        if output.delivery() == Delivery::Unselected
-            || output.event().track() != Some(TrackKey::Mp4(track))
+    /// The bound track's complete sample with its media times. Returns `None`
+    /// for another track or an unselected sample. Refuses a mismatched scope or
+    /// missing clock.
+    pub fn packet_from_source(
+        &self,
+        source: PacketScope<'_>,
+        selected: SelectedSample,
+        packet: &SourcePacket,
+        sequence: u64,
+    ) -> Result<Option<BitmapInput<SourcePacket>>> {
+        if selected.delivery == Delivery::Unselected
+            || u64::from(selected.track) != self.scope.track
         {
             return Ok(None);
         }
-        let Event::Mp4(Mp4Event::Packet(packet)) = output.event() else {
-            return Ok(None);
-        };
-        if output.source_id() != self.scope.source {
+        if source.source != self.scope.source || packet.source != source.source {
             return Err(Error::SourceMismatch);
         }
-        if output.generation() != self.scope.generation {
+        if !packet.payload.belongs_to(source.pool) {
+            return Err(Error::ForeignPool);
+        }
+        if source.generation != self.scope.generation {
             return Err(Error::StaleGeneration {
                 expected: self.scope.generation,
-                received: output.generation(),
+                received: source.generation,
             });
         }
-        if output.epoch() != self.epoch || packet.configuration.revision != self.scope.configuration
-        {
+        if source.epoch != self.epoch || selected.configuration != self.scope.configuration {
             return Err(Error::Invalid("MP4 DVD configuration changed"));
         }
-        let base = packet.configuration.track.base.require()?;
+        let base = selected.clock.require()?;
         let ticks = |t: Option<i128>| {
             t.map(i64::try_from)
                 .transpose()
                 .map_err(|_| Error::Overflow)
         };
-        let sample = &packet.source.sample;
+        let sample = &packet.sample;
         Ok(Some(BitmapInput {
             scope: self.scope,
             sequence,
-            raw: packet.source.payload.clone(),
-            clock: Clock {
-                pts: ticks(sample.cts_ticks)?,
-                dts: ticks(sample.dts_ticks)?,
-                timebase: base,
-            },
+            raw: packet.payload.clone(),
+            clock: Clock::timestamps(ticks(sample.cts_ticks)?, ticks(sample.dts_ticks)?, base),
             duration: Some(i64::from(sample.duration_ticks)),
             metadata: packet.clone(),
         }))

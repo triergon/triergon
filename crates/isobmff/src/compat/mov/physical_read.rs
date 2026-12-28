@@ -1,10 +1,16 @@
 //! Physical reads for description recovery: the bytes of a packet that lie before the
 //! physical end of the file, read as FFmpeg's MOV demuxer reads a packet the file ends
 //! inside. The source declarations stay as stated.
-use crate::table::recovery::{DescriptionEvent, DescriptionRead};
+use crate::compat::mov::{
+    range_read::{self, RangeReadTexts, RangeReader},
+    recovery::{DescriptionEvent, DescriptionRead},
+};
 use std::{ops::Range, sync::atomic::AtomicBool};
-use triergon_core::{
-    BudgetVec, Bytes, Error, InputCursor, InputToken, Result, SourceId, Step, WorkBudget,
+use triergon_core::{Bytes, Error, InputCursor, InputToken, Result, SourceId, Step, WorkBudget};
+
+const TEXTS: RangeReadTexts = RangeReadTexts {
+    moved: "input changed outside physical reader",
+    finished: "physical reader completed",
 };
 
 /// A plan to read the bytes of one [`DescriptionEvent`]'s packet that lie before the
@@ -159,12 +165,7 @@ pub struct PhysicalPayload {
 pub struct PhysicalReader {
     event: DescriptionEvent,
     plan: PhysicalRead,
-    token: InputToken,
-    position: u64,
-    length: usize,
-    buffer: Option<BudgetVec<u8>>,
-    freeze_paid: bool,
-    failed: Option<Error>,
+    reader: RangeReader,
 }
 impl PhysicalReader {
     /// Reserves the buffer and requests the plan's first available byte. Fails with
@@ -178,13 +179,14 @@ impl PhysicalReader {
         plan: PhysicalRead,
         maximum_packet: usize,
     ) -> Result<Self> {
-        if !input.budget().same_pool(&plan.origin_pool) {
-            return Err(Error::ForeignPool);
-        }
-        if input.source() != plan.origin_source {
-            return Err(Error::SourceMismatch);
-        }
-        require_token(input.token(), &plan.origin_token)?;
+        crate::require_bound_input(
+            input,
+            &plan.origin_pool,
+            plan.origin_source,
+            &plan.origin_token,
+            input.position(),
+            TEXTS.moved,
+        )?;
         if input.capabilities().length != Some(plan.physical_length)
             || !input.capabilities().random_access
             || event.packet.as_ref().map(|p| &p.source_range) != Some(&plan.requested)
@@ -193,38 +195,17 @@ impl PhysicalReader {
         {
             return Err(Error::Unsupported("physical read event/source binding"));
         }
-        let size = usize::try_from(
-            plan.requested
-                .end
-                .checked_sub(plan.requested.start)
-                .ok_or(Error::Overflow)?,
-        )
-        .map_err(|_| Error::Overflow)?;
+        let size = range_read::length(&plan.requested)?;
         if size > maximum_packet {
             return Err(Error::Limit {
                 requested: size,
                 maximum: maximum_packet,
             });
         }
-        let length = usize::try_from(
-            plan.available
-                .end
-                .checked_sub(plan.available.start)
-                .ok_or(Error::Overflow)?,
-        )
-        .map_err(|_| Error::Overflow)?;
-        let mut buffer = BudgetVec::new(input.budget());
-        buffer.try_reserve_exact(length)?;
-        input.request_range(plan.available.start)?;
         Ok(Self {
+            reader: RangeReader::new(input, &plan.available, TEXTS)?,
             event,
-            token: input.token(),
-            position: plan.available.start,
             plan,
-            length,
-            buffer: Some(buffer),
-            freeze_paid: false,
-            failed: None,
         })
     }
     /// Reads toward the end of the available range. Fails with `Error::Truncated` when the
@@ -236,99 +217,20 @@ impl PhysicalReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<PhysicalPayload>> {
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        let result = self.poll_inner(input, work, cancel);
-        if let Err(error) = result
-            && !matches!(error, Error::Backpressure { .. })
-        {
-            self.buffer = None;
-            self.failed = Some(error);
-        }
-        result
-    }
-    fn poll_inner(
-        &mut self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Step<PhysicalPayload>> {
-        if !input.budget().same_pool(&self.plan.origin_pool) {
-            return Err(Error::ForeignPool);
-        }
-        if input.source() != self.plan.origin_source {
-            return Err(Error::SourceMismatch);
-        }
-        require_token(input.token(), &self.token)?;
-        if input.position() != self.position {
-            return Err(Error::Invalid("input changed outside physical reader"));
-        }
-        input.read_into(&mut [], work, cancel)?;
-        if work.remaining() == 0 {
-            return Ok(Step::Yield);
-        }
-        loop {
-            let buffer = self
-                .buffer
-                .as_mut()
-                .ok_or(Error::Invalid("physical reader completed"))?;
-            if buffer.len() == self.length {
-                if work.remaining() == 0 {
-                    return Ok(Step::Yield);
-                }
-                if !self.freeze_paid {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
-                    self.freeze_paid = true;
-                }
-                let buffer = self
-                    .buffer
-                    .take()
-                    .ok_or(Error::Invalid("physical buffer absent"))?;
-                let payload = match buffer.freeze() {
-                    Ok(payload) => payload,
-                    Err(failure) => {
-                        self.buffer = Some(failure.value);
-                        return Err(failure.error);
-                    }
-                };
-                return Ok(Step::Ready(PhysicalPayload {
-                    event: self.event.clone(),
-                    plan: self.plan.clone(),
-                    payload,
-                    source: input.source(),
-                    token: self.token.clone(),
-                }));
+        let Self {
+            event,
+            plan,
+            reader,
+        } = self;
+        let token = reader.token();
+        reader.poll(input, &plan.origin_pool, work, cancel, |payload| {
+            PhysicalPayload {
+                event: event.clone(),
+                plan: plan.clone(),
+                payload,
+                source: plan.origin_source,
+                token,
             }
-            let remaining = self.length - buffer.len();
-            match input.read_append(buffer, remaining, work, cancel)? {
-                Step::Ready(_) => {
-                    self.position = input.position();
-                }
-                Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
-                Step::Yield => return Ok(Step::Yield),
-                Step::End(_) => return Err(Error::Truncated),
-            }
-        }
+        })
     }
-}
-fn require_token(token: InputToken, expected: &InputToken) -> Result<()> {
-    if token.generation() != expected.generation() {
-        return Err(Error::StaleGeneration {
-            expected: expected.generation(),
-            received: token.generation(),
-        });
-    }
-    if token.request() != expected.request() {
-        return Err(Error::StaleRequest {
-            expected: expected.request(),
-            received: token.request(),
-        });
-    }
-    if token != *expected {
-        return Err(Error::ForeignPool);
-    }
-    Ok(())
 }

@@ -1,8 +1,11 @@
-//! Real resumable CuePoint parsing/transaction assembly. Output is explicitly
-//! source-ordered; index normalization/tie policy is NOT declared complete here.
+//! Resumable CuePoint parsing in source order.
 use super::Cue;
-use crate::ebml::{self, ChildCursor};
-use crate::step::{ParseStep, Required, check};
+use crate::ebml::{self, ChildCursor, ChildStep};
+use crate::ids::{
+    CUE_BLOCK_NUMBER, CUE_CLUSTER_POSITION, CUE_CODEC_STATE, CUE_POINT, CUE_RELATIVE_POSITION,
+    CUE_TIME, CUE_TRACK, CUE_TRACK_POSITIONS,
+};
+use crate::step::{ParseStep, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec};
 use crate::{Error, Result};
 use std::sync::atomic::AtomicBool;
@@ -14,6 +17,15 @@ struct Position {
     relative: Option<u64>,
     block: Option<u64>,
     codec_state: u64,
+}
+/// The first of each field of a CueTrackPositions.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fields {
+    track: Option<u64>,
+    cluster: Option<u64>,
+    relative: Option<u64>,
+    block: Option<u64>,
+    codec_state: Option<u64>,
 }
 #[derive(Debug)]
 pub(crate) struct SourceOrderedCues {
@@ -57,13 +69,11 @@ enum Phase {
 pub(crate) struct CuesJob {
     source: SharedBytes,
     segment: u64,
-    segment_end: Option<u64>,
     limit: usize,
     root: ChildCursor,
-    // The first CueTime and the first of each position field read in the current
-    // CuePoint and CueTrackPositions.
+    // The first CueTime of the current CuePoint.
     ticks: Option<u64>,
-    fields: [Option<u64>; 5],
+    fields: Fields,
     positions: CopyVec<Position>,
     output: CopyVec<Cue>,
     phase: Phase,
@@ -73,7 +83,6 @@ impl CuesJob {
     pub(crate) fn new(
         source: SharedBytes,
         segment: u64,
-        segment_end: Option<u64>,
         limit: usize,
         pool: &Budget,
     ) -> Result<Self> {
@@ -84,11 +93,10 @@ impl CuesJob {
         Ok(Self {
             source,
             segment,
-            segment_end,
             limit,
             root: ChildCursor::new(0..len),
             ticks: None,
-            fields: [None; 5],
+            fields: Fields::default(),
             positions: CopyVec::new(pool),
             output: CopyVec::new(pool),
             phase: Phase::Root,
@@ -100,25 +108,35 @@ impl CuesJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SourceOrderedCues>> {
-        if self.failed {
-            return Err(Error::Invalid("Cues job requires replacement after error"));
-        }
-        let result = self.advance(work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
+    #[inline]
+    fn position(&self) -> Result<Position> {
+        let track = self
+            .fields
+            .track
+            .filter(|n| *n != 0)
+            .ok_or(Error::Invalid("missing CueTrack"))?;
+        let cluster = self
+            .segment
+            .checked_add(
+                self.fields
+                    .cluster
+                    .ok_or(Error::Invalid("missing CueClusterPosition"))?,
+            )
+            .ok_or(Error::Overflow)?;
+        if self.fields.block == Some(0) {
+            return Err(Error::Invalid("zero CueBlockNumber"));
+        }
+        Ok(Position {
+            track,
+            cluster,
+            relative: self.fields.relative,
+            block: self.fields.block,
+            codec_state: self.fields.codec_state.unwrap_or(0),
+        })
+    }
+
     fn advance(
         &mut self,
         work: &mut WorkBudget,
@@ -128,8 +146,8 @@ impl CuesJob {
             check(cancel)?;
             match &mut self.phase {
                 Phase::Root => match self.root.step(&self.source, work, cancel)? {
-                    ParseStep::Yield => return Ok(ParseStep::Yield),
-                    ParseStep::Event(None) => {
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::End => {
                         let entries = self.output.take()?;
                         self.phase = Phase::Done;
                         return Ok(ParseStep::Event(SourceOrderedCues {
@@ -137,31 +155,28 @@ impl CuesJob {
                             entries,
                         }));
                     }
-                    ParseStep::Event(Some(child)) => {
-                        if child.id == 0xbb {
-                            self.positions.reset();
+                    ChildStep::Child(child) => {
+                        if child.id == CUE_POINT {
                             self.ticks = None;
                             self.phase = Phase::Point(ChildCursor::new(child.payload));
                         }
                     }
-                    _ => return Err(Error::Invalid("invalid Cues root transition")),
                 },
                 Phase::Point(point) => match point.step(&self.source, work, cancel)? {
-                    ParseStep::Yield => return Ok(ParseStep::Yield),
-                    ParseStep::Event(None) => {
-                        let ticks = self.ticks.required("missing CueTime")?;
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::End => {
+                        let ticks = self.ticks.ok_or(Error::Invalid("missing CueTime"))?;
                         if self.positions.len() == 0 {
                             return Err(Error::Invalid("missing CueTrackPositions"));
                         }
                         self.phase = Phase::ReserveMerge { ticks };
                     }
-                    ParseStep::Event(Some(child)) => match child.id {
+                    ChildStep::Child(child) => match child.id {
                         // A repeated child is passed over (RFC 8794 §12).
-                        0xb3 => {
-                            let ticks = ebml::uint(&self.source[child.payload])?;
-                            self.ticks.get_or_insert(ticks);
+                        CUE_TIME if self.ticks.is_none() => {
+                            self.ticks = Some(ebml::uint(&self.source[child.payload])?);
                         }
-                        0xb7 => {
+                        CUE_TRACK_POSITIONS => {
                             if self
                                 .output
                                 .len()
@@ -171,7 +186,7 @@ impl CuesJob {
                             {
                                 return Err(Error::Policy("cue entries"));
                             }
-                            self.fields = [None; 5];
+                            self.fields = Fields::default();
                             self.phase = Phase::Position {
                                 point: *point,
                                 cursor: ChildCursor::new(child.payload),
@@ -179,47 +194,28 @@ impl CuesJob {
                         }
                         _ => (),
                     },
-                    _ => return Err(Error::Invalid("invalid CuePoint transition")),
                 },
                 Phase::Position { point, cursor } => {
                     match cursor.step(&self.source, work, cancel)? {
-                        ParseStep::Yield => return Ok(ParseStep::Yield),
-                        ParseStep::Event(Some(child)) => {
-                            let index = match child.id {
-                                0xf7 => 0,
-                                0xf1 => 1,
-                                0xf0 => 2,
-                                0x5378 => 3,
-                                0xea => 4,
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::Child(child) => {
+                            let field = match child.id {
+                                CUE_TRACK => &mut self.fields.track,
+                                CUE_CLUSTER_POSITION => &mut self.fields.cluster,
+                                CUE_RELATIVE_POSITION => &mut self.fields.relative,
+                                CUE_BLOCK_NUMBER => &mut self.fields.block,
+                                CUE_CODEC_STATE => &mut self.fields.codec_state,
                                 _ => continue,
                             };
-                            let value = ebml::uint(&self.source[child.payload])?;
-                            self.fields[index].get_or_insert(value);
-                        }
-                        ParseStep::Event(None) => {
-                            let track = self.fields[0]
-                                .filter(|n| *n != 0)
-                                .required("missing CueTrack")?;
-                            let cluster = self
-                                .segment
-                                .checked_add(self.fields[1].required("missing CueClusterPosition")?)
-                                .ok_or(Error::Overflow)?;
-                            if self.segment_end.is_some_and(|end| cluster >= end) {
-                                return Err(Error::Invalid("cue outside Segment"));
+                            if field.is_none() {
+                                *field = Some(ebml::uint(&self.source[child.payload])?);
                             }
-                            if self.fields[3] == Some(0) {
-                                return Err(Error::Invalid("zero CueBlockNumber"));
-                            }
-                            self.positions.push(Position {
-                                track,
-                                cluster,
-                                relative: self.fields[2],
-                                block: self.fields[3],
-                                codec_state: self.fields[4].unwrap_or(0),
-                            })?;
-                            self.phase = Phase::PositionAppend(*point);
                         }
-                        _ => return Err(Error::Invalid("invalid cue position transition")),
+                        ChildStep::End => {
+                            let point = *point;
+                            self.positions.push(self.position()?)?;
+                            self.phase = Phase::PositionAppend(point);
+                        }
                     }
                 }
                 Phase::PositionAppend(point) => match self.positions.step(work, cancel)? {

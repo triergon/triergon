@@ -6,9 +6,10 @@ this). Two of its modules derive from other software and keep their notices.
 
 ## zlib (`xtask/src/zlib.rs`)
 
-An altered Rust rendering of the deflate algorithms in zlib 1.2.12 (`deflate.c`,
-`trees.c`), used only to regenerate the authored zlib test fixtures byte for
-byte. It is not the original software.
+The level-0 stored-block writer adapts the layout in zlib 1.2.12
+(`deflate.c`). Authored level-6 fixture streams use
+[`harness/fixtures/zlib-outputs.json`](../harness/fixtures/zlib-outputs.json),
+keyed by input SHA-256, compression level and strategy.
 
 ```
 Copyright (C) 1995-2022 Jean-loup Gailly and Mark Adler

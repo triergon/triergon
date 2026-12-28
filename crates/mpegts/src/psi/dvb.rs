@@ -6,26 +6,16 @@ use triergon_core::{Error, Result};
 /// follows. The stream itself cannot prove it: neither a tag, a registration nor a
 /// private data specifier establishes DVB.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum DescriptorNamespace {
     /// No out-of-band context: DVB and ATSC private descriptors stay opaque.
     #[default]
-    Unspecified,
-    /// The caller has identified the transport as DVB, with the evidence it relies on.
-    // A fieldless DVB variant measured +0.144% on short transport fault reads.
-    Dvb(DvbNamespaceEvidence),
+    Unspecified = 2,
+    /// The caller has identified the transport as DVB through out-of-band context.
+    Dvb = 0,
     /// The caller has identified the transport as ATSC. Private audio
     /// stream types follow A/53 Part 3 §5.7 in this namespace.
-    Atsc,
-}
-
-/// What the caller's DVB declaration rests on. Both values mean the same to the parser;
-/// they record the caller's reason, not anything on the wire.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DvbNamespaceEvidence {
-    /// The caller declared a DVB transport profile for the input.
-    CallerDeclaredTransportProfile,
-    /// An out-of-band service contract establishes DVB signalling.
-    OutOfBandServiceContract,
+    Atsc = 4,
 }
 
 /// A DVB subtitling descriptor (tag 0x59, EN 300 468 §6.2.41), borrowed from the PMT's
@@ -143,19 +133,10 @@ pub struct DvbSubtitlingSignalling {
     pub audio_conflict: bool,
 }
 
-/// Which streams [`ElementaryStream::dvb_single_service_view`] projects: only one that signals a
-/// single subtitling service.
-#[cfg(feature = "reference-trace")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DvbViewProfile {
-    /// The view of a stream that signals a single subtitling service.
-    SingleService,
-}
 /// The single-service view of a DVB subtitling descriptor, as the reference demuxer exports it.
 #[cfg(feature = "reference-trace")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DvbSingleServiceView<'a> {
-    profile: DvbViewProfile,
     /// The service entry the view is taken from.
     pub source: DvbSubtitlingService<'a>,
     /// The composition and ancillary page IDs, big endian, then the subtitling type; the
@@ -201,7 +182,7 @@ impl ElementaryStream {
     /// not parsed in a DVB namespace, which says nothing of its services. The descriptors stay
     /// in [`Self::descriptors`].
     pub fn dvb_subtitling_signalling(&self) -> Option<DvbSubtitlingSignalling> {
-        if !matches!(self.namespace, DescriptorNamespace::Dvb(_)) {
+        if !matches!(self.namespace, DescriptorNamespace::Dvb) {
             return None;
         }
         Some(DvbSubtitlingSignalling {
@@ -228,10 +209,7 @@ impl ElementaryStream {
     /// loop consists of one subtitling descriptor with one service. Other signalling
     /// returns `Unsupported`.
     #[cfg(feature = "reference-trace")]
-    pub fn dvb_single_service_view(
-        &self,
-        profile: DvbViewProfile,
-    ) -> Result<DvbSingleServiceView<'_>> {
+    pub fn dvb_single_service_view(&self) -> Result<DvbSingleServiceView<'_>> {
         if self.codec_identification() != CodecIdentification::DvbSubtitles
             || self.dvb.descriptors != 1
             || self.dvb.services != 1
@@ -253,7 +231,6 @@ impl ElementaryStream {
             .ok_or(Error::Invalid("DVB service extent"))?;
         let source = DvbSubtitlingService::read(raw).ok_or(Error::Invalid("DVB service extent"))?;
         Ok(DvbSingleServiceView {
-            profile,
             source,
             bytes: [raw[4], raw[5], raw[6], raw[7], raw[3]],
         })

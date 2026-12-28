@@ -13,30 +13,31 @@ native library.
 
 ```rust
 use triergon_session::{
-    AudioSession, DynAudioDecoder, DynVideoDecoder, FeedError, PcmBlock, QueueLimits,
-    VideoSession, audio,
+    AudioSession, DEFAULT_LEAD_NS, DynAudioDecoder, DynVideoDecoder, Error,
+    PcmBlock, QueueLimits, VideoSession,
 };
 
 // With the `codecs` feature the decoders come from `video_decoder(VideoCodec::H264)` and
-// `audio_decoder(AudioCodec::Aac)`; `StreamSelection::load` starts both sessions with them.
+// `audio_decoder(AudioCodec::Aac, &[])`, which returns a `Result`.
+// `StreamSelection::load` starts both sessions with the configured decoders.
 fn play(
     video_decoder: Box<DynVideoDecoder>,
     audio_decoder: Option<Box<DynAudioDecoder>>,
     access_unit: &[u8],
     pts_ns: i64,
     clock_ns: i64,
-) -> Result<(), FeedError> {
+) -> Result<(), Error> {
     let mut video = VideoSession::new(QueueLimits::VIDEO);
     video.load(Some(video_decoder));
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
     audio.load(audio_decoder);
 
-    video.feed(access_unit, Some(pts_ns))?;     // Err(Backpressure): keep and retry
+    video.feed(access_unit, Some(pts_ns))?;     // On Error::Backpressure, keep the unit and retry.
     if video.step(Some(clock_ns)) {
         if let Some(picture) = video.latest() { /* sequence, generation, pts, rgba */ }
     }
     let mut pcm = PcmBlock::default();
-    audio.pull(Some(clock_ns), audio::DEFAULT_LEAD_NS, &mut pcm);
+    audio.pull(Some(clock_ns), DEFAULT_LEAD_NS, &mut pcm);
     Ok(())
 }
 ```
@@ -51,6 +52,19 @@ and Vorbis (see `audio_configuration`) and ignores it for the others. Without th
 `codecs` feature, implement `VideoDecoder` and `AudioDecoder` (re-exported from
 triergon-codec) yourself.
 
+## Concealment
+
+Check `PcmBlock::concealment` before submitting a block to the sink. It combines the
+reports of the access units that contributed samples, including a partly trimmed
+unit. A unit that contributes no samples adds no flags. A frame carried across a
+change in rate or layout contributes its report to the block that receives it.
+The end-of-stream drain adds no new access-unit report.
+
+Use `TrackDecoder::decode` when the caller needs a separate report for each packet.
+It returns `Decoded` alongside the output in `AudioFrame`, including a report for
+packets whose samples are fully trimmed. Inspect `concealment` before rendering or
+storing the PCM and use `downmix` for stream-supplied mix levels.
+
 ## Features
 
 | Feature | Default | Effect |
@@ -59,17 +73,17 @@ triergon-codec) yourself.
 | `hevc-simd` | off | The HEVC decoder's nightly-only `std::simd` kernels; identical output |
 | `aac-simd` | off | The [AAC decoder's](../codec-aac/README.md#features) nightly-only `std::simd` SBR QMF banks |
 
-For ADTS packets carrying an explicit container priming edit, use
-`compat::aac::adts_decoder(PrimingPolicy::Container)` and apply the edit to
-the decoded PCM. The default AAC decoder uses the encoder signature.
+The default ADTS decoder leaves priming discard to the caller. Apply any
+container priming edit to its decoded PCM. To follow a recognised encoder
+delay signature, build the decoder with
+`triergon_codec_aac::Decoder::new().with_priming_policy(compat::aac::PrimingPolicy::EncoderSignature)`.
 
-Use `TrackDecoder::aac_access_units_in` to decode raw AAC-LC from a checked
+Use `TrackDecoder::aac_access_units_in` to decode raw AAC-LC from its
 AudioSpecificConfig with a fixed layout or a Program Configuration Element.
 `TrackDecoder::aac_access_units_with_layout_in` accepts
 `compat::aac::Policy::ConventionalSurround` for fixed layouts. Call
-`TrackDecoder::into_decoder` to use the configured decoder in an audio session; with
-parsed facts for a fixed layout, `AacAccessUnitConfig::decoder_with_layout_in` builds
-one directly.
+`TrackDecoder::into_decoder` to use the configured decoder in an audio session.
+Use `triergon_codec_aac::RawLcDecoder` to configure or decode raw AAC-LC directly.
 
 ## Supported
 
@@ -84,39 +98,53 @@ configuration (Matroska CodecPrivate, ISO BMFF codec records, Ogg headers). For 
 a track with an AudioSpecificConfig takes raw LC packets. An AAC track without
 configuration takes ADTS packets. Use `aac_access_units_in` when the packet's sample
 description supplies a different configuration.
+
+Feed the original container packets to a configured raw AAC-LC `TrackDecoder`.
+For AAC framed by `triergon_framing::compat::nal::access::AccessUnits`, use
+`audio_decoder(AudioCodec::Aac, &[])` or `audio_decoder_in` to decode its ADTS
+access units.
+
 `TrackDecoder::decode(packet, frame)` drops what the container marks for
 discarding: the packet's `Trim`, samples before time zero (Matroska CodecDelay, Ogg
 pre-skip) and the decoder's start delay (`AudioDecoder::delay`, the Opus pre-skip), a
 start trim carrying into the next packet when it is longer than one.
 `AudioSession::feed_packet` does the same for a clock-paced session. Both sessions'
 `feed_packet` methods accept decoder-ready packets and round their presentation
-times down to nanoseconds. `examples/decode_audio.rs` decodes the first audio track
-of any file `triergon::open_blocking` opens.
+times down to nanoseconds. The comparison example `examples/decode_audio.rs`
+writes interleaved f32le when the first audio track has a supported codec.
+It reports PCM and decoder diagnostics to stderr.
+
+`examples/session_decode.rs` writes planar PCM or stereo device samples from a
+bounded session. Its `--audio-policy reference` option selects the compatibility
+decoder for AC-3, E-AC-3, DTS, MPEG audio and Opus.
 
 The `mix` module holds the stereo downmix and the s16 conversion.
 
 ## Behaviour and limits
 
 - **Queues.** `QueueLimits::VIDEO` holds 120 units / 32 MiB (16 MiB per unit);
-  `QueueLimits::AUDIO` 256 units / 4 MiB (1 MiB per unit). A full queue
-  returns `FeedError::Backpressure` and the caller keeps the unit. Empty or
-  oversized units, and units fed after `end_of_stream`, are `FeedError::Invalid`;
-  feeding with no decoder or after a failure is `FeedError::Idle`.
+  `QueueLimits::AUDIO` 256 units / 4 MiB (1 MiB per unit). Queued payloads share
+  a byte buffer that releases capacity as the queue drains. A full queue
+  returns `Error::Backpressure` and the caller keeps the unit. Available bytes
+  are zero if there is no slot. An oversized unit returns `Error::Limit`, and
+  a queue with zero slots returns `Error::Policy`. Empty input and input after
+  `finish` return `Error::Invalid`. Feeding with no decoder or after a
+  failure returns `Error::Closed`. An allocation refusal leaves the unit unqueued.
 - **Video timing.** Each picture keeps the PTS its access unit carried through
   decoder reordering. The session holds at most one converted picture ahead
   of the clock and publishes it when `clock_ns >= pts` (or immediately when
   either is unknown). `Published::sequence` increases across generations so a
   texture cache never confuses streams.
 - **Audio timing.** `pull` decodes queued units whose PTS minus `lead_ns` has
-  been reached. The caller passes the lead; `audio::DEFAULT_LEAD_NS` is 120 ms.
+  been reached. The caller passes the lead. `DEFAULT_LEAD_NS` is 120 ms.
   A sample-rate change ends the current block.
 - **Lifecycle.** Both lanes share one vocabulary. `load(Some(decoder))` starts a new
   stream and `load(None)` unloads the lane (`SessionState::Idle`, and no picture);
-  `flush` is a seek: the queue is discarded and the decoder reset, the lane keeps its
+  `reset` is a seek: the queue is discarded and the decoder reset, the lane keeps its
   decoder, and the video lane keeps its last picture on screen. Both advance
-  `generation()`. `end_of_stream` drains the decoder; the state then becomes
+  `generation()`. `finish` drains the decoder; the state then becomes
   `SessionState::Ended`. A decoder refusal is `SessionState::Failed` until the
-  next load or flush, or under `OnRefusal::Skip` drops that unit; `refusals`
+  next load or reset, or under `OnRefusal::Skip` drops that unit; `refusals`
   and `last_refusal` count and name the refusals of the current stream.
 - **Letterbox.** Each picture goes through one `triergon_pixel::letterbox::Scaler`
   into the lane's `Canvas`; the fit, padding and conversion rules are in
@@ -129,15 +157,15 @@ The `mix` module holds the stereo downmix and the s16 conversion.
   in integers as FFmpeg's resampler mixes them
   ([harness/codecs/downmix-integer.md](../../harness/codecs/downmix-integer.md)). Float
   mixes become s16 rounded toward negative infinity and saturated (`mix::to_s16`).
-- **Stream selection.** `StreamSelection` names a stream's video codec and its
-  audio codec, if any. `StreamSelection::load` starts both sessions with the
-  matching decoders; with `audio: None` the audio session stays `Idle`.
+- **Stream selection.** `StreamSelection` names the video and audio codecs
+  present in a stream. `StreamSelection::load` starts the selected decoders.
+  A lane with no selected codec is unloaded and reports `Idle`.
 
 ## Conformance
 
 The [clocked video comparison](../../harness/features/video-session-clock/contract.json)
 checks AVC and HEVC picture order, exact clock release and retained RGBA canvas
-bytes, plus queue and decoder refusals, flush and unload. The existing session
+bytes, plus queue and decoder refusals, reset and unload. The existing session
 grades compare decoded output and the declared mid-GOP reset behaviour.
 The [track reset comparison](../../harness/codecs/session-cases.json) covers
 `TrackDecoder` restarts after actual AAC, AC-3, E-AC-3, DTS, FLAC, MPEG

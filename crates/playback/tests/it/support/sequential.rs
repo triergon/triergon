@@ -62,7 +62,7 @@ pub(crate) fn player(
     raw: &[u8],
     live: bool,
     limits: ProgressiveLimits,
-) -> (Player<Observed>, Budget, Arc<AtomicUsize>, Calls) {
+) -> (QueuedPlayer<Observed>, Budget, Arc<AtomicUsize>, Calls) {
     let b = pool();
     let gate = Arc::new(AtomicUsize::new(usize::MAX));
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -93,7 +93,7 @@ pub(crate) fn player(
     run_open(&mut open, 1).unwrap();
     let opened = open.finish().unwrap();
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !index.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+    bounded("MP4 plan", || index.poll(&mut WorkBudget::new(1), &off())).unwrap();
     let plan = index.finish().unwrap();
     let engine = if live {
         Engine::mp4_progressive(opened.input, plan, 1 << 20, limits).unwrap()
@@ -101,7 +101,7 @@ pub(crate) fn player(
         Engine::mp4(opened.input, plan, 1 << 20).unwrap()
     };
     (
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,

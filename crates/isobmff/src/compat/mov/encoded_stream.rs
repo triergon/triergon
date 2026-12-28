@@ -6,19 +6,27 @@
 use crate::{
     CursorStatus, Limits, Next,
     boxes::{BoxChildren, BoxView},
-    compat::mov::{clocks::MediaClock, view::StreamView},
+    compat::mov::{
+        clocks::MediaClock,
+        encoded_contexts::WaveObservation,
+        encoded_metadata::{EncodedSelection, EncodedSource, handler, language},
+        view::StreamView,
+    },
     config::{
         ConfigurationLimits, DtsCoreDescription, EsdsProfile, EsdsWalk, check_configuration_size,
         check_dts_sample_entry, check_mp4a_dts, dts_entry_children, dts_object_type,
-        quicktime_sound_extensions,
     },
     fields,
     movie::{EntryLayout, SampleDescription, TrackHeader},
+    quicktime::{SOUND_V1_BYTES, SoundV1Source, WaveChild, WaveFields, sound_v2_extensions},
     table::SampleTable,
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, InputCursor, InputToken, Result, SourceId, WorkBudget};
 use triergon_framing::opus::{self, OpusHead};
+
+/// The major brands of the files every view reads.
+const ADMITTED_BRANDS: [[u8; 4]; 4] = [*b"isom", *b"iso2", *b"mp41", *b"mp42"];
 
 /// The codec of an admitted sample entry, by entry format and configuration box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,13 +76,13 @@ pub struct EncodedStream {
     encoder: Option<Bytes>,
     kind: EncodedEntryKind,
     raw_headers: [BoxView; 3],
-    source: Option<crate::compat::mov::encoded_metadata::EncodedSource>,
-    wave_source: Option<crate::compat::mov::encoded_contexts::WaveObservation>,
+    source: Option<EncodedSource>,
+    wave_source: Option<WaveObservation>,
 }
 impl EncodedStream {
-    /// The `wave` box as [`EncodedStreamJob::new_description_with_contexts`] read it, with
-    /// the faults it read past; `None` for other views and for entries without `wave`.
-    pub fn wave_source(&self) -> Option<&crate::compat::mov::encoded_contexts::WaveObservation> {
+    /// The `wave` box as [`EncodedEntryView::Contexts`] read it, with the faults it read
+    /// past; `None` for other views and for entries without `wave`.
+    pub fn wave_source(&self) -> Option<&WaveObservation> {
         self.wave_source.as_ref()
     }
 
@@ -102,9 +110,8 @@ impl EncodedStream {
         self.kind
     }
     /// The `mdhd` language, `hdlr` name and QuickTime sound fields the stream was derived
-    /// from; `None` for streams from [`EncodedStreamJob::new`] and
-    /// [`EncodedStreamJob::new_description`].
-    pub fn source(&self) -> Option<&crate::compat::mov::encoded_metadata::EncodedSource> {
+    /// from; `None` under [`EncodedEntryView::Regular`].
+    pub fn source(&self) -> Option<&EncodedSource> {
         self.source.as_ref()
     }
     /// The track's `tkhd`, `mdhd` and `hdlr` boxes, in that order.
@@ -118,27 +125,49 @@ impl EncodedStream {
 struct Wave {
     raw: BoxView,
     children: Option<BoxChildren>,
-    format: Option<BoxView>,
-    marker: Option<BoxView>,
-    terminator: Option<BoxView>,
+    fields: WaveFields,
 }
 
+/// Which sample entries and metadata forms an [`EncodedStreamJob`] admits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DescriptionView {
+pub enum EncodedEntryView {
+    /// AVC, HEVC, AAC, AC-3 and E-AC-3 with ISO language and handler fields, in a file
+    /// whose major brand is `isom`, `iso2`, `mp41` or `mp42`.
     Regular,
+    /// Those of [`Regular`](Self::Regular), and a `qt  ` major brand with an AAC entry in
+    /// a QuickTime sound description version 1 whose `esds` is in a `wave` box, a zero
+    /// `mdhd` language (read as `eng`) and the Pascal name of a QuickTime `mhlr` handler.
+    /// The stream carries the [`EncodedSource`] it was read from.
     Metadata,
+    /// Those of [`Metadata`](Self::Metadata), with a `wave` box read as FFmpeg's MOV
+    /// demuxer does: a duplicate or conflicting `frma`, a duplicate `esds`, terminator
+    /// data, a child after the terminator, an incomplete context or a compression ID of 0
+    /// is counted in the stream's [`wave_source`](EncodedStream::wave_source) instead of
+    /// failing.
     Contexts,
+    /// The entries range playback reads: those of [`Metadata`](Self::Metadata), Dolby
+    /// Vision HEVC, AV1, VP9, Opus and DTS core entries, video entries of `qt  ` files,
+    /// AAC in a QuickTime sound description version 2 and the unspecified QuickTime
+    /// language (`und`). An `mp4a` entry whose `esds` names a DTS object type is read as
+    /// DTS. An AAC `wave` box outside a QuickTime sound description is unsupported, and one
+    /// in version 1 needs its format atom.
     RangePlayback,
 }
-impl DescriptionView {
-    fn observes_contexts(self) -> bool {
-        self == Self::Contexts
-    }
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the completed catalogue inline within the opening job"
+)]
+enum StreamState {
+    Reading,
+    Ready(EncodedStream),
+    Taken,
+    Failed(Error),
 }
 
 /// Reads one sample entry of a track and its configuration as FFmpeg's MOV demuxer
-/// admits them, and returns an [`EncodedStream`]. The constructor chooses which entries
-/// and metadata forms are admitted. The job reads only metadata already held; poll it
+/// admits them, and returns an [`EncodedStream`]. The job reads only metadata already held; poll it
 /// with the input cursor the sample table was read from.
 #[derive(Debug)]
 pub struct EncodedStreamJob<'a> {
@@ -153,126 +182,158 @@ pub struct EncodedStreamJob<'a> {
     pool: Budget,
     source: SourceId,
     token: InputToken,
-    result: Option<EncodedStream>,
-    failed: Option<Error>,
-    finished: bool,
-    view: DescriptionView,
+    state: StreamState,
+    view: EncodedEntryView,
     major: Option<[u8; 4]>,
-    sound_source: Option<crate::compat::mov::encoded_metadata::SoundV1Source>,
+    sound_source: Option<SoundV1Source>,
     requires_wave: bool,
     wave_fields: Option<Wave>,
     inspected_boxes: u32,
-    wave_source: Option<crate::compat::mov::encoded_contexts::WaveObservation>,
+    wave_source: Option<WaveObservation>,
     pending_esds: Option<(BoxView, EsdsWalk)>,
     descriptors_left: u32,
 }
+/// How a sample entry's codec, configuration box and fields are read.
+struct EntryForm {
+    kind: EncodedEntryKind,
+    config_kind: [u8; 4],
+    layout: EntryLayout,
+}
+/// The child boxes of an admitted sample entry, and what its sound description adds.
+struct OpenEntry {
+    children: BoxChildren,
+    sound_source: Option<SoundV1Source>,
+    requires_wave: bool,
+}
+impl EntryForm {
+    /// The form of an entry of `format` in a track of `handler`; `Error::Unsupported` for
+    /// one that `view` does not admit.
+    fn admit(handler: &[u8; 4], format: &[u8; 4], view: EncodedEntryView) -> Result<Self> {
+        let (kind, config_kind, layout) = match (handler, format) {
+            (b"vide", b"avc1" | b"avc3") => (EncodedEntryKind::Avc, *b"avcC", EntryLayout::Visual),
+            (b"vide", b"hvc1" | b"hev1") => (EncodedEntryKind::Hevc, *b"hvcC", EntryLayout::Visual),
+            (b"vide", b"dvh1" | b"dvhe") if view == EncodedEntryView::RangePlayback => {
+                (EncodedEntryKind::Hevc, *b"hvcC", EntryLayout::Visual)
+            }
+            (b"vide", b"av01" | b"dav1") if view == EncodedEntryView::RangePlayback => {
+                (EncodedEntryKind::Av1, *b"av1C", EntryLayout::Visual)
+            }
+            (b"vide", b"vp09") if view == EncodedEntryView::RangePlayback => {
+                (EncodedEntryKind::Vp9, *b"vpcC", EntryLayout::Visual)
+            }
+            (b"soun", b"mp4a") => (EncodedEntryKind::Aac, *b"esds", EntryLayout::AudioV0),
+            (b"soun", b"ac-3") => (EncodedEntryKind::Ac3, *b"dac3", EntryLayout::AudioV0),
+            (b"soun", b"ec-3") => (EncodedEntryKind::Eac3, *b"dec3", EntryLayout::AudioV0),
+            (b"soun", b"Opus") if view == EncodedEntryView::RangePlayback => {
+                (EncodedEntryKind::Opus, *b"dOps", EntryLayout::AudioV0)
+            }
+            (b"soun", b"dtsc" | b"dtsh" | b"dtsl") if view == EncodedEntryView::RangePlayback => {
+                (EncodedEntryKind::Dts, *b"ddts", EntryLayout::AudioV0)
+            }
+            _ => return Err(Error::Unsupported("encoded catalogue namespace/handler")),
+        };
+        Ok(Self {
+            kind,
+            config_kind,
+            layout,
+        })
+    }
+
+    /// Finds where the entry's child boxes start under the brand `major`.
+    fn open(
+        &self,
+        entry: &SampleDescription,
+        major: Option<[u8; 4]>,
+        limits: ConfigurationLimits,
+        view: EncodedEntryView,
+    ) -> Result<OpenEntry> {
+        let kind = self.kind;
+        let child_limits = Limits {
+            max_boxes: limits.max_child_boxes,
+            ..Limits::default()
+        };
+        let quicktime = view != EncodedEntryView::Regular && major == Some(*b"qt  ");
+        let sound_version = if quicktime && kind == EncodedEntryKind::Aac {
+            fields::u16_at(entry.raw().payload(), 8)?
+        } else {
+            0
+        };
+        let sound_source = if sound_version == 1 {
+            let sound = SoundV1Source::parse(entry)?;
+            let id = sound.compression_id();
+            let accept_uncompressed = matches!(
+                view,
+                EncodedEntryView::Contexts | EncodedEntryView::RangePlayback
+            );
+            if id != -2 && !(accept_uncompressed && id == 0) {
+                return Err(Error::Unsupported(
+                    "encoded sound-v1 frame-table compression ID",
+                ));
+            }
+            Some(sound)
+        } else {
+            None
+        };
+        let wave_offset = match sound_version {
+            1 => Some(SOUND_V1_BYTES),
+            2 if view == EncodedEntryView::RangePlayback => Some(sound_v2_extensions(entry)?),
+            _ => None,
+        };
+        let quicktime_visual =
+            view == EncodedEntryView::RangePlayback && matches!(self.layout, EntryLayout::Visual);
+        if quicktime && wave_offset.is_none() && !quicktime_visual && kind != EncodedEntryKind::Dts
+        {
+            return Err(Error::Unsupported(
+                if view == EncodedEntryView::RangePlayback {
+                    "QuickTime range playback sample entry"
+                } else {
+                    "encoded QuickTime entry other than sound-v1 AAC"
+                },
+            ));
+        }
+        let children = if kind == EncodedEntryKind::Dts {
+            if major != Some(*b"qt  ") && fields::u16_at(entry.raw().payload(), 8)? != 0 {
+                return Err(Error::Unsupported("DTS QuickTime sample entry brand"));
+            }
+            if entry.format == *b"dtsc" && fields::u16_at(entry.raw().payload(), 8)? == 1 {
+                let sound = SoundV1Source::parse(entry)?;
+                if sound.compression_id() != -2 {
+                    return Err(Error::Unsupported(
+                        "encoded sound-v1 frame-table compression ID",
+                    ));
+                }
+            }
+            dts_entry_children(entry, child_limits)?
+        } else if let Some(offset) = wave_offset {
+            entry.raw().children(offset, child_limits)?
+        } else {
+            entry.extensions(self.layout, child_limits)?
+        };
+        Ok(OpenEntry {
+            children,
+            sound_source,
+            requires_wave: wave_offset.is_some(),
+        })
+    }
+}
 impl<'a> EncodedStreamJob<'a> {
-    /// Admits the first description of a track whose file has an `isom`, `iso2`, `mp41`
-    /// or `mp42` major brand: AVC, HEVC, AAC, AC-3 or E-AC-3 with ISO language and
-    /// handler fields. `Error::Unsupported` for another brand, codec, handler or data
-    /// reference, or an empty table; `Error::ForeignPool` when the table or the headers
-    /// are not in `input`'s pool.
-    pub fn new(
+    /// Reads the description of `table` that `selection` names, as `view` admits it.
+    /// `Error::Unsupported` for another brand, codec, handler or data reference, or an
+    /// empty table; `Error::Invalid` when the table has no such description;
+    /// `Error::ForeignPool` when the table or the headers are not in `input`'s pool.
+    pub fn with_view(
         header: &'a TrackHeader,
         table: &SampleTable,
         input: &InputCursor,
-        major: Option<[u8; 4]>,
-        limits: ConfigurationLimits,
+        selection: EncodedSelection,
+        view: EncodedEntryView,
     ) -> Result<Self> {
-        Self::new_description_inner(
-            header,
-            table,
-            input,
-            crate::compat::mov::encoded_metadata::EncodedSelection {
-                major_brand: major,
-                limits,
-                description: 1,
-            },
-            DescriptionView::Regular,
-        )
-    }
-    /// Like [`new`](Self::new), for the 1-based `description` of a track with several.
-    /// `Error::Invalid` when the table has no such description.
-    pub fn new_description(
-        header: &'a TrackHeader,
-        table: &SampleTable,
-        input: &InputCursor,
-        major: Option<[u8; 4]>,
-        limits: ConfigurationLimits,
-        description: u32,
-    ) -> Result<Self> {
-        Self::new_description_inner(
-            header,
-            table,
-            input,
-            crate::compat::mov::encoded_metadata::EncodedSelection {
-                major_brand: major,
-                limits,
-                description,
-            },
-            DescriptionView::Regular,
-        )
-    }
-    /// Like [`new_description`](Self::new_description), and also admits a `qt  ` major
-    /// brand with an AAC entry in a QuickTime sound description version 1 whose `esds`
-    /// is in a `wave` box, a zero `mdhd` language (read as `eng`) and the Pascal name of
-    /// a QuickTime `mhlr` handler. The stream carries the
-    /// [`EncodedSource`](crate::compat::mov::encoded::EncodedSource) it was read from.
-    pub fn new_description_with_metadata(
-        header: &'a TrackHeader,
-        table: &SampleTable,
-        input: &InputCursor,
-        selection: crate::compat::mov::encoded_metadata::EncodedSelection,
-    ) -> Result<Self> {
-        Self::new_description_inner(header, table, input, selection, DescriptionView::Metadata)
-    }
-    /// Like [`new_description_with_metadata`](Self::new_description_with_metadata), but
-    /// reads a `wave` box as FFmpeg's MOV demuxer does: a duplicate or conflicting `frma`,
-    /// a duplicate `esds`, terminator data, a child after the terminator, an incomplete
-    /// context or a compression ID of 0 is counted in the stream's
-    /// [`wave_source`](EncodedStream::wave_source) instead of failing.
-    pub fn new_description_with_contexts(
-        header: &'a TrackHeader,
-        table: &SampleTable,
-        input: &InputCursor,
-        selection: crate::compat::mov::encoded_metadata::EncodedSelection,
-    ) -> Result<Self> {
-        Self::new_description_inner(header, table, input, selection, DescriptionView::Contexts)
-    }
-    /// Admits the entries range playback reads: those of
-    /// [`new_description_with_metadata`](Self::new_description_with_metadata), Dolby
-    /// Vision HEVC, AV1, VP9, Opus and DTS core entries, video entries of `qt  ` files,
-    /// AAC in a QuickTime sound description version 2 and the unspecified QuickTime
-    /// language (`und`). An `mp4a` entry whose `esds` names a DTS object type is read as
-    /// DTS. An AAC `wave` box outside a QuickTime sound description is unsupported.
-    /// Range playback requires the format atom in a version 1 AAC `wave`.
-    pub fn new_range_playback(
-        header: &'a TrackHeader,
-        table: &SampleTable,
-        input: &InputCursor,
-        selection: crate::compat::mov::encoded_metadata::EncodedSelection,
-    ) -> Result<Self> {
-        Self::new_description_inner(
-            header,
-            table,
-            input,
-            selection,
-            DescriptionView::RangePlayback,
-        )
-    }
-    fn new_description_inner(
-        header: &'a TrackHeader,
-        table: &SampleTable,
-        input: &InputCursor,
-        selection: crate::compat::mov::encoded_metadata::EncodedSelection,
-        view: DescriptionView,
-    ) -> Result<Self> {
-        let crate::compat::mov::encoded_metadata::EncodedSelection {
+        let EncodedSelection {
             major_brand: major,
             limits,
             description,
         } = selection;
-        let metadata_receiver = view != DescriptionView::Regular;
+        let metadata_receiver = view != EncodedEntryView::Regular;
         if !table.raw().bytes().belongs_to(input.budget())
             || [&header.raw_tkhd, &header.raw_mdhd, &header.raw_hdlr]
                 .iter()
@@ -280,8 +341,10 @@ impl<'a> EncodedStreamJob<'a> {
         {
             return Err(Error::ForeignPool);
         }
-        if !matches!(major,Some(x) if x==*b"isom"||x==*b"iso2"||x==*b"mp41"||x==*b"mp42"||(metadata_receiver&&x==*b"qt  "))
-        {
+        let admitted = major.is_some_and(|brand| {
+            ADMITTED_BRANDS.contains(&brand) || (metadata_receiver && brand == *b"qt  ")
+        });
+        if !admitted {
             return Err(Error::Unsupported(
                 "encoded track major brand other than isom, iso2, mp41 or mp42",
             ));
@@ -305,97 +368,29 @@ impl<'a> EncodedStreamJob<'a> {
         if entry.data_reference_index != 1 {
             return Err(Error::Unsupported("encoded external data reference"));
         }
-        let (kind, config_kind, layout) = match (&header.handler, &entry.format) {
-            (b"vide", b"avc1" | b"avc3") => (EncodedEntryKind::Avc, *b"avcC", EntryLayout::Visual),
-            (b"vide", b"hvc1" | b"hev1") => (EncodedEntryKind::Hevc, *b"hvcC", EntryLayout::Visual),
-            (b"vide", b"dvh1" | b"dvhe") if view == DescriptionView::RangePlayback => {
-                (EncodedEntryKind::Hevc, *b"hvcC", EntryLayout::Visual)
-            }
-            (b"vide", b"av01" | b"dav1") if view == DescriptionView::RangePlayback => {
-                (EncodedEntryKind::Av1, *b"av1C", EntryLayout::Visual)
-            }
-            (b"vide", b"vp09") if view == DescriptionView::RangePlayback => {
-                (EncodedEntryKind::Vp9, *b"vpcC", EntryLayout::Visual)
-            }
-            (b"soun", b"mp4a") => (EncodedEntryKind::Aac, *b"esds", EntryLayout::AudioV0),
-            (b"soun", b"ac-3") => (EncodedEntryKind::Ac3, *b"dac3", EntryLayout::AudioV0),
-            (b"soun", b"ec-3") => (EncodedEntryKind::Eac3, *b"dec3", EntryLayout::AudioV0),
-            (b"soun", b"Opus") if view == DescriptionView::RangePlayback => {
-                (EncodedEntryKind::Opus, *b"dOps", EntryLayout::AudioV0)
-            }
-            (b"soun", b"dtsc" | b"dtsh" | b"dtsl") if view == DescriptionView::RangePlayback => {
-                (EncodedEntryKind::Dts, *b"ddts", EntryLayout::AudioV0)
-            }
-            _ => return Err(Error::Unsupported("encoded catalogue namespace/handler")),
-        };
-        let child_limits = Limits {
-            max_boxes: limits.max_child_boxes,
-            ..Limits::default()
-        };
-        let quicktime = metadata_receiver && major == Some(*b"qt  ");
-        let sound_version = if quicktime && kind == EncodedEntryKind::Aac {
-            fields::u16_at(entry.raw().payload(), 8)?
-        } else {
-            0
-        };
-        let sound_source = if sound_version == 1 {
-            Some(match view {
-                DescriptionView::Contexts | DescriptionView::RangePlayback => {
-                    crate::compat::mov::encoded_metadata::SoundV1Source::parse_contexts(&entry)?
-                }
-                _ => crate::compat::mov::encoded_metadata::SoundV1Source::parse(&entry)?,
-            })
-        } else {
-            None
-        };
-        let wave_offset = match sound_version {
-            1 => Some(44),
-            2 if view == DescriptionView::RangePlayback => {
-                Some(quicktime_sound_extensions(&entry)?)
-            }
-            _ => None,
-        };
-        let quicktime_visual =
-            view == DescriptionView::RangePlayback && matches!(layout, EntryLayout::Visual);
-        if quicktime && wave_offset.is_none() && !quicktime_visual && kind != EncodedEntryKind::Dts
-        {
-            return Err(Error::Unsupported(
-                if view == DescriptionView::RangePlayback {
-                    "QuickTime range playback sample entry"
-                } else {
-                    "encoded QuickTime entry other than sound-v1 AAC"
-                },
-            ));
-        }
-        let children = if kind == EncodedEntryKind::Dts {
-            if major != Some(*b"qt  ") && fields::u16_at(entry.raw().payload(), 8)? != 0 {
-                return Err(Error::Unsupported("DTS QuickTime sample entry brand"));
-            }
-            dts_entry_children(&entry, child_limits)?
-        } else if let Some(offset) = wave_offset {
-            entry.raw().children(offset, child_limits)?
-        } else {
-            entry.extensions(layout, child_limits)?
-        };
+        let form = EntryForm::admit(&header.handler, &entry.format, view)?;
+        let OpenEntry {
+            children,
+            sound_source,
+            requires_wave,
+        } = form.open(&entry, major, limits, view)?;
         Ok(Self {
             header,
             entry,
             children: Some(children),
             configuration: None,
             esds: None,
-            kind,
-            config_kind,
+            kind: form.kind,
+            config_kind: form.config_kind,
             limits,
             pool: input.budget().clone(),
             source: input.source(),
             token: input.token(),
-            result: None,
-            failed: None,
-            finished: false,
+            state: StreamState::Reading,
             view,
             major,
             sound_source,
-            requires_wave: wave_offset.is_some(),
+            requires_wave,
             wave_fields: None,
             inspected_boxes: 0,
             wave_source: None,
@@ -403,15 +398,14 @@ impl<'a> EncodedStreamJob<'a> {
             descriptors_left: limits.max_descriptors,
         })
     }
-    fn inspect_box(view: DescriptionView, inspected: &mut u32, maximum: u32) -> Result<()> {
-        if view != DescriptionView::Regular {
+    fn inspect_box(view: EncodedEntryView, inspected: &mut u32, maximum: u32) -> Result<()> {
+        if view != EncodedEntryView::Regular {
             *inspected = inspected.checked_add(1).ok_or(Error::Overflow)?;
-            if *inspected > maximum {
-                return Err(Error::Limit {
-                    requested: *inspected as usize,
-                    maximum: maximum as usize,
-                });
-            }
+            crate::require_count(
+                u64::from(*inspected),
+                u64::from(maximum),
+                "configuration child box count",
+            )?;
         }
         Ok(())
     }
@@ -419,22 +413,18 @@ impl<'a> EncodedStreamJob<'a> {
         check_configuration_size(&raw, self.limits)?;
         // A second `esds` in `wave` is one of the faults the context view reads past, the
         // later box becoming the configuration; every other view refuses it.
-        if self.view.observes_contexts()
+        if self.view == EncodedEntryView::Contexts
             && self.wave_fields.is_some()
             && self.kind == EncodedEntryKind::Aac
         {
-            if let Some(report) = &mut self.wave_source {
-                report.configuration_count = report
-                    .configuration_count
-                    .checked_add(1)
-                    .ok_or(Error::Overflow)?;
-                if self.configuration.is_some() {
-                    report.fault(
-                        Error::Unsupported("encoded duplicate configuration box"),
-                        raw.clone(),
-                        report.child_count,
-                    )?;
-                }
+            if let Some(report) = &mut self.wave_source
+                && self.configuration.is_some()
+            {
+                report.fault(
+                    Error::Unsupported("encoded duplicate configuration box"),
+                    raw.clone(),
+                    report.child_count,
+                )?;
             }
             let at = usize::from(raw.header().header_size);
             let bytes = raw.bytes().slice(at..raw.bytes().len())?;
@@ -453,18 +443,7 @@ impl<'a> EncodedStreamJob<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        if !input.budget().same_pool(&self.pool) {
-            return Err(Error::ForeignPool);
-        }
-        if input.source() != self.source {
-            return Err(Error::SourceMismatch);
-        }
-        if input.token().generation() != self.token.generation() {
-            return Err(Error::StaleGeneration {
-                expected: self.token.generation(),
-                received: input.token().generation(),
-            });
-        }
+        crate::require_input_generation(input, &self.pool, self.source, self.token.generation())?;
         input.read_into(&mut [], work, cancel)?;
         Ok(())
     }
@@ -477,13 +456,12 @@ impl<'a> EncodedStreamJob<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<CursorStatus> {
-        if let Some(e) = self.failed {
-            return Err(e);
+        if let StreamState::Failed(error) = self.state {
+            return Err(error);
         }
         let answer = self.inner(input, work, cancel);
-        if let Err(e) = answer {
-            self.failed = Some(e);
-            self.result = None;
+        if let Err(error) = answer {
+            self.state = StreamState::Failed(error);
         }
         answer
     }
@@ -494,33 +472,24 @@ impl<'a> EncodedStreamJob<'a> {
         cancel: &AtomicBool,
     ) -> Result<CursorStatus> {
         self.check(input, work, cancel)?;
-        if self.result.is_some() {
-            return Ok(CursorStatus::Ready);
-        }
-        if self.finished {
-            return Ok(CursorStatus::End);
+        match self.state {
+            StreamState::Reading => {}
+            StreamState::Ready(_) => return Ok(CursorStatus::Ready),
+            StreamState::Taken => return Ok(CursorStatus::End),
+            StreamState::Failed(error) => return Err(error),
         }
         loop {
-            self.check(input, work, cancel)?;
-            if let Some((_, walker)) = &mut self.pending_esds {
-                let outcome = walker.poll(work);
-                match outcome {
-                    Err(Error::Limit { requested, .. }) => {
-                        return Err(Error::Limit {
-                            requested: (self.limits.max_descriptors - self.descriptors_left)
-                                as usize
-                                + requested,
-                            maximum: self.limits.max_descriptors as usize,
-                        });
-                    }
-                    Err(error) => return Err(error),
-                    Ok(false) => return Ok(CursorStatus::Yield),
-                    Ok(true) => {}
-                }
-                // Polling through take_if raises the playback instruction total by 0.0011%.
-                let (raw, walker) = self.pending_esds.take().ok_or(Error::Invalid(
-                    "encoded context view configuration pending invariant",
-                ))?;
+            let mut outcome = Ok(true);
+            let configuration = self.pending_esds.take_if(|(_, walker)| {
+                outcome = walker.poll(work);
+                outcome == Ok(true)
+            });
+            match outcome {
+                Err(error) => return Err(error),
+                Ok(false) => return Ok(CursorStatus::Yield),
+                Ok(true) => {}
+            }
+            if let Some((raw, walker)) = configuration {
                 if walker.dsi.is_none() {
                     return Err(Error::Unsupported(
                         "encoded AAC decoder-specific config absent",
@@ -537,215 +506,19 @@ impl<'a> EncodedStreamJob<'a> {
             if work.remaining() == 0 {
                 return Ok(CursorStatus::Yield);
             }
-            if let Some(w) = &mut self.wave_fields
-                && let Some(children) = &mut w.children
+            if self
+                .wave_fields
+                .as_ref()
+                .is_some_and(|w| w.children.is_some())
             {
-                match children.poll(work)? {
-                    Next::Yield => return Ok(CursorStatus::Yield),
-                    Next::Item(raw) => {
-                        Self::inspect_box(
-                            self.view,
-                            &mut self.inspected_boxes,
-                            self.limits.max_child_boxes,
-                        )?;
-                        let ordinal = if let Some(report) = &mut self.wave_source {
-                            report.child_count =
-                                report.child_count.checked_add(1).ok_or(Error::Overflow)?;
-                            report.child_count
-                        } else {
-                            0
-                        };
-                        if w.terminator.is_some() {
-                            let error = Error::Invalid("encoded wave child after terminator");
-                            if let Some(report) = &mut self.wave_source {
-                                report.fault(error, raw.clone(), ordinal)?;
-                            } else {
-                                return Err(error);
-                            }
-                        }
-                        match raw.header().kind {
-                            x if x == *b"frma" => {
-                                if raw.payload().len() != 4 {
-                                    return Err(Error::Truncated);
-                                }
-                                if w.format.is_some() {
-                                    let e = Error::Invalid("encoded duplicate wave format");
-                                    if let Some(r) = &mut self.wave_source {
-                                        r.fault(e, raw.clone(), ordinal)?;
-                                    } else {
-                                        return Err(e);
-                                    }
-                                }
-                                if raw.payload() != b"mp4a" {
-                                    let e = Error::Unsupported(
-                                        "encoded wave format conflicts with entry",
-                                    );
-                                    if let Some(r) = &mut self.wave_source {
-                                        r.fault(e, raw.clone(), ordinal)?;
-                                    } else {
-                                        return Err(e);
-                                    }
-                                }
-                                if let Some(r) = &mut self.wave_source {
-                                    r.format_count =
-                                        r.format_count.checked_add(1).ok_or(Error::Overflow)?;
-                                    if r.format.is_none() {
-                                        r.format = Some(raw.clone());
-                                    }
-                                }
-                                if w.format.is_none() {
-                                    w.format = Some(raw);
-                                }
-                            }
-                            x if x == *b"mp4a" => {
-                                if w.marker.is_some() {
-                                    return Err(Error::Invalid(
-                                        "encoded duplicate wave mp4a marker",
-                                    ));
-                                }
-                                if raw.payload() != [0; 4] {
-                                    return Err(Error::Unsupported(
-                                        "encoded wave mp4a marker profile",
-                                    ));
-                                }
-                                if let Some(r) = &mut self.wave_source {
-                                    r.marker = Some(raw.clone());
-                                }
-                                w.marker = Some(raw);
-                            }
-                            [0, 0, 0, 0] => {
-                                if !raw.payload().is_empty() {
-                                    let e = Error::Invalid("encoded wave terminator data");
-                                    if let Some(r) = &mut self.wave_source {
-                                        r.fault(e, raw.clone(), ordinal)?;
-                                    } else {
-                                        return Err(e);
-                                    }
-                                }
-                                if let Some(r) = &mut self.wave_source
-                                    && r.terminator.is_none()
-                                {
-                                    r.terminator = Some(raw.clone());
-                                }
-                                w.terminator = Some(raw);
-                            }
-                            x if x == self.config_kind => self.accept_configuration(raw)?,
-                            x if x == *b"wave" => {
-                                return Err(Error::Unsupported("encoded nested wave box"));
-                            }
-                            _ => {}
-                        }
-                    }
-                    Next::End => {
-                        // QuickTime recommends a format atom. Range playback requires it.
-                        if w.terminator.is_none()
-                            || (self.sound_source.is_some()
-                                && (w.marker.is_none()
-                                    || (self.view == DescriptionView::RangePlayback
-                                        && w.format.is_none())))
-                        {
-                            let error = Error::Unsupported("encoded incomplete mp4a wave context");
-                            if let Some(report) = &mut self.wave_source {
-                                report.fault(error, w.raw.clone(), report.child_count)?;
-                            } else {
-                                return Err(error);
-                            }
-                        }
-                        w.children = None;
-                    }
+                if !self.poll_wave(work)? {
+                    return Ok(CursorStatus::Yield);
                 }
                 continue;
             }
-            if let Some(children) = &mut self.children {
-                match children.poll(work)? {
-                    Next::Yield => return Ok(CursorStatus::Yield),
-                    Next::Item(raw) => {
-                        Self::inspect_box(
-                            self.view,
-                            &mut self.inspected_boxes,
-                            self.limits.max_child_boxes,
-                        )?;
-                        if raw.header().kind == *b"wave" && self.requires_wave {
-                            if self.wave_fields.is_some() {
-                                return Err(Error::Invalid("encoded duplicate wave context"));
-                            }
-                            let nested = raw.children(
-                                0,
-                                Limits {
-                                    max_boxes: self.limits.max_child_boxes,
-                                    ..Limits::default()
-                                },
-                            )?;
-                            if self.view.observes_contexts() {
-                                let mut report =
-                                    crate::compat::mov::encoded_contexts::WaveObservation::new(
-                                        raw.clone(),
-                                    );
-                                if self
-                                    .sound_source
-                                    .as_ref()
-                                    .is_some_and(|s| s.compression_id() != -2)
-                                {
-                                    report.fault(
-                                        Error::Unsupported(
-                                            "encoded sound-v1 frame-table compression ID",
-                                        ),
-                                        self.entry.raw().clone(),
-                                        0,
-                                    )?;
-                                }
-                                self.wave_source = Some(report);
-                            }
-                            self.wave_fields = Some(Wave {
-                                raw,
-                                children: Some(nested),
-                                format: None,
-                                marker: None,
-                                terminator: None,
-                            });
-                        } else if raw.header().kind == *b"wave"
-                            && self.view == DescriptionView::RangePlayback
-                            && self.kind == EncodedEntryKind::Aac
-                        {
-                            return Err(Error::Unsupported(
-                                "encoded AAC wave requires a QuickTime sound description",
-                            ));
-                        } else if raw.header().kind == self.config_kind {
-                            if self.requires_wave {
-                                return Err(Error::Unsupported(if self.sound_source.is_some() {
-                                    "encoded sound-v1 config outside wave"
-                                } else {
-                                    "encoded QuickTime AAC configuration outside wave"
-                                }));
-                            }
-                            self.accept_configuration(raw)?;
-                        }
-                    }
-                    Next::End => {
-                        self.children = None;
-                        if self.kind == EncodedEntryKind::Dts {
-                            continue;
-                        }
-                        let cfg = self.configuration.as_ref().ok_or(Error::Unsupported(
-                            "encoded configuration path or absence not established",
-                        ))?;
-                        if self.kind == EncodedEntryKind::Aac && self.esds.is_none() {
-                            let start = usize::from(cfg.header().header_size);
-                            let bytes = cfg.bytes().slice(start..cfg.bytes().len())?;
-                            let profile = if self.view == DescriptionView::RangePlayback
-                                && !self.requires_wave
-                            {
-                                EsdsProfile::RangeAudio
-                            } else {
-                                EsdsProfile::Aac
-                            };
-                            self.esds = Some(EsdsWalk::with_profile(
-                                bytes,
-                                self.limits.max_descriptors,
-                                profile,
-                            )?);
-                        }
-                    }
+            if self.children.is_some() {
+                if !self.poll_children(work)? {
+                    return Ok(CursorStatus::Yield);
                 }
                 continue;
             }
@@ -757,9 +530,186 @@ impl<'a> EncodedStreamJob<'a> {
             if !work.try_charge(1) {
                 return Ok(CursorStatus::Yield);
             }
-            self.result = Some(self.build_stream()?);
+            self.state = StreamState::Ready(self.build_stream()?);
             return Ok(CursorStatus::Ready);
         }
+    }
+    /// Reads the next child of the sample entry; `false` when the work is spent.
+    fn poll_children(&mut self, work: &mut WorkBudget) -> Result<bool> {
+        let Some(children) = &mut self.children else {
+            return Ok(true);
+        };
+        let raw = match children.poll(work)? {
+            Next::Yield => return Ok(false),
+            Next::Item(raw) => raw,
+            Next::End => {
+                self.children = None;
+                if self.kind == EncodedEntryKind::Dts {
+                    return Ok(true);
+                }
+                let cfg = self.configuration.as_ref().ok_or(Error::Unsupported(
+                    "encoded configuration path or absence not established",
+                ))?;
+                if self.kind == EncodedEntryKind::Aac && self.esds.is_none() {
+                    let start = usize::from(cfg.header().header_size);
+                    let bytes = cfg.bytes().slice(start..cfg.bytes().len())?;
+                    let profile =
+                        if self.view == EncodedEntryView::RangePlayback && !self.requires_wave {
+                            EsdsProfile::RangeAudio
+                        } else {
+                            EsdsProfile::Aac
+                        };
+                    self.esds = Some(EsdsWalk::with_profile(
+                        bytes,
+                        self.limits.max_descriptors,
+                        profile,
+                    )?);
+                }
+                return Ok(true);
+            }
+        };
+        Self::inspect_box(
+            self.view,
+            &mut self.inspected_boxes,
+            self.limits.max_child_boxes,
+        )?;
+        if raw.header().kind == *b"wave" && self.requires_wave {
+            if self.wave_fields.is_some() {
+                return Err(Error::Invalid("encoded duplicate wave context"));
+            }
+            let nested = raw.children(
+                0,
+                Limits {
+                    max_boxes: self.limits.max_child_boxes,
+                    ..Limits::default()
+                },
+            )?;
+            if self.view == EncodedEntryView::Contexts {
+                let mut report = WaveObservation::new(raw.clone());
+                if self
+                    .sound_source
+                    .as_ref()
+                    .is_some_and(|s| s.compression_id() != -2)
+                {
+                    report.fault(
+                        Error::Unsupported("encoded sound-v1 frame-table compression ID"),
+                        self.entry.raw().clone(),
+                        0,
+                    )?;
+                }
+                self.wave_source = Some(report);
+            }
+            self.wave_fields = Some(Wave {
+                raw,
+                children: Some(nested),
+                fields: WaveFields::default(),
+            });
+        } else if raw.header().kind == *b"wave"
+            && self.view == EncodedEntryView::RangePlayback
+            && self.kind == EncodedEntryKind::Aac
+        {
+            return Err(Error::Unsupported(
+                "encoded AAC wave requires a QuickTime sound description",
+            ));
+        } else if raw.header().kind == self.config_kind {
+            if self.requires_wave {
+                return Err(Error::Unsupported(if self.sound_source.is_some() {
+                    "encoded sound-v1 config outside wave"
+                } else {
+                    "encoded QuickTime AAC configuration outside wave"
+                }));
+            }
+            self.accept_configuration(raw)?;
+        }
+        Ok(true)
+    }
+    /// Reads the next child of the entry's `wave` box; `false` when the work is spent.
+    fn poll_wave(&mut self, work: &mut WorkBudget) -> Result<bool> {
+        let Some(Wave {
+            raw: wave,
+            children: open,
+            fields,
+        }) = &mut self.wave_fields
+        else {
+            return Ok(true);
+        };
+        let Some(children) = open else {
+            return Ok(true);
+        };
+        let report = &mut self.wave_source;
+        let raw = match children.poll(work)? {
+            Next::Yield => return Ok(false),
+            Next::Item(raw) => raw,
+            Next::End => {
+                // QuickTime recommends a format atom. Range playback requires it.
+                let needs_format = self.view == EncodedEntryView::RangePlayback;
+                if !fields.terminator
+                    || (self.sound_source.is_some()
+                        && (!fields.marker || (needs_format && !fields.format)))
+                {
+                    let read = report.as_ref().map_or(0, |report| report.child_count);
+                    let error = Error::Unsupported("encoded incomplete mp4a wave context");
+                    read_past(report, error, wave, read)?;
+                }
+                *open = None;
+                return Ok(true);
+            }
+        };
+        Self::inspect_box(
+            self.view,
+            &mut self.inspected_boxes,
+            self.limits.max_child_boxes,
+        )?;
+        let ordinal = if let Some(report) = report {
+            report.child_count = report.child_count.checked_add(1).ok_or(Error::Overflow)?;
+            report.child_count
+        } else {
+            0
+        };
+        if fields.terminator {
+            let error = Error::Invalid("encoded wave child after terminator");
+            read_past(report, error, &raw, ordinal)?;
+        }
+        match WaveChild::read(&raw) {
+            WaveChild::Format(format) => {
+                let format = format.ok_or(Error::Invalid("encoded wave format size"))?;
+                if fields.format {
+                    let error = Error::Invalid("encoded duplicate wave format");
+                    read_past(report, error, &raw, ordinal)?;
+                }
+                if format != *b"mp4a" {
+                    let error = Error::Unsupported("encoded wave format conflicts with entry");
+                    read_past(report, error, &raw, ordinal)?;
+                }
+                fields.format = true;
+                if let Some(report) = report {
+                    report.format.get_or_insert(raw);
+                }
+            }
+            WaveChild::Marker { .. } if fields.marker => {
+                return Err(Error::Invalid("encoded duplicate wave mp4a marker"));
+            }
+            WaveChild::Marker { zero: false } => {
+                return Err(Error::Unsupported("encoded wave mp4a marker profile"));
+            }
+            WaveChild::Marker { zero: true } => fields.marker = true,
+            WaveChild::Terminator { empty } => {
+                if !empty {
+                    let error = Error::Invalid("encoded wave terminator data");
+                    read_past(report, error, &raw, ordinal)?;
+                }
+                fields.terminator = true;
+                if let Some(report) = report {
+                    report.terminator.get_or_insert(raw);
+                }
+            }
+            WaveChild::Other(kind) if kind == self.config_kind => self.accept_configuration(raw)?,
+            WaveChild::Other(kind) if kind == *b"wave" => {
+                return Err(Error::Unsupported("encoded nested wave box"));
+            }
+            WaveChild::Other(_) => {}
+        }
+        Ok(true)
     }
     fn build_stream(&mut self) -> Result<EncodedStream> {
         let cfg = match self.configuration.as_ref() {
@@ -772,7 +722,7 @@ impl<'a> EncodedStreamJob<'a> {
                 &self.entry,
                 self.configuration.as_ref(),
             )?),
-            EncodedEntryKind::Aac if self.view == DescriptionView::RangePlayback => {
+            EncodedEntryKind::Aac if self.view == EncodedEntryView::RangePlayback => {
                 match self.esds.as_ref().and_then(|esds| esds.object_type) {
                     Some(oti) if dts_object_type(oti)? => {
                         self.kind = EncodedEntryKind::Dts;
@@ -828,7 +778,7 @@ impl<'a> EncodedStreamJob<'a> {
             source.wave = self.wave_fields.as_ref().map(|w| w.raw.clone());
             source
         });
-        if self.view != DescriptionView::Regular && self.major == Some(*b"qt  ") {
+        if self.view != EncodedEntryView::Regular && self.major == Some(*b"qt  ") {
             let vendor = fields::fourcc(self.entry.raw().payload(), 12)?;
             if self.requires_wave && vendor != [0; 4] {
                 return Err(Error::Unsupported(
@@ -856,109 +806,69 @@ impl<'a> EncodedStreamJob<'a> {
     /// Takes the stream once [`poll`](Self::poll) returned `Ready`; `Error::Invalid`
     /// before that. Later polls return `End`.
     pub fn take(&mut self, input: &mut InputCursor, cancel: &AtomicBool) -> Result<EncodedStream> {
-        if let Some(e) = self.failed {
-            return Err(e);
+        if let StreamState::Failed(error) = self.state {
+            return Err(error);
         }
-        let answer = (|| {
-            self.check(input, &mut WorkBudget::new(0), cancel)?;
-            self.result
-                .take()
-                .ok_or(Error::Invalid("encoded catalogue not ready"))
-        })();
-        match answer {
-            Ok(value) => {
-                self.finished = true;
-                Ok(value)
-            }
-            Err(error) => {
-                self.failed = Some(error);
-                self.result = None;
-                Err(error)
-            }
+        if let Err(error) = self.check(input, &mut WorkBudget::new(0), cancel) {
+            self.state = StreamState::Failed(error);
+            return Err(error);
+        }
+        if let StreamState::Ready(stream) = std::mem::replace(&mut self.state, StreamState::Taken) {
+            Ok(stream)
+        } else {
+            let error = Error::Invalid("encoded catalogue not ready");
+            self.state = StreamState::Failed(error);
+            Err(error)
         }
     }
 }
 
-type MetadataParts = (
-    StreamView,
-    Option<Bytes>,
-    Option<crate::compat::mov::encoded_metadata::EncodedSource>,
-);
+/// Counts a fault of the `wave` box in the context view's `report` and reads on; a view
+/// without a report fails with it.
+fn read_past(
+    report: &mut Option<WaveObservation>,
+    error: Error,
+    raw: &BoxView,
+    ordinal: u32,
+) -> Result<()> {
+    match report {
+        Some(report) => report.fault(error, raw.clone(), ordinal),
+        None => Err(error),
+    }
+}
+
+type MetadataParts = (StreamView, Option<Bytes>, Option<EncodedSource>);
 fn metadata(
     header: &TrackHeader,
     entry: &SampleDescription,
     kind: EncodedEntryKind,
     extradata: Bytes,
-    view: DescriptionView,
+    view: EncodedEntryView,
     major: Option<[u8; 4]>,
 ) -> Result<MetadataParts> {
-    let parsed = TrackHeader::parse(&header.raw_tkhd, &header.raw_mdhd, &header.raw_hdlr)?;
-    if (
-        parsed.track_id,
-        parsed.timescale,
-        parsed.duration,
-        parsed.handler,
-        parsed.enabled,
-    ) != (
-        header.track_id,
-        header.timescale,
-        header.duration,
-        header.handler,
-        header.enabled,
-    ) {
-        return Err(Error::Invalid(
-            "encoded public header differs from raw source",
-        ));
-    }
+    header.require_source_fields("encoded public header differs from raw source")?;
     let clock = MediaClock::from_source(header.time_base()?)?;
-    let metadata_source = (view != DescriptionView::Regular)
+    let metadata_source = (view != EncodedEntryView::Regular)
         .then(|| -> Result<_> {
-            Ok(crate::compat::mov::encoded_metadata::EncodedSource {
-                language: crate::compat::mov::encoded_metadata::language(
+            Ok(EncodedSource {
+                language: language(
                     header,
-                    view == DescriptionView::RangePlayback && major == Some(*b"qt  "),
+                    view == EncodedEntryView::RangePlayback && major == Some(*b"qt  "),
                 )?,
-                handler: crate::compat::mov::encoded_metadata::handler(header, major)?,
+                handler: handler(header, major)?,
                 sound: None,
                 wave: None,
             })
         })
         .transpose()?;
-    let b = header.raw_mdhd.payload();
-    let at = match fields::full(b)?.0 {
-        0 => 20,
-        1 => 32,
-        _ => return Err(Error::Unsupported("encoded media header version")),
+    let language = if let Some(source) = &metadata_source {
+        source.language.demux
+    } else {
+        let packed = header.language_word("encoded media header version")?;
+        crate::movie::packed_language(packed).ok_or(Error::Unsupported(
+            "encoded track language other than a packed ISO code",
+        ))?
     };
-    let packed = fields::u16_at(b, at)?;
-    let mut language = [0; 3];
-    for (i, v) in language.iter_mut().enumerate() {
-        let c = ((packed >> (10 - 5 * i)) & 31) as u8;
-        if metadata_source.is_none() && (!(1..=26).contains(&c) || packed & 0x8000 != 0) {
-            return Err(Error::Unsupported(
-                "encoded track language other than a packed ISO code",
-            ));
-        }
-        *v = c + 0x60;
-    }
-    if let Some(source) = &metadata_source {
-        language = source.language.demux;
-    }
-    let h = header.raw_hdlr.payload();
-    if metadata_source.is_none()
-        && (fields::u32_at(h, 4)? != 0 || fields::slice(h, 12, 12)? != [0; 12])
-    {
-        return Err(Error::Unsupported(
-            "encoded handler with QuickTime component fields",
-        ));
-    }
-    let tail = h.get(24..).ok_or(Error::Truncated)?;
-    if tail.len() > 256 {
-        return Err(Error::Limit {
-            requested: tail.len(),
-            maximum: 256,
-        });
-    }
     let handler_name = if let Some(source) = &metadata_source {
         if let Some(name) = &source.handler.demux {
             name.clone()
@@ -969,20 +879,20 @@ fn metadata(
                 .slice(header.raw_hdlr.bytes().len()..header.raw_hdlr.bytes().len())?
         }
     } else {
-        let n = tail
-            .iter()
-            .position(|b| *b == 0)
-            .ok_or(Error::Unsupported("encoded unterminated handler"))?;
-        if !tail[..n].iter().all(u8::is_ascii) {
-            return Err(Error::Unsupported("encoded handler name not ASCII"));
-        }
-        let start = usize::from(header.raw_hdlr.header().header_size) + 24;
-        header.raw_hdlr.bytes().slice(start..start + n)?
+        header.iso_handler_name(
+            "encoded handler with QuickTime component fields",
+            "encoded unterminated handler",
+            "encoded handler name not ASCII",
+        )?
     };
     let video = kind.is_video();
     let encoder = if video {
         let body = entry.raw().payload();
-        let n = usize::from(*body.get(42).ok_or(Error::Truncated)?);
+        let n = usize::from(
+            *body
+                .get(42)
+                .ok_or(Error::Invalid("encoded visual entry size"))?,
+        );
         if n > 31 {
             return Err(Error::Unsupported("encoded compressor-name width"));
         }

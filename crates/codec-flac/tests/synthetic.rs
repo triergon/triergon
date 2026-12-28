@@ -3,7 +3,8 @@
 mod common;
 
 use common::{configuration, frame, rice_residual, subframe_header, verbatim};
-use triergon_codec_flac::compat::ffmpeg::CrcPolicy;
+use triergon_codec::{AudioDecoder, Concealment};
+use triergon_codec_flac::CrcPolicy;
 use triergon_codec_flac::{AudioFrame, Budget, DecodeError, Decoder, Limits};
 
 fn decoder(channels: u8, bits: u8) -> Decoder {
@@ -28,6 +29,97 @@ fn constant_and_verbatim_subframes() {
     });
     let planes = integers(&mut decoder(2, 16), &au).unwrap();
     assert_eq!(planes, [vec![-1234; 4], vec![1, -2, 32767, -32768]]);
+}
+
+#[test]
+fn a_refused_headerless_frame_cannot_set_the_stream_sample_size() {
+    let mut rejected = frame(4, 0, S16, &|bits| {
+        subframe_header(bits, 0);
+        bits.put(0, 16);
+    });
+    *rejected.last_mut().unwrap() ^= 1;
+    let accepted = frame(4, 0, 6, &|bits| {
+        subframe_header(bits, 0);
+        bits.put(0, 24);
+    });
+    let mut decoder = Decoder::new(&[])
+        .unwrap()
+        .with_crc_policy(CrcPolicy::Reject);
+    let mut out = decoder.integer_frame();
+    assert_eq!(
+        decoder.decode_integer(&rejected, &mut out),
+        Err(DecodeError::CrcMismatch)
+    );
+    assert_eq!(
+        decoder
+            .decode_integer(&accepted, &mut out)
+            .unwrap()
+            .bits_per_sample,
+        24
+    );
+    assert!(out.plane(usize::MAX / 4).is_empty());
+    decoder.reset();
+    let frame16 = frame(4, 0, S16, &|bits| {
+        subframe_header(bits, 0);
+        bits.put(0, 16);
+    });
+    assert_eq!(
+        decoder
+            .decode_integer(&frame16, &mut out)
+            .unwrap()
+            .bits_per_sample,
+        16
+    );
+}
+
+#[test]
+fn headerless_flac_obeys_the_format_maximum_block_size() {
+    let constant_frame = |samples| {
+        frame(samples, 0, S16, &|b| {
+            subframe_header(b, 0);
+            b.put(1234, 16);
+        })
+    };
+    let mut decoder = Decoder::new(&[])
+        .unwrap()
+        .with_crc_policy(CrcPolicy::Reject);
+    let mut out = decoder.integer_frame();
+    decoder
+        .decode_integer(&constant_frame(65_535), &mut out)
+        .unwrap();
+    assert_eq!(out.samples_per_channel(), 65_535);
+    assert_eq!(out.plane(0)[65_534], 1234);
+    assert_eq!(
+        decoder.decode_integer(&constant_frame(65_536), &mut out),
+        Err(DecodeError::Invalid("block size above the FLAC maximum"))
+    );
+    assert_eq!(out.samples_per_channel(), 0);
+    let mut float = AudioFrame::default();
+    assert_eq!(
+        decoder.decode(&constant_frame(65_536), &mut float),
+        Err(DecodeError::Invalid("block size above the FLAC maximum"))
+    );
+    assert_eq!(float.samples_per_channel, 0);
+}
+
+#[test]
+fn nonzero_footer_padding_is_invalid_even_with_a_valid_crc() {
+    let constant = |padding| {
+        frame(4, 0, 2, &|b| {
+            subframe_header(b, 0);
+            b.put(5, 12).put(padding, 4);
+        })
+    };
+    let mut decoder = decoder(1, 12).with_crc_policy(CrcPolicy::Reject);
+    let mut out = decoder.integer_frame();
+    decoder.decode_integer(&constant(0), &mut out).unwrap();
+    assert_eq!(out.plane(0), &[5; 4]);
+
+    assert_eq!(
+        decoder.decode_integer(&constant(1), &mut out),
+        Err(DecodeError::Invalid("nonzero frame footer padding"))
+    );
+    assert_eq!(out.samples_per_channel(), 0);
 }
 
 #[test]
@@ -58,6 +150,19 @@ fn fixed_predictors_of_every_order() {
         let expected: Vec<i32> = expected.iter().map(|&v| v as i32).collect();
         assert_eq!(planes[0], expected, "order {order}");
     }
+}
+
+#[test]
+fn an_empty_rice_partition_still_consumes_its_parameter() {
+    let au = frame(4, 0, S16, &|bits| {
+        subframe_header(bits, 12); // Fixed prediction, order 4.
+        for sample in [11, 17, -9, 4] {
+            bits.put(sample, 16);
+        }
+        bits.put(0, 2).put(0, 4).put(0, 4); // One empty Rice partition.
+    });
+    let mut decoder = decoder(1, 16).with_crc_policy(CrcPolicy::Reject);
+    assert_eq!(integers(&mut decoder, &au).unwrap(), [vec![11, 17, -9, 4]]);
 }
 
 #[test]
@@ -155,7 +260,7 @@ fn ffmpeg_refusals() {
     let mut flac = decoder(1, 16);
     assert_eq!(
         integers(&mut flac, &negative_shift),
-        Err(DecodeError::Unsupported("negative LPC shift"))
+        Err(DecodeError::Invalid("negative LPC shift"))
     );
     // A sample size other than the stream's.
     let eight_bit = frame(2, 0, 1, &|b| verbatim(b, 8, &[1, 2]));
@@ -199,10 +304,26 @@ fn crc_mismatches_decode_unless_rejected() {
     let mut au = frame(2, 0, S16, &|b| verbatim(b, 16, &[1, 2]));
     *au.last_mut().unwrap() ^= 1;
     assert_eq!(integers(&mut decoder(1, 16), &au).unwrap(), [vec![1, 2]]);
+    let mut pcm = AudioFrame::default();
+    let ignored = AudioDecoder::decode(&mut decoder(1, 16), &au, &mut pcm).unwrap();
+    assert_eq!(ignored.concealment, Concealment::CHECKSUM_UNVERIFIED);
+    let mut reporting = decoder(1, 16).with_crc_policy(CrcPolicy::Report);
+    let reported = AudioDecoder::decode(&mut reporting, &au, &mut pcm).unwrap();
+    assert_eq!(reported.concealment, Concealment::CHECKSUM_FAILED);
+    let mut out = reporting.integer_frame();
+    let info = reporting.decode_integer(&au, &mut out).unwrap();
+    assert_eq!(info.crc_ok, Some(false));
+    assert_eq!(out.plane(0), &[1, 2]);
     let mut strict = decoder(1, 16).with_crc_policy(CrcPolicy::Reject);
     assert_eq!(integers(&mut strict, &au), Err(DecodeError::CrcMismatch));
     *au.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        reporting.decode_integer(&au, &mut out).unwrap().crc_ok,
+        Some(true)
+    );
     assert!(integers(&mut strict, &au).is_ok());
+    let decoded = AudioDecoder::decode(&mut reporting, &au, &mut pcm).unwrap();
+    assert!(decoded.concealment.is_clean());
 }
 
 #[test]
@@ -263,13 +384,13 @@ fn constant_frame(block_size: u32, assignment: u8, size_code: u8, widths: &[u32]
 
 #[test]
 fn the_default_limit_holds_the_largest_frames_in_both_outputs() {
-    // Without STREAMINFO a block may have 65536 samples. A 32-bit stereo frame sizes the
+    // A 32-bit stereo frame of 65535 samples sizes the
     // 33-bit side channel; eight channels then grow both outputs to 2 MiB, the second
     // time while each holds almost as much.
     let frames = [
-        constant_frame(65536, 8, 7, &[32, 33]),
+        constant_frame(65535, 8, 7, &[32, 33]),
+        constant_frame(65534, 7, 7, &[32; 8]),
         constant_frame(65535, 7, 7, &[32; 8]),
-        constant_frame(65536, 7, 7, &[32; 8]),
     ];
     let mut flac = Decoder::new(&[]).unwrap();
     let (mut float, mut integer) = (AudioFrame::default(), flac.integer_frame());
@@ -278,7 +399,7 @@ fn the_default_limit_holds_the_largest_frames_in_both_outputs() {
         flac.decode_integer(au, &mut integer).unwrap();
     }
     assert_eq!(integer.planes().count(), 8);
-    assert_eq!(float.samples_per_channel, 65536);
+    assert_eq!(float.samples_per_channel, 65535);
 }
 
 #[test]
@@ -302,7 +423,7 @@ fn too_small_a_budget_is_a_budget_error() {
     flac.decode(&small, &mut out).unwrap();
     assert_eq!(out.samples_per_channel, 16);
     flac.decode_integer(&small, &mut integer).unwrap();
-    assert_eq!(integer.samples_per_channel, 16);
+    assert_eq!(integer.samples_per_channel(), 16);
 
     // A shared pool returns to its idle level once the decoder and its outputs drop.
     let pool = Budget::new(1 << 20).unwrap();

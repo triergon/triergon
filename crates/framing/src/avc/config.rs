@@ -48,6 +48,18 @@ pub enum AvcConfigArrayKind {
     SequenceExtension,
 }
 
+impl AvcConfigArrayKind {
+    /// The `nal_unit_type` of the NAL units the array holds: 7, 8 or 13 (ISO/IEC
+    /// 14496-15 §5.3.3.1).
+    pub const fn nal_unit_type(self) -> u8 {
+        match self {
+            Self::Sequence => super::SPS,
+            Self::Picture => super::PPS,
+            Self::SequenceExtension => 13,
+        }
+    }
+}
+
 /// The fixed fields of an `avcC` record as stored, reserved bits included: its
 /// first six bytes and, when the record has the high-profile extension, the four
 /// bytes that open it. [`AvcConfigParser`] reads the extension exactly when
@@ -335,7 +347,7 @@ enum Phase {
 }
 
 /// The record and its NAL descriptors, held until they are published.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Record {
     raw: Bytes,
     nals: AvcNalStorage,
@@ -356,8 +368,8 @@ enum Walked {
 /// Other fills walk the record again. A work unit reads at most six fixed bytes
 /// or one length and fixed NAL header. NAL bodies remain bounded spans.
 /// Source delivery chunks belong to the enclosing container/core input job.
-// Hot fields at the offsets the compiler gave them before the state was typed.
-#[repr(C)]
+// Keep the hot fields at their compiler-selected 64-bit offsets.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct AvcConfigParser {
     scan: Scan,
     // None once published or failed: the output takes it and a failure drops it,
@@ -430,9 +442,9 @@ impl AvcConfigParser {
         })
     }
 
-    // Crate-private: only the separately typed observed-record wrapper can
+    // Crate-private: only the filter-compatible record wrapper can
     // publish this result. The ordinary source constructor remains strict.
-    pub(crate) fn new_receiver(
+    pub(crate) fn with_filter_acceptance(
         pool: &Budget,
         source: AvcConfigSource,
         raw: Bytes,
@@ -617,7 +629,11 @@ impl AvcConfigParser {
                         } => {
                             if counting {
                                 let count = self.total.checked_add(1).ok_or(Error::Overflow)?;
-                                check_limit(count, self.limits.maximum_nals)?;
+                                crate::check_count(
+                                    count,
+                                    self.limits.maximum_nals,
+                                    "AVC configuration NAL unit count",
+                                )?;
                                 if let AvcNalStorage::Inline { data, len } = nals
                                     && let Some(slot) = data.get_mut(self.total)
                                 {
@@ -910,10 +926,16 @@ impl<'a> AvcConfigNal<'a> {
     pub const fn array_kind(&self) -> AvcConfigArrayKind {
         self.descriptor.kind
     }
-    /// The NAL unit's header: its `nal_ref_idc` and `nal_unit_type`, which the
-    /// array it is in does not constrain.
+    /// The NAL unit's header: its `nal_ref_idc` and `nal_unit_type` as stored. The
+    /// parser does not compare the type with the array; see
+    /// [`Self::type_matches_array`].
     pub const fn header(&self) -> NalHeader {
         self.descriptor.header
+    }
+    /// Whether the `nal_unit_type` of [`Self::header`] is the
+    /// [`AvcConfigArrayKind::nal_unit_type`] of the array that holds the NAL unit.
+    pub const fn type_matches_array(&self) -> bool {
+        self.descriptor.header.nal_unit_type() == self.descriptor.kind.nal_unit_type()
     }
 }
 

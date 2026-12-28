@@ -53,20 +53,57 @@ impl OpusHead {
     /// are ignored, as the specification requires of a version 0 header. Fails when the
     /// magic is missing, the packet ends before a field or the mapping table, the
     /// version is above 15, the channel count is 0 or, in family 0, above 2, or the
-    /// stream counts or a mapping index are out of range.
+    /// stream counts or a mapping index are out of range; `Unsupported` for mapping
+    /// family 3, whose header holds a demixing matrix instead of a mapping table.
     pub fn parse(bytes: &[u8]) -> Result<OpusHead> {
-        if !bytes.starts_with(b"OpusHead") {
-            return Err(Error::Invalid("Opus identification header magic"));
+        let body = bytes
+            .strip_prefix(b"OpusHead")
+            .ok_or(Error::Invalid("Opus identification header magic"))?;
+        Self::parse_fields::<false>(body)
+    }
+
+    /// Parses the payload of an ISO BMFF `dOps` box (Opus in ISO BMFF, section 4.3.2):
+    /// the same fields, big-endian, without the magic. Fails when the box version is
+    /// not 0, and as [`parse`](Self::parse) for the fields.
+    pub fn from_dops(bytes: &[u8]) -> Result<OpusHead> {
+        match bytes.first() {
+            Some(0) => Self::parse_fields::<true>(bytes),
+            Some(_) => Err(Error::Unsupported("dOps version")),
+            None => Err(Error::Truncated),
         }
-        let field = |range: core::ops::Range<usize>| bytes.get(range).ok_or(Error::Truncated);
-        let version = field(8..9)?[0];
-        let channels = field(9..10)?[0];
-        let pre_skip = u16::from_le_bytes(field(10..12)?.try_into().map_err(|_| Error::Truncated)?);
-        let input_sample_rate =
-            u32::from_le_bytes(field(12..16)?.try_into().map_err(|_| Error::Truncated)?);
-        let output_gain =
-            i16::from_le_bytes(field(16..18)?.try_into().map_err(|_| Error::Truncated)?);
-        let family = field(18..19)?[0];
+    }
+
+    fn parse_fields<const BIG_ENDIAN: bool>(bytes: &[u8]) -> Result<Self> {
+        let (header, table) = bytes.split_first_chunk::<11>().ok_or(Error::Truncated)?;
+        let [
+            version,
+            channels,
+            skip0,
+            skip1,
+            rate0,
+            rate1,
+            rate2,
+            rate3,
+            gain0,
+            gain1,
+            family,
+        ] = *header;
+        let (version, pre_skip, input_sample_rate, output_gain) = if BIG_ENDIAN {
+            // The identification header version a dOps box describes is 1.
+            (
+                1,
+                u16::from_be_bytes([skip0, skip1]),
+                u32::from_be_bytes([rate0, rate1, rate2, rate3]),
+                i16::from_be_bytes([gain0, gain1]),
+            )
+        } else {
+            (
+                version,
+                u16::from_le_bytes([skip0, skip1]),
+                u32::from_le_bytes([rate0, rate1, rate2, rate3]),
+                i16::from_le_bytes([gain0, gain1]),
+            )
+        };
         Self::finish(
             version,
             channels,
@@ -74,35 +111,7 @@ impl OpusHead {
             input_sample_rate,
             output_gain,
             family,
-            bytes.get(19..).unwrap_or(&[]),
-        )
-    }
-
-    /// Parses the payload of an ISO BMFF `dOps` box (Opus in ISO BMFF, section 4.3.2):
-    /// the same fields, big-endian, without the magic. Fails when the box version is
-    /// not 0, and as [`parse`](Self::parse) for the fields.
-    pub fn from_dops(bytes: &[u8]) -> Result<OpusHead> {
-        let field = |range: core::ops::Range<usize>| bytes.get(range).ok_or(Error::Truncated);
-        let version = field(0..1)?[0];
-        if version != 0 {
-            return Err(Error::Unsupported("dOps version"));
-        }
-        let channels = field(1..2)?[0];
-        let pre_skip = u16::from_be_bytes(field(2..4)?.try_into().map_err(|_| Error::Truncated)?);
-        let input_sample_rate =
-            u32::from_be_bytes(field(4..8)?.try_into().map_err(|_| Error::Truncated)?);
-        let output_gain =
-            i16::from_be_bytes(field(8..10)?.try_into().map_err(|_| Error::Truncated)?);
-        let family = field(10..11)?[0];
-        // The identification header version a dOps box describes is 1.
-        Self::finish(
-            1,
-            channels,
-            pre_skip,
-            input_sample_rate,
-            output_gain,
-            family,
-            bytes.get(11..).unwrap_or(&[]),
+            table,
         )
     }
 
@@ -121,6 +130,10 @@ impl OpusHead {
         }
         if channels == 0 {
             return Err(Error::Invalid("Opus channel count"));
+        }
+        // RFC 8486 section 3.2: a demixing matrix takes the place of the mapping table.
+        if mapping_family == 3 {
+            return Err(Error::Unsupported("Opus projection mapping table"));
         }
         let mut mapping = [0u8; 255];
         let (streams, coupled_streams) = if mapping_family == 0 {
@@ -279,6 +292,22 @@ mod tests {
         head[9] = 3;
         head[18] = 0;
         assert!(OpusHead::parse(&head).is_err());
+    }
+
+    #[test]
+    fn a_projection_header_is_unsupported_not_invalid() {
+        // RFC 8486 section 3.2: four channels from two coupled streams, then a matrix of
+        // four columns of four signed 16-bit values, here the identity.
+        let mut head = b"OpusHead\x01\x04\x38\x01\x80\xbb\x00\x00\x00\x00\x03\x02\x02".to_vec();
+        let mut dops = vec![0, 4, 0x01, 0x38, 0, 0, 0xbb, 0x80, 0, 0, 3, 2, 2];
+        for entry in 0..16 {
+            let value = if entry % 5 == 0 { i16::MAX } else { 0 };
+            head.extend_from_slice(&value.to_le_bytes());
+            dops.extend_from_slice(&value.to_le_bytes());
+        }
+        let refusal = Err(Error::Unsupported("Opus projection mapping table"));
+        assert_eq!(OpusHead::parse(&head), refusal);
+        assert_eq!(OpusHead::from_dops(&dops), refusal);
     }
 
     #[test]

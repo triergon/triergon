@@ -1,18 +1,19 @@
 //! Drive bounded audio and video sessions on a stream and write their device output.
 //! The packet list supplies ranges for elementary formats without a file reader.
+
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use triergon::{
-    AnyReader, Budget, ContainerReader, MediaKind, PacketInfo, SourceId, open_blocking,
+    AnyReader, Budget, ContainerReader, MediaKind, PacketInfo, SourceId, open_seekable,
 };
 use triergon_core::blocking::{Blocking, seekable_capabilities};
 use triergon_core::{BudgetVec, Rounding};
 use triergon_session::mix::Downmix;
 use triergon_session::{
-    AudioCodec, AudioSession, Canvas, Discard, FeedError, OnRefusal, PcmBlock, PcmForm, Planar,
-    Planes, QueueLimits, SessionState, StreamSelection, VideoCodec, VideoSession, audio_codec,
-    audio_configuration, audio_decoder,
+    AudioCodec, AudioDecoder, AudioSession, Canvas, Discard, DynAudioDecoder, Error, OnRefusal,
+    PcmBlock, PcmForm, Planar, Planes, QueueLimits, SessionState, VideoCodec, VideoSession,
+    audio_codec, audio_configuration, audio_decoder, video_decoder,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -23,6 +24,7 @@ struct Options<'a> {
     indexes: Vec<usize>,
     packets: Option<&'a str>,
     refusal: OnRefusal,
+    reference_audio: bool,
 }
 
 impl<'a> Options<'a> {
@@ -33,6 +35,7 @@ impl<'a> Options<'a> {
             indexes: Vec::new(),
             packets: None,
             refusal: OnRefusal::Fail,
+            reference_audio: false,
         };
         let mut pairs = args.chunks_exact(2);
         for pair in &mut pairs {
@@ -41,6 +44,7 @@ impl<'a> Options<'a> {
                 ("--form", form @ ("planar" | "device")) => options.form = form,
                 ("--packets", path) => options.packets = Some(path),
                 ("--on-refusal", "skip") => options.refusal = OnRefusal::Skip,
+                ("--audio-policy", "reference") => options.reference_audio = true,
                 ("--reset-at", indexes) => {
                     options.indexes = indexes
                         .split(',')
@@ -60,7 +64,7 @@ impl<'a> Options<'a> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let [_, input, output, args @ ..] = args.as_slice() else {
-        return Err("usage: session_decode INPUT OUTPUT --lane CODEC [--form planar|device] [--packets FILE] [--on-refusal skip] [--reset-at N,...]".into());
+        return Err("usage: session_decode INPUT OUTPUT --lane CODEC [--form planar|device] [--audio-policy reference] [--packets FILE] [--on-refusal skip] [--reset-at N,...]".into());
     };
     let options = Options::parse(args)?;
     let mut output: Box<dyn Write> = if output == "-" {
@@ -88,42 +92,57 @@ fn report(pts: Option<i64>, rate: u32, count: usize) {
     eprintln!("{{\"pts_ns\":{pts},\"sample_rate\":{rate},\"nb_samples\":{count}}}");
 }
 
+fn reference_audio_decoder(
+    codec: AudioCodec,
+    configuration: &[u8],
+) -> Result<Box<DynAudioDecoder>> {
+    Ok(match codec {
+        AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::Decoder::new()
+            .with_policy(triergon_codec_ac3::compat::ffmpeg::Policy::Reference)
+            .boxed(),
+        AudioCodec::Dts => triergon_codec_dca::Decoder::new()
+            .with_policy(triergon_codec_dca::compat::ffmpeg::Policy::Reference)
+            .boxed(),
+        AudioCodec::MpegAudio => triergon_codec_mp3::Decoder::new()
+            .with_policy(triergon_codec_mp3::compat::ffmpeg::Policy::Reference)
+            .boxed(),
+        AudioCodec::Opus => triergon_codec_opus::Decoder::new(configuration)?
+            .with_policy(triergon_codec_opus::compat::ffmpeg::Policy::Reference)
+            .boxed(),
+        _ => audio_decoder(codec, configuration)?,
+    })
+}
+
+fn load_audio<F: PcmForm>(
+    session: &mut AudioSession<F>,
+    codec: AudioCodec,
+    configuration: &[u8],
+    reference: bool,
+) -> Result<()> {
+    let decoder = if reference {
+        reference_audio_decoder(codec, configuration)?
+    } else {
+        audio_decoder(codec, configuration)?
+    };
+    session.load(Some(decoder));
+    Ok(())
+}
+
 trait OutputForm: PcmForm {
     fn emit(samples: &Self::Samples, sink: &mut dyn Write) -> std::io::Result<usize>;
     fn layout(samples: &Self::Samples) -> (usize, String);
-    fn load(
-        session: &mut AudioSession<Self>,
-        codec: AudioCodec,
-        configuration: &[u8],
-    ) -> Result<()>
-    where
-        Self: Sized;
 }
 
 impl OutputForm for Planar {
     fn emit(samples: &Planes, sink: &mut dyn Write) -> std::io::Result<usize> {
         let count = samples.samples_per_channel();
         let mut bytes = Vec::with_capacity(count * samples.planes.len() * size_of::<f32>());
-        for i in 0..count {
-            for plane in &samples.planes {
-                bytes.extend_from_slice(&plane[i].to_le_bytes());
-            }
-        }
-        sink.write_all(&bytes)?;
+        triergon_harness_protocol::pcm::write_f32le(&samples.planes, count, &mut bytes, sink)?;
         Ok(count)
     }
 
     fn layout(samples: &Planes) -> (usize, String) {
         (samples.layout.channels(), samples.layout.name())
-    }
-
-    fn load(
-        session: &mut AudioSession<Self>,
-        codec: AudioCodec,
-        configuration: &[u8],
-    ) -> Result<()> {
-        session.load(Some(audio_decoder(codec, configuration)?));
-        Ok(())
     }
 }
 
@@ -139,23 +158,6 @@ impl OutputForm for Downmix {
 
     fn layout(_: &Vec<i16>) -> (usize, String) {
         (2, "stereo".into())
-    }
-
-    fn load(
-        session: &mut AudioSession<Self>,
-        codec: AudioCodec,
-        configuration: &[u8],
-    ) -> Result<()> {
-        StreamSelection {
-            video: VideoCodec::H264,
-            audio: Some(codec),
-        }
-        .load(
-            &mut VideoSession::new(QueueLimits::VIDEO),
-            session,
-            configuration,
-        )?;
-        Ok(())
     }
 }
 
@@ -209,13 +211,18 @@ impl<F: OutputForm> AudioRun<'_, F> {
         if self.options.indexes.contains(&self.index) {
             while self.output.pull(&mut self.session, self.sink)? {}
             self.refusals += self.session.refusals();
-            self.session.flush();
-            F::load(&mut self.session, self.codec, &self.configuration)?;
+            self.session.reset();
+            load_audio(
+                &mut self.session,
+                self.codec,
+                &self.configuration,
+                self.options.reference_audio,
+            )?;
         }
         loop {
             match self.session.feed_discarding(bytes, pts, discard) {
                 Ok(()) => break,
-                Err(FeedError::Backpressure)
+                Err(Error::Backpressure(_))
                     if self.output.pull(&mut self.session, self.sink)? => {}
                 Err(error) => return Err(error.into()),
             }
@@ -227,7 +234,7 @@ impl<F: OutputForm> AudioRun<'_, F> {
     fn finish(mut self) -> Result<()> {
         // Publish the final timed packet before asking for any decoder drain.
         while self.output.pull(&mut self.session, self.sink)? {}
-        self.session.end_of_stream();
+        self.session.finish();
         while self.output.pull(&mut self.session, self.sink)? {}
         if self.session.state() != SessionState::Ended {
             return Err("audio session did not end".into());
@@ -255,7 +262,7 @@ fn audio<F: OutputForm>(
     let mut configuration = BudgetVec::new(&pool);
     if let Some(packets) = options.packets {
         let codec = AudioCodec::Dts;
-        F::load(&mut session, codec, &configuration)?;
+        load_audio(&mut session, codec, &configuration, options.reference_audio)?;
         let mut run = AudioRun {
             session,
             codec,
@@ -296,7 +303,7 @@ fn audio<F: OutputForm>(
         };
         Blocking::seekable(reader, source, &pool)
     } else {
-        open_blocking(source, &pool)?
+        open_seekable(source, &pool)?
     };
     let first = source.next_packet()?.ok_or("audio source has no packets")?;
     let reader = source.reader();
@@ -307,7 +314,7 @@ fn audio<F: OutputForm>(
     let id = track.id();
     let codec = audio_codec(track.codec()).ok_or("unsupported audio codec")?;
     audio_configuration(codec, track.configuration(), &mut configuration)?;
-    F::load(&mut session, codec, &configuration)?;
+    load_audio(&mut session, codec, &configuration, options.reference_audio)?;
     let mut run = AudioRun {
         session,
         codec,
@@ -322,7 +329,7 @@ fn audio<F: OutputForm>(
     while let Some(packet) = next {
         if packet.track() == id {
             let pts = packet
-                .pts_time()?
+                .pts_time()
                 .map(|time| time.to_nanoseconds(Rounding::NearestAway))
                 .transpose()?;
             run.feed(packet.payload(), pts, Discard::of(&packet))?;
@@ -366,15 +373,7 @@ fn video(
 ) -> Result<()> {
     let mut session = VideoSession::with_canvas(limits(QueueLimits::VIDEO), Canvas::default())
         .on_refusal(options.refusal);
-    StreamSelection {
-        video: codec,
-        audio: None,
-    }
-    .load(
-        &mut session,
-        &mut AudioSession::new(QueueLimits::AUDIO),
-        &[],
-    )?;
+    session.load(Some(video_decoder(codec)));
     let mut publish = |session: &mut VideoSession| -> Result<bool> {
         if session.step(None) {
             let picture = session.latest().ok_or("video session did not publish")?;
@@ -397,12 +396,12 @@ fn video(
         |bytes, pts| {
             if options.indexes.contains(&index) {
                 while publish(&mut session)? {}
-                session.flush();
+                session.reset();
             }
             loop {
                 match session.feed(bytes, pts) {
                     Ok(()) => break,
-                    Err(FeedError::Backpressure) => {
+                    Err(Error::Backpressure(_)) => {
                         // A compressed unit can be consumed without a picture being ready yet.
                         publish(&mut session)?;
                     }
@@ -413,7 +412,7 @@ fn video(
             Ok(())
         },
     )?;
-    session.end_of_stream();
+    session.finish();
     while publish(&mut session)? {}
     if session.state() != SessionState::Ended {
         return Err("video session did not end".into());

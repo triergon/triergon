@@ -1,46 +1,25 @@
 //! Chapter documents: UID namespaces, display and flag cardinality, nested ranges,
 //! late ordering flags, and work that grows linearly with the chapter count.
+use super::{finish_document, open_document};
 use crate::ebml_kit::{element, uint};
-use crate::metadata::{
-    CHAPTERS, SharedDocument,
-    build::{DocumentJob, DocumentLimits},
-};
-use crate::{Error, Result, step::ParseStep, storage::SharedBytes};
-use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, WorkBudget};
+use crate::metadata::{SharedDocument, build::DocumentLimits};
+use crate::{Error, Result};
+use triergon_core::Budget;
 
-fn parse(raw: &[u8], quantum: u64) -> Result<(SharedDocument, u64)> {
+fn parse(raw: &[u8], quantum: u64, source_offset: u64) -> Result<(SharedDocument, u64)> {
     let pool = Budget::new(2 * 1024 * 1024)?;
-    let source = SharedBytes::copy_from_slice(&pool, raw)?;
-    let mut job = DocumentJob::new(
-        CHAPTERS,
-        source,
+    let mut job = open_document(
+        raw,
         DocumentLimits {
             node_limit: 8192,
             depth_limit: 64,
             storage_limit: 1024 * 1024,
             attachment_limit: 0,
         },
-        Some(71),
+        Some(source_offset),
         &pool,
     )?;
-    let cancel = AtomicBool::new(false);
-    let mut work = WorkBudget::new(0);
-    assert!(matches!(job.step(&mut work, &cancel)?, ParseStep::Yield));
-    assert_eq!(work.spent(), 0);
-    let mut spent = 0;
-    for _ in 0..1_000_000 {
-        let mut work = WorkBudget::new(quantum);
-        let step = job.step(&mut work, &cancel)?;
-        assert!(work.spent() <= quantum);
-        spent += work.spent();
-        match step {
-            ParseStep::Yield => (),
-            ParseStep::Event(document) => return Ok((document, spent)),
-            other => panic!("bounded authored chapter source: {other:?}"),
-        }
-    }
-    panic!("bounded chapter validation did not finish");
+    finish_document(&mut job, quantum)
 }
 
 #[test]
@@ -51,14 +30,10 @@ fn one_uid_namespace_does_not_force_extra_full_walks_of_unrelated_opaque_nodes()
         raw.extend(element(0xec, &[]));
     }
     raw.extend(element(0x45b9, &atom));
-    let (document, spent) = parse(&raw, 7).unwrap();
+    let (document, spent) = parse(&raw, 7, 71).unwrap();
     assert_eq!(document.raw(), raw.as_slice());
     assert_eq!(document.source_offset(), Some(71));
     assert_eq!(document.node_count(), 2005);
-    println!(
-        "one UID namespace: nodes={} work={spent}",
-        document.node_count()
-    );
     // This includes syntax, amortized charged arena copies, scalar checks and
     // complete validation. Unrelated Void nodes cannot cause absent UID kinds
     // to walk the full arena again. No time or wall-clock threshold is used.
@@ -81,7 +56,7 @@ fn uid_namespaces_keep_full_u64_values_and_reject_only_same_kind_duplicates() {
         // Equal EditionUID/ChapterUID values are distinct namespaces. Values
         // must not be truncated to make a tag fit in the scalar workspace.
         let raw = element(0x45b9, &[uint(0x45bc, u64::MAX), atom(u64::MAX)].concat());
-        let (document, _) = parse(&raw, quantum).unwrap();
+        let (document, _) = parse(&raw, quantum, 71).unwrap();
         let edition = document.editions().next().unwrap();
         assert_eq!(edition.uid().unwrap(), Some(u64::MAX));
         let chapter = edition.chapters().next().unwrap();
@@ -89,7 +64,7 @@ fn uid_namespaces_keep_full_u64_values_and_reject_only_same_kind_duplicates() {
         assert_eq!(chapter.end_ns().unwrap(), Some(u64::MAX));
         let duplicate_chapter = element(0x45b9, &[atom(u64::MAX), atom(u64::MAX)].concat());
         assert!(matches!(
-            parse(&duplicate_chapter, quantum),
+            parse(&duplicate_chapter, quantum, 71),
             Err(Error::Invalid("duplicate metadata UID"))
         ));
         let duplicate_edition = [
@@ -98,9 +73,64 @@ fn uid_namespaces_keep_full_u64_values_and_reject_only_same_kind_duplicates() {
         ]
         .concat();
         assert!(matches!(
-            parse(&duplicate_edition, quantum),
+            parse(&duplicate_edition, quantum, 71),
             Err(Error::Invalid("duplicate metadata UID"))
         ));
+    }
+}
+
+#[test]
+fn repeated_uid_children_do_not_claim_another_parents_identity() {
+    let atom = |uid, repeated| {
+        element(
+            0xb6,
+            &[
+                uint(0x73c4, uid),
+                uint(0x73c4, repeated),
+                uint(0x73c4, 0),
+                uint(0x91, 0),
+            ]
+            .concat(),
+        )
+    };
+    let raw = [
+        element(
+            0x45b9,
+            &[uint(0x45bc, 4), uint(0x45bc, 5), atom(1, 2)].concat(),
+        ),
+        element(0x45b9, &[uint(0x45bc, 5), atom(2, 1)].concat()),
+    ]
+    .concat();
+    for quantum in [1, 7, 8192] {
+        let (document, _) = parse(&raw, quantum, 71).unwrap();
+        assert_eq!(document.raw(), raw);
+        assert_eq!(document.editions().count(), 2);
+        for (edition, (edition_uid, chapter_uid)) in document.editions().zip([(4, 1), (5, 2)]) {
+            assert_eq!(edition.uid().unwrap(), Some(edition_uid));
+            assert_eq!(
+                edition.chapters().next().unwrap().uid().unwrap(),
+                chapter_uid
+            );
+        }
+        let first_edition = document.root().children().next().unwrap();
+        assert!(
+            first_edition
+                .children()
+                .filter(|child| child.id() == 0x45bc)
+                .map(|child| child.uint().unwrap())
+                .eq([4, 5])
+        );
+        let first_chapter = first_edition
+            .children()
+            .find(|child| child.id() == 0xb6)
+            .unwrap();
+        assert!(
+            first_chapter
+                .children()
+                .filter(|child| child.id() == 0x73c4)
+                .map(|child| child.uint().unwrap())
+                .eq([1, 2, 0])
+        );
     }
 }
 
@@ -119,30 +149,23 @@ fn chapter_displays_repeat_and_a_repeated_enabled_flag_keeps_the_first() {
     let duplicate = element(0x45b9, &element(0xb6, &fields));
 
     for quantum in [1, 7, 8192] {
-        let (document, _) = parse(&valid, quantum).unwrap();
-        let chapter = document
-            .editions()
-            .next()
-            .unwrap()
-            .chapters()
-            .next()
-            .unwrap();
-        assert!(chapter.enabled().unwrap());
-        assert!(
-            chapter
-                .displays()
-                .map(|display| display.title().unwrap())
-                .eq(["First title", "Second title"])
-        );
-        let (document, _) = parse(&duplicate, quantum).unwrap();
-        let chapter = document
-            .editions()
-            .next()
-            .unwrap()
-            .chapters()
-            .next()
-            .unwrap();
-        assert!(chapter.enabled().unwrap());
+        for raw in [&valid, &duplicate] {
+            let (document, _) = parse(raw, quantum, 71).unwrap();
+            let chapter = document
+                .editions()
+                .next()
+                .unwrap()
+                .chapters()
+                .next()
+                .unwrap();
+            assert!(chapter.enabled().unwrap());
+            assert!(
+                chapter
+                    .displays()
+                    .map(|display| display.title().unwrap())
+                    .eq(["First title", "Second title"])
+            );
+        }
     }
 }
 
@@ -167,7 +190,7 @@ fn typed_chapter_ranges_keep_nested_unknown_payloads_and_final_empty_children_ex
     );
     let raw = element(0x45b9, &[uint(0x45dd, 1), parent].concat());
     for quantum in [1, 7, 8192] {
-        let (document, _) = parse(&raw, quantum).unwrap();
+        let (document, _) = parse(&raw, quantum, 71).unwrap();
         assert_eq!(document.raw(), raw.as_slice());
         let parent = document
             .editions()
@@ -187,7 +210,7 @@ fn typed_chapter_ranges_keep_nested_unknown_payloads_and_final_empty_children_ex
         );
         assert_eq!(child.displays().next().unwrap().title().unwrap(), "");
         let unknown = child
-            .0
+            .element()
             .children()
             .find(|element| element.id() == 0x4abc)
             .unwrap();
@@ -208,41 +231,6 @@ fn chapter(uid: u64, start: u64, end: Option<u64>, nested: &[u8]) -> Vec<u8> {
     element(0xb6, &payload)
 }
 
-fn parse_chapters(raw: &[u8], quantum: u64) -> Result<(SharedDocument, u64)> {
-    let pool = Budget::new(2 * 1024 * 1024)?;
-    let source = SharedBytes::copy_from_slice(&pool, raw)?;
-    let mut job = DocumentJob::new(
-        CHAPTERS,
-        source,
-        DocumentLimits {
-            node_limit: 8192,
-            depth_limit: 64,
-            storage_limit: 1024 * 1024,
-            attachment_limit: 0,
-        },
-        Some(123),
-        &pool,
-    )?;
-    let cancel = AtomicBool::new(false);
-    assert!(matches!(
-        job.step(&mut WorkBudget::new(0), &cancel)?,
-        ParseStep::Yield
-    ));
-    let mut spent = 0;
-    for _ in 0..2_000_000 {
-        let mut work = WorkBudget::new(quantum);
-        let result = job.step(&mut work, &cancel)?;
-        assert!(work.spent() <= quantum);
-        spent += work.spent();
-        match result {
-            ParseStep::Event(document) => return Ok((document, spent)),
-            ParseStep::Yield => (),
-            other => panic!("complete bounded source: {other:?}"),
-        }
-    }
-    panic!("bounded document did not finish");
-}
-
 #[test]
 fn flat_chapter_work_does_not_rescan_all_siblings_for_each_atom() {
     let authored = |count| {
@@ -256,13 +244,12 @@ fn flat_chapter_work_does_not_rescan_all_siblings_for_each_atom() {
     };
     let small = authored(64);
     let large = authored(512);
-    let (a, small_work) = parse_chapters(&small, 7).unwrap();
-    let (b, large_work) = parse_chapters(&large, 7).unwrap();
+    let (a, small_work) = parse(&small, 7, 123).unwrap();
+    let (b, large_work) = parse(&large, 7, 123).unwrap();
     assert_eq!(a.raw(), small.as_slice());
     assert_eq!(b.raw(), large.as_slice());
     assert_eq!(a.node_count(), 4 * 64 + 3);
     assert_eq!(b.node_count(), 4 * 512 + 3);
-    println!("chapter work64={small_work} work512={large_work}");
     // Eight times the input permits sixteen times the real work, including UID
     // sorting and arena growth. Repeated full sibling scans exceed this bound.
     assert!(
@@ -281,7 +268,7 @@ fn chapter_context_keeps_late_ordering_flags_and_sibling_editions_separate() {
         );
         let second = element(0x45b9, &chapter(3, 100, None, &[]));
         let raw = [first, second].concat();
-        let (document, _) = parse_chapters(&raw, quantum).unwrap();
+        let (document, _) = parse(&raw, quantum, 123).unwrap();
         assert_eq!(document.raw(), raw.as_slice());
         assert_eq!(document.source_offset(), Some(123));
         let alias = document.clone();
@@ -291,7 +278,7 @@ fn chapter_context_keeps_late_ordering_flags_and_sibling_editions_separate() {
         let bad_inner = chapter(2, 51, Some(60), &[]);
         let bad_range = element(0x45b9, &chapter(1, 0, Some(50), &bad_inner));
         assert!(matches!(
-            parse_chapters(&bad_range, quantum),
+            parse(&bad_range, quantum, 123),
             Err(Error::Invalid("nested chapter time range"))
         ));
         let missing_end = element(
@@ -299,7 +286,7 @@ fn chapter_context_keeps_late_ordering_flags_and_sibling_editions_separate() {
             &[chapter(1, 0, None, &[]), uint(0x45dd, 1)].concat(),
         );
         assert!(matches!(
-            parse_chapters(&missing_end, quantum),
+            parse(&missing_end, quantum, 123),
             Err(Error::Invalid("missing metadata field"))
         ));
     }

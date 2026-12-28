@@ -52,90 +52,6 @@ pub enum Record {
     RangeError(usize),
 }
 
-impl Record {
-    /// The tag and values, as the reference folds and prints them.
-    fn parts(self) -> (u64, &'static str, Values) {
-        let one = |v: i64| Values::one(v);
-        match self {
-            Self::Face(i) => (1, "face", one(i.into())),
-            Self::FaceError(i) => (2, "face-error", one(i.into())),
-            Self::Text(n) => (3, "text", one(n as i64)),
-            Self::Glyph {
-                id,
-                cluster,
-                x_advance,
-                y_advance,
-                x_offset,
-                y_offset,
-            } => (
-                4,
-                "glyph",
-                Values::many(&[
-                    id.into(),
-                    cluster.into(),
-                    x_advance.into(),
-                    y_advance.into(),
-                    x_offset.into(),
-                    y_offset.into(),
-                ]),
-            ),
-            Self::TextError(i) => (5, "text-error", one(i as i64)),
-            Self::ShapeError(i) => (6, "shape-error", one(i as i64)),
-            Self::Glyphs(n) => (7, "glyphs", one(n.into())),
-            Self::Extents { id, extents } => {
-                let [x, y, w, h] = extents.unwrap_or_default();
-                let found = extents.is_some();
-                let values = [
-                    id.into(),
-                    found.into(),
-                    x.into(),
-                    y.into(),
-                    w.into(),
-                    h.into(),
-                ];
-                (8, "extents", Values::many(&values))
-            }
-            Self::ExtentsError(id) => (9, "extents-error", one(id.into())),
-            Self::BidiLine(n) => (10, "line", one(n as i64)),
-            Self::Paragraph(rtl) => (11, "paragraph", one(rtl.into())),
-            Self::Level(l) => (12, "level", one(l.into())),
-            Self::Map(i) => (13, "map", one(i as i64)),
-            Self::BidiLineError(i) => (14, "line-error", one(i as i64)),
-            Self::SimpleLine(n) => (20, "line", one(n as i64)),
-            Self::Char(c) => (21, "char", one(c.into())),
-            Self::SimpleLineError(i) => (22, "line-error", one(i as i64)),
-            Self::Range(first, last) => (30, "range", Values::many(&[first.into(), last.into()])),
-            Self::Point(values) => (31, "point", Values::many(&values)),
-            Self::RangeError(i) => (32, "range-error", one(i as i64)),
-        }
-    }
-}
-
-/// Up to eleven values of one record.
-struct Values {
-    values: [i64; 11],
-    len: usize,
-}
-
-impl Values {
-    fn one(value: i64) -> Self {
-        Self::many(&[value])
-    }
-
-    fn many(values: &[i64]) -> Self {
-        let mut all = [0; 11];
-        all[..values.len()].copy_from_slice(values);
-        Self {
-            values: all,
-            len: values.len(),
-        }
-    }
-
-    fn as_slice(&self) -> &[i64] {
-        &self.values[..self.len]
-    }
-}
-
 /// A record's tag and the name the dump prints; the operations count their
 /// packets and bytes themselves.
 #[derive(Clone, Copy)]
@@ -157,13 +73,59 @@ impl records::Kind for Tag {
 
 /// Consumes the records of one operation.
 pub trait Records: Sink<Tag> {
-    /// One record: its tag, then its values.
+    /// One record: its tag, then its values, as the reference folds and
+    /// prints them.
     #[inline]
     fn record(&mut self, record: Record) -> io::Result<()> {
-        let (tag, name, values) = record.parts();
-        self.begin(Tag(tag, name))?;
-        self.ints(values.as_slice())?;
-        self.end()
+        let mut row = |tag, name, values: &[i64]| {
+            self.begin(Tag(tag, name))?;
+            self.ints(values)?;
+            self.end()
+        };
+        match record {
+            Record::Face(i) => row(1, "face", &[i.into()]),
+            Record::FaceError(i) => row(2, "face-error", &[i.into()]),
+            Record::Text(n) => row(3, "text", &[n as i64]),
+            Record::Glyph {
+                id,
+                cluster,
+                x_advance,
+                y_advance,
+                x_offset,
+                y_offset,
+            } => row(
+                4,
+                "glyph",
+                &[
+                    id.into(),
+                    cluster.into(),
+                    x_advance.into(),
+                    y_advance.into(),
+                    x_offset.into(),
+                    y_offset.into(),
+                ],
+            ),
+            Record::TextError(i) => row(5, "text-error", &[i as i64]),
+            Record::ShapeError(i) => row(6, "shape-error", &[i as i64]),
+            Record::Glyphs(n) => row(7, "glyphs", &[n.into()]),
+            Record::Extents { id, extents } => {
+                let [x, y, w, h] = extents.unwrap_or_default().map(i64::from);
+                let found = extents.is_some().into();
+                row(8, "extents", &[id.into(), found, x, y, w, h])
+            }
+            Record::ExtentsError(id) => row(9, "extents-error", &[id.into()]),
+            Record::BidiLine(n) => row(10, "line", &[n as i64]),
+            Record::Paragraph(rtl) => row(11, "paragraph", &[rtl.into()]),
+            Record::Level(l) => row(12, "level", &[l.into()]),
+            Record::Map(i) => row(13, "map", &[i as i64]),
+            Record::BidiLineError(i) => row(14, "line-error", &[i as i64]),
+            Record::SimpleLine(n) => row(20, "line", &[n as i64]),
+            Record::Char(c) => row(21, "char", &[c.into()]),
+            Record::SimpleLineError(i) => row(22, "line-error", &[i as i64]),
+            Record::Range(first, last) => row(30, "range", &[first.into(), last.into()]),
+            Record::Point(values) => row(31, "point", &values),
+            Record::RangeError(i) => row(32, "range-error", &[i as i64]),
+        }
     }
 }
 

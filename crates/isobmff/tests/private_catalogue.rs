@@ -8,7 +8,7 @@ use triergon_isobmff::{
     movie::TrackHeader,
     reference_trace::mov::diagnostics::{DiagnosticKind, PrivateDiagnosticJob},
     reference_trace::mov::sample_entry::{
-        PrivateCatalogueProfile, PrivateConfigCause, PrivateConfiguration, PrivateConfigurationJob,
+        PrivateConfigCause, PrivateConfiguration, PrivateConfigurationJob,
     },
     table::SampleTable,
 };
@@ -130,7 +130,6 @@ fn job(s: &Source, maximum: usize) -> PrivateConfigurationJob {
         &s.pool,
         maximum,
         Limits::default(),
-        PrivateCatalogueProfile,
     )
     .unwrap()
 }
@@ -146,14 +145,7 @@ fn finish(j: &mut PrivateConfigurationJob, q: u64) -> Result<PrivateConfiguratio
     panic!("configuration work1 progress");
 }
 fn view(s: &Source, c: &PrivateConfiguration) -> Result<StreamView, Error> {
-    StreamView::for_source_private(
-        &s.header,
-        &s.table,
-        false,
-        Some(*b"qt  "),
-        c,
-        PrivateCatalogueProfile,
-    )
+    StreamView::for_source_private(&s.header, &s.table, false, Some(*b"qt  "), c)
 }
 const OPUS_HEAD: [u8; 19] = [
     79, 112, 117, 115, 72, 101, 97, 100, 1, 2, 56, 1, 128, 187, 0, 0, 0, 0, 0,
@@ -387,7 +379,6 @@ fn foreign_pool_is_rejected_before_source_extension_interpretation() {
             &other,
             1 << 20,
             Limits::default(),
-            PrivateCatalogueProfile
         ),
         Err(Error::ForeignPool)
     ));
@@ -436,7 +427,6 @@ fn prior_rejection_predicate_remains_independent_of_new_catalogue_view() {
         &s.table.descriptions()[0],
         triergon_isobmff::movie::EntryLayout::Visual,
         Limits::default(),
-        triergon_isobmff::reference_trace::mov::sample_entry::SampleEntryHeaderProfile,
     )
     .unwrap();
     while old

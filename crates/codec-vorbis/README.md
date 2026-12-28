@@ -1,18 +1,17 @@
 # triergon-codec-vorbis
 
 Vorbis I decoder written from the Vorbis I specification (Xiph.Org, 2020-07-04 revision
-with the 2015 errata). It decodes one audio packet per access unit to planar `f32` in
-FFmpeg's channel order (the [triergon-codec](../codec/README.md) `AudioDecoder`
-contract). It depends on [triergon-codec](../codec/README.md) (`AudioFrame`, layouts, the
-shared inverse MDCT and window slope, the storage budget),
-[triergon-bitstream](../bitstream/README.md) (`LsbReader`, `LsbWindow`) and
-[triergon-framing](../framing/README.md) (identification header, Xiph lacing).
+with the 2015 errata). It decodes one audio packet per access unit to planar `f32` in the
+triergon-codec [channel order](../codec/README.md#channel-order). It depends on
+[triergon-codec](../codec/README.md) (`AudioFrame`, layouts, the shared inverse MDCT and
+window slope, the storage budget), [triergon-bitstream](../bitstream/README.md)
+(`LsbReader`, `LsbWindow`) and [triergon-framing](../framing/README.md) (identification
+header, Xiph lacing).
 
 ## Usage
 
 ```rust
-use triergon_codec::{AudioDecoder, AudioFrame};
-use triergon_codec_vorbis::{DecodeError, Decoder};
+use triergon_codec_vorbis::{AudioFrame, DecodeError, Decoder};
 
 fn decode(configuration: &[u8], packets: &[&[u8]]) -> Result<(), DecodeError> {
     // The identification, comment and setup headers, Xiph-laced (Matroska
@@ -35,6 +34,9 @@ fn decode(configuration: &[u8], packets: &[&[u8]]) -> Result<(), DecodeError> {
 trims. In a chained Ogg file each link's headers either continue the decoder (when they
 repeat) or start a new one.
 
+`decode` returns a `Concealment` report, which marks packets that reach the end of the
+input while reading a floor or residue and still produce a decoded block.
+
 ## Supported
 
 The whole of Vorbis I: codebooks with lookup types 0, 1 and 2 (ordered, sparse and
@@ -45,8 +47,8 @@ layout holds) at any sample rate.
 
 ## Behaviour and limits
 
-- `decode` replaces `out`; a refusal leaves `samples_per_channel == 0`.
-
+- `decode` replaces `out` and reports `SampleFormat::Float` for decoded
+  samples. A refusal leaves `samples_per_channel == 0`.
 - Each packet yields the samples from the centre of the previous block to the centre
   of its own (`previous / 4 + current / 4`); the first packet after construction or
   `reset` primes the overlap and yields none. Without that priming output, a stream's
@@ -55,12 +57,17 @@ layout holds) at any sample rate.
 - Over- and underspecified Huffman trees are refused except a single-entry codebook of
   length 1, which reads one bit (errata 20150226), and a codebook without used entries,
   from which nothing decodes.
-- Following FFmpeg 9.0.2: reads past the end of a packet return zero bits, so floor and
-  residue decode run to their end instead of stopping at the end of the packet; inverse
-  coupling treats a zero magnitude as positive (the specification's "greater than zero"
-  flips signs when the magnitude is exactly zero, which FFmpeg's encoder produces);
-  floor 0 curves are evaluated in single precision.
-- Layout: the Vorbis I channel orders mapped to FFmpeg's native layouts (mono, stereo,
+- An exhausted floor packet contributes a silent block in every channel (Vorbis I
+  section 4.3.2). An exhausted residue retains the values already decoded
+  (section 8.6.2). `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` continues
+  floor and residue decoding with implied zero bits. Floor 0 curves use single precision.
+- Floor 1 Y values far outside the floor's range (a codebook codes up to 2^24) are
+  unwrapped as Vorbis I section 7.2.4 computes them, without wrapping; the curve then
+  clamps each level to the range.
+- Inverse coupling takes the positive branch only for a positive magnitude (Vorbis I
+  section 4.3.5). `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` takes that
+  branch for either sign of zero as well.
+- Layout: the Vorbis I channel orders mapped to the native layouts (mono, stereo,
   3.0, quad, 5.0, 5.1, 6.1, 7.1). Beyond eight channels the planes stay in coded order
   under a layout without positions (`ChannelLayout::mask() == 0`), where FFmpeg reports an
   unspecified order.
@@ -69,10 +76,11 @@ layout holds) at any sample rate.
 - Memory: everything the stream sizes is charged to the decoder's budget before it is
   allocated (`Limits::live_storage_bytes`, 32 MiB by default): the setup header's
   codebook, floor, residue and mapping tables, the per-channel spectrum, overlap and
-  floor buffers, the window slopes, the transform tables and the output frame. A refused
-  charge is `DecodeError::Budget` and, for the output frame, leaves the decoder as it
-  was. 93 channels of 8192-sample blocks need about 7 MiB of buffers. Nothing is
-  allocated per packet.
+  floor buffers, the window slopes, the transform tables and the output frame.
+  Setup stores the floor configurations by type. Each channel reserves one reusable
+  buffer large enough for either floor type. A refused output charge returns
+  `DecodeError::Budget` without advancing overlap history. 93 channels of 8192-sample
+  blocks need about 7 MiB of buffers. The decoder reuses its packet scratch.
 - Setup work is bounded by the header's size and the storage charged before it: an
   ordered codebook, which declares up to 2^24 entries in a few bits, charges its
   codeword tables before it assigns a codeword, so an oversized one is refused

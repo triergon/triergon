@@ -6,6 +6,7 @@ use triergon_core::container::{
     CodecId, ContainerReader, Event as Neutral, MediaKind, PacketInfo, RandomAccess, SeekMethod,
     SeekPolicy, SeekRequest, TrackId, TrackInfo,
 };
+use triergon_core::source::InputReceiver;
 use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceId, Step, Time,
     WorkBudget,
@@ -430,7 +431,7 @@ fn read_forward(
     let cancel = AtomicBool::new(false);
     let mut out = Reading::default();
     let mut served = 0;
-    loop {
+    for _ in 0..50_000 {
         match reader.step(&mut WorkBudget::new(work), &cancel)? {
             Step::Ready(Neutral::Packet(packet)) => out.packets.push(packet),
             Step::Ready(Neutral::Seek(receipt)) => out.receipts.push(receipt),
@@ -449,6 +450,10 @@ fn read_forward(
             Step::End(end) => return Ok((out, end.offset)),
         }
     }
+    panic!(
+        "forward reader stalled at {served} after {} packets",
+        out.packets.len()
+    );
 }
 
 const BEHIND: Error = Error::Unsupported("sample before the read position needs random access");
@@ -646,9 +651,9 @@ fn forward_reading_does_not_hold_the_fragments_it_has_delivered() {
 fn a_forward_only_source_that_ends_early_is_truncated() {
     let case = CASES.iter().find(|c| c.name == "f-explicit").unwrap();
     let pool = Budget::new(16 << 20).unwrap();
-    // Inside `moov`, inside the first sample, between the samples of a fragment, inside
-    // the second `moof`.
-    for cut in [300, 770, 775, 820] {
+    // Inside `moov`, inside the first sample, between the samples of a fragment,
+    // inside the second `moof` and immediately after it.
+    for cut in [300, 770, 775, 820, 947] {
         let mut reader = open_forward(&pool);
         assert_eq!(
             read_forward(&mut reader, &pool, &case.bytes[..cut], 1 << 20, 1 << 16).unwrap_err(),
@@ -896,4 +901,217 @@ fn backpressure_resumes_once_output_is_released() {
     assert!(ballast.is_none());
     assert_eq!(pressured, 1);
     assert_samples(case, &packets);
+}
+
+#[test]
+fn forward_reader_checks_following_root_boxes() {
+    let base = include_bytes!("fixtures/r-front-stco.mov");
+    let pool = Budget::new(1 << 20).unwrap();
+    let mut file = base.to_vec();
+    for kind in [b"free", b"skip", b"uuid", b"test"] {
+        file.extend(common::atom(kind, &[0; 16]));
+    }
+    file.extend(common::atom(b"moof", &[]));
+    let (reading, end) = read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap();
+    assert_eq!(end, file.len() as u64);
+    assert_eq!(reading.packets.len(), 6);
+    assert!(
+        reading
+            .roots
+            .ends_with(&[*b"free", *b"skip", *b"uuid", *b"test", *b"moof"])
+    );
+
+    file.extend_from_slice(&base[20..667]);
+    assert_eq!(
+        read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap_err(),
+        Error::Invalid("duplicate structural movie box")
+    );
+}
+
+#[test]
+fn forward_reader_distinguishes_source_cuts_from_invalid_fragment_metadata() {
+    let base = include_bytes!("fixtures/f-explicit.mp4");
+    let pool = Budget::new(1 << 20).unwrap();
+    assert_eq!(
+        read_forward(&mut open_forward(&pool), &pool, &base[..805], 3, 5).unwrap_err(),
+        Error::Truncated
+    );
+    let mut file = base.to_vec();
+    file[843..847].copy_from_slice(&2u32.to_be_bytes());
+    assert_eq!(
+        read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap_err(),
+        Error::Invalid("fragment unknown source track")
+    );
+
+    file[843..847].copy_from_slice(&base[843..847]);
+    // The first child now extends past the end of the second moof.
+    file[807..811].copy_from_slice(&148u32.to_be_bytes());
+    assert_eq!(
+        read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap_err(),
+        Error::Invalid("child box exceeds parent")
+    );
+}
+
+#[test]
+fn forward_reader_resumes_after_a_yield_between_fragment_runs() {
+    let case = CASES.iter().find(|c| c.name == "f-explicit").unwrap();
+    let pool = Budget::new(1 << 20).unwrap();
+    let (reading, end) = read_forward(&mut open_forward(&pool), &pool, case.bytes, 1, 1).unwrap();
+    assert_samples(case, &reading.packets);
+    assert_eq!(end, case.bytes.len() as u64);
+}
+
+#[test]
+fn forward_reader_delivers_an_empty_sample_behind_the_cursor() {
+    let mut file = include_bytes!("fixtures/f-explicit.mp4").to_vec();
+    assert_eq!(&file[875..879], b"trun");
+    // The first run of the second fragment has exactly one sample. Place
+    // it in the preceding media box, where it needs no bytes.
+    file[887..891].copy_from_slice(&(-12i32).to_be_bytes());
+    file[895..899].copy_from_slice(&0u32.to_be_bytes());
+    let pool = Budget::new(1 << 20).unwrap();
+    let (reading, _) = read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap();
+    assert_eq!(reading.packets.len(), 6);
+    let empty = &reading.packets[3];
+    assert_eq!(empty.sample().range, 787..787);
+    assert!(empty.payload().is_empty());
+}
+
+#[test]
+fn forward_reader_checks_samples_in_later_media() {
+    let base = include_bytes!("fixtures/f-explicit.mp4");
+    let pool = Budget::new(1 << 20).unwrap();
+    let mut file = base[..947].to_vec();
+    file.extend(common::atom(b"free", &[0; 8]));
+    file.extend_from_slice(&base[947..]);
+    for field in [887, 919] {
+        let offset = i32::from_be_bytes(file[field..field + 4].try_into().unwrap());
+        file[field..field + 4].copy_from_slice(&(offset + 16).to_be_bytes());
+    }
+    let (reading, _) = read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap();
+    assert_eq!(reading.packets[3].sample().range, 971..983);
+    assert_eq!(reading.packets[3].payload(), &base[955..967]);
+
+    // Place that sample in the free body, ahead of the previous mdat.
+    file[887..891].copy_from_slice(&156i32.to_be_bytes());
+    assert_eq!(
+        read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap_err(),
+        Error::Invalid("sample outside media extent")
+    );
+
+    // The last sample runs one byte past the declared mdat.
+    file[887..891].copy_from_slice(&172i32.to_be_bytes());
+    file[939..943].copy_from_slice(&13u32.to_be_bytes());
+    assert_eq!(
+        read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap_err(),
+        Error::Invalid("sample outside media extent")
+    );
+}
+
+#[test]
+fn forward_reader_applies_byte_limits_to_later_fragments() {
+    let base = include_bytes!("fixtures/f-explicit.mp4");
+    let mut file = base[..947].to_vec();
+    file.extend(common::atom(b"free", &[0; 640]));
+    file[799..803].copy_from_slice(&796u32.to_be_bytes());
+    let pool = Budget::new(1 << 20).unwrap();
+    let mut limits = ReaderLimits::default();
+    limits.open.metadata_bytes = 600;
+    let pipe = SourceCapabilities {
+        length: None,
+        random_access: false,
+    };
+    let mut reader = Reader::new(&pool, SourceId(1), pipe, limits, 4096).unwrap();
+    assert_eq!(
+        read_forward(&mut reader, &pool, &file, 3, 5).unwrap_err(),
+        Error::Limit {
+            requested: 796,
+            maximum: 600
+        }
+    );
+
+    // The initial samples fit this byte limit, the first sample in the second
+    // fragment does not. Move the next run forward by one byte.
+    let mut file = base.to_vec();
+    limits.packet_bytes = 12;
+    file[895..899].copy_from_slice(&13u32.to_be_bytes());
+    file[919..923].copy_from_slice(&169u32.to_be_bytes());
+    let mut reader = Reader::new(&pool, SourceId(1), pipe, limits, 4096).unwrap();
+    assert_eq!(
+        read_forward(&mut reader, &pool, &file, 3, 5).unwrap_err(),
+        Error::Limit {
+            requested: 13,
+            maximum: 12
+        }
+    );
+}
+
+#[test]
+fn forward_reader_retries_later_fragment_metadata_after_backpressure() {
+    let file = include_bytes!("fixtures/f-explicit.mp4");
+    let pool = Budget::new(1 << 20).unwrap();
+    let mut reader = open_forward(&pool);
+    let cancel = AtomicBool::new(false);
+    let mut hold = None;
+    let mut pressured = false;
+    let mut packets = Vec::new();
+    for _ in 0..2 * file.len() {
+        match reader.step(&mut WorkBudget::new(4096), &cancel).unwrap() {
+            Step::Ready(Neutral::Other(ReaderEvent::Box(header)))
+                if header.start == 755 && header.kind == *b"mdat" =>
+            {
+                hold = Some(pool.reserve(pool.available() - 64).unwrap());
+            }
+            Step::Ready(Neutral::Packet(packet)) => packets.push(packet),
+            Step::NeedInput(request) => supply(&mut reader, &pool, file, request, 1),
+            Step::Backpressure(_) => {
+                assert!(!pressured);
+                drop(hold.take().expect("storage held before the next moof"));
+                pressured = true;
+            }
+            Step::End(_) => {
+                assert!(pressured);
+                assert_eq!(packets.len(), 6);
+                return;
+            }
+            _ => {}
+        }
+    }
+    panic!("forward reader did not finish");
+}
+
+#[test]
+fn forward_reader_limits_fragments_waiting_for_future_media() {
+    let base = include_bytes!("fixtures/f-trex-defaults.mp4");
+    let mut tfhd = vec![0, 0, 0, 3];
+    tfhd.extend(1u32.to_be_bytes());
+    tfhd.extend((1u64 << 40).to_be_bytes());
+    tfhd.extend(1u32.to_be_bytes());
+    let mut traf = common::atom(b"tfhd", &tfhd);
+    traf.extend_from_slice(&base[659..719]);
+    let moof = common::atom(b"moof", &common::atom(b"traf", &traf));
+    // The open ends at the first mdat. Every later fragment references the same
+    // track and starts long after the bytes supplied here.
+    let mut file = base[..763].to_vec();
+    for _ in 0..4 {
+        file.extend_from_slice(&moof);
+    }
+    let pool = Budget::new(128 << 10).unwrap();
+    let mut limits = ReaderLimits::default();
+    limits.open.fragments = 2;
+    let mut reader = Reader::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: None,
+            random_access: false,
+        },
+        limits,
+        4096,
+    )
+    .unwrap();
+    assert_eq!(
+        read_forward(&mut reader, &pool, &file, 3, 5).unwrap_err(),
+        Error::Policy("undelivered fragments per track")
+    );
 }

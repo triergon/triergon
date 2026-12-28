@@ -10,22 +10,20 @@ use crate::colour::{
         TRANSFER_CHARACTERISTICS,
     },
 };
-use crate::ebml::ChildCursor;
+use crate::ebml::{ChildCursor, ChildStep};
 use crate::packet::batch::TypedPacket as Packet;
 use crate::reader::{Event, Reader};
-use crate::seek::SeekReceipt as MatroskaSeek;
-use crate::step::ParseStep;
 use crate::track::{LegacyAacProfile, Track, parse::VIDEO};
-use crate::{Configuration, ElementEvent, metadata::SharedDocument};
+use crate::{Configuration, ElementEvent, MatroskaSeekReceipt, metadata::SharedDocument};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{
     CodecId, ColourDescription, ColourRange, ContainerReader, ContentLight, Event as Neutral,
     MasteringDisplay, MediaKind, Origin, PacketInfo, RandomAccess, ReaderStep, SeekMethod,
-    SeekPolicy, SeekReceipt, SeekRequest, Sourced, TrackId, TrackInfo, Trim,
+    SeekReceipt, SeekRequest, Sourced, TrackId, TrackInfo, Trim,
 };
 use triergon_core::{
-    Error, InputRequest, InputToken, InputWindow, Result, SourceCapabilities, SourceFailure,
-    SourceId, Step, Time, TimeBase, WorkBudget,
+    InputRequest, InputToken, InputWindow, Result, SourceCapabilities, SourceFailure, SourceId,
+    Step, Time, TimeBase, WorkBudget,
 };
 
 const NANOSECONDS: TimeBase = TimeBase::NANOSECONDS;
@@ -67,9 +65,17 @@ impl PacketInfo for Packet {
     }
     #[inline]
     fn trim(&self) -> Trim {
-        Trim {
-            start: None,
-            end: (self.packet.discard_padding_ns != 0).then_some(self.packet.discard_padding_ns),
+        let padding = self.packet.discard_padding_ns;
+        if padding < 0 {
+            Trim {
+                start: Some(padding.saturating_neg()),
+                end: None,
+            }
+        } else {
+            Trim {
+                start: None,
+                end: (padding != 0).then_some(padding),
+            }
         }
     }
 }
@@ -167,7 +173,7 @@ fn colour_presence(entry: &[u8]) -> ColourPresence {
         let mut work = WorkBudget::new(bytes.len() as u64);
         let cancel = AtomicBool::new(false);
         std::iter::from_fn(move || {
-            let Ok(ParseStep::Event(Some(child))) = cursor.step(bytes, &mut work, &cancel) else {
+            let Ok(ChildStep::Child(child)) = cursor.step(bytes, &mut work, &cancel) else {
                 return None;
             };
             Some((child.id, &bytes[child.payload]))
@@ -226,7 +232,7 @@ impl Colour {
     }
 }
 
-impl MatroskaSeek {
+impl MatroskaSeekReceipt {
     /// The neutral receipt; Cue and preroll detail stay on this type.
     pub fn neutral(&self) -> Result<SeekReceipt> {
         let ns = |value: i64| Time::from_ticks(i128::from(value), NANOSECONDS);
@@ -256,12 +262,7 @@ pub enum ReaderEvent {
     Document(SharedDocument),
 }
 
-impl ContainerReader for Reader {
-    type Packet = Packet;
-    type Track = Track;
-    /// Configuration, documents and envelope structure.
-    type Other = ReaderEvent;
-
+impl triergon_core::source::InputReceiver for Reader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         Reader::provide(self, window)
     }
@@ -271,6 +272,14 @@ impl ContainerReader for Reader {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         Reader::fail(self, source, token, failure)
     }
+}
+
+impl ContainerReader for Reader {
+    type Packet = Packet;
+    type Track = Track;
+    /// Configuration, documents and envelope structure.
+    type Other = ReaderEvent;
+
     fn reset(&mut self) -> Result<InputRequest> {
         Reader::reset(self)
     }
@@ -295,17 +304,11 @@ impl ContainerReader for Reader {
         })
     }
     fn request_seek(&mut self, request: SeekRequest) -> Result<InputRequest> {
-        let track = self
-            .tracks()
-            .iter()
-            .position(|track| track.number == request.track.0)
-            .ok_or(Error::Invalid("seek track is not in the Segment"))?;
-        let requested_ns = request
-            .target
-            .to_nanoseconds(triergon_core::Rounding::Floor)?;
-        match request.policy {
-            SeekPolicy::PreviousRandomAccess => self.seek_previous(track, requested_ns),
-            SeekPolicy::PlaybackPreroll => self.seek_for_playback(track, requested_ns),
+        let request = crate::seek::SeekRequest::from_neutral(self.tracks(), request)?;
+        if request.playback_preroll {
+            self.seek_for_playback(request.track, request.requested_ns)
+        } else {
+            self.seek_previous(request.track, request.requested_ns)
         }
     }
     fn track_count(&self) -> usize {

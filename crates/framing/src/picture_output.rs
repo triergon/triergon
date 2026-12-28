@@ -65,7 +65,8 @@
 pub mod levels;
 pub mod order;
 
-use triergon_core::{Budget, BudgetVec, Error, Result};
+use std::num::NonZeroU64;
+use triergon_core::{Budget, BudgetVec, Error, Refused, Result};
 
 /// A picture leaving the buffer, in the order the processes produce them.
 #[derive(Debug, PartialEq, Eq)]
@@ -92,7 +93,7 @@ pub enum Leave<'a, P> {
 
 /// A stored picture, named for as long as it is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PictureId(u32);
+pub struct PictureId(NonZeroU64);
 
 /// How a field or frame is marked for reference (H.264 8.2.5, H.265 8.3.2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -180,30 +181,6 @@ impl<P> Entry<'_, P> {
             Some(field) => self.0.marking[field.index()] = marking,
             None => self.0.marking = [marking; 2],
         }
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    fn is_reference(&self) -> bool {
-        self.0.reference()
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    fn is_waiting(&self) -> bool {
-        self.0.waiting
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    fn was_output(&self) -> bool {
-        self.0.output
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    fn is_held(&self) -> bool {
-        self.0.held
     }
 
     /// Lets bumping output the picture: a held first field whose second
@@ -299,22 +276,14 @@ pub struct NewPicture {
     pub hold: bool,
 }
 
-/// A picture the buffer did not take, given back.
-#[derive(Debug)]
-pub struct Refused<P> {
-    /// The pool's refusal of the memory for one more picture.
-    pub error: Error,
-    /// The payload of the picture that was not stored.
-    pub picture: P,
-}
-
 /// Why an H.264 picture was not stored.
 #[derive(Debug)]
 pub enum StoreError<P> {
     /// Every frame buffer holds a picture used for reference and none waits
     /// for output: the stream overflows the buffer.
     Full(P),
-    /// The pool refused the memory for one more picture.
+    /// Storage was refused or picture identifiers are exhausted; the value is the
+    /// payload of the picture that was not stored.
     Refused(Refused<P>),
 }
 
@@ -322,7 +291,7 @@ pub enum StoreError<P> {
 #[derive(Debug)]
 pub struct DecodedPictures<P> {
     stored: BudgetVec<Stored<P>>,
-    next_id: u32,
+    next_id: NonZeroU64,
 }
 
 /// The H.265 values that bound the buffer, those of the highest temporal
@@ -391,7 +360,7 @@ impl<P> DecodedPictures<P> {
     pub fn new(pool: &Budget) -> Self {
         Self {
             stored: BudgetVec::new(pool),
-            next_id: 0,
+            next_id: NonZeroU64::MIN,
         }
     }
 
@@ -435,9 +404,12 @@ impl<P> DecodedPictures<P> {
     }
 
     /// Makes room for `additional` more pictures: storing them then neither allocates
-    /// nor fails, whatever leaves the buffer in between. Fails when the pool refuses
-    /// the memory; the buffer is left as it was.
+    /// nor fails, whatever leaves the buffer in between. Fails if the pool refuses
+    /// storage or the identifiers would be exhausted; the buffer is left as it was.
     pub fn try_reserve(&mut self, additional: usize) -> Result<()> {
+        self.next_id
+            .checked_add(u64::try_from(additional).map_err(|_| Error::Overflow)?)
+            .ok_or(Error::Overflow)?;
         self.stored.try_reserve(additional)
     }
 
@@ -479,13 +451,19 @@ impl<P> DecodedPictures<P> {
         self.retain_references(|_, _| false);
     }
 
-    /// Stores a picture without bumping or removal, and names it. Fails when the pool
-    /// refuses the memory; the picture is given back.
+    /// Stores a picture without bumping or removal, and assigns a unique identifier.
+    /// If storage is refused or the identifiers are exhausted, the picture is given back.
     pub fn store(
         &mut self,
         new: NewPicture,
         picture: P,
     ) -> std::result::Result<PictureId, Refused<P>> {
+        let Some(next_id) = self.next_id.checked_add(1) else {
+            return Err(Refused {
+                error: Error::Overflow,
+                value: picture,
+            });
+        };
         let mut marking = [new.marking; 2];
         if let Some(field) = new.field {
             marking[1 - field.index()] = Marking::Unused;
@@ -504,9 +482,9 @@ impl<P> DecodedPictures<P> {
             })
             .map_err(|rejected| Refused {
                 error: rejected.error,
-                picture: rejected.value.picture,
+                value: rejected.value.picture,
             })?;
-        self.next_id = self.next_id.wrapping_add(1);
+        self.next_id = next_id;
         Ok(id)
     }
 
@@ -619,7 +597,8 @@ impl<P> DecodedPictures<P> {
     /// A non-reference picture that is not output is not stored either.
     ///
     /// Fails with [`StoreError::Full`] when every buffer holds a reference picture and
-    /// none waits for output; [`StoreError::Refused`] when the pool refuses the memory.
+    /// none waits for output; [`StoreError::Refused`] if storage is refused or
+    /// the identifiers are exhausted.
     /// The picture is given back.
     pub fn avc_store(
         &mut self,
@@ -752,8 +731,8 @@ impl<P> DecodedPictures<P> {
 
     /// H.265 C.3.4 and C.5.2.3: stores the current picture (marked as used for
     /// short-term reference, and needed for output when PicOutputFlag is 1), then bumps
-    /// while too many pictures wait or one waits too long. Fails when the pool refuses
-    /// the memory; the picture is given back.
+    /// while too many pictures wait or one waits too long. If storage is refused
+    /// or the identifiers are exhausted, the picture is given back.
     pub fn hevc_store(
         &mut self,
         poc: i32,
@@ -762,11 +741,6 @@ impl<P> DecodedPictures<P> {
         limits: HevcLimits,
         mut leave: impl FnMut(Leave<'_, P>),
     ) -> std::result::Result<PictureId, Refused<P>> {
-        if output {
-            for p in self.stored.iter_mut().filter(|p| p.waiting && p.poc > poc) {
-                p.latency = p.latency.saturating_add(1);
-            }
-        }
         let new = NewPicture {
             poc,
             output,
@@ -774,7 +748,16 @@ impl<P> DecodedPictures<P> {
             field: None,
             hold: false,
         };
+        let previous = self.stored.len();
         let id = self.store(new, picture)?;
+        if output {
+            for p in self.stored[..previous]
+                .iter_mut()
+                .filter(|p| p.waiting && p.poc > poc)
+            {
+                p.latency = p.latency.saturating_add(1);
+            }
+        }
         while self.over_reorder_or_latency(limits) && self.bump(&mut leave) {}
         Ok(id)
     }

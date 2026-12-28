@@ -1,5 +1,6 @@
-//! ASS parsing measurement worker: whole scripts, Matroska packet streams and
-//! event walks through triergon-ass, in the order of `harness/reference_ass.h`.
+//! ASS measurement worker: whole scripts, Matroska packet streams and event
+//! walks through triergon-ass, in the order of `harness/reference_ass.h`, and
+//! rendered frames (`render.rs`).
 //! Reading the file, its directives and commands, printing and process
 //! startup are outside the timed loop; so is reading the script an event walk
 //! runs over.
@@ -19,7 +20,7 @@ use std::process::ExitCode;
 use triergon_ass::{Options, Script};
 use triergon_core::Budget;
 use triergon_harness_runner::records::Dump;
-use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, measure};
+use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, byte_lines, measure};
 
 const MAX_INPUT: u64 = 64 << 20;
 const USAGE: &str = "usage: ass-worker ass-fold FILE MODE | ass-bench FILE ITERATIONS MODE
@@ -81,6 +82,14 @@ fn operation(
     Ok(())
 }
 
+/// The fixture at `path`, refused past [`MAX_INPUT`].
+fn read_input(path: &str) -> Result<Vec<u8>> {
+    if std::fs::metadata(path)?.len() > MAX_INPUT {
+        return Err("input exceeds the size bound".into());
+    }
+    Ok(std::fs::read(path)?)
+}
+
 fn run(args: &[String]) -> Result<()> {
     if args
         .first()
@@ -93,10 +102,7 @@ fn run(args: &[String]) -> Result<()> {
     let Invocation {
         mode: action, path, ..
     } = invocation;
-    if std::fs::metadata(path)?.len() > MAX_INPUT {
-        return Err("input exceeds the size bound".into());
-    }
-    let data = std::fs::read(path)?;
+    let data = read_input(path)?;
     let stream = matches!(mode, Mode::Chunks | Mode::Events { stream: true });
     let fixture = Fixture::read(&data, stream);
     let options = Options {

@@ -1,15 +1,15 @@
 //! Source-boundary policy without comparison-only APIs.
+use crate::support::{avc_observer, video_pes};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceFailure, SourceId,
     Step, WorkBudget,
 };
 use triergon_mpegts::compat::pes::{
-    DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, PesFaultPolicy, RecoveredPes,
-    SourceContext, TransportFaultRecovery,
+    DemuxClock, DemuxObserver, DemuxPacket, PesFaultPolicy, RecoveredPes, SourceContext,
+    TransportFaultRecovery,
 };
-use triergon_mpegts::pes::stream_id;
-use triergon_mpegts::psi::{PsiCrc32, stream_type};
+use triergon_mpegts::psi::PsiCrc32;
 use triergon_mpegts::stream::{MediaEntityEnd, ObservedTrace, TraceEvent, TransportStream};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
 
@@ -26,23 +26,8 @@ static RUN: AtomicBool = AtomicBool::new(false);
 static CANCEL: AtomicBool = AtomicBool::new(true);
 
 fn policy(pool: &Budget, options: PesFaultPolicy) -> TransportFaultRecovery {
-    TransportFaultRecovery::with_policy(
-        DemuxObserver::new(
-            DemuxScope {
-                program: 1,
-                pid: 256,
-                stream_type: stream_type::H264,
-                stream_id: stream_id::VIDEO_FIRST,
-                entity: SourceId(1),
-                epochs: EPOCHS,
-            },
-            pool.clone(),
-            ParseLimits::default(),
-        )
-        .unwrap(),
-        options,
-    )
-    .unwrap()
+    TransportFaultRecovery::with_policy(avc_observer(pool, EPOCHS, ParseLimits::default()), options)
+        .unwrap()
 }
 fn options() -> PesFaultPolicy {
     PesFaultPolicy {
@@ -267,6 +252,55 @@ fn recovery_continuation_preserves_active_pes_and_checks_the_original_cursor() {
     );
     drop(packets);
     assert_eq!(pool.used(), idle);
+}
+
+#[test]
+fn bound_observer_continues_into_an_entity_beyond_32_bit_byte_offsets() {
+    use triergon_mpegts::compat::input::{InputBootstrap, InputStep};
+
+    let pool = Budget::new(1 << 20).unwrap();
+    let initial = include_bytes!("../data/hls-contiguous-part-a.ts");
+    let mut source = Source::new(initial, &pool, 4096, 4096);
+    let request = source.input.request();
+    let window = InputWindow::new(request.source, request.token, 0, source.bytes.clone()).unwrap();
+    source.input.provide(&window).unwrap();
+    let mut bootstrap = InputBootstrap::new(&source.input, &window, PacketFormat::Ts188).unwrap();
+    bootstrap
+        .observe_entity_eof(
+            &source.input,
+            request.source,
+            &request.token,
+            initial.len() as u64,
+        )
+        .unwrap();
+    let InputStep::Ready(binding) = bootstrap
+        .poll(&source.input, &mut WorkBudget::new(4096), &RUN)
+        .unwrap()
+    else {
+        panic!("finite input grid");
+    };
+    while let Step::Ready(_) = source.next().unwrap() {}
+    let end = source.end();
+    let mut observer = avc_observer(&pool, source.stream.source_epochs(), ParseLimits::default());
+    observer.bind_input(&binding, &source.input).unwrap();
+
+    let next = SourceId(2);
+    source
+        .input
+        .continue_source(
+            next,
+            SourceCapabilities {
+                length: Some(u64::from(u32::MAX) + 1),
+                random_access: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        observer.continue_media_entity(&end, &mut source.input, &mut WorkBudget::new(1), &RUN),
+        Ok(true)
+    );
+    assert_eq!(observer.scope().entity, next);
+    assert_eq!(source.input.position(), 0);
 }
 
 fn tail(
@@ -870,31 +904,6 @@ fn carrier(
     out.extend_from_slice(payload);
 }
 
-/// A PES of stream 0xE0 with a PTS and `body`; `bounded` declares its length.
-fn video_pes(pts: u64, body: &[u8], bounded: bool) -> Vec<u8> {
-    let length = if bounded { body.len() + 8 } else { 0 };
-    let mut pes = vec![
-        0,
-        0,
-        1,
-        0xe0,
-        (length >> 8) as u8,
-        length as u8,
-        0x80,
-        0x80,
-        5,
-    ];
-    pes.extend_from_slice(&[
-        0x21 | ((pts >> 29) as u8 & 0x0e),
-        (pts >> 22) as u8,
-        ((pts >> 14) as u8 & 0xfe) | 1,
-        (pts >> 7) as u8,
-        ((pts << 1) as u8 & 0xfe) | 1,
-    ]);
-    pes.extend_from_slice(body);
-    pes
-}
-
 /// Program 1 with AVC on PID 256, its PCR PID: a finite PES at 90000, then a carrier that
 /// signals a PCR discontinuity and starts an unbounded PES at 10 continued by `carriers`
 /// full carriers, then a finite PES at 3610 under the new time base.
@@ -978,19 +987,7 @@ fn a_bare_observer_crosses_a_pcr_discontinuity_that_starts_a_pes() {
         for (window, grant) in [(1, 1), (4096, 4096)] {
             let pool = Budget::new(1 << 20).unwrap();
             let mut source = Source::new(data, &pool, window, grant);
-            let mut observer = DemuxObserver::new(
-                DemuxScope {
-                    program: 1,
-                    pid: 256,
-                    stream_type: stream_type::H264,
-                    stream_id: stream_id::VIDEO_FIRST,
-                    entity: SourceId(1),
-                    epochs: EPOCHS,
-                },
-                pool.clone(),
-                ParseLimits::default(),
-            )
-            .unwrap();
+            let mut observer = avc_observer(&pool, EPOCHS, ParseLimits::default());
             let mut packets = Vec::new();
             let drain = |observer: &mut DemuxObserver, packets: &mut Vec<DemuxPacket>| loop {
                 match observer.poll(&mut WorkBudget::new(grant), &RUN).unwrap() {
@@ -1050,19 +1047,7 @@ fn a_pcr_discontinuity_inside_a_pes_stays_refused() {
     data[next..next + 188].copy_from_slice(&moved);
     let pool = Budget::new(1 << 20).unwrap();
     let mut source = Source::new(&data, &pool, 4096, 4096);
-    let mut observer = DemuxObserver::new(
-        DemuxScope {
-            program: 1,
-            pid: 256,
-            stream_type: stream_type::H264,
-            stream_id: stream_id::VIDEO_FIRST,
-            entity: SourceId(1),
-            epochs: EPOCHS,
-        },
-        pool.clone(),
-        ParseLimits::default(),
-    )
-    .unwrap();
+    let mut observer = avc_observer(&pool, EPOCHS, ParseLimits::default());
     loop {
         let Step::Ready(event) = source.next().unwrap() else {
             panic!("no PCR boundary")
@@ -1147,11 +1132,7 @@ fn replacement_cursor_and_end_cannot_hide_the_original_transport_failure() {
     let original_token = original.input.token();
     original
         .input
-        .fail(
-            SourceId(1),
-            original_token.clone(),
-            SourceFailure::Transport,
-        )
+        .fail(SourceId(1), original_token, SourceFailure::Transport)
         .unwrap();
     let (mut replacement, ..) = tail(&pool, SYNC);
     let end = replacement.end();

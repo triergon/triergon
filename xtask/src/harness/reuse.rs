@@ -72,10 +72,14 @@ impl Key {
         let files = files
             .iter()
             .map(|path| {
-                Ok((
-                    relative(root, path),
-                    Value::str(crate::files::sha256(path)?),
-                ))
+                let digest = if !path.is_file()
+                    && path.file_name().is_some_and(|name| name == "corpus.json")
+                {
+                    super::manifest::read(root, path)?.1
+                } else {
+                    crate::files::sha256(path)?
+                };
+                Ok((relative(root, path), Value::str(digest)))
             })
             .collect::<R<Vec<_>>>()?;
         let workers = workers
@@ -148,10 +152,10 @@ impl Key {
                 let bytes = if report.is_file() {
                     Value::str(crate::files::sha256(report)?)
                 } else {
-                    result.get("report_sha256").cloned().unwrap_or(Value::Null)
+                    json::or_null(&result, "report_sha256")
                 };
                 Ok(Value::object([
-                    ("key", result.get("key").cloned().unwrap_or(Value::Null)),
+                    ("key", json::or_null(&result, "key")),
                     ("report_sha256", bytes),
                 ]))
             })
@@ -169,38 +173,20 @@ impl Key {
 pub fn cited(root: &Path, key: &Key) -> R<Option<Value>> {
     let sets = crate::evidence::sets(root)?;
     Ok(sets.iter().find_map(|set| {
-        if set.get("retention").and_then(Value::as_str) != Some("retained") {
+        if json::string_field(set, "retention") != Some("retained") {
             return None;
         }
-        let result = set
-            .get("results")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let result = json::items(set, "results")
             .iter()
-            .find(|result| result.get("key").and_then(Value::as_str) == Some(&key.sha256))?;
+            .find(|result| json::string_field(result, "key") == Some(&key.sha256))?;
         Some(Value::object([
-            ("set", set.get("name").cloned().unwrap_or(Value::Null)),
-            (
-                "set_sha256",
-                set.get("sha256").cloned().unwrap_or(Value::Null),
-            ),
-            (
-                "source_revisions",
-                set.get("source_revisions").cloned().unwrap_or(Value::Null),
-            ),
-            ("path", result.get("path").cloned().unwrap_or(Value::Null)),
-            (
-                "status",
-                result.get("status").cloned().unwrap_or(Value::Null),
-            ),
-            (
-                "report_sha256",
-                result.get("report_sha256").cloned().unwrap_or(Value::Null),
-            ),
-            (
-                "cases_checked",
-                result.get("cases_checked").cloned().unwrap_or(Value::Null),
-            ),
+            ("set", json::or_null(set, "name")),
+            ("set_sha256", json::or_null(set, "sha256")),
+            ("source_revisions", json::or_null(set, "source_revisions")),
+            ("path", json::or_null(result, "path")),
+            ("status", json::or_null(result, "status")),
+            ("report_sha256", json::or_null(result, "report_sha256")),
+            ("cases_checked", json::or_null(result, "cases_checked")),
         ]))
     }))
 }
@@ -262,7 +248,7 @@ fn take_cited(root: &Path, output: &Path, key: &Key, full: bool, restore: bool) 
             .get("status")
             .and_then(Value::as_f64)
             .ok_or("cited result without a status")? as i32;
-        let field = |name| cited.get(name).and_then(Value::as_str).unwrap_or_default();
+        let field = |name| json::string_field(&cited, name).unwrap_or_default();
         let (path, set) = (field("path"), field("set"));
         let restored = if restore {
             restore_outputs(root, set, path, output)
@@ -289,10 +275,8 @@ fn take_cited(root: &Path, output: &Path, key: &Key, full: bool, restore: bool) 
 /// reuses it ([`restoring_step`]): a capture timing stage, in the directory the
 /// gate names `capture-ID-timing`, whose records its memory stage reads.
 pub fn restored(result: &Value) -> bool {
-    result.get("command").and_then(Value::as_str) == Some("capture qualify")
-        && result
-            .get("path")
-            .and_then(Value::as_str)
+    json::string_field(result, "command") == Some("capture qualify")
+        && json::string_field(result, "path")
             .and_then(|path| Path::new(path).parent()?.file_name()?.to_str())
             .is_some_and(|directory| directory.ends_with("-timing"))
 }
@@ -309,7 +293,7 @@ fn restore_outputs(root: &Path, set: &str, path: &str, output: &Path) -> R<()> {
     let staging = PathBuf::from(staging);
     let _ = fs::remove_dir_all(&staging);
     let restored = crate::evidence::restore(root, set, &directory, &staging).and_then(|_| {
-        fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+        crate::files::make_directory(output)?;
         for entry in fs::read_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))? {
             let entry = entry.map_err(|e| e.to_string())?;
             let to = output.join(entry.file_name());
@@ -329,7 +313,7 @@ fn restore_outputs(root: &Path, set: &str, path: &str, output: &Path) -> R<()> {
 pub fn record(output: &Path, key: &Key, status: i32, reused: Option<Value>) -> R<()> {
     let report = output.join("report.json");
     let report_sha256 = match &reused {
-        Some(cited) => cited.get("report_sha256").cloned().unwrap_or(Value::Null),
+        Some(cited) => json::or_null(cited, "report_sha256"),
         None if report.is_file() => Value::str(crate::files::sha256(&report)?),
         None => Value::Null,
     };
@@ -341,7 +325,7 @@ pub fn record(output: &Path, key: &Key, status: i32, reused: Option<Value>) -> R
         ("reused", reused.unwrap_or(Value::Null)),
         ("components", key.components.clone()),
     ]);
-    fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    crate::files::make_directory(output)?;
     json::write(&output.join(RESULT), &result)
 }
 
@@ -391,7 +375,7 @@ pub fn listed(entries: &[(String, Vec<u8>)]) -> R<Vec<Value>> {
         }
         let text = std::str::from_utf8(data).map_err(|_| format!("{path}: not UTF-8"))?;
         let result = json::parse_strict(text).map_err(|e| format!("{path}: {e}"))?;
-        if result.get("schema").and_then(Value::as_str) != Some(RESULT_SCHEMA) {
+        if json::string_field(&result, "schema") != Some(RESULT_SCHEMA) {
             return Err(format!("{path}: not a gate result"));
         }
         if result.get("reused").is_some_and(|r| *r != Value::Null) {
@@ -408,15 +392,9 @@ pub fn listed(entries: &[(String, Vec<u8>)]) -> R<Vec<Value>> {
             ("path", Value::str(path)),
             ("command", component("command")),
             ("target", component("target")),
-            ("key", result.get("key").cloned().unwrap_or(Value::Null)),
-            (
-                "status",
-                result.get("status").cloned().unwrap_or(Value::Null),
-            ),
-            (
-                "report_sha256",
-                result.get("report_sha256").cloned().unwrap_or(Value::Null),
-            ),
+            ("key", json::or_null(&result, "key")),
+            ("status", json::or_null(&result, "status")),
+            ("report_sha256", json::or_null(&result, "report_sha256")),
         ]));
         if result.get("cases_checked") == Some(&Value::Bool(true))
             && let Some(Value::Object(fields)) = results.last_mut()
@@ -474,19 +452,14 @@ fn worker(path: &Path) -> R<Value> {
     #[cfg(unix)]
     if cfg!(target_os = "linux") {
         let linked = super::linux::linked_libraries(path, None)?;
-        let libraries = linked
-            .get("libraries")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let libraries = json::items(&linked, "libraries")
             .iter()
             .map(|library| {
                 (
-                    library
-                        .get("realpath")
-                        .and_then(Value::as_str)
+                    json::string_field(library, "realpath")
                         .unwrap_or_default()
                         .to_owned(),
-                    library.get("sha256").cloned().unwrap_or(Value::Null),
+                    json::or_null(library, "sha256"),
                 )
             })
             .collect();

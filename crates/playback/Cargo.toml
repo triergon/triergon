@@ -9,10 +9,11 @@ publish.workspace = true
 
 [dependencies]
 triergon-core = { path = "../core" }
+triergon-framing = { path = "../framing" }
 triergon-matroska = { path = "../matroska" }
 triergon-isobmff = { path = "../isobmff" }
 triergon-mpegts = { path = "../mpegts" }
-
+triergon-raw-video = { path = "../raw-video" }
 
 [features]
 # Comparison-only projections the harness compares against the reference; not

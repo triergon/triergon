@@ -2,8 +2,40 @@
 //! `.idx`/`.sub` pairs, program streams and the MP4 palette configuration.
 use super::program_stream::{PADDING_STREAM, PRIVATE_STREAM_1, PRIVATE_STREAM_2, Pes, Unit, Units};
 use super::vobsub::{Line, Lines};
+use crate::c_text::scan_int;
+use std::num::NonZeroUsize;
 use triergon_core::{Budget, BudgetVec, Error, Result};
 use triergon_pixel::{ChannelRounding, YcbcrMatrix};
+
+/// A `delay:` value in milliseconds, with the values observed in FFmpeg built for 32-bit
+/// ARMv7: after spaces (only U+0020), a `-` negates the whole delay; then up to four fields
+/// `H:M:S:ms`, each a decimal number after any white space and an optional sign, saturating
+/// at 2³¹ − 1 and −2³¹ ([`scan_int`]), each but the first right after a `:`. Fields it does
+/// not reach are zero, so text without a number is a delay of zero; the fields are summed in
+/// 64 bits.
+fn delay_ms(value: &[u8]) -> i64 {
+    let spaces = value.iter().take_while(|&&b| b == b' ').count();
+    let (negative, text) = match &value[spaces..] {
+        [b'-', rest @ ..] => (true, rest),
+        rest => (false, rest),
+    };
+    let mut total = 0_i64;
+    let mut at = 0;
+    for (i, scale) in [3_600_000, 60_000, 1_000, 1].into_iter().enumerate() {
+        if i != 0 {
+            if text.get(at) != Some(&b':') {
+                break;
+            }
+            at += 1;
+        }
+        let Some((field, end)) = scan_int(text, at) else {
+            break;
+        };
+        total += i64::from(field) * scale;
+        at = end;
+    }
+    if negative { -total } else { total }
+}
 
 /// One subpicture unit an index names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,13 +68,14 @@ pub struct VobSubIndex {
 }
 
 impl VobSubIndex {
-    /// Read an index. A malformed `id:`, `delay:` or `timestamp:` line fails
-    /// the whole index, as it fails the reference's demuxer.
-    pub fn parse(budget: &Budget, text: &[u8]) -> Result<Self> {
+    /// Read an index. A malformed `id:` or `timestamp:` line fails
+    /// the whole index, as it fails the reference's demuxer. A missing delay
+    /// field contributes zero. Each field has the signed 32-bit range.
+    pub fn parse(pool: &Budget, text: &[u8]) -> Result<Self> {
         let mut index = Self {
-            configuration: BudgetVec::new(budget),
-            streams: BudgetVec::new(budget),
-            entries: BudgetVec::new(budget),
+            configuration: BudgetVec::new(pool),
+            streams: BudgetVec::new(pool),
+            entries: BudgetVec::new(pool),
         };
         let mut track = None;
         let mut seen_track = false;
@@ -57,7 +90,7 @@ impl VobSubIndex {
                     seen_track = true;
                     track = Some(number.unwrap_or(0));
                 }
-                Line::Delay(milliseconds) => delay = milliseconds,
+                Line::Delay(value) => delay = delay_ms(value),
                 Line::Timestamp {
                     milliseconds,
                     filepos,
@@ -65,11 +98,7 @@ impl VobSubIndex {
                     let Some(substream) = track else {
                         continue;
                     };
-                    let known = index
-                        .streams
-                        .as_slice()
-                        .iter()
-                        .position(|&s| s == substream);
+                    let known = index.streams.iter().position(|&s| s == substream);
                     let stream = if let Some(stream) = known {
                         stream
                     } else {
@@ -113,7 +142,6 @@ impl VobSubIndex {
     /// The units of stream `stream`, in the order the reference reads them.
     pub fn entries(&self, stream: usize) -> impl Iterator<Item = VobSubEntry> + '_ {
         self.entries
-            .as_slice()
             .iter()
             .filter(move |(s, _)| *s == stream)
             .map(|(_, entry)| *entry)
@@ -204,24 +232,31 @@ pub struct ParsedUnit<'a> {
 #[derive(Debug)]
 pub struct SubpictureParser {
     unit: BudgetVec<u8>,
-    expected: usize,
-    /// Whether a packet arrived since the last unit, and its time stamp.
-    started: bool,
-    pts: Option<u64>,
+    state: UnitState,
+}
+
+#[derive(Debug)]
+enum UnitState {
+    Idle,
+    /// An overfull unit was discarded. The first packet's timestamp stays.
+    AwaitingSize(Option<u64>),
+    Collecting {
+        expected: NonZeroUsize,
+        pts: Option<u64>,
+    },
 }
 
 impl SubpictureParser {
-    /// A parser with no unit in progress, charging its buffer to `budget`.
-    pub fn new(budget: &Budget) -> Self {
+    /// A parser with no unit in progress, charging its buffer to `pool`.
+    pub fn new(pool: &Budget) -> Self {
         Self {
-            unit: BudgetVec::new(budget),
-            expected: 0,
-            started: false,
-            pts: None,
+            unit: BudgetVec::new(pool),
+            state: UnitState::Idle,
         }
     }
 
-    /// Add one PES packet's subpicture data.
+    /// Add one PES packet's subpicture data. A packet the pool has no room for
+    /// changes nothing, so it can be pushed again or left out.
     pub fn push<'a>(
         &'a mut self,
         data: &'a [u8],
@@ -230,17 +265,19 @@ impl SubpictureParser {
         if data.is_empty() {
             return Ok(None);
         }
-        if !self.started {
-            self.started = true;
-            self.pts = pts;
-        }
-        let first_pts = self.pts;
-        if self.expected == 0 {
-            self.expected = match *data {
+        let (expected, first_pts) = match self.state {
+            UnitState::Idle => (None, pts),
+            UnitState::AwaitingSize(pts) => (None, pts),
+            UnitState::Collecting { expected, pts } => (Some(expected), pts),
+        };
+        let expected = if let Some(expected) = expected {
+            expected
+        } else {
+            let size = match *data {
                 [0, 0, a, b, c, d, ..] => u32::from_be_bytes([a, b, c, d]) as usize,
                 [a, b, ..] if [a, b] != [0, 0] => usize::from(u16::from_be_bytes([a, b])),
                 _ => {
-                    self.started = false;
+                    self.state = UnitState::Idle;
                     return Ok(Some(ParsedUnit {
                         pts: first_pts,
                         data,
@@ -248,18 +285,26 @@ impl SubpictureParser {
                 }
             };
             self.unit.clear();
-        }
-        if self.unit.len() + data.len() > self.expected {
-            self.expected = 0;
+            let Some(expected) = NonZeroUsize::new(size) else {
+                self.state = UnitState::AwaitingSize(first_pts);
+                return Ok(None);
+            };
+            expected
+        };
+        if self.unit.len() + data.len() > expected.get() {
+            self.state = UnitState::AwaitingSize(first_pts);
             self.unit.clear();
             return Ok(None);
         }
         self.unit.try_extend_from_slice(data)?;
-        if self.unit.len() < self.expected {
+        if self.unit.len() < expected.get() {
+            self.state = UnitState::Collecting {
+                expected,
+                pts: first_pts,
+            };
             return Ok(None);
         }
-        self.expected = 0;
-        self.started = false;
+        self.state = UnitState::Idle;
         Ok(Some(ParsedUnit {
             pts: first_pts,
             data: self.unit.as_slice(),

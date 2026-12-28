@@ -1,8 +1,9 @@
 use crate::support::{SOURCE, cursor, cursor_with_window, provide_inline as provide};
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::source::ByteSource;
 use triergon_core::{
-    Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceFailure, SourceId,
-    Step, WorkBudget,
+    Budget, BudgetVec, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceFailure,
+    SourceId, Step, WorkBudget,
 };
 
 fn read(input: &mut InputCursor, output: &mut [u8], units: u64) -> usize {
@@ -70,12 +71,12 @@ fn invalid_inline_responses_cannot_replace_requested_input() {
     );
     assert_eq!(
         input
-            .provide_inline(SourceId(8), request.token.clone(), 0, b"x")
+            .provide_inline(SourceId(8), request.token, 0, b"x")
             .unwrap_err(),
         Error::SourceMismatch
     );
     assert!(matches!(
-        input.provide_inline(request.source, request.token.clone(), 1, b"x"),
+        input.provide_inline(request.source, request.token, 1, b"x"),
         Err(Error::Invalid(_))
     ));
     assert_eq!(InputCursor::INLINE_CAPACITY, 12);
@@ -145,7 +146,7 @@ fn range_and_logical_reset_invalidate_inline_data_and_old_tokens() {
         Err(Error::StaleRequest { .. })
     ));
     input
-        .provide_inline(range.source, range.token.clone(), 4, &[4, 5, 6, 7])
+        .provide_inline(range.source, range.token, 4, &[4, 5, 6, 7])
         .unwrap();
     let mut out = [0];
     assert_eq!(read(&mut input, &mut out, 1), 1);
@@ -326,7 +327,7 @@ fn continued_entities_can_switch_between_inline_and_owned_windows() {
     let mut input = cursor(&pool, None, false);
     let first = input.request();
     provide(&mut input, b"ab");
-    input.finish(first.source, first.token.clone()).unwrap();
+    input.finish(first.source, first.token).unwrap();
     assert_eq!(read(&mut input, &mut [0; 2], 2), 2);
     let second = input
         .continue_source(
@@ -389,7 +390,7 @@ fn inline_bytes_use_relative_indices_at_large_and_maximum_source_offsets() {
     let last = input.request_range(u64::MAX - 1).unwrap();
     assert_eq!(
         input
-            .provide_inline(last.source, last.token.clone(), last.offset, b"ab")
+            .provide_inline(last.source, last.token, last.offset, b"ab")
             .unwrap_err(),
         Error::Overflow
     );
@@ -404,4 +405,44 @@ fn inline_bytes_use_relative_indices_at_large_and_maximum_source_offsets() {
     assert!(
         matches!(input.read_into(&mut out, &mut WorkBudget::new(1), &AtomicBool::new(false)).unwrap(), Step::End(at) if at.offset == u64::MAX)
     );
+}
+
+#[test]
+fn a_broken_precondition_is_caller_misuse_not_invalid_media() {
+    let pool = Budget::new(1024).unwrap();
+    const UNKNOWN: SourceCapabilities = SourceCapabilities {
+        length: None,
+        random_access: false,
+    };
+    let never = AtomicBool::new(false);
+    assert_eq!(
+        InputCursor::new(&pool, SOURCE, UNKNOWN, 0).err(),
+        Some(Error::Misuse("zero input window policy"))
+    );
+    let mut input = cursor(&pool, Some(2), false);
+    provide(&mut input, b"ab");
+    assert_eq!(
+        input
+            .read_nonempty(&mut [], &mut WorkBudget::new(1), &never)
+            .unwrap_err(),
+        Error::Misuse("empty read destination")
+    );
+    assert_eq!(
+        input
+            .read_span(0, &mut WorkBudget::new(1), &never)
+            .unwrap_err(),
+        Error::Misuse("zero span read")
+    );
+    assert_eq!(
+        ByteSource::new(SOURCE, Bytes::copy_from_slice(&pool, b"x").unwrap(), 0).err(),
+        Some(Error::Misuse("zero read quantum"))
+    );
+    let mut reserved = BudgetVec::<u8>::new(&pool);
+    reserved.try_reserve_exact(2).unwrap();
+    let room = reserved.capacity();
+    assert_eq!(
+        reserved.extend_reserved(&vec![0; room + 1]).unwrap_err(),
+        Error::Misuse("reserved capacity exceeded")
+    );
+    assert!(reserved.is_empty());
 }

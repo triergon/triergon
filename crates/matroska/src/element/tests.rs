@@ -5,6 +5,7 @@ use super::{ElementEvent, ElementReader};
 use crate::ebml_kit::{avc_file_with_attachment, element as e, mkv, uint as u};
 use crate::step::ParseStep;
 use crate::storage::{SharedBytes, usage::Pressure};
+use crate::test_kit::window;
 use crate::{Error, Limits};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, WorkBudget};
@@ -41,9 +42,7 @@ fn one_byte_windows_and_one_unit_work_preserve_incremental_envelopes() {
                     reader.finish(request.source, request.token).unwrap();
                 } else {
                     let data = Bytes::copy_from_slice(&pool, &bytes[cursor..cursor + 1]).unwrap();
-                    let window =
-                        InputWindow::new(request.source, request.token, request.offset, data)
-                            .unwrap();
+                    let window = window(request, data);
                     reader.provide(&window).unwrap();
                     cursor += 1;
                 }
@@ -52,7 +51,7 @@ fn one_byte_windows_and_one_unit_work_preserve_incremental_envelopes() {
                 blocks.push(data);
             }
             ParseStep::Event(_) | ParseStep::Yield => (),
-            ParseStep::Backpressure { .. } => panic!("ample pool"),
+            ParseStep::Backpressure(_) => panic!("ample pool"),
             ParseStep::Finished => break,
         }
         assert!(work.spent() <= 1);
@@ -87,7 +86,7 @@ fn incremental_starvation_transport_failure_and_explicit_completion_are_distinct
     let request = reader.request();
     let empty = Bytes::copy_from_slice(&pool, &[]).unwrap();
     reader
-        .provide(&InputWindow::new(request.source, request.token.clone(), 0, empty).unwrap())
+        .provide(&InputWindow::new(request.source, request.token, 0, empty).unwrap())
         .unwrap();
     assert!(matches!(
         reader
@@ -127,7 +126,7 @@ fn cluster_range_reset_invalidates_old_input_but_preserves_earlier_leaf_storage(
     )
     .unwrap();
     let request = reader.request();
-    let old_token = request.token.clone();
+    let old_token = request.token;
     let window = InputWindow::new(
         request.source,
         request.token,
@@ -236,7 +235,7 @@ fn skipped_block_outside_cluster_does_not_reset_scan_policy() {
             }
             Ok(ParseStep::Event(_) | ParseStep::Yield) => (),
             Ok(ParseStep::Finished) => break,
-            Ok(ParseStep::Backpressure { .. }) => panic!("ample pool"),
+            Ok(ParseStep::Backpressure(_)) => panic!("ample pool"),
             Err(error) => {
                 outcome = Some(error);
                 break;
@@ -244,7 +243,13 @@ fn skipped_block_outside_cluster_does_not_reset_scan_policy() {
         }
     }
     assert!(
-        matches!(outcome, Some(Error::Policy("operation read bytes"))),
+        matches!(
+            outcome,
+            Some(Error::Limit {
+                requested: 1,
+                maximum: 0
+            })
+        ),
         "a skipped Block must not replenish a bounded scan: {outcome:?}"
     );
 }
@@ -290,7 +295,7 @@ fn completed_leaf_survives_freeze_backpressure_without_consuming_more_input() {
             .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap()
         {
-            ParseStep::Backpressure { .. } => {
+            ParseStep::Backpressure(_) => {
                 blocked = true;
                 break;
             }
@@ -366,12 +371,7 @@ fn collected_leaf(hidden_parent: bool, quantum: u64) -> (Budget, usize, SharedBy
                     assert!(at < end);
                     Bytes::copy_from_slice(&pool, &raw[at..end]).unwrap()
                 };
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                reader.provide(&window(request, bytes)).unwrap();
             }
             ParseStep::Event(ElementEvent::Leaf { header, data }) if header.id == 0x1549a966 => {
                 assert_eq!(header.data, start as u64);
@@ -452,12 +452,7 @@ fn complete_leaf_waits_for_work_accounts_its_owner_and_observes_cancel() {
                 if at == start {
                     owner = Some(SharedBytes::from_core(bytes.clone()));
                 }
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                reader.provide(&window(request, bytes)).unwrap();
                 if at == start {
                     break;
                 }
@@ -494,7 +489,9 @@ fn complete_leaf_waits_for_work_accounts_its_owner_and_observes_cancel() {
                     done = true;
                     break;
                 }
-                Err(Error::Policy("operation retained storage")) => {
+                Err(Error::Limit { requested, maximum })
+                    if maximum == pool.limit() && requested > maximum =>
+                {
                     assert!(permanent);
                     done = true;
                     break;

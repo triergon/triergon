@@ -27,7 +27,7 @@ fn cues_job_waits_for_late_time_keeps_every_source_position_and_does_not_sort_si
     let pool = Budget::new(64 * 1024).unwrap();
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
     let alias = source.clone();
-    let mut job = CuesJob::new(source, 100, Some(1000), 4, &pool).unwrap();
+    let mut job = CuesJob::new(source, 100, 4, &pool).unwrap();
     let mut result = None;
     for _ in 0..10_000 {
         let mut work = WorkBudget::new(1);
@@ -74,7 +74,7 @@ fn run(points: &[(u8, usize)], live: usize, chunk: u64) -> String {
     }
     let source = SharedBytes::from_core(Bytes::copy_from_slice(&pool, &raw).unwrap());
     let base = (pool.used(), pool.peak());
-    let mut job = CuesJob::new(source, 0, None, 100_000, &pool).unwrap();
+    let mut job = CuesJob::new(source, 0, 100_000, &pool).unwrap();
     let cancel = AtomicBool::new(false);
     let (mut spent, mut yields, mut most) = (0, 0, 0);
     loop {
@@ -92,6 +92,9 @@ fn run(points: &[(u8, usize)], live: usize, chunk: u64) -> String {
                     pool.used()
                 );
             }
+            Ok(ParseStep::Backpressure(refusal)) => {
+                return format!("{refusal:?} spent {spent} peak {}", pool.peak());
+            }
             Ok(other) => return format!("{other:?} spent {spent} peak {}", pool.peak()),
             Err(e) => {
                 return format!(
@@ -105,7 +108,7 @@ fn run(points: &[(u8, usize)], live: usize, chunk: u64) -> String {
 }
 
 #[test]
-fn cue_arena_peak_work_and_pressure_match_the_preimage() {
+fn cue_arena_keeps_its_work_and_storage_bounds_across_schedules() {
     let expected = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../harness/traces/cues-preimage.txt"
@@ -144,7 +147,7 @@ fn cue_arena_peak_work_and_pressure_match_the_preimage() {
         assert_eq!(rows, expected);
     } else {
         // Pool bytes include storage headers sized by the pointer width, and the
-        // preimage was recorded on a 64-bit target. Entries, work and yields of
+        // expected pool charges are from a 64-bit target. Entries, work and yields of
         // the runs that never meet pressure do not depend on them; where the pool
         // is bounded, the pressure point itself does.
         let unpressured = |row: &str| {
@@ -171,16 +174,24 @@ fn a_repeated_cue_time_or_position_field_keeps_the_first() {
         &[
             uint(0xb3, 5),
             uint(0xb3, 9),
+            element(0xb3, &[0; 9]),
             element(
                 0xb7,
-                &[uint(0xf7, 1), uint(0xf1, 10), uint(0xf1, 20), uint(0xf7, 2)].concat(),
+                &[
+                    uint(0xf7, 1),
+                    uint(0xf1, 10),
+                    uint(0xf1, 20),
+                    uint(0xf7, 2),
+                    element(0xf1, &[0; 9]),
+                ]
+                .concat(),
             ),
         ]
         .concat(),
     );
     let pool = Budget::new(64 * 1024).unwrap();
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = CuesJob::new(source, 100, Some(1000), 4, &pool).unwrap();
+    let mut job = CuesJob::new(source, 100, 4, &pool).unwrap();
     let result = loop {
         match job
             .step(&mut WorkBudget::new(1 << 20), &AtomicBool::new(false))

@@ -42,6 +42,8 @@ pub struct Track {
     pub(crate) packet_decoder: Option<crate::content_encoding::Decoder>,
     codec_private_present: bool,
     audio_settings_present: bool,
+    pub(crate) max_block_addition_id: u64,
+    pub(crate) block_additions_declared: bool,
     /// Complete bounded TrackEntry payload, retaining extensions not interpreted yet.
     pub source_metadata: SharedBytes,
     /// TrackNumber: the nonzero number Blocks reference, unique in the Segment.
@@ -100,15 +102,19 @@ pub struct Track {
 
 impl Track {
     /// The TrackType of a video track.
-    pub(crate) const VIDEO: u64 = 1;
+    pub const VIDEO: u64 = 1;
     /// The TrackType of an audio track.
-    pub(crate) const AUDIO: u64 = 2;
+    pub const AUDIO: u64 = 2;
     /// The TrackType of a subtitle track.
-    pub(crate) const SUBTITLE: u64 = 17;
-    pub(crate) const COMPLEX: u64 = 3;
-    pub(crate) const LOGO: u64 = 16;
-    pub(crate) const BUTTONS: u64 = 18;
-    pub(crate) const CONTROL: u64 = 32;
+    pub const SUBTITLE: u64 = 17;
+    /// The TrackType of a complex track.
+    pub const COMPLEX: u64 = 3;
+    /// The TrackType of a logo track.
+    pub const LOGO: u64 = 16;
+    /// The TrackType of a buttons track.
+    pub const BUTTONS: u64 = 18;
+    /// The TrackType of a control track.
+    pub const CONTROL: u64 = 32;
 
     /// LanguageBCP47 when present, otherwise the Language element (`eng` when absent).
     pub fn effective_language(&self) -> &str {

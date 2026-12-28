@@ -32,45 +32,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "avc-earliest-picture",
-        "avc-between-keyframes",
-        "hevc-m2ts-preroll",
-        "avc-late-preroll",
-        "avc-repeated-preroll",
-        "hevc-m2ts-repeated-preroll",
-        "avc-physical-repeated-preroll",
-        "hevc-physical-repeated-preroll"
-      ],
-      "cause": "Paired runtime, peak live heap and total RSS need isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cases": [
-        "avc-earliest-picture",
-        "avc-between-keyframes",
-        "hevc-m2ts-preroll",
-        "avc-late-preroll",
-        "avc-repeated-preroll",
-        "hevc-m2ts-repeated-preroll",
-        "avc-physical-repeated-preroll",
-        "hevc-physical-repeated-preroll"
-      ],
-      "cause": "Paired runtime, peak live heap and total RSS need isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "avc-earliest-picture",
-        "avc-between-keyframes",
-        "hevc-m2ts-preroll",
-        "avc-late-preroll",
-        "avc-repeated-preroll",
-        "hevc-m2ts-repeated-preroll",
-        "avc-physical-repeated-preroll",
-        "hevc-physical-repeated-preroll"
-      ],
-      "cause": "Paired runtime, peak live heap and total RSS need isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ]
 }

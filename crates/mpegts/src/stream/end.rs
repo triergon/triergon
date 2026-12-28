@@ -1,9 +1,9 @@
 //! Entity ends, logical EOF, discontinuities and trace identity.
 use super::event::{CompactTraceEvent, FaultKind, TraceEvent};
+use super::propagate_source_error;
 use super::{DiscontinuityFlag, PcrSamples};
 use super::{PsiRoute, TransportStream};
 use crate::AssemblyStep;
-use crate::retryable;
 use crate::stream::entity::{ObservedTrace, TraceOrigin};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use triergon_core::{BudgetVec, Error, InputCursor, Result, Step, WorkBudget};
@@ -32,7 +32,6 @@ impl TransportStream {
         self.pmt_source = None;
         self.pmt_version = None;
         self.tsid = None;
-        self.pcr_pid = None;
         self.clock_continuity = None;
         self.clock_flag = DiscontinuityFlag::Clear;
         self.clock_samples = PcrSamples::Untracked;
@@ -78,7 +77,7 @@ impl TransportStream {
                 issuer: self.trace_issuer()?,
                 token: input.token(),
                 epochs: self.source_epochs(),
-                program: self.program,
+                program: self.program_number(),
                 format: self.format,
                 budget: self.budget.clone(),
             })),
@@ -90,19 +89,15 @@ impl TransportStream {
         if issuer != 0 {
             return Ok(issuer);
         }
-        let mut next = NEXT_TRACE_ISSUER.load(Ordering::Relaxed);
-        loop {
-            let following = next.checked_add(1).ok_or(Error::Overflow)?;
-            match NEXT_TRACE_ISSUER.compare_exchange_weak(
-                next,
-                following,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(current) => next = current,
-            }
-        }
+        #[allow(
+            deprecated,
+            reason = "fetch_update supports the workspace minimum Rust version"
+        )]
+        let next = NEXT_TRACE_ISSUER
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .map_err(|_| Error::Overflow)?;
         Ok(self
             .trace_issuer
             .compare_exchange(0, next, Ordering::Relaxed, Ordering::Relaxed)
@@ -226,7 +221,7 @@ impl TransportStream {
                     let pid = state.pid;
                     match state.assembler.poll(work, cancel) {
                         Ok(AssemblyStep::Yield) => return Ok(Step::Yield),
-                        Err(error) if retryable(error) => return Err(error),
+                        Err(error) if propagate_source_error(error) => return Err(error),
                         Err(error) => {
                             state.assembler.discard();
                             self.eof_route += 1;
@@ -252,10 +247,7 @@ impl TransportStream {
             }
             let route = &mut self.routes.as_mut_slice()[index];
             let pid = route.pid;
-            let assembler = route
-                .assembler
-                .as_mut()
-                .ok_or(Error::Invalid("PES route missing at EOF"))?;
+            let assembler = &mut route.assembler;
             assembler.end_of_source();
             let step = Self::poll_pes(assembler, self.feed_omissions.is_none(), work, cancel);
             match step {
@@ -264,7 +256,7 @@ impl TransportStream {
                 }
                 Ok(AssemblyStep::Output(None)) => self.omit_feed_events(1)?,
                 Ok(AssemblyStep::Yield) => return Ok(Step::Yield),
-                Err(error) if retryable(error) => return Err(error),
+                Err(error) if propagate_source_error(error) => return Err(error),
                 Err(error) => {
                     assembler.discard(route.epochs);
                     self.eof_route += 1;

@@ -1,10 +1,13 @@
 //! Shared authored streams and pinned FATE derivatives for the DTS comparisons.
+use crate::DECODER;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-use crate::harness::{manifest, report, validation, worker};
+use crate::files::unhex_or_empty;
+use crate::fixtures::{Input, Rows, Writer};
+use crate::harness::{manifest, report, worker};
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -17,7 +20,6 @@ pub(super) const IDS: [&str; 5] = [
 ];
 pub(super) const DIRECTORY: &str = ".research/dts-corpus";
 const FIXTURES: &str = "crates/framing/fixtures";
-const DECODER: &str = ".research/reference-decode/install/bin/ffmpeg";
 const WHOLE: &str = "268435456";
 const MAXIMUM: &str = "16384";
 const PACKINGS: [&str; 3] = ["be14", "le14", "le16"];
@@ -26,8 +28,8 @@ const WINDOWS: [&str; 5] = ["1", "7", "100", "4096", WHOLE];
 type Result<T> = std::result::Result<T, String>;
 
 struct Corpus {
-    directory: PathBuf,
-    cases: [Vec<Value>; IDS.len()],
+    writer: Writer,
+    cases: [Rows; IDS.len()],
     /// The streams [`Corpus::core`] has registered, by SHA-256 and frame limit: a
     /// stream met again under another name is compared once, under its first name.
     streams: BTreeSet<(String, String)>,
@@ -35,39 +37,15 @@ struct Corpus {
 
 impl Corpus {
     fn input(&mut self, id: &str, bytes: &[u8], fetched: bool) -> Result<Input> {
-        let file = format!("{id}.dts");
-        let path = self.directory.join(&file);
-        if fs::read(&path).as_deref().ok() != Some(bytes) {
-            // Lane preparation may run beside another harness invocation.
-            let pending = self
-                .directory
-                .join(format!("{file}.{}.partial", std::process::id()));
-            fs::write(&pending, bytes)
-                .map_err(|error| format!("{}: {error}", pending.display()))?;
-            fs::rename(&pending, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let mut input = self.writer.write(&format!("{id}.dts"), bytes)?;
+        if fetched {
+            input.rights = "fetched-not-redistributed";
         }
-        let sha256 = sha256::hex(bytes);
-        let rights = if fetched {
-            "fetched-not-redistributed"
-        } else {
-            "authored-synthetic"
-        };
-        Ok(Input {
-            file,
-            sha256,
-            rights,
-        })
+        Ok(input)
     }
 
     fn case(&mut self, feature: usize, input: &Input, id: &str, profile: &str, args: &[&str]) {
-        self.cases[feature].push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(&input.file)),
-            ("sha256", Value::str(&input.sha256)),
-            ("rights", Value::str(input.rights)),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
+        self.cases[feature].case(input, id, profile, args.iter().copied());
     }
 
     fn core(&mut self, id: &str, profile: &str, bytes: &[u8], limit: &str) -> Result<()> {
@@ -138,12 +116,6 @@ impl Corpus {
     }
 }
 
-struct Input {
-    file: String,
-    sha256: String,
-    rights: &'static str,
-}
-
 fn core_extent(bytes: &[u8]) -> Option<usize> {
     if !bytes.starts_with(&[0x7f, 0xfe, 0x80, 0x01]) {
         return None;
@@ -207,7 +179,7 @@ fn authored(root: &Path, corpus: &mut Corpus) -> Result<()> {
                 "{label}-{}",
                 columns.next().ok_or("DTS fixture id")?.replace("::", "-")
             );
-            let bytes = hex(columns.next().ok_or("DTS fixture bytes")?)?;
+            let bytes = unhex_or_empty(columns.next().ok_or("DTS fixture bytes")?)?;
             let input = corpus.input(&id, &bytes, false)?;
             corpus.case(1, &input, &id, "prefix", &["prefix"]);
             if label == "header" && !bytes.is_empty() {
@@ -244,7 +216,7 @@ fn authored(root: &Path, corpus: &mut Corpus) -> Result<()> {
     for row in text.lines().skip(1) {
         let mut columns = row.split('\t');
         let id = columns.next().ok_or("DTS frame id")?;
-        let bytes = hex(columns.next().ok_or("DTS frame bytes")?)?;
+        let bytes = unhex_or_empty(columns.next().ok_or("DTS frame bytes")?)?;
         if id == "minimum" {
             minimum.clone_from(&bytes);
         }
@@ -348,7 +320,7 @@ fn authored(root: &Path, corpus: &mut Corpus) -> Result<()> {
             return Err("invalid DTS sync fixture".into());
         };
         let packing = if order == "big" { "be14" } else { "le14" };
-        corpus.native(id, packing, &hex(source)?, false)?;
+        corpus.native(id, packing, &unhex_or_empty(source)?, false)?;
     }
     // Table 7-2 short and long size fields: both extensions declare a
     // 16-byte header and 32-byte frame. Asset contents are opaque to framing.
@@ -374,13 +346,6 @@ fn authored(root: &Path, corpus: &mut Corpus) -> Result<()> {
     Ok(())
 }
 
-fn hex(text: &str) -> Result<Vec<u8>> {
-    if text == "~" {
-        return Ok(Vec::new());
-    }
-    crate::worker_tests::unhex(text)
-}
-
 fn fetched(root: &Path, corpus: &mut Corpus) -> Result<()> {
     let recipes = crate::codecs::derived::streams_matching(root, ".core.dts")?;
     if recipes.len() != 23 {
@@ -397,7 +362,7 @@ fn fetched(root: &Path, corpus: &mut Corpus) -> Result<()> {
                 path.display()
             ));
         }
-        let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let bytes = crate::files::read(&path)?;
         if sha256::hex(&bytes) != recipe.sha256 {
             return Err(format!("{} does not match its pin", path.display()));
         }
@@ -440,8 +405,8 @@ fn authored_at(root: &Path, output: &Path) -> Result<Corpus> {
     let directory = output.join(DIRECTORY);
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let mut corpus = Corpus {
-        directory,
-        cases: std::array::from_fn(|_| Vec::new()),
+        writer: Writer::new(directory, ""),
+        cases: std::array::from_fn(|_| Rows::default()),
         streams: BTreeSet::new(),
     };
     authored(root, &mut corpus)?;
@@ -459,17 +424,8 @@ pub(super) fn fixtures(root: &Path) -> Result<()> {
     for (id, generated) in IDS.into_iter().zip(corpus.cases) {
         let path = root.join(format!("harness/features/{id}/corpus.json"));
         let (listed, _) = manifest::read(root, &path)?;
-        let expected = listed
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("DTS manifest needs cases")?;
-        if expected.len() != generated.len()
-            || expected.iter().zip(generated).any(|(case, fixture)| {
-                ["id", "profile", "file", "sha256", "rights", "arguments"]
-                    .into_iter()
-                    .any(|field| case.get(field) != fixture.get(field))
-            })
-        {
+        let contract = json::read(&path.with_file_name("contract.json"))?;
+        if !generated.verify(&listed, &contract)? {
             return Err(format!(
                 "{} differs from the fixture recipe",
                 path.display()
@@ -482,7 +438,8 @@ pub(super) fn fixtures(root: &Path) -> Result<()> {
 
 /// Recheck the reference PCM pin for each real packed frame. Record mode updates
 /// the pin only after both representations have decoded to the same nonempty PCM.
-pub(super) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Result<()> {
+pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Result<()> {
+    let contract = json::read(&root.join("harness/features/dts-unpacking/contract.json"))?;
     let identity = json::read(&root.join("target/harness/identity.json"))?;
     let candidate =
         crate::harness::build::candidate_worker(root, &identity, "framing-views-worker")?;
@@ -498,16 +455,10 @@ pub(super) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
     let mut pinned = 0;
     for case in cases
         .iter_mut()
-        .filter(|case| case.get("profile").and_then(Value::as_str) == Some("decode"))
+        .filter(|case| json::string_field(case, "profile") == Some("decode"))
     {
-        let id = case
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("DTS case needs an id")?;
-        let file = case
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("DTS case needs a file")?;
+        let id = case.text("id")?;
+        let file = case.text("file")?;
         let directory = root.join(DIRECTORY);
         if let Some(problem) = report::input_problem(&directory, case, Some("dts-unpack-"))? {
             return Err(format!("{id}: {problem}"));
@@ -535,7 +486,7 @@ pub(super) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
             .and_then(|row| row.split_once(' '))
             .map(|(_, bytes)| bytes)
             .ok_or_else(|| format!("{id}: no canonical bytes"))?;
-        let bytes = crate::worker_tests::unhex(hex)?;
+        let bytes = crate::files::unhex(hex)?;
         let size =
             core_extent(&bytes).ok_or_else(|| format!("{id}: missing canonical core header"))?;
         let frame = bytes
@@ -549,29 +500,15 @@ pub(super) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
                 "{id}: packed PCM {packed} differs from canonical PCM {unpacked}"
             ));
         }
-        // The reference decodes DTS with architecture-specific arithmetic, so its PCM is
-        // pinned per gate target and checked only on a target that has a pin.
-        let pin = case
-            .get("decode_md5")
-            .and_then(|pins| pins.get(&target))
-            .and_then(Value::as_str);
         if record {
-            let mut pins: Vec<(String, Value)> = match case.get("decode_md5") {
-                Some(Value::Object(pins)) => pins
-                    .iter()
-                    .filter(|(key, _)| *key != target)
-                    .cloned()
-                    .collect(),
-                _ => Vec::new(),
-            };
-            pins.push((target.clone(), Value::str(packed)));
-            pins.sort_by(|a, b| a.0.cmp(&b.0));
-            validation::put(case, "decode_md5", Value::Object(pins))?;
-        } else if let Some(pin) = pin {
-            if pin != packed {
-                return Err(format!("{id}: decoded PCM {packed} differs from pin"));
-            }
-            pinned += 1;
+            crate::harness::record::set_pin(
+                case,
+                "decode_md5",
+                Some(&target),
+                Some(Value::str(packed)),
+            )?;
+        } else {
+            pinned += usize::from(verify_pcm_pin(case, id, &target, &packed, &contract)?);
         }
         checked += 1;
     }
@@ -586,6 +523,34 @@ pub(super) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
         );
     }
     Ok(())
+}
+
+/// Whether the pin of `target` matches `packed`. A target the contract requires has a pin
+/// or a named exception; any other, such as a development host, compares the two forms alone.
+fn verify_pcm_pin(
+    case: &Value,
+    id: &str,
+    target: &str,
+    packed: &str,
+    contract: &Value,
+) -> Result<bool> {
+    match case.get("decode_md5").and_then(|pins| pins.get(target)) {
+        Some(pin) if pin.as_str() == Some(packed) => Ok(true),
+        Some(_) => Err(format!("{id}: decoded PCM {packed} differs from pin")),
+        None if crate::generators::unpinned(contract, id)
+            .iter()
+            .any(|&(name, reason)| name == target && !reason.trim().is_empty()) =>
+        {
+            Ok(false)
+        }
+        None if !json::items(contract, "required_targets")
+            .iter()
+            .any(|required| required.as_str() == Some(target)) =>
+        {
+            Ok(false)
+        }
+        None => Err(format!("{id}: missing decoded PCM pin for {target}")),
+    }
 }
 
 fn pcm_md5(root: &Path, input: &Path) -> Result<String> {
@@ -620,4 +585,23 @@ pub(crate) fn verify_decode_pins(root: &Path) -> Result<()> {
         &root.join("harness/features/dts-unpacking/corpus.json"),
     )?;
     decode_pins(root, &mut listing, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_pcm_pin_of_a_required_target_needs_an_exception() {
+        let contract = json::parse(
+            r#"{"required_targets":["aarch64","arm"],"unpinned_targets":[{"id":"packed","targets":["arm"],"reason":"PCM not recorded"}]}"#,
+        )
+        .unwrap();
+        let case = json::parse(r#"{"decode_md5":{"aarch64":"abc"}}"#).unwrap();
+        assert!(verify_pcm_pin(&case, "packed", "aarch64", "abc", &contract).unwrap());
+        assert!(verify_pcm_pin(&case, "packed", "aarch64", "def", &contract).is_err());
+        assert!(!verify_pcm_pin(&case, "packed", "arm", "abc", &contract).unwrap());
+        assert!(verify_pcm_pin(&case, "other", "arm", "abc", &contract).is_err());
+        assert!(!verify_pcm_pin(&case, "packed", "host", "abc", &contract).unwrap());
+    }
 }

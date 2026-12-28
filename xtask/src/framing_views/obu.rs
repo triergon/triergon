@@ -3,11 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{
-    corpus::Paths,
-    fetch,
-    json::{self, Value},
-};
+use crate::{corpus::Paths, fetch, json};
 
 use super::{Result, StreamCorpus};
 
@@ -25,23 +21,21 @@ fn ivf(payload: &[u8]) -> Vec<u8> {
     output
 }
 
+use crate::fixtures::Input;
+
 fn cases(
     corpus: &mut StreamCorpus,
     name: &str,
     profile: &str,
-    file: &str,
-    sha: &str,
-    rights: &str,
+    input: &Input,
     [mode, exclude]: [&str; 2],
 ) {
     for window in ["1", "7", "4096"] {
-        corpus.case(
+        corpus.cases.case(
+            input,
             &format!("{name}-w{window}"),
             profile,
-            file,
-            sha,
-            rights,
-            &[mode, window, exclude],
+            [mode, window, exclude],
         );
     }
 }
@@ -58,26 +52,18 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
         };
         let payload = match columns.next() {
             Some("~") => Vec::new(),
-            Some(wire) => crate::worker_tests::unhex(wire)?,
+            Some(wire) => crate::files::unhex(wire)?,
             None => return Err(format!("{id}: missing fixture bytes")),
         };
         let file = format!("{id}.ivf");
-        let pin = corpus.write(&file, &ivf(&payload))?;
+        let input = corpus.writer.write(&file, &ivf(&payload))?;
         let projection = match id {
             // These three complete OBUs deliberately carry opaque payloads.
             "three-obu-order" => "wire",
             "type-0" => "14",
             _ => "0",
         };
-        cases(
-            corpus,
-            id,
-            profile,
-            &file,
-            &pin,
-            "authored-synthetic",
-            [mode, projection],
-        );
+        cases(corpus, id, profile, &input, [mode, projection]);
     }
     // A reduced still-picture sequence header, independent of the opaque type matrix.
     for (id, mode, profile, wire) in [
@@ -107,16 +93,10 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
         ),
     ] {
         let file = format!("{id}.ivf");
-        let pin = corpus.write(&file, &ivf(&crate::worker_tests::unhex(wire)?))?;
-        cases(
-            corpus,
-            id,
-            profile,
-            &file,
-            &pin,
-            "authored-synthetic",
-            [mode, "0"],
-        );
+        let input = corpus
+            .writer
+            .write(&file, &ivf(&crate::files::unhex(wire)?))?;
+        cases(corpus, id, profile, &input, [mode, "0"]);
     }
     Ok(())
 }
@@ -133,62 +113,46 @@ fn source(root: &Path, origin: &str, pin: &str, fate: bool) -> Result<PathBuf> {
     }
 }
 
-pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus) -> Result<()> {
+pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> Result<()> {
     let recipes = json::read(&root.join(SOURCES))?;
-    let rows = recipes
-        .get("sources")
-        .and_then(Value::as_array)
-        .ok_or("no AV1 sources")?;
+    let rows = recipes.list("sources")?;
     for entry in rows {
-        let text = |key| {
-            entry
-                .get(key)
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("{SOURCES}: missing {key}"))
-        };
+        let text =
+            |key| json::string_field(entry, key).ok_or_else(|| format!("{SOURCES}: missing {key}"));
         let name = text("id")?;
         let file = format!("{name}.ivf");
         let pin = text("sha256")?;
         let origin = text("source")?;
         let fate = origin.starts_with("av1/");
-        let output = corpus.directory.join(&file);
-        if !output.is_file() {
-            let input = source(root, origin, text("source_sha256")?, fate)?;
-            let temporary = output.with_extension(format!("{}.partial", std::process::id()));
-            let mut ffmpeg = Command::new(root.join(super::DECODER));
-            ffmpeg.args(["-nostdin", "-v", "error", "-y"]);
-            if let Some(format) = entry.get("format").and_then(Value::as_str) {
-                ffmpeg.args(["-f", format]);
+        if prepare {
+            let output = corpus.writer.path(&file);
+            if !output.is_file() {
+                let input = source(root, origin, text("source_sha256")?, fate)?;
+                let stage = crate::fixtures::stage(root)?;
+                let temporary = stage.0.join(&file);
+                let mut ffmpeg = Command::new(root.join(super::DECODER));
+                ffmpeg.args(["-nostdin", "-v", "error", "-y"]);
+                if let Some(format) = json::string_field(entry, "format") {
+                    ffmpeg.args(["-f", format]);
+                }
+                crate::process::run(
+                    ffmpeg
+                        .arg("-i")
+                        .arg(input)
+                        .args(["-map", "0:v:0", "-c", "copy", "-f", "ivf"])
+                        .arg(&temporary),
+                )
+                .and_then(|()| super::verify_hash(&temporary, pin))
+                .and_then(|()| fs::rename(&temporary, &output).map_err(|e| e.to_string()))?;
             }
-            let result = crate::process::run(
-                ffmpeg
-                    .arg("-i")
-                    .arg(input)
-                    .args(["-map", "0:v:0", "-c", "copy", "-f", "ivf"])
-                    .arg(&temporary),
-            )
-            .and_then(|()| super::verify_hash(&temporary, pin))
-            .and_then(|()| fs::rename(&temporary, &output).map_err(|e| e.to_string()));
-            if result.is_err() {
-                let _ = fs::remove_file(&temporary);
-                result?;
-            }
+            super::verify_hash(&output, pin)?;
         }
-        super::verify_hash(&output, pin)?;
-        let (profile, rights) = if fate {
-            ("fate", "fetched-not-redistributed")
+        let (profile, input) = if fate {
+            ("fate", Input::fetched(file, pin))
         } else {
-            ("encoded-authored", "authored-synthetic")
+            ("encoded-authored", Input::authored(file, pin))
         };
-        cases(
-            corpus,
-            name,
-            profile,
-            &file,
-            pin,
-            rights,
-            ["low-overhead", "0"],
-        );
+        cases(corpus, name, profile, &input, ["low-overhead", "0"]);
     }
     Ok(())
 }

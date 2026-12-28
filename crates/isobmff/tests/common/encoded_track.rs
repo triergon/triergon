@@ -9,8 +9,8 @@ use triergon_isobmff::{
     CursorStatus, Limits,
     compat::mov::{
         edits::{EncodedEditContext, EncodedEditJob, EncodedEditPlan},
-        encoded::{EncodedSelection, EncodedStream, EncodedStreamJob},
-        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence},
+        encoded::{EncodedEntryView, EncodedSelection, EncodedStream, EncodedStreamJob},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, PacketSource},
     },
     config::ConfigurationLimits,
     movie::{EditList, TrackHeader},
@@ -80,7 +80,7 @@ impl Source {
         .unwrap()
     }
     pub(crate) fn configs(&self, i: &mut InputCursor) -> Vec<EncodedStream> {
-        let mut j = EncodedStreamJob::new_description_with_metadata(
+        let mut j = EncodedStreamJob::with_view(
             &self.header,
             &self.table,
             i,
@@ -89,6 +89,7 @@ impl Source {
                 description: 1,
                 limits: ConfigurationLimits::default(),
             },
+            EncodedEntryView::Metadata,
         )
         .unwrap();
         for _ in 0..20000 {
@@ -137,12 +138,12 @@ pub(crate) fn finish(
 }
 pub(crate) fn rows(s: &Source, plan: EncodedEditPlan) -> Vec<PacketOccurrence> {
     let plans = [Some(plan)];
-    let mut c = PacketCursor::new_encoded_regular(
+    let mut c = PacketCursor::with_source(
         &s.pool,
         &[s.track()],
         &s.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     let mut rows = Vec::new();

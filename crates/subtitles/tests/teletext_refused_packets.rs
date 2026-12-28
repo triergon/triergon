@@ -5,6 +5,7 @@ mod teletext_common;
 
 use teletext_common::{NORMAL, SUBTITLE, header, payload, row};
 use triergon_core::{Budget, WorkBudget};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::teletext::{Decoded, Decoder, Options, Refusal};
 
 /// A decode call's result: `Ok(Some(text))` for a subtitle with text,
@@ -20,7 +21,7 @@ fn decode(pool: usize, packets: &[Vec<u8>], refused: &[(usize, &[u8])]) -> Vec<C
     for (n, packet) in packets.iter().enumerate() {
         for &(_, bad) in refused.iter().filter(|(before, _)| *before == n) {
             let mut work = WorkBudget::new(Decoder::MAX_PACKET_WORK);
-            match decoder.decode(bad, Some(1), &mut work) {
+            match decoder.decode(bad, PacketClock::from_microseconds(Some(1)), &mut work) {
                 Err(_) | Ok(Decoded::Refused(Refusal::InvalidData)) => {}
                 other => panic!("not refused: {other:?}"),
             }
@@ -28,10 +29,14 @@ fn decode(pool: usize, packets: &[Vec<u8>], refused: &[(usize, &[u8])]) -> Vec<C
         let pts = Some(1_000_000 * (n as i64 + 1));
         let mut work = WorkBudget::new(Decoder::MAX_PACKET_WORK);
         calls.push(
-            match decoder.decode(packet, pts, &mut work).expect("decode") {
+            match decoder
+                .decode(packet, PacketClock::from_microseconds(pts), &mut work)
+                .expect("decode")
+            {
                 Decoded::Ready(s) => (s.pts, Ok(s.ass.map(str::to_owned))),
                 Decoded::Refused(refusal) => (None, Err(refusal)),
                 Decoded::Nothing => (None, Ok(None)),
+                Decoded::Yield => panic!("full packet work"),
             },
         );
     }

@@ -17,8 +17,8 @@
   "minimum_pairs": 30,
   "confidence": 0.95,
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["mkv", "mov"], "cause": "The handoff oracle only compares parity."},
-    {"bound": "heap", "cases": ["mkv", "mov"], "cause": "The handoff oracle only compares parity."},
-    {"bound": "total_rss", "cases": ["mkv", "mov"], "cause": "The handoff oracle only compares parity."}
+    {"bound": "runtime", "cause": "The handoff oracle only compares parity."},
+    {"bound": "heap", "cause": "The handoff oracle only compares parity."},
+    {"bound": "total_rss", "cause": "The handoff oracle only compares parity."}
   ]
 }

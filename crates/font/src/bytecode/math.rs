@@ -7,6 +7,7 @@
 //! scale like outline points, rounding half away from zero (`control-values`).
 
 use crate::fixed;
+use crate::outline::Point;
 
 /// A unit vector in 2.14, x and y.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,6 +31,11 @@ impl Vector {
     /// The projection of `(dx, dy)` onto the vector, a 26.6 distance.
     pub(super) fn project(self, dx: i32, dy: i32) -> i32 {
         dot14(dx, self.x, dy, self.y)
+    }
+
+    /// The projection of the position of `a` relative to `b`.
+    pub(super) fn separation(self, a: Point, b: Point) -> i32 {
+        self.project(a.x.wrapping_sub(b.x), a.y.wrapping_sub(b.y))
     }
 
     /// The dot product of two unit vectors, in 2.14.
@@ -86,7 +92,7 @@ fn normalize(x: i64, y: i64) -> Option<Vector> {
         }
     };
     let (x, y) = (scale(x), scale(y));
-    let length = isqrt((x * x + y * y).unsigned_abs()) as i64;
+    let length = (x * x + y * y).unsigned_abs().isqrt() as i64;
     let unit = |v: i64| {
         let q = ((v.unsigned_abs() << 17) + (length as u64) / 2) / length as u64;
         let q = (q >> 3) as i32;
@@ -96,21 +102,6 @@ fn normalize(x: i64, y: i64) -> Option<Vector> {
         x: unit(x),
         y: unit(y),
     })
-}
-
-/// The integer square root, rounded down.
-fn isqrt(n: u64) -> u64 {
-    if n < 2 {
-        return n;
-    }
-    let mut x = 1_u64 << (64 - n.leading_zeros()).div_ceil(2);
-    loop {
-        let next = (x + n / x) / 2;
-        if next >= x {
-            return x;
-        }
-        x = next;
-    }
 }
 
 /// MUL: `a b / 64`, rounded half away from zero.

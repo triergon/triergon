@@ -29,7 +29,7 @@ fn split_trace<'a>(raw: &'a [u8], operation: &str, fields: &[String]) -> R<&'a [
         json::parse_observations(std::str::from_utf8(&body[split..]).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     comparison::work_summary(&summary, fields)?;
-    if summary.get("operation").and_then(Value::as_str) != Some(operation)
+    if json::string_field(&summary, "operation") != Some(operation)
         || summary.get("schema") != Some(&Value::int(1))
         || summary.get("iterations") != Some(&Value::int(1))
         || summary.get("eof") != Some(&Value::Bool(true))
@@ -50,17 +50,15 @@ fn case_input(root: &Path, contract: &Value, corpus: &Path, case: &Value) -> R<P
     if let Some(problem) = report::input_problem(
         corpus,
         case,
-        contract.get("worker_operation").and_then(Value::as_str),
+        json::string_field(contract, "worker_operation"),
     )? {
         return Err(problem.into());
     }
     Ok(input)
 }
 
-pub(super) fn corpus_directory(root: &Path, contract: &Value, listing: &Value) -> Option<PathBuf> {
-    contract
-        .get("corpus_directory")
-        .and_then(Value::as_str)
+pub(crate) fn corpus_directory(root: &Path, contract: &Value, listing: &Value) -> Option<PathBuf> {
+    json::string_field(contract, "corpus_directory")
         .map(|p| root.join(p))
         .or_else(|| report::recorded_corpus(root, listing))
 }
@@ -90,17 +88,12 @@ pub fn record(root: &Path, contract: &Value, listing: &mut Value) -> R<()> {
     for case in cases {
         let trace = oracle_trace(root, contract, &corpus, case)?;
         let pin = Value::object([(PIN, Value::str(sha256::hex(trace.as_bytes())))]);
-        if let Some(target) = &target {
-            let key = crate::generators::EXPECTED_BY_TARGET;
-            let mut by_target = case
-                .get(key)
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Vec::new()));
-            validation::put(&mut by_target, target, pin)?;
-            validation::put(case, key, by_target)?;
+        let key = if target.is_some() {
+            crate::generators::EXPECTED_BY_TARGET
         } else {
-            validation::put(case, "expected", pin)?;
-        }
+            "expected"
+        };
+        super::record::set_pin(case, key, target.as_deref(), Some(pin))?;
     }
     Ok(())
 }
@@ -254,10 +247,7 @@ pub(crate) fn compare_with_inputs(
     let candidate = validation::candidate_worker(root, &identity, candidate_name)?;
     let binary_sha = crate::files::sha256(&candidate)?;
     report::create_output(output)?;
-    let cases = listing
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("manifest needs cases")?;
+    let cases = listing.list("cases")?;
     let mut rows = Vec::new();
     let mut execution_failed = false;
     for case in cases {
@@ -311,10 +301,7 @@ pub(crate) fn compare_with_inputs(
         };
         rows.push(Value::object([
             ("id", Value::str(case_id)),
-            (
-                "input_sha256",
-                case.get("sha256").cloned().unwrap_or(Value::Null),
-            ),
+            ("input_sha256", json::or_null(case, "sha256")),
             ("parity", parity),
         ]));
     }

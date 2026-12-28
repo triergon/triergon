@@ -55,20 +55,19 @@ impl Tolerances {
         }
     }
 
-    /// The step from `from` to `to` in normal space, turned a quarter:
-    /// (dy / y width, −dx / x width).
-    pub(super) fn derivative(&self, from: Vector, to: Vector) -> DVector {
-        let (dx, dy) = (to.x.wrapping_sub(from.x), to.y.wrapping_sub(from.y));
-        DVector::new(f64::from(dy) * self.scale.y, f64::from(-dx) * self.scale.x)
+    /// A quarter turn of `step` after scaling its axes into normal space.
+    pub(super) fn derivative(&self, step: Vector) -> DVector {
+        DVector::new(
+            f64::from(step.y) * self.scale.y,
+            f64::from(-step.x) * self.scale.x,
+        )
     }
 
-    /// The derivative from `from` to `to`, or `None` when the step is shorter
-    /// than the tolerance along both axes and has no direction.
+    /// The derivative of a step that reaches the tolerance on either axis.
     pub(super) fn leg(&self, from: Vector, to: Vector) -> Option<DVector> {
-        let (dx, dy) = (to.x.wrapping_sub(from.x), to.y.wrapping_sub(from.y));
-        let eps = self.eps;
-        let negligible = dx > -eps && dx < eps && dy > -eps && dy < eps;
-        (!negligible).then(|| self.derivative(from, to))
+        let step = to.offset_from(from);
+        let length = step.x.unsigned_abs().max(step.y.unsigned_abs());
+        (length >= self.eps as u32).then(|| self.derivative(step))
     }
 
     /// `at` displaced by +`offset` and −`offset` scaled by the widths and
@@ -160,28 +159,11 @@ impl Segment {
         }))
     }
 
-    pub(super) fn start(&self) -> Vector {
+    pub(super) fn endpoints_with_start_normal(&self) -> ([Vector; 2], DVector) {
         match self {
-            Self::Line(line) => line.from,
-            Self::Quadratic(spline) => spline.start(),
-            Self::Cubic(spline) => spline.start(),
+            Self::Line(line) => ([line.from, line.to], line.normal),
+            Self::Quadratic(spline) => (spline.endpoints(), spline.normals()[0].unit),
+            Self::Cubic(spline) => (spline.endpoints(), spline.normals()[0].unit),
         }
-    }
-
-    pub(super) fn end(&self) -> Vector {
-        match self {
-            Self::Line(line) => line.to,
-            Self::Quadratic(spline) => spline.end(),
-            Self::Cubic(spline) => spline.end(),
-        }
-    }
-
-    pub(super) fn start_normal(&self) -> DVector {
-        let [start, _] = match self {
-            Self::Line(line) => return line.normal,
-            Self::Quadratic(spline) => spline.normals(),
-            Self::Cubic(spline) => spline.normals(),
-        };
-        start.unit
     }
 }

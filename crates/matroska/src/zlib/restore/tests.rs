@@ -21,6 +21,7 @@ fn header_restoration_reports_the_total_bytes_over_its_limit() {
 #[test]
 fn stored_transform_has_exact_capacity_and_retains_owned_alias() {
     let pool = Budget::new(64 * 1024).unwrap();
+    let baseline = pool.used();
     let source = SharedBytes::copy_from_slice(&pool, &ABC).unwrap();
     let mut job =
         RestoreJob::new(source, RestorePlan::zlib(), Limits::default(), 33, &pool).unwrap();
@@ -42,15 +43,41 @@ fn stored_transform_has_exact_capacity_and_retains_owned_alias() {
     assert_eq!(result.retained_capacity(), 3);
     // A separate retained alias must remain charged after the job is dropped.
     let alias = result.clone();
-    let before = pool.used();
-    drop(job);
-    assert!(pool.used() <= before);
+    drop((job, result));
+    assert!(pool.used() > baseline);
     assert_eq!(alias.as_ref(), b"abc");
+    drop(alias);
+    assert_eq!(pool.used(), baseline);
 }
 
 const FIXED_ABC: [u8; 11] = [
     0x78, 0x01, 0x4b, 0x4c, 0x4a, 0x06, 0x00, 0x02, 0x4d, 0x01, 0x27,
 ];
+
+#[test]
+fn zlib_restoration_reports_the_effective_output_byte_limit() {
+    let pool = Budget::new(64 * 1024).unwrap();
+    let cancel = AtomicBool::new(false);
+    for (input, ratio, maximum) in [
+        (ABC.as_slice(), 1024, 2),
+        (FIXED_ABC.as_slice(), 1024, 2),
+        (ABC.as_slice(), 0, 0),
+    ] {
+        let source = SharedBytes::copy_from_slice(&pool, input).unwrap();
+        let limits = Limits {
+            decompression_ratio: ratio,
+            ..Limits::default()
+        };
+        let mut job = RestoreJob::new(source, RestorePlan::zlib(), limits, 2, &pool).unwrap();
+        assert_eq!(
+            job.step(&mut WorkBudget::new(8192), &cancel).unwrap_err(),
+            Error::Limit {
+                requested: 3,
+                maximum,
+            }
+        );
+    }
+}
 
 fn owned_bytes(graph: &dyn Storage) -> usize {
     let mut total = Budget::control_storage_bytes();
@@ -127,9 +154,9 @@ fn compressed_workspace_is_charged_once_retryable_and_visited_under_work_one() {
         assert!(work.spent() <= 1);
         match result {
             ParseStep::Yield => (),
-            ParseStep::Backpressure {
+            ParseStep::Backpressure(triergon_core::Backpressure {
                 requested: bytes, ..
-            } => {
+            }) => {
                 requested = Some(bytes);
                 break;
             }
@@ -203,12 +230,6 @@ fn dormant_restore_workspace_does_not_exceed_one_kibibyte() {
 #[cfg(target_pointer_width = "64")]
 fn inline_transform_workspace_stays_within_the_observed_host_ceiling() {
     let bytes = size_of::<Transform>();
-    println!(
-        "Transform={bytes} Inflater={} Stored={} Copy={}",
-        size_of::<Inflater>(),
-        size_of::<StoredJob>(),
-        size_of::<CopyJob>()
-    );
     assert!(
         bytes <= 3104,
         "the observed inline transform ceiling must not grow"

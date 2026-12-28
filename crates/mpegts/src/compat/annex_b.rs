@@ -1,12 +1,15 @@
 //! Unframed AVC and HEVC bytes joined across continuity changes at logical EOF.
+//!
+//! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
 mod continuity;
 
-use crate::reader::{EntityTransition, UnframedVideo};
+use crate::compat::check_cancel;
+use crate::reader::{EntityTransition, SourceEventView, UnframedVideoPolicy};
 use crate::stream::{CarrierObservation, TraceEvent};
-use crate::{Packet, Reader, ReaderEvent, ReaderLimits, Track};
+use crate::{Packet, Reader, ReaderConfig, ReaderEvent, Track};
 use continuity::{EofStep, Proof, SourceJob};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::container::{ContainerReader, Event, ReaderStep, SeekRequest};
 use triergon_core::{
     Budget, Error, InputRequest, InputToken, InputWindow, Result, SourceCapabilities,
@@ -31,8 +34,8 @@ pub enum ContinuityEvent {
 /// logical end of the source, the unframed bytes the demuxer joins across the track's
 /// continuity changes ([`ContinuityResidue`]). Packets and source events are the reader's.
 ///
-/// The source reader uses [UnframedVideo::Report], so the run before each
-/// continuity change arrives as its own `IncompleteVideo`; the residue at EOF holds
+/// The source reader uses [UnframedVideoPolicy::Report], so the run before each
+/// continuity change arrives as its own `UnframedVideo`; the residue at EOF holds
 /// their bytes in order, with those the demuxer merges across the changes. A continuity
 /// difference must be observed within the first 16 selected carriers. A later
 /// start code, an unsupported source change, or unavailable proof storage
@@ -41,7 +44,7 @@ pub enum ContinuityEvent {
 /// carrier history and the scan through the final residue.
 pub struct ContinuityReader {
     reader: Reader,
-    limits: ReaderLimits,
+    limits: ReaderConfig,
     proof: Proof,
     pending: Option<SourceJob>,
     end: Option<SourceLocation>,
@@ -59,17 +62,17 @@ impl std::fmt::Debug for ContinuityReader {
 
 impl ContinuityReader {
     /// A continuity reader over `source`, with the same arguments as [`Reader::new`]; the source
-    /// reader always uses [`UnframedVideo::Report`].
+    /// reader always uses [`UnframedVideoPolicy::Report`].
     ///
     /// Fails as [`Reader::new`] does.
     pub fn new(
         pool: &Budget,
         source: SourceId,
         caps: SourceCapabilities,
-        mut limits: ReaderLimits,
+        mut limits: ReaderConfig,
         input_window: usize,
     ) -> Result<Self> {
-        limits.unframed_video_policy = UnframedVideo::Report;
+        limits.unframed_video_policy = UnframedVideoPolicy::Report;
         Ok(Self {
             reader: Reader::new(pool, source, caps, limits, input_window)?,
             limits,
@@ -129,7 +132,8 @@ impl ContinuityReader {
     /// Inspect carrier observations by reference and return the next packet,
     /// other source event or progress step. The continuity proof still sees
     /// its original carriers and applies the same bounds. The source reader’s validation
-    /// and cancellation errors propagate, as do errors from the continuity proof.
+    /// and cancellation errors propagate. An input the proof does not cover retires the
+    /// proof without an error.
     pub fn step_with_carriers(
         &mut self,
         work: &mut WorkBudget,
@@ -166,9 +170,7 @@ impl ContinuityReader {
         ) -> Result<ReaderStep<Reader>>,
     ) -> Result<ReaderStep<Self>> {
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if let Some(job) = self.pending.as_mut() {
                 let pending = match self
                     .proof
@@ -176,14 +178,13 @@ impl ContinuityReader {
                 {
                     Ok(Some(pending)) => pending,
                     Ok(None) => return Ok(Step::Yield),
-                    Err(Error::Cancelled) => return Err(Error::Cancelled),
-                    Err(_) => {
-                        self.proof.disable();
+                    Err(error) => {
+                        self.proof.retire(error)?;
                         false
                     }
                 };
                 let Some(job) = self.pending.take() else {
-                    return Err(Error::Invalid("Annex B source job missing"));
+                    return Err(Error::Internal("Annex B source job missing"));
                 };
                 if job.published {
                     continue;
@@ -196,19 +197,16 @@ impl ContinuityReader {
                 })));
             }
             if let Some(end) = self.end {
-                let result = self.proof.finish(&self.reader, end, work, cancel);
-                match result {
+                match self.proof.finish(&self.reader, end, work, cancel) {
                     Ok(EofStep::Yield) => return Ok(Step::Yield),
                     Ok(EofStep::Residue(residue)) => {
                         self.proof.disable();
                         return Ok(Step::Ready(Event::Other(ContinuityEvent::Residue(residue))));
                     }
-                    Err(Error::Cancelled) => return Err(Error::Cancelled),
-                    Ok(EofStep::Done) | Err(_) => {
-                        self.proof.disable();
-                        return Ok(Step::End(end));
-                    }
+                    Ok(EofStep::Done) => self.proof.disable(),
+                    Err(error) => self.proof.retire(error)?,
                 }
+                return Ok(Step::End(end));
             }
             let step = match read(&mut self.reader, self.proof.enabled(), work, cancel) {
                 Ok(step) => step,
@@ -230,8 +228,8 @@ impl ContinuityReader {
                     if let ReaderEvent::Source(source) = &event
                         && matches!(
                             source.event(),
-                            TraceEvent::ProgramMap { active: true, .. }
-                                | TraceEvent::Discontinuity { .. }
+                            SourceEventView::ProgramMap { active: true, .. }
+                                | SourceEventView::Other(TraceEvent::Discontinuity { .. })
                         )
                     {
                         self.pending = Some(SourceJob::new(event.clone(), true));
@@ -245,7 +243,7 @@ impl ContinuityReader {
                         ReaderEvent::Source(_)
                         | ReaderEvent::Transport(_)
                         | ReaderEvent::Continuity { .. }
-                        | ReaderEvent::IncompleteVideo(_) => false,
+                        | ReaderEvent::UnframedVideo(_) => false,
                         _ => {
                             self.proof.disable();
                             false
@@ -279,11 +277,7 @@ impl ContinuityReader {
     }
 }
 
-impl ContainerReader for ContinuityReader {
-    type Packet = Packet;
-    type Track = Track;
-    type Other = ContinuityEvent;
-
+impl triergon_core::source::InputReceiver for ContinuityReader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.reader.provide(window)
     }
@@ -296,6 +290,13 @@ impl ContainerReader for ContinuityReader {
         self.discard();
         Ok(())
     }
+}
+
+impl ContainerReader for ContinuityReader {
+    type Packet = Packet;
+    type Track = Track;
+    type Other = ContinuityEvent;
+
     fn reset(&mut self) -> Result<InputRequest> {
         let request = self.reader.reset()?;
         self.discard();
@@ -320,5 +321,28 @@ impl ContainerReader for ContinuityReader {
     }
     fn capabilities(&self) -> SourceCapabilities {
         self.reader.capabilities()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_refused_proof_is_retired() {
+        for error in [
+            Error::Unsupported("unobserved"),
+            Error::Allocation,
+            Error::Policy("bound"),
+        ] {
+            let mut proof = Proof::new();
+            assert_eq!(proof.retire(error), Ok(()));
+            assert!(!proof.enabled());
+        }
+        for error in [Error::Cancelled, Error::Internal("broken state")] {
+            let mut proof = Proof::new();
+            assert_eq!(proof.retire(error), Err(error));
+            assert!(proof.enabled());
+        }
     }
 }

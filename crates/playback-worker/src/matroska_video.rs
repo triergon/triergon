@@ -6,14 +6,19 @@
 //! The input is a capsule: an 8-byte magic, the operation kind (startup, seek, or
 //! seek after draining) and the seek target in milliseconds, then the Matroska file.
 
-use crate::matroska::{AVC_AAC, HEVC_DOLBY, WORK, ready};
-use crate::runner::{Invocation, Result, Totals, measure};
+use crate::matroska::{AVC_AAC, WORK, ready};
+use crate::packet_fold::Work;
+use crate::runner::{Invocation, Result, measure};
 use std::sync::atomic::AtomicBool;
-use triergon_bridge::matroska::{
-    MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep, MatroskaFeedSetup,
-    MatroskaHevcDolbySetup, MatroskaPacketTiming, MatroskaVideoSeekGate,
+use triergon_bridge::compat::matroska::{
+    MatroskaAvcClock, MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
+    MatroskaHevcClock, MatroskaPacketTiming,
 };
-use triergon_core::{Budget, Bytes, SourceId, Time, WorkBudget};
+use triergon_bridge::matroska::{MatroskaFeedSetup, MatroskaVideoSeekGate};
+use triergon_core::{
+    Budget, Bytes, SourceId, Time, WorkBudget,
+    container::{CodecId, MediaKind, TrackInfo},
+};
 use triergon_harness_protocol::digest::{fold, signed};
 use triergon_matroska::{Event as MkvEvent, Reader};
 use triergon_playback::{
@@ -51,15 +56,8 @@ impl Operation {
 
 /// Packets, payload bytes and the digest of one session: PTS, DTS, duration and
 /// size, then the payload as little-endian words, the last one zero-padded.
-#[derive(Default)]
-struct Work {
-    packets: u64,
-    bytes: u64,
-    digest: u64,
-}
-
-impl Work {
-    fn packet(&mut self, timing: MatroskaPacketTiming, data: &[u8]) {
+impl Work<()> {
+    fn matroska_packet(&mut self, timing: MatroskaPacketTiming, data: &[u8]) {
         self.packets += 1;
         self.bytes += data.len() as u64;
         fold(&mut self.digest, signed(timing.pts_ns.unwrap_or(i64::MIN)));
@@ -80,32 +78,30 @@ impl Work {
             fold(&mut self.digest, u64::from_le_bytes(chunk));
         }
     }
+}
 
-    fn totals(self) -> Totals {
-        Totals {
-            packets: self.packets,
-            bytes: self.bytes,
-            digest: self.digest,
-            refusal: None,
-        }
-    }
+enum VideoClock<'a> {
+    Avc(MatroskaAvcClock<'a>),
+    Hevc(MatroskaHevcClock<'a>),
 }
 
 /// Discover, optionally seek, and fold one video session from the validated corpus.
 // Propagating session errors through the runner cost up to +2.92% on the Matroska video workloads.
-fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
+fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work<()> {
     let cancel = AtomicBool::new(false);
     let id = SourceId(31);
-    let reader = Reader::new_with_immutable_seek_index(
+    let reader = Reader::with_options(
         pool,
         id,
-        raw.clone(),
-        triergon_matroska::Limits::default(),
-        QUANTUM,
+        triergon_matroska::ReaderOptions::for_immutable(
+            raw.clone(),
+            triergon_matroska::Limits::default(),
+            QUANTUM,
+        ),
     )
-    .unwrap();
+    .expect("immutable Matroska seek index");
     let engine = Engine::matroska(reader);
-    let source = ByteSource::new(id, raw.clone(), QUANTUM).unwrap();
+    let source = ByteSource::new(id, raw.clone(), QUANTUM).expect("file-backed Matroska source");
     let mut discovery = MatroskaCompactDiscovery::new(
         engine,
         SourceOwner::new(source),
@@ -113,15 +109,16 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
         PlayerPolicy::default(),
         MatroskaDiscoveryLimits::default(),
     )
-    .unwrap();
+    .expect("Matroska compact discovery setup");
     loop {
-        if let MatroskaDiscoveryStep::Ready(_) =
-            discovery.poll(&mut WorkBudget::new(WORK), &cancel).unwrap()
+        if let MatroskaDiscoveryStep::Ready(_) = discovery
+            .poll(&mut WorkBudget::new(WORK), &cancel)
+            .expect("Matroska compact discovery progress")
         {
             break;
         }
     }
-    let finished = discovery.finish().unwrap();
+    let finished = discovery.finish().expect("completed Matroska discovery");
     let mut player = finished.player;
     let prefix = finished.prefix;
     let mut configuration = prefix
@@ -130,14 +127,14 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
             MkvEvent::Configuration(configuration) => Some(configuration),
             _ => None,
         })
-        .unwrap()
+        .expect("Matroska track configuration")
         .clone();
     let (track, descriptor) = configuration
         .tracks()
         .iter()
         .enumerate()
-        .find(|(_, track)| track.kind == 1)
-        .unwrap();
+        .find(|(_, track)| track.kind() == MediaKind::Video)
+        .expect("Matroska video track");
     let key = TrackKey::Matroska(descriptor.number);
     let mut pending = None;
     let mut first = None;
@@ -153,7 +150,7 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
                 loop {
                     let progress = player
                         .read_output(&mut pending, &mut WorkBudget::new(WORK), &cancel)
-                        .unwrap();
+                        .expect("Matroska output before seek");
                     pending = None;
                     if matches!(progress, Progress::Ended) {
                         break;
@@ -164,30 +161,40 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
                 player
                     .seek_and_select(
                         key,
-                        Time::new(i128::from(milliseconds), 1000).unwrap(),
+                        Time::new(i128::from(milliseconds), 1000)
+                            .expect("Matroska seek time at millisecond scale"),
                         Selection::All,
                         &mut WorkBudget::new(WORK),
                         &cancel,
                     )
-                    .unwrap()
+                    .expect("Matroska video seek accepted")
             );
             let mut intent = None;
             loop {
                 let progress = player
                     .read_output(&mut pending, &mut WorkBudget::new(WORK), &cancel)
-                    .unwrap();
+                    .expect("Matroska output after seek");
                 if let Some(output) = pending.take() {
                     match output.event() {
                         Event::Seek(_) => intent = Some(output),
                         Event::Matroska(MkvEvent::Seek(_)) => {
                             gate = Some(
-                                MatroskaVideoSeekGate::new(intent.as_ref().unwrap(), &output)
-                                    .unwrap(),
+                                MatroskaVideoSeekGate::new(
+                                    intent
+                                        .as_ref()
+                                        .expect("player seek event before the Matroska seek event"),
+                                    &output,
+                                )
+                                .expect("Matroska video seek gate"),
                             );
                         }
                         Event::Matroska(MkvEvent::Packet(packet))
                             if packet.packet.track == track
-                                && gate.as_mut().unwrap().admits(&output).unwrap() =>
+                                && gate
+                                    .as_mut()
+                                    .expect("Matroska seek gate before packet delivery")
+                                    .admits(&output)
+                                    .expect("first packet after Matroska seek") =>
                         {
                             configuration = packet.configuration.clone();
                             first = Some(output);
@@ -201,25 +208,27 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
             None
         }
     };
-    let (avc, hevc) = match configuration.tracks()[track].codec.as_str() {
-        "V_MPEG4/ISO/AVC" => {
-            let mut setup =
-                MatroskaFeedSetup::new(pool, id, &configuration, track, AVC_AAC).unwrap();
-            (Some(ready(|work| setup.step(work, &cancel)).unwrap()), None)
-        }
-        "V_MPEGH/ISO/HEVC" => {
-            let mut setup =
-                MatroskaHevcDolbySetup::new(pool, id, &configuration, track, HEVC_DOLBY).unwrap();
-            (None, Some(ready(|work| setup.step(work, &cancel)).unwrap()))
-        }
+    let avc = match configuration.tracks()[track].codec() {
+        CodecId::H264 => true,
+        CodecId::Hevc => false,
         _ => panic!("unknown video codec"),
     };
-    let mut avc_clock = avc
-        .as_ref()
-        .map(|feed| feed.demux_avc_clock().unwrap().unwrap());
-    let mut hevc_clock = hevc
-        .as_ref()
-        .map(|feed| feed.demux_hevc_clock().unwrap().unwrap());
+    let mut setup = MatroskaFeedSetup::new(pool, id, &configuration, track, AVC_AAC)
+        .expect("Matroska video feed setup");
+    let feed = ready(|work| setup.step(work, &cancel)).expect("Matroska video feed ready");
+    let mut clock = if avc {
+        VideoClock::Avc(
+            feed.demux_avc_clock()
+                .expect("Matroska AVC clock configuration")
+                .expect("Matroska AVC feed supplies a clock"),
+        )
+    } else {
+        VideoClock::Hevc(
+            feed.demux_hevc_clock()
+                .expect("Matroska HEVC clock configuration")
+                .expect("Matroska HEVC feed supplies a clock"),
+        )
+    };
     let mut work = Work::default();
     let mut output = |event: &Output| {
         let Event::Matroska(MkvEvent::Packet(packet)) = event.event() else {
@@ -228,24 +237,22 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
         if packet.packet.track != track
             || gate
                 .as_mut()
-                .is_some_and(|gate| !gate.admits(event).unwrap())
+                .is_some_and(|gate| !gate.admits(event).expect("Matroska video seek admission"))
         {
             return;
         }
-        let timing = if let (Some(feed), Some(clock)) = (&avc, &mut avc_clock) {
-            let mut job = feed.packet(event).unwrap().unwrap();
-            clock
-                .observe(&ready(|work| job.step(work, &cancel)).unwrap())
-                .unwrap()
-        } else {
-            let mut job = hevc.as_ref().unwrap().packet(event).unwrap().unwrap();
-            hevc_clock
-                .as_mut()
-                .unwrap()
-                .observe(&ready(|work| job.step(work, &cancel)).unwrap())
-                .unwrap()
-        };
-        work.packet(timing, packet.packet.data.as_ref());
+        let mut job = feed
+            .packet(event)
+            .expect("open Matroska video packet")
+            .expect("Matroska video packet job for selected track");
+        let packet_view =
+            ready(|work| job.step(work, &cancel)).expect("Matroska video packet ready");
+        let timing = match &mut clock {
+            VideoClock::Avc(clock) => clock.observe(&packet_view),
+            VideoClock::Hevc(clock) => clock.observe(&packet_view),
+        }
+        .expect("Matroska video packet timing");
+        work.matroska_packet(timing, packet.packet.data.as_ref());
     };
     if let Some(prefix) = prefix {
         for event in prefix.into_outputs() {
@@ -258,7 +265,7 @@ fn session(pool: &Budget, raw: &Bytes, operation: Operation) -> Work {
     loop {
         let progress = player
             .read_output(&mut pending, &mut WorkBudget::new(WORK), &cancel)
-            .unwrap();
+            .expect("Matroska video packet delivery");
         if let Some(event) = pending.take() {
             output(&event);
         }

@@ -1,13 +1,90 @@
 use crate::common;
-use std::sync::atomic::AtomicBool;
+use std::{
+    io::{self, Cursor, Read, Seek, SeekFrom},
+    sync::atomic::{AtomicBool, Ordering},
+};
 use triergon_core::{
     Budget, Error, InputCursor, InputWindow, SourceCapabilities, SourceFailure, SourceId, Step,
-    WorkBudget,
+    WorkBudget, blocking::Feed,
 };
 use triergon_isobmff::{
     boxes::{BoxEvent, BoxReader},
     open::{MovieOpen, OpenLimits, OpenStep},
 };
+
+#[test]
+fn a_root_box_past_the_address_space_is_over_the_metadata_limit() {
+    // A 64-bit size of 2^32 + 16 bytes, which no 32-bit buffer can hold.
+    let mut bytes = b"\0\0\0\x01moov".to_vec();
+    bytes.extend_from_slice(&0x1_0000_0010_u64.to_be_bytes());
+    let pool = Budget::new(4096).unwrap();
+    let mut input = InputCursor::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: None,
+            random_access: false,
+        },
+        16,
+    )
+    .unwrap();
+    let mut reader = BoxReader::new(&input, 4096).unwrap();
+    let mut feed = Feed::new(Cursor::new(bytes.as_slice()), &pool).unwrap();
+    let cancel = AtomicBool::new(false);
+    assert!(matches!(
+        reader.next_event(&mut input, &mut feed, 64, &cancel),
+        Ok(Some(BoxEvent::Header(header))) if header.size == Some(0x1_0000_0010)
+    ));
+    assert!(matches!(
+        reader.read_metadata(&input),
+        Err(Error::Limit { maximum: 4096, .. })
+    ));
+}
+
+#[test]
+fn blocking_box_reader_refuses_a_zero_grant_before_reading() {
+    struct CancelOnRead<'a>(Cursor<&'a [u8]>, &'a AtomicBool);
+    impl Read for CancelOnRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.1.store(true, Ordering::Relaxed);
+            self.0.read(buf)
+        }
+    }
+    impl Seek for CancelOnRead<'_> {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.0.seek(position)
+        }
+    }
+
+    let bytes = b"\0\0\0\x08free";
+    let pool = Budget::new(4096).unwrap();
+    let mut input = InputCursor::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: Some(8),
+            random_access: true,
+        },
+        8,
+    )
+    .unwrap();
+    let mut reader = BoxReader::new(&input, 8).unwrap();
+    let cancelled = AtomicBool::new(false);
+    let mut probe = Feed::new(CancelOnRead(Cursor::new(bytes), &cancelled), &pool).unwrap();
+    assert_eq!(
+        reader
+            .next_event(&mut input, &mut probe, 0, &cancelled)
+            .unwrap_err(),
+        Error::Invalid("zero blocking work grant")
+    );
+    assert!(!cancelled.load(Ordering::Relaxed));
+
+    let mut feed = Feed::new(Cursor::new(bytes), &pool).unwrap();
+    assert!(matches!(
+        reader.next_event(&mut input, &mut feed, 1, &cancelled),
+        Ok(Some(BoxEvent::Header(header))) if header.kind == *b"free"
+    ));
+}
 
 #[test]
 fn opener_retries_a_retained_root_after_pool_backpressure() {
@@ -317,7 +394,7 @@ fn stale_range_reply_after_mdat_skip_is_rejected_without_losing_reader_state() {
         .provide(
             &InputWindow::new(
                 old.source,
-                old.token.clone(),
+                old.token,
                 0,
                 common::bytes(&budget, &[0, 0, 0, 16, b'm', b'd', b'a', b't']),
             )
@@ -540,4 +617,40 @@ fn source_continuation_keeps_logical_generation_and_old_metadata_bytes() {
         &[0, 0, 0, 8, b'f', b'r', b'e', b'e']
     );
     assert!(retained.bytes().belongs_to(&budget));
+}
+
+#[test]
+fn a_complete_parent_with_an_incomplete_child_is_invalid() {
+    use triergon_isobmff::boxes::{BoxHeader, BoxView};
+
+    let pool = Budget::new(4096).unwrap();
+    for child in [
+        &b"\x00\x00\x00"[..],
+        &b"\x00\x00\x00\x01free"[..],
+        &b"\x00\x00\x00\x09free"[..],
+    ] {
+        let size = u32::try_from(8 + child.len()).unwrap();
+        let bytes = [size.to_be_bytes().as_slice(), b"moov", child].concat();
+        let raw = BoxView::new(common::bytes(&pool, &bytes), 0).unwrap();
+        let mut children = raw
+            .children(0, triergon_isobmff::Limits::default())
+            .unwrap();
+        let mut work = WorkBudget::new(1);
+        assert!(matches!(
+            children.poll(&mut work),
+            Err(Error::Invalid("child box exceeds parent"))
+        ));
+        assert_eq!(
+            BoxHeader::parse(child, 8, Some(u64::from(size)), false),
+            Err(Error::Invalid("child box exceeds parent")),
+        );
+        assert_eq!(
+            BoxHeader::parse(child, 8, Some(u64::from(size)), true),
+            Err(Error::Truncated),
+        );
+        assert!(matches!(
+            raw.children(child.len() + 1, triergon_isobmff::Limits::default()),
+            Err(Error::Invalid("child boxes start beyond parent"))
+        ));
+    }
 }

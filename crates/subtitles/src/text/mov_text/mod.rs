@@ -11,10 +11,11 @@ mod write;
 pub use super::decoded::{Clock, Subtitle};
 use super::{Format, Input};
 use crate::cancelled;
+use crate::work_credit::WorkCredit;
 use config::Configuration;
 use packet::PacketJob;
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, Bytes, Error, Refused, Result, TimeBase, WorkBudget};
+use triergon_core::{Backpressure, Budget, Bytes, Error, Refused, Result, TimeBase, WorkBudget};
 
 /// The decoder options that change its output.
 #[derive(Clone, Copy, Debug, Default)]
@@ -31,37 +32,38 @@ pub struct Options {
     pub frame_height: u32,
 }
 
-/// Resource bounds of the decoder; a value beyond one is `Error::Limit`.
+/// Resource bounds of the decoder. Exceeded byte bounds give `Error::Limit`
+/// and exceeded count or work bounds give `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Payload bytes, and block addition bytes, of one input; 4 MiB by
     /// default.
-    pub maximum_input_bytes: usize,
+    pub max_input_bytes: usize,
     /// Extradata bytes, and an input's `codec_private` bytes; 1 MiB by
     /// default.
-    pub maximum_config_bytes: usize,
+    pub max_config_bytes: usize,
     /// Font table entries in the extradata; 65535 by default.
-    pub maximum_fonts: usize,
+    pub max_fonts: usize,
     /// Style records in one `styl` box; 65535 by default.
-    pub maximum_styles: usize,
+    pub max_styles: usize,
     /// Modifier boxes read in one sample; 4096 by default.
-    pub maximum_boxes: usize,
+    pub max_boxes: usize,
     /// Bytes of one ASS event; 4 MiB by default.
-    pub maximum_ass_bytes: usize,
+    pub max_ass_bytes: usize,
     /// Work units spent from opening or the last reset, across packets;
     /// 64 × 1024 × 1024 by default.
-    pub maximum_work: usize,
+    pub max_work: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            maximum_input_bytes: 4 * 1024 * 1024,
-            maximum_config_bytes: 1024 * 1024,
-            maximum_fonts: 65535,
-            maximum_styles: 65535,
-            maximum_boxes: 4096,
-            maximum_ass_bytes: 4 * 1024 * 1024,
-            maximum_work: 64 * 1024 * 1024,
+            max_input_bytes: 4 * 1024 * 1024,
+            max_config_bytes: 1024 * 1024,
+            max_fonts: 65535,
+            max_styles: 65535,
+            max_boxes: 4096,
+            max_ass_bytes: 4 * 1024 * 1024,
+            max_work: 64 * 1024 * 1024,
         }
     }
 }
@@ -83,7 +85,7 @@ pub struct Output {
 #[derive(Debug)]
 pub enum Decoded {
     /// The packet's subtitle.
-    Subtitle(Subtitle),
+    Ready(Subtitle),
     /// No subtitle: an empty packet, or a zero text length and nothing after
     /// it.
     Nothing,
@@ -100,7 +102,7 @@ pub enum Status {
     /// The work budget ran out; poll again.
     Yield,
     /// The pool could not hold the output; poll again once memory is free.
-    NeedOutput,
+    Backpressure(Backpressure),
     /// No packet is being decoded; provide the next.
     NeedInput,
     /// The packet is decoded; take it with
@@ -121,18 +123,30 @@ pub struct Decoder {
     options: Options,
     generation: u64,
     configuration: Configuration,
-    job: Option<PacketJob>,
+    state: State,
     read_order: i32,
     work: Funding,
     finished: bool,
-    failed: Option<Error>,
+}
+
+/// What the decoder does with input.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "A decoder decodes one packet at a time, inline and without an allocation."
+)]
+enum State {
+    Idle,
+    Packet(PacketJob),
+    /// What every call returns until the next reset.
+    Failed(Error),
 }
 
 impl Decoder {
     /// Opens the decoder with `extradata`, accepting inputs of `generation`.
     /// `Error::Overflow` when a frame dimension or a time base term exceeds
     /// `i32::MAX`; `Error::ForeignPool` for extradata from another pool and
-    /// `Error::Limit` for more than `limits.maximum_config_bytes` of it.
+    /// `Error::Limit` for more than `limits.max_config_bytes` of it.
     pub fn new(
         pool: &Budget,
         extradata: Option<&Bytes>,
@@ -153,11 +167,10 @@ impl Decoder {
             limits,
             options,
             generation,
-            job: None,
+            state: State::Idle,
             read_order: 0,
-            work: Funding::new(limits.maximum_work),
+            work: Funding::new(limits.max_work),
             finished: false,
-            failed: None,
         })
     }
 
@@ -171,7 +184,7 @@ impl Decoder {
         self.configuration.raw.as_ref()
     }
     /// Work units spent since opening or the last reset, at most
-    /// [`Limits::maximum_work`].
+    /// [`Limits::max_work`].
     pub fn work_spent(&self) -> usize {
         self.work.spent
     }
@@ -199,14 +212,14 @@ impl Decoder {
                 value: input,
             });
         }
-        self.job = Some(PacketJob::new(input, clock, &self.pool));
+        self.state = State::Packet(PacketJob::new(input, clock, &self.pool));
         Ok(())
     }
     fn check(&self, input: &Input) -> Result<()> {
-        if let Some(error) = self.failed {
+        if let State::Failed(error) = self.state {
             return Err(error);
         }
-        if self.finished || self.job.is_some() {
+        if self.finished || matches!(self.state, State::Packet(_)) {
             return Err(Error::Invalid(
                 "mov_text packet provided while one is pending or after the end of input",
             ));
@@ -221,56 +234,43 @@ impl Decoder {
             });
         }
         for (owner, maximum) in [
-            (Some(&input.payload), self.limits.maximum_input_bytes),
-            (
-                input.codec_private.as_ref(),
-                self.limits.maximum_config_bytes,
-            ),
+            (Some(&input.payload), self.limits.max_input_bytes),
+            (input.codec_private.as_ref(), self.limits.max_config_bytes),
             (input.codec_id.as_ref(), 256),
             (input.charset_label.as_ref(), 256),
             (
                 input.addition.as_ref().map(|a| &a.bytes),
-                self.limits.maximum_input_bytes,
+                self.limits.max_input_bytes,
             ),
         ]
         .into_iter()
         .filter_map(|(v, m)| v.map(|b| (b, m)))
         {
-            if !owner.belongs_to(&self.pool) {
-                return Err(Error::ForeignPool);
-            }
-            if owner.len() > maximum {
-                return Err(Error::Limit {
-                    requested: owner.len(),
-                    maximum,
-                });
-            }
+            super::check_bytes(&self.pool, owner, maximum)?;
         }
         i32::try_from(input.payload.len()).map_err(|_| Error::Overflow)?;
         Ok(())
     }
 
     /// Reads the extradata, then decodes the pending packet, spending
-    /// `caller`. `Error::Cancelled` is resumable; any other error is
-    /// returned by every later call until [`reset`](Self::reset).
+    /// `caller`. Cancellation and backpressure keep the input pending.
+    /// Other errors are returned by every later call until [`reset`](Self::reset).
     pub fn poll(&mut self, caller: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         cancelled(cancel)?;
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        if self.job.as_ref().is_some_and(PacketJob::ready) {
-            return Ok(Status::Ready);
+        match &self.state {
+            State::Failed(error) => return Err(*error),
+            State::Packet(job) if job.ready() => return Ok(Status::Ready),
+            _ => {}
         }
         if caller.remaining() == 0 {
             return Ok(Status::Yield);
         }
         let result = self.inner(caller, cancel);
         match result {
-            Err(Error::Backpressure { .. }) => Ok(Status::NeedOutput),
+            Err(Error::Backpressure(pressure)) => Ok(Status::Backpressure(pressure)),
             Err(Error::Cancelled) => Err(Error::Cancelled),
             Err(error) => {
-                self.job = None;
-                self.failed = Some(error);
+                self.state = State::Failed(error);
                 Err(error)
             }
             value => value,
@@ -279,11 +279,11 @@ impl Decoder {
     fn inner(&mut self, caller: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         if !self
             .configuration
-            .poll(&self.pool, self.limits, &mut self.work, caller, cancel)?
+            .poll(self.limits, &mut self.work, caller, cancel)?
         {
             return Ok(Status::Yield);
         }
-        let Some(job) = self.job.as_mut() else {
+        let State::Packet(job) = &mut self.state else {
             return Ok(if self.finished {
                 Status::End
             } else {
@@ -292,7 +292,6 @@ impl Decoder {
         };
         if job.poll(
             &self.configuration,
-            self.options,
             self.limits,
             self.read_order,
             &mut self.work,
@@ -311,9 +310,12 @@ impl Decoder {
     /// [`Status::Ready`]; `Error::Invalid` before then.
     pub fn take_output(&mut self, cancel: &AtomicBool) -> Result<Output> {
         cancelled(cancel)?;
-        match self.job.take_if(|job| job.ready()) {
-            Some(job) => job.take_output(self.options),
-            None => Err(Error::Invalid("mov_text output not ready")),
+        match std::mem::replace(&mut self.state, State::Idle) {
+            State::Packet(job) if job.ready() => job.take_output(self.options),
+            state => {
+                self.state = state;
+                Err(Error::Invalid("mov_text output not ready"))
+            }
         }
     }
     /// Ends input: once no packet is pending, [`poll`](Self::poll) returns
@@ -329,12 +331,11 @@ impl Decoder {
     /// and outputs already taken stay valid.
     pub fn reset(&mut self, generation: u64, cancel: &AtomicBool) -> Result<()> {
         cancelled(cancel)?;
-        self.job = None;
+        self.state = State::Idle;
         self.generation = generation;
         self.read_order = 0;
         self.finished = false;
-        self.failed = None;
-        self.work = Funding::new(self.limits.maximum_work);
+        self.work = Funding::new(self.limits.max_work);
         Ok(())
     }
 }
@@ -343,34 +344,31 @@ impl Decoder {
 /// A funded allocation that encounters pressure is not charged again on retry.
 #[derive(Debug)]
 struct Funding {
-    credit: usize,
+    credit: WorkCredit<usize>,
     spent: usize,
     maximum: usize,
 }
 impl Funding {
     fn new(maximum: usize) -> Self {
         Self {
-            credit: 0,
+            credit: WorkCredit::default(),
             spent: 0,
             maximum,
         }
     }
     fn pay(&mut self, cost: usize, caller: &mut WorkBudget) -> Result<bool> {
         let available = usize::try_from(caller.remaining()).unwrap_or(usize::MAX);
-        let paid = cost.saturating_sub(self.credit).min(available);
+        let paid = cost.saturating_sub(self.credit.0).min(available);
         let total = self.spent.checked_add(paid).ok_or(Error::Overflow)?;
         if total > self.maximum {
-            return Err(Error::Limit {
-                requested: total,
-                maximum: self.maximum,
-            });
+            return Err(Error::Policy("mov_text cumulative work"));
         }
         caller.take(paid as u64);
         self.spent = total;
-        self.credit += paid;
-        Ok(self.credit == cost)
+        self.credit.0 += paid;
+        Ok(self.credit.0 == cost)
     }
     fn commit(&mut self) {
-        self.credit = 0;
+        self.credit.clear();
     }
 }

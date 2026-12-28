@@ -18,6 +18,9 @@
 //!
 //! [`shape_simple`] is the cursive joining, Arabic presentation forms and
 //! mirroring of libass's simple shaping, between steps 2 and 3.
+//!
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 mod arabic;
 mod class;
@@ -32,16 +35,16 @@ use std::ops::Range;
 
 pub use arabic::shape_simple;
 pub use class::{BaseDirection, BidiClass, Bracket, JoiningType, Level};
-pub use line::{reorder_line, reorder_line_with_limits};
+pub use line::reorder_line;
 
 use crate::Direction;
 use crate::unicode::bidi as data;
 use crate::work;
 use triergon_core::{Budget, Error, Result, WorkBudget};
 
-/// Limits of resolving one paragraph or reordering one line: its work is
-/// bounded by `work_per_char` units for each character, and at least
-/// `minimum_work` in all.
+/// Limits of resolving one paragraph: its work is bounded by `work_per_char`
+/// units for each character, and at least `minimum_work` in all.
+/// [`reorder_line`] keeps to the default ones.
 ///
 /// The work is the characters each step looks at. Resolving a paragraph looks
 /// at each character in about a dozen passes, and N0 again for each bracket

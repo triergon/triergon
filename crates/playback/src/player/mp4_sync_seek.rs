@@ -1,10 +1,10 @@
 //! Range seeks through the checked physical plan in the exact source clock.
 
-use super::{ClockChoice, Player, SeekIntent, Selection, TrackKey};
+use super::{ClockChoice, OutputBuffer, Playback, SeekIntent, Selection, TrackKey};
 use crate::{
     Engine, Result, Source,
     engine::{Mp4RangeLanding, Mp4SyncLanding},
-    mp4::catalogue::{CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue},
+    mp4::catalogue::{CatalogueChange, CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue},
     mp4::plan::{PlanView, PreparedMp4, SourceRow},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,10 +68,7 @@ pub struct Mp4SyncSeekCommand {
     request: Mp4SyncSeekRequest,
     landing: Mp4SyncLanding,
     offset: u64,
-    #[cfg_attr(
-        not(feature = "reference-trace"),
-        expect(dead_code, reason = "read only by the comparison accessor")
-    )]
+    #[cfg(feature = "reference-trace")]
     sync_ordinal: u64,
 }
 
@@ -103,15 +100,15 @@ impl Mp4SyncSeekCommand {
     }
 }
 
-impl<S: Source> Player<S> {
+impl<S: Source, B: OutputBuffer> Playback<S, B> {
     /// Plans a source-clock seek of the indexed MP4 engine. Fails with `Invalid` for
-    /// another engine and with `Unsupported` on the demux clock.
+    /// another engine or on the demux clock.
     pub fn prepare_mp4_sync_seek(
         &self,
         request: Mp4SyncSeekRequest,
         selection: Selection,
     ) -> Result<Mp4SyncSeekJob<'_>> {
-        let Some(engine @ Engine::Mp4(_)) = self.engine.as_ref() else {
+        let Some(engine @ Engine::Mp4(_)) = self.engine() else {
             return Err(Error::Invalid("indexed seek requires MP4"));
         };
         self.check_sync_seek_clock()?;
@@ -141,21 +138,25 @@ impl<S: Source> Player<S> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<RetiredCatalogue>> {
-        self.prepare_progressive_commit(next, command.seek(), work, cancel)?
-            .map(CatalogueCommit::commit)
-            .transpose()
+        self.prepare_catalogue_change(
+            next,
+            CatalogueChange::ProgressiveSeek(command.seek()),
+            work,
+            cancel,
+        )?
+        .map(CatalogueCommit::commit)
+        .transpose()
     }
 
     fn check_sync_seek_clock(&self) -> Result<()> {
         if self.clock != ClockChoice::Source {
-            return Err(Error::Unsupported(
-                "indexed seek needs exact range-backed MP4",
-            ));
+            return Err(Error::Invalid("indexed seek requires the source clock"));
         }
         Ok(())
     }
 
     /// Applies `command`; `false` when `work` ran out before the seek started.
+    /// Fails with `Invalid` when the player has switched clock view.
     pub fn apply_mp4_sync_seek(
         &mut self,
         command: &Mp4SyncSeekCommand,
@@ -189,7 +190,7 @@ impl<'a> Mp4SyncSeekJob<'a> {
             return Err(Error::Invalid("indexed seek needs the selected video"));
         }
         let track = mp4.plan.track(request.video)?;
-        if track.snapshot.handler != *b"vide" || !track.snapshot.enabled {
+        if !track.is_enabled_video() {
             return Err(Error::Invalid("indexed seek track is not enabled video"));
         }
         let video_base = track.snapshot.base.require()?;
@@ -290,10 +291,7 @@ impl Mp4SyncSeekJob<'_> {
         }
         self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
         if self.scanned > self.request.maximum_scanned_rows {
-            return Err(Error::Limit {
-                requested: self.scanned,
-                maximum: self.request.maximum_scanned_rows,
-            });
+            return Err(Error::Policy("MP4 source seek scan row count"));
         }
         Ok(true)
     }
@@ -370,6 +368,7 @@ impl Mp4SyncSeekJob<'_> {
             request: self.request,
             landing,
             offset: rows[landing.first_row].sample.range.start,
+            #[cfg(feature = "reference-trace")]
             sync_ordinal: rows[landing.sync_row].sample.ordinal,
         })
     }

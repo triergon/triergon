@@ -1,22 +1,51 @@
 //! raw_data_block() decoding: element parsing, channel mapping, per-channel state and
 //! output assembly.
 
-use crate::cce::CouplingPoint;
-use crate::compat::ffmpeg::{extensions::Policy as ExtensionPolicy, layout::Policy};
+use crate::cce::{Channel, CouplingPoint};
+use crate::compat::ffmpeg::{
+    Policy, extensions::Policy as ExtensionPolicy, layout::Policy as RawLayout,
+};
 use crate::error::{DecodeError, Feature, Result};
 use crate::filterbank::Filterbank;
 use crate::ics::{
     ChannelData, CoreCfg, IcsInfo, MAX_SFB, ObjectType, WindowShape, apply_intensity, apply_ms,
-    apply_tns, parse_ics, parse_ics_info,
+    apply_tns, correlate_noise, parse_ics, parse_ics_info,
 };
 use crate::pce::{Pce, parse_pce};
 use crate::tables::SAMPLE_RATES;
-use crate::{ltp, pred, sbr};
+use crate::{Concealment, ltp, pred, sbr};
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioFrame, Budget, ChannelLayout, Charged, Reservation, Speaker};
 
+pub(crate) trait Framing {
+    const RAW: bool;
+    /// Transforms the block's channels and delivers them to `frame`.
+    fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()>;
+}
+
+enum AdtsBlock {}
+enum RawBlock {}
+
+impl Framing for AdtsBlock {
+    const RAW: bool = false;
+
+    fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()> {
+        core.finish_adts();
+        core.emit_planes(frame)
+    }
+}
+
+impl Framing for RawBlock {
+    const RAW: bool = true;
+
+    fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()> {
+        core.finish_raw(frame);
+        Ok(())
+    }
+}
+
 /// The syntactic elements of a raw data block, by their 3-bit `id_syn_ele` (ISO/IEC
-/// 14496-3 Table 4.85).
+/// 14496-3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ElementId {
     Sce = 0,
@@ -82,8 +111,8 @@ const PNS_INITIAL_STATE: u32 = 0x1f2e3d4c;
 
 #[derive(Clone, Copy)]
 pub(crate) enum FixedLayout {
-    Adts,
-    Raw(Policy),
+    Adts(Policy),
+    Raw(RawLayout),
 }
 
 /// Signal history of the prediction tool selected by this channel's profile.
@@ -97,12 +126,23 @@ enum Prediction {
 /// Persistent per-channel state.
 #[derive(Debug)]
 pub(crate) struct ChannelState {
-    pub overlap: [f32; 1024],
-    pub prev_shape: WindowShape,
+    overlap: [f32; 1024],
+    prev_shape: WindowShape,
     prediction: Prediction,
 }
 
 impl ChannelState {
+    #[cfg(test)]
+    fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [overlap, prev_shape], []);
+        match (&self.prediction, &fresh.prediction) {
+            (Prediction::None, Prediction::None) => {}
+            (Prediction::Main(state), Prediction::Main(fresh)) => state.assert_same_state(fresh),
+            (Prediction::Ltp(state), Prediction::Ltp(fresh)) => state.assert_same_state(fresh),
+            _ => panic!("renewal changed the channel prediction kind"),
+        }
+    }
+
     fn new(budget: &Budget, aot: ObjectType) -> Result<ChannelState> {
         Ok(ChannelState {
             overlap: [0.0; 1024],
@@ -126,26 +166,37 @@ impl ChannelState {
     }
 }
 
-/// SBR state for an element of `kind` at core sampling-frequency index `sf_index`.
+/// SBR state for an element of `kind` at core sampling-frequency index `frequency_index`.
 fn new_sbr(
     budget: &Budget,
-    sf_index: usize,
+    frequency_index: usize,
     kind: ElementId,
     policy: ExtensionPolicy,
 ) -> Result<Charged<Box<sbr::Sbr>>> {
-    let mut s = sbr::Sbr::new(SAMPLE_RATES[sf_index], kind == ElementId::Cpe, budget)?;
-    s.ps.policy = policy;
+    let mut s = sbr::Sbr::new(
+        SAMPLE_RATES[frequency_index],
+        kind == ElementId::Cpe,
+        budget,
+    )?;
+    s.set_policy(policy);
     Ok(Charged::boxed(budget, s)?)
 }
 
 /// One output slot: syntactic element + speakers of its channel(s).
 #[derive(Clone, Debug)]
-pub(crate) struct Slot {
-    pub kind: ElementId,
-    pub tag: u8,
-    pub speakers: [Option<Speaker>; 2],
+struct Slot {
+    kind: ElementId,
+    tag: u8,
+    speakers: [Option<Speaker>; 2],
     /// Output plane of each channel. A single-channel slot has no second plane.
     planes: [Option<u8>; 2],
+}
+
+/// Order of the output planes after resolving the speakers of a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaneOrder {
+    Native,
+    Program,
 }
 
 /// Channels that have been decoded in the current block.
@@ -175,22 +226,42 @@ impl DecodedChannels {
 /// Element instance state (channels + SBR).
 #[derive(Debug)]
 pub(crate) struct ElementState {
-    pub kind: ElementId,
-    pub tag: u8,
-    pub ch: [ChannelState; 2],
-    pub sbr: Option<Charged<Box<sbr::Sbr>>>,
+    kind: ElementId,
+    tag: u8,
+    ch: [ChannelState; 2],
+    pub(crate) sbr: Option<Charged<Box<sbr::Sbr>>>,
     /// Time output of the core for this frame (per channel, 1024 samples), and after SBR/PS
     /// up to 2048.
-    pub out: [[f32; 2048]; 2],
+    out: [[f32; 2048]; 2],
     /// An SCE can fill one channel of an element with a CPE slot.
     decoded: DecodedChannels,
     /// Spectral data of the current frame (filterbank deferred to the END element).
-    pub cd: [Charged<Box<ChannelData>>; 2],
+    cd: [Charged<Box<ChannelData>>; 2],
     /// element_instance_tag as coded in the bitstream this block (CCE targets refer to it).
-    pub bs_tag: u8,
+    bs_tag: u8,
 }
 
 impl ElementState {
+    #[cfg(test)]
+    fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [kind, tag, out, decoded, bs_tag], []);
+        for (channel, fresh) in self.ch.iter().zip(&fresh.ch) {
+            channel.assert_same_state(fresh);
+        }
+        for (data, fresh) in self.cd.iter().zip(&fresh.cd) {
+            assert_eq!(***data, ***fresh);
+            assert_eq!(data.charged_bytes(), fresh.charged_bytes());
+        }
+        match (&self.sbr, &fresh.sbr) {
+            (Some(sbr), Some(fresh)) => {
+                sbr.assert_same_state(fresh);
+                assert_eq!(sbr.charged_bytes(), fresh.charged_bytes());
+            }
+            (None, None) => {}
+            _ => panic!("renewal changed whether the element supports SBR"),
+        }
+    }
+
     fn new(budget: &Budget, aot: ObjectType, kind: ElementId, tag: u8) -> Result<ElementState> {
         Ok(ElementState {
             kind,
@@ -213,35 +284,23 @@ impl ElementState {
     /// Return to the state of `new` in place: a layout switch reuses the element of an
     /// identity both layouts have without charging it again.
     fn renew(&mut self) {
-        let ElementState {
-            tag,
-            ch,
-            sbr,
-            out,
-            decoded,
-            cd,
-            bs_tag,
-            ..
-        } = self;
-        for c in ch {
-            c.reset();
+        for channel in &mut self.ch {
+            channel.reset();
         }
-        if let Some(s) = sbr {
-            s.renew();
+        if let Some(sbr) = &mut self.sbr {
+            sbr.renew();
         }
-        *out = [[0.0; 2048]; 2];
-        *decoded = DecodedChannels::None;
-        for cd in cd {
-            let cd: &mut ChannelData = cd;
-            *cd = ChannelData::new();
+        self.out = [[0.0; 2048]; 2];
+        self.decoded = DecodedChannels::None;
+        for cd in &mut self.cd {
+            ***cd = ChannelData::new();
         }
-        *bs_tag = *tag;
+        self.bs_tag = self.tag;
     }
 }
 
 /// The implicit extensions that determine the core's output format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 enum ExtensionMode {
     Core,
     Sbr,
@@ -270,29 +329,31 @@ impl Configuration {
 #[derive(Debug)]
 pub(crate) struct Core {
     configuration: Option<Configuration>,
-    pub slots: Vec<Slot>,
-    pub layout: ChannelLayout,
-    pub elements: Vec<Charged<Box<ElementState>>>,
-    pub fb: Filterbank,
-    pub random: u32,
+    slots: Vec<Slot>,
+    layout: ChannelLayout,
+    pub(crate) elements: Vec<Charged<Box<ElementState>>>,
+    pub(crate) fb: Filterbank,
+    pub(crate) random: u32,
     extension: ExtensionMode,
-    pub pce: Option<Pce>,
-    /// Keep slot order for planes (FFmpeg unspecified-order layouts).
-    pub unordered: bool,
+    pce: Option<Pce>,
+    /// Keep PCE element order for layouts without distinct speaker positions.
+    plane_order: PlaneOrder,
     /// Coupling channel state (one per CCE tag)
-    pub cce: Vec<Charged<Box<crate::cce::CceState>>>,
+    pub(crate) cce: Vec<Charged<Box<crate::cce::CceState>>>,
     /// The modulations of every SBR QMF bank.
     qmf: sbr::Modulation,
     /// Pool of the element, SBR and coupling-channel state the stream creates.
-    pub budget: Budget,
+    pub(crate) budget: Budget,
     /// Charge of the output frame the last access unit sized.
     output_charge: Reservation,
-    /// Output samples (per channel) still to be dropped (FFmpeg skip_samples behaviour).
-    pub skip_samples: usize,
-    pub extension_policy: ExtensionPolicy,
-    pub priming_policy: crate::compat::ffmpeg::priming::Policy,
-    /// Frames output since the last (re)configuration.
-    pub frames_out: u64,
+    /// Leading output samples per channel still to discard.
+    skip_samples: usize,
+    extension_policy: ExtensionPolicy,
+    priming_policy: crate::compat::ffmpeg::priming::Policy,
+    policy: Policy,
+    decode_info: Concealment,
+    /// Whether no frame has been output since the last (re)configuration.
+    first_frame: bool,
 }
 
 impl Core {
@@ -308,7 +369,7 @@ impl Core {
         let config = self.configuration();
         CoreCfg {
             aot: config.aot,
-            sf_index: config.frequency_index(),
+            frequency_index: config.frequency_index(),
         }
     }
 
@@ -330,7 +391,7 @@ impl Core {
             random: PNS_INITIAL_STATE,
             extension: ExtensionMode::Core,
             pce: None,
-            unordered: false,
+            plane_order: PlaneOrder::Native,
             cce: Vec::new(),
             qmf: sbr::Modulation::new(),
             budget: budget.clone(),
@@ -338,11 +399,14 @@ impl Core {
             skip_samples: 0,
             extension_policy: ExtensionPolicy::default(),
             priming_policy: crate::compat::ffmpeg::priming::Policy::default(),
-            frames_out: 0,
+            policy: Policy::Specification,
+            decode_info: Concealment::default(),
+            first_frame: true,
         }
     }
 
     pub(crate) fn reset_history(&mut self) {
+        self.decode_info = Concealment::default();
         self.random = PNS_INITIAL_STATE;
         for e in &mut self.elements {
             for c in &mut e.ch {
@@ -374,16 +438,18 @@ impl Core {
     pub(crate) fn configure(
         &mut self,
         aot: ObjectType,
-        sf_index: u8,
+        frequency_index: u8,
         channel_config: u8,
         layout: FixedLayout,
     ) -> Result<()> {
-        if sf_index > 12 {
-            return Err(DecodeError::Unsupported(Feature::SampleRateIndex(sf_index)));
+        if frequency_index > 12 {
+            return Err(DecodeError::Unsupported(Feature::SampleRateIndex(
+                frequency_index,
+            )));
         }
         let proposed = Configuration {
             aot,
-            frequency_index: sf_index,
+            frequency_index,
             channel_config,
         };
         if self.configuration == Some(proposed) {
@@ -401,10 +467,10 @@ impl Core {
         };
         let elements = self.build_elements(aot, &slots, false, &[])?;
         self.extension = ExtensionMode::Core;
-        self.frames_out = 0;
+        self.first_frame = true;
         self.elements = elements;
         self.configuration = Some(proposed);
-        self.unordered = false;
+        self.plane_order = PlaneOrder::Native;
         self.slots = slots;
         if channel_config != 0 {
             self.pce = None;
@@ -423,14 +489,16 @@ impl Core {
                 frequency_index,
             )));
         }
-        if program.object_type != ObjectType::Lc as u8 - 1 || program.sf_index != frequency_index {
+        if ObjectType::from_code(program.profile + 1) != Ok(ObjectType::Lc)
+            || program.frequency_index != frequency_index
+        {
             return Err(DecodeError::Invalid("raw AAC program profile or rate"));
         }
         let channels = program
             .front
             .iter()
-            .chain(&program.side)
-            .chain(&program.back)
+            .chain(program.side.iter())
+            .chain(program.back.iter())
             .map(|element| 1 + usize::from(element.is_cpe))
             .sum::<usize>()
             + program.lfe.len();
@@ -440,8 +508,8 @@ impl Core {
         if channels > 8 {
             return Err(DecodeError::Unsupported(Feature::TooManyChannels));
         }
-        let (slots, unordered) = pce_slots(program, false);
-        if unordered {
+        let (slots, plane_order) = pce_slots(program, false);
+        if plane_order == PlaneOrder::Program {
             return Err(DecodeError::Unsupported(Feature::RawProgramLayout));
         }
         for (index, slot) in slots.iter().enumerate() {
@@ -527,14 +595,23 @@ impl Core {
 
     fn rebuild_layout(&mut self) -> Result<()> {
         let ps_active = self.ps_active();
-        self.layout = Self::layout_of(&mut self.slots, ps_active, self.unordered)?;
+        self.layout = Self::layout_of(&mut self.slots, ps_active, self.plane_order)?;
         Ok(())
     }
 
     /// Assigns output planes to `slots` in layout order.
-    fn layout_of(slots: &mut [Slot], ps_active: bool, unordered: bool) -> Result<ChannelLayout> {
+    fn layout_of(
+        slots: &mut [Slot],
+        ps_active: bool,
+        plane_order: PlaneOrder,
+    ) -> Result<ChannelLayout> {
         // Expand slots to planes; PS doubles the single mono slot.
-        let mut entries: Vec<(Speaker, usize, usize)> = Vec::new();
+        struct Plane {
+            speaker: Speaker,
+            slot: usize,
+            channel: usize,
+        }
+        let mut entries = Vec::new();
         for (i, s) in slots.iter().enumerate() {
             let mut sp = s.speakers;
             if ps_active && s.kind == ElementId::Sce && slots.len() == 1 {
@@ -542,21 +619,24 @@ impl Core {
             }
             for (c, x) in sp.iter().enumerate() {
                 if let Some(x) = x {
-                    entries.push((*x, i, c));
+                    entries.push(Plane {
+                        speaker: *x,
+                        slot: i,
+                        channel: c,
+                    });
                 }
             }
         }
-        // stable sort by speaker id: FFmpeg native order
-        if !unordered {
-            entries.sort_by_key(|e| e.0);
+        if plane_order == PlaneOrder::Native {
+            entries.sort_by_key(|plane| plane.speaker);
         }
         // A PCE yields one slot per listed element: at most CAPACITY planes.
-        let layout = ChannelLayout::new(entries.iter().map(|e| e.0))
-            .ok_or(DecodeError::Unsupported(Feature::TooManyChannels))?;
+        let layout = ChannelLayout::new(entries.iter().map(|plane| plane.speaker))
+            .ok_or(DecodeError::Policy("more than 93 output channels"))?;
         for slot in slots.iter_mut() {
             slot.planes = [None; 2];
         }
-        for (plane, (_, slot, channel)) in entries.into_iter().enumerate() {
+        for (plane, Plane { slot, channel, .. }) in entries.into_iter().enumerate() {
             slots[slot].planes[channel] = Some(plane as u8);
         }
         Ok(layout)
@@ -567,11 +647,11 @@ impl Core {
     fn switch_layout(
         &mut self,
         mut slots: Vec<Slot>,
-        unordered: bool,
+        plane_order: PlaneOrder,
         out: &mut AudioFrame,
         blocks: usize,
     ) -> Result<()> {
-        let layout = Self::layout_of(&mut slots, self.ps_active(), unordered)?;
+        let layout = Self::layout_of(&mut slots, self.ps_active(), plane_order)?;
         self.make_room(out, layout.channels(), self.frame_len(), blocks)?;
         // Both layouts together hold at most 48 identities (16 tags of each kind), so the
         // switch never holds more element state than that.
@@ -599,15 +679,14 @@ impl Core {
         self.elements.sort_by_key(first_slot);
         self.cce.clear();
         self.slots = slots;
-        self.unordered = unordered;
+        self.plane_order = plane_order;
         self.layout = layout;
         Ok(())
     }
 
     fn element_index(&self, kind: ElementId, tag: u8, occurrence: usize) -> Option<usize> {
-        // map to a slot
         let slot = if self.configuration().channel_config != 0 {
-            // FFmpeg maps fixed configurations by element order, ignoring tags.
+            // Fixed layouts map consecutive elements of each kind by occurrence.
             let mut n = 0;
             let mut found = None;
             for (i, s) in self.slots.iter().enumerate() {
@@ -632,15 +711,131 @@ impl Core {
             .position(|e| e.kind == s.kind && e.tag == s.tag)
     }
 
+    pub(crate) fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
+    }
+
+    /// Selects the priming policy and forgets a discard still pending under the old one.
+    pub(crate) fn set_priming_policy(&mut self, policy: crate::compat::ffmpeg::priming::Policy) {
+        self.priming_policy = policy;
+        self.skip_samples = 0;
+    }
+
+    pub(crate) fn set_extension_policy(&mut self, policy: ExtensionPolicy) {
+        self.extension_policy = policy;
+        for element in &mut self.elements {
+            if let Some(sbr) = &mut element.sbr {
+                sbr.set_policy(policy);
+            }
+        }
+    }
+
+    pub(crate) fn decode_info(&self) -> Concealment {
+        self.decode_info
+    }
+
+    /// Decodes one ADTS frame, header included, into `out`.
+    pub(crate) fn decode_adts(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
+        out.clear();
+        self.transact(out, |core, out| {
+            core.decode_info = Concealment::default();
+            let h = crate::AdtsHeader::parse(au)?;
+            if au.len() < h.frame_length {
+                return Err(DecodeError::Truncated);
+            }
+            core.configure(
+                ObjectType::from_code(h.profile + 1)?,
+                h.frequency_index,
+                h.channel_config,
+                FixedLayout::Adts(core.policy),
+            )?;
+            if !h.protection_absent {
+                core.decode_info.insert(Concealment::CHECKSUM_UNVERIFIED);
+            }
+            core.decode_blocks::<AdtsBlock>(
+                &au[h.header_len()..h.frame_length],
+                h.raw_data_blocks,
+                !h.protection_absent && h.raw_data_blocks > 1,
+                out,
+            )
+        })
+    }
+
+    /// Decodes the single raw data block of a container sample into `out`, whose reserved
+    /// planes it overwrites.
+    pub(crate) fn decode_raw(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
+        out.samples_per_channel = 0;
+        let coupling_elements = self.cce.len();
+        self.transact(out, |core, out| {
+            if au.len() > crate::RawLcDecoder::MAX_ACCESS_UNIT_BYTES {
+                return Err(DecodeError::Policy("raw AAC access unit"));
+            }
+            core.decode_blocks::<RawBlock>(au, 1, false, out)
+        })
+        .inspect_err(|_| self.cce.truncate(coupling_elements))
+    }
+
+    /// Runs `decode`; a refusal empties `out` and restores the delay and noise state.
+    fn transact(
+        &mut self,
+        out: &mut AudioFrame,
+        decode: impl FnOnce(&mut Self, &mut AudioFrame) -> Result<()>,
+    ) -> Result<()> {
+        let (random, skip_samples) = (self.random, self.skip_samples);
+        let result = decode(self, out);
+        if result.is_err() {
+            self.decode_info = Concealment::default();
+            self.random = random;
+            self.skip_samples = skip_samples;
+            out.clear();
+        }
+        result
+    }
+
+    fn decode_blocks<F: Framing>(
+        &mut self,
+        payload: &[u8],
+        blocks: u8,
+        per_block_crc: bool,
+        out: &mut AudioFrame,
+    ) -> Result<()> {
+        let mut br = CachedBitReader::new(payload);
+        self.reserve_output::<F>(out, usize::from(blocks))?;
+        for block in 0..blocks {
+            let start = br.position();
+            self.decode_block::<F>(
+                &mut br,
+                start,
+                out,
+                usize::from(blocks - block),
+                per_block_crc,
+            )?;
+        }
+        if self.skip_samples > 0 {
+            let samples = out.planes.first().map_or(0, Vec::len);
+            let skip = self.skip_samples.min(samples);
+            for plane in &mut out.planes {
+                plane.drain(..skip);
+            }
+            self.skip_samples -= skip;
+        }
+        self.first_frame = false;
+        out.sample_rate = self.output_rate();
+        out.layout = self.layout;
+        out.samples_per_channel = out.planes.first().map_or(0, Vec::len);
+        Ok(())
+    }
+
     /// Decode one raw_data_block() of the `blocks` (this one included) the access unit has
     /// left; `out` gets room for an in-band reconfiguration before it applies.
-    pub(crate) fn decode_block<const RAW: bool>(
+    fn decode_block<F: Framing>(
         &mut self,
         br: &mut CachedBitReader<'_>,
         block_start: usize,
         out: &mut AudioFrame,
         blocks: usize,
-    ) -> Result<bool> {
+        has_crc: bool,
+    ) -> Result<()> {
         for e in &mut self.elements {
             e.decoded = DecodedChannels::None;
         }
@@ -649,10 +844,9 @@ impl Core {
         }
         let cfg = self.spectral_config();
         let mut occ = [0usize; 4];
-        let fixed_raw = RAW && self.configuration().channel_config != 0;
+        let fixed_raw = F::RAW && self.configuration().channel_config != 0;
         let mut raw_elements = 0;
         let mut last_elem: Option<usize> = None;
-        let mut layout_changed = false;
         loop {
             if br.left() < 3 {
                 return Err(DecodeError::Invalid("missing END element"));
@@ -670,7 +864,7 @@ impl Core {
                             .get(index)
                             .filter(|element| element.kind == id)
                             .map(|_| index)
-                    } else if RAW {
+                    } else if F::RAW {
                         raw_elements += 1;
                         self.elements.iter().position(|element| {
                             element.kind == id
@@ -685,10 +879,11 @@ impl Core {
                         && self.configuration().channel_config == 2
                         && id == ElementId::Sce
                         && o < 2
-                        && !RAW
+                        && !F::RAW
+                        && self.policy == Policy::Reference
                     {
-                        // FFmpeg maps SCEs of a channel_configuration 2 stream to FL then FR
-                        // (probed); the CPE slot's channel o carries them.
+                        // Reference mode places the two SCEs in the front-left and
+                        // front-right outputs of the CPE slot.
                         if let Some(i) = self.element_index(ElementId::Cpe, 0, 0) {
                             self.elements[i].bs_tag = tag;
                             self.decode_sce(br, &cfg, i, o)?;
@@ -700,13 +895,13 @@ impl Core {
                         && self.configuration().channel_config == 1
                         && id == ElementId::Cpe
                         && o == 0
-                        && !RAW
+                        && !F::RAW
+                        && self.policy == Policy::Reference
                     {
-                        // FFmpeg switches a channel_configuration 1 stream to stereo when a
-                        // CPE appears (probed).
+                        // Reference mode switches configuration 1 to stereo for a CPE.
                         self.switch_layout(
-                            fixed_config_slots(2, FixedLayout::Adts),
-                            self.unordered,
+                            fixed_config_slots(2, FixedLayout::Adts(self.policy)),
+                            self.plane_order,
                             out,
                             blocks,
                         )?;
@@ -714,7 +909,6 @@ impl Core {
                             channel_config: 2,
                             ..self.configuration()
                         });
-                        layout_changed = true;
                         ei = self.element_index(id, tag, o);
                     }
                     let ei =
@@ -728,7 +922,7 @@ impl Core {
                     last_elem = Some(ei);
                 }
                 ElementId::Cce => {
-                    crate::cce::parse_cce::<RAW>(self, br, &cfg)?;
+                    self.parse_coupling::<F>(br, &cfg)?;
                     last_elem = None;
                 }
                 ElementId::Dse => {
@@ -738,21 +932,18 @@ impl Core {
                 ElementId::Pce => {
                     let p = parse_pce(br, block_start)?;
                     // The out-of-band program stays in effect for raw access units.
-                    if !RAW
+                    if !F::RAW
                         && self.configuration().channel_config == 0
                         && self.pce.as_ref() != Some(&p)
                     {
-                        let (slots, unordered) = pce_slots(&p, true);
-                        self.switch_layout(slots, unordered, out, blocks)?;
+                        let (slots, plane_order) = pce_slots(&p, true);
+                        self.switch_layout(slots, plane_order, out, blocks)?;
                         self.pce = Some(p);
-                        layout_changed = true;
                     }
                     last_elem = None;
                 }
                 ElementId::Fil => {
-                    if self.decode_fil::<RAW>(br, last_elem, out, blocks)? {
-                        layout_changed = true;
-                    }
+                    self.decode_fil::<F>(br, last_elem, out, blocks)?;
                 }
                 ElementId::End => break,
             }
@@ -763,10 +954,10 @@ impl Core {
         // byte_alignment after END
         let rel = br.position() - block_start;
         br.skip((8 - (rel & 7)) & 7);
-        if RAW && (br.overrun() || br.left() != 0) {
+        if F::RAW && (br.overrun() || br.left() != 0) {
             return Err(DecodeError::Invalid("AAC access unit extent"));
         }
-        if RAW && raw_elements != self.slots.len() {
+        if F::RAW && raw_elements != self.slots.len() {
             return Err(DecodeError::Invalid("incomplete raw AAC channel layout"));
         }
         if self.slots.is_empty() {
@@ -774,37 +965,42 @@ impl Core {
                 "no channel configuration (missing PCE)",
             ));
         }
-        self.finish_frame::<RAW>(out);
-        Ok(layout_changed)
+        if has_crc {
+            if br.left() < 16 {
+                return Err(DecodeError::Truncated);
+            }
+            br.skip(16);
+        }
+        F::finish(self, out)
     }
 
     /// fill_element(): an SBR payload for `last_elem`, the element it follows, or an
-    /// encoder signature. Returns whether the payload changed the layout.
-    fn decode_fil<const RAW: bool>(
+    /// encoder signature.
+    fn decode_fil<F: Framing>(
         &mut self,
         br: &mut CachedBitReader<'_>,
         last_elem: Option<usize>,
         out: &mut AudioFrame,
         blocks: usize,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let mut count = br.read(4) as usize;
         if count == 15 {
             count += br.read(8) as usize;
             count -= 1;
         }
         if count == 0 {
-            return Ok(false);
+            return Ok(());
         }
         let end = br.position() + count * 8;
-        if (br.left() as usize) < count * 8 {
+        if br.left() < (count * 8) as isize {
             return Err(DecodeError::Invalid("fill element overrun"));
         }
         let ext = br.read(4);
-        if RAW && matches!(ext, EXT_SBR_DATA | EXT_SBR_DATA_CRC) {
+        if F::RAW && matches!(ext, EXT_SBR_DATA | EXT_SBR_DATA_CRC) {
             return Err(DecodeError::Unsupported(Feature::RawSbr));
         }
         let bits = count * 8 - 4;
-        if !RAW
+        if !F::RAW
             && ext == 0
             && bits >= 13 + 7 * 8
             && self.priming_policy == crate::compat::ffmpeg::priming::Policy::EncoderSignature
@@ -812,23 +1008,21 @@ impl Core {
         {
             self.skip_samples = 1024;
         }
-        let mut layout_changed = false;
         if let (EXT_SBR_DATA | EXT_SBR_DATA_CRC, Some(ei)) = (ext, last_elem) {
             let saved_end = br.end();
             br.set_end(end);
             let crc = ext == EXT_SBR_DATA_CRC;
             let r = self.decode_sbr_ext(br, ei, crc, bits, out, blocks);
             br.set_end(saved_end);
-            layout_changed = r?;
+            r?;
         }
-        // skip the remainder of the fill element
         let pos = br.position();
         if pos < end {
             br.skip(end - pos);
         } else if pos > end {
             return Err(DecodeError::Invalid("extension payload overrun"));
         }
-        Ok(layout_changed)
+        Ok(())
     }
 
     fn decode_sce(
@@ -839,9 +1033,9 @@ impl Core {
         chan: usize,
     ) -> Result<()> {
         let e: &mut ElementState = &mut self.elements[ei];
-        parse_ics(br, cfg, false, false, &mut e.cd[chan], &mut self.random)?;
+        parse_ics(br, cfg, false, &mut e.cd[chan], &mut self.random)?;
         if let Prediction::Main(p) = &mut e.ch[chan].prediction {
-            pred::apply(p, &mut e.cd[chan], cfg);
+            p.apply(&mut e.cd[chan], cfg);
         }
         e.decoded = e.decoded.with(chan);
         Ok(())
@@ -865,18 +1059,20 @@ impl Core {
             MsMask::None
         };
         let (a, b) = e.cd.split_at_mut(1);
-        parse_ics(br, cfg, common, false, &mut a[0], &mut self.random)?;
-        parse_ics(br, cfg, common, false, &mut b[0], &mut self.random)?;
+        parse_ics(br, cfg, common, &mut a[0], &mut self.random)?;
+        parse_ics(br, cfg, common, &mut b[0], &mut self.random)?;
         if ms_mode != MsMask::None {
+            correlate_noise(&a[0], &mut b[0], &ms_mask);
             apply_ms(&mut a[0], &mut b[0], &ms_mask);
         }
         if let Prediction::Main(p) = &mut e.ch[0].prediction {
-            pred::apply(p, &mut a[0], cfg);
+            p.apply(&mut a[0], cfg);
         }
         if let Prediction::Main(p) = &mut e.ch[1].prediction {
-            pred::apply(p, &mut b[0], cfg);
+            p.apply(&mut b[0], cfg);
         }
-        apply_intensity(&a[0], &mut b[0], &ms_mask);
+        let inverted = (ms_mode == MsMask::PerBand).then_some(&ms_mask[..]);
+        apply_intensity(&a[0], &mut b[0], inverted);
         e.decoded = DecodedChannels::Both;
         Ok(())
     }
@@ -889,20 +1085,16 @@ impl Core {
         bits: usize,
         out: &mut AudioFrame,
         blocks: usize,
-    ) -> Result<bool> {
-        let sf_index = self.configuration().frequency_index();
+    ) -> Result<()> {
+        let frequency_index = self.configuration().frequency_index();
         let is_cpe = self.elements[ei].kind == ElementId::Cpe;
-        // A mono stream whose very first frame carries SBR is output as stereo (FFmpeg assumes
-        // HE-AAC v2 for implicitly signalled mono SBR).
-        let to_stereo =
-            self.frames_out == 0 && !self.ps_active() && !is_cpe && self.slots.len() == 1;
+        // Implicit SBR in the first frame of a mono stream enables stereo output.
+        let to_stereo = self.first_frame && !self.ps_active() && !is_cpe && self.slots.len() == 1;
         let channels = if to_stereo { 2 } else { self.layout.channels() };
-        let mut changed = false;
         if !self.sbr_active() {
-            // implicit SBR signalling: FFmpeg switches the output to twice the core rate
-            if SAMPLE_RATES[sf_index] > 48000 {
-                // FFmpeg refuses SBR above 48 kHz core rate; ignore the payload
-                return Ok(false);
+            if SAMPLE_RATES[frequency_index] > 48000 {
+                self.decode_info.insert(Concealment::EXTENSION_SKIPPED);
+                return Ok(());
             }
             // Every element runs SBR from now on; its state and the longer output are
             // charged before SBR starts.
@@ -912,7 +1104,7 @@ impl Core {
                 sbr.push(match e.sbr {
                     None => Some(new_sbr(
                         &self.budget,
-                        sf_index,
+                        frequency_index,
                         e.kind,
                         self.extension_policy,
                     )?),
@@ -925,7 +1117,6 @@ impl Core {
                 }
             }
             self.extension = ExtensionMode::Sbr;
-            changed = true;
         } else if to_stereo {
             self.make_room(out, channels, self.frame_len(), blocks)?;
         }
@@ -935,96 +1126,105 @@ impl Core {
             Some(ref mut sbr) => sbr,
             None => e.sbr.insert(new_sbr(
                 &self.budget,
-                sf_index,
+                frequency_index,
                 e.kind,
                 self.extension_policy,
             )?),
         };
+        if crc {
+            self.decode_info.insert(Concealment::CHECKSUM_UNVERIFIED);
+        }
         let start = br.position();
-        match sbr.parse(br, crc, bits, is_cpe) {
-            Ok(_) => {}
+        match sbr.parse(br, crc, bits) {
+            Ok(info) => self.decode_info.insert(info),
             // The fill element bounds the damaged extension, so the core still decodes.
-            Err(DecodeError::Invalid(_)) => br.seek(start + bits),
+            Err(DecodeError::Invalid(_)) => {
+                self.decode_info.insert(Concealment::EXTENSION_SKIPPED);
+                br.seek(start + bits);
+            }
             Err(error) => return Err(error),
         }
         if to_stereo {
             self.extension = ExtensionMode::SbrWithParametricStereo;
             self.rebuild_layout()?;
-            changed = true;
         }
-        Ok(changed)
+        Ok(())
     }
 
-    fn finish_frame<const RAW: bool>(&mut self, frame: &mut AudioFrame) {
+    fn finish_raw(&mut self, frame: &mut AudioFrame) {
         let cfg = self.spectral_config();
-        crate::cce::process_cces(self);
-        for ei in 0..self.elements.len() {
-            let e: &mut ElementState = &mut self.elements[ei];
-            if !RAW && e.decoded == DecodedChannels::None {
+        self.process_coupling();
+        for (element, slot) in self.elements.iter_mut().zip(&self.slots) {
+            let element: &mut ElementState = element;
+            // A fixed slot identifies its output planes in coded order.
+            for (channel, &plane) in slot.planes.iter().enumerate() {
+                let Some(plane) = plane else { continue };
+                process_channel(
+                    &mut self.fb,
+                    &cfg,
+                    &mut element.cd[channel],
+                    &mut element.ch[channel],
+                    &mut frame.planes[usize::from(plane)],
+                    &self.cce,
+                    Channel {
+                        kind: element.kind,
+                        tag: element.bs_tag,
+                        index: channel,
+                    },
+                );
+            }
+        }
+    }
+
+    fn finish_adts(&mut self) {
+        let cfg = self.spectral_config();
+        self.process_coupling();
+        for entry in &mut self.elements {
+            let e: &mut ElementState = entry;
+            if e.decoded == DecodedChannels::None {
                 continue;
             }
-            let (kind, tag) = (
-                if !RAW && e.decoded == DecodedChannels::First && e.kind == ElementId::Cpe {
-                    ElementId::Sce
-                } else {
-                    e.kind
-                },
-                e.bs_tag,
-            );
-            let channels = if RAW && e.kind != ElementId::Cpe {
-                1
+            let kind = if e.decoded == DecodedChannels::First && e.kind == ElementId::Cpe {
+                ElementId::Sce
             } else {
-                2
+                e.kind
             };
-            for c in 0..channels {
-                if RAW || e.decoded.includes(c) {
-                    let out = if RAW {
-                        // Every fixed slot has its own element in wire order. The
-                        // frame has already reserved a plane for each channel.
-                        let Some(plane) = self.slots[ei].planes[c] else {
-                            continue;
-                        };
-                        &mut frame.planes[usize::from(plane)][..]
-                    } else {
-                        &mut e.out[c][..]
-                    };
-                    let (cd, st) = (&mut e.cd[c], &mut e.ch[c]);
-                    process_channel(&mut self.fb, &cfg, cd, st, out, &self.cce, kind, tag, c);
+            for (channel, out) in e.out.iter_mut().enumerate() {
+                if e.decoded.includes(channel) {
+                    process_channel(
+                        &mut self.fb,
+                        &cfg,
+                        &mut e.cd[channel],
+                        &mut e.ch[channel],
+                        out,
+                        &self.cce,
+                        Channel {
+                            kind,
+                            tag: e.bs_tag,
+                            index: channel,
+                        },
+                    );
                 } else if e.kind == ElementId::Cpe {
-                    for v in &mut e.out[c][..1024] {
-                        *v = 0.0;
-                    }
+                    out[..1024].fill(0.0);
                 }
             }
         }
-        if RAW {
-            return;
-        }
         let (sbr_active, ps_active) = (self.sbr_active(), self.ps_active());
-        for ei in 0..self.elements.len() {
-            let e: &mut ElementState = &mut self.elements[ei];
+        for entry in &mut self.elements {
+            let e: &mut ElementState = entry;
             if e.decoded == DecodedChannels::None {
-                // element missing in this frame: output silence for it
-                for o in &mut e.out {
-                    for v in o.iter_mut() {
-                        *v = 0.0;
-                    }
+                self.decode_info.insert(Concealment::DATA_MISSING);
+                for out in &mut e.out {
+                    out.fill(0.0);
                 }
                 continue;
             }
             // Every element has its SBR state once SBR runs.
             if let (true, Some(s)) = (sbr_active, e.sbr.as_mut()) {
                 let ps = ps_active && e.kind == ElementId::Sce;
-                let nch = if e.kind == ElementId::Cpe { 2 } else { 1 };
                 let (o0, o1) = e.out.split_at_mut(1);
-                s.process(
-                    &mut o0[0],
-                    &mut o1[0],
-                    nch,
-                    ps,
-                    e.kind == ElementId::Cpe,
-                    &mut self.qmf,
-                );
+                self.decode_info
+                    .insert(s.process(&mut o0[0], &mut o1[0], ps, &mut self.qmf));
             }
         }
     }
@@ -1033,13 +1233,9 @@ impl Core {
     /// decoded. `emit_planes` grows the frame again only when the access unit reconfigures
     /// the decoder in band (a PCE, a CPE in a mono stream, the start of SBR or PS), which
     /// creates state when it appears.
-    pub(crate) fn reserve_output<const RAW: bool>(
-        &mut self,
-        out: &mut AudioFrame,
-        blocks: usize,
-    ) -> Result<()> {
+    fn reserve_output<F: Framing>(&mut self, out: &mut AudioFrame, blocks: usize) -> Result<()> {
         let (channels, len) = (self.layout.channels(), blocks * self.frame_len());
-        if RAW {
+        if F::RAW {
             // Charge caller-provided capacity before advancing signal history.
             return Ok(out.try_resize(channels, len, &mut self.output_charge)?);
         }
@@ -1053,7 +1249,7 @@ impl Core {
 
     /// Append this block's output (frame_len samples per plane) in layout order; planes
     /// without a decoded element stay silent.
-    pub(crate) fn emit_planes(&mut self, out: &mut AudioFrame) -> Result<()> {
+    fn emit_planes(&mut self, out: &mut AudioFrame) -> Result<()> {
         let flen = self.frame_len();
         let channels = self.layout.channels();
         if out.planes.len() != channels {
@@ -1081,27 +1277,21 @@ impl Core {
 
 /// Per-channel processing after spectral decoding and stereo tools:
 /// prediction / LTP / coupling / TNS / filterbank.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the channel, its element's identity and the shared filterbank and coupling state"
-)]
-pub(crate) fn process_channel(
+fn process_channel(
     fb: &mut Filterbank,
     cfg: &CoreCfg,
     cd: &mut ChannelData,
     st: &mut ChannelState,
     out: &mut [f32],
     cce: &[Charged<Box<crate::cce::CceState>>],
-    kind: ElementId,
-    tag: u8,
-    ch_in_elem: usize,
+    channel: Channel,
 ) {
     if let Prediction::Ltp(l) = &mut st.prediction {
-        ltp::apply(l, fb, cd, st.prev_shape, cfg);
+        l.apply(fb, cd, st.prev_shape, cfg);
     }
-    crate::cce::apply_spectral(cce, kind, tag, ch_in_elem, cd, CouplingPoint::BeforeTns);
+    crate::cce::apply_spectral(cce, channel, cd, CouplingPoint::BeforeTns);
     apply_tns(cd, cfg);
-    crate::cce::apply_spectral(cce, kind, tag, ch_in_elem, cd, CouplingPoint::AfterTns);
+    crate::cce::apply_spectral(cce, channel, cd, CouplingPoint::AfterTns);
     let info = cd.info;
     fb.synth(
         &cd.coef,
@@ -1112,30 +1302,20 @@ pub(crate) fn process_channel(
         out,
     );
     if let Prediction::Ltp(l) = &mut st.prediction {
-        ltp::update(l, out, &st.overlap);
+        l.update(out, &st.overlap);
     }
-    crate::cce::apply_time(cce, kind, tag, ch_in_elem, &mut out[..1024]);
+    crate::cce::apply_time(cce, channel, &mut out[..1024]);
     st.prev_shape = info.window_shape;
 }
 
-/// Assign speakers to the fixed elements of ISO/IEC 14496-3:2009/Amd.4, Table 1.19.
+/// Assign speakers to the fixed elements of the ISO/IEC 14496-3 channel configurations.
 fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
     use Speaker::{
         BackCenter, BackLeft, BackRight, FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight,
         FrontRightOfCenter, LowFrequency, SideLeft, SideRight, TopFrontLeft, TopFrontRight,
     };
-    let sce = |s| Slot {
-        kind: ElementId::Sce,
-        tag: 0,
-        speakers: [Some(s), None],
-        planes: [None; 2],
-    };
-    let cpe = |a, b| Slot {
-        kind: ElementId::Cpe,
-        tag: 0,
-        speakers: [Some(a), Some(b)],
-        planes: [None; 2],
-    };
+    let mono = sce_slot(0, FrontCenter);
+    let stereo = cpe_slot(0, FrontLeft, FrontRight);
     let lfe = Slot {
         kind: ElementId::Lfe,
         tag: 0,
@@ -1143,55 +1323,43 @@ fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
         planes: [None; 2],
     };
     let surround_pair = || match layout {
-        FixedLayout::Raw(Policy::ConventionalSurround) => cpe(BackLeft, BackRight),
-        _ => cpe(SideLeft, SideRight),
+        FixedLayout::Raw(RawLayout::ConventionalSurround) => cpe_slot(0, BackLeft, BackRight),
+        _ => cpe_slot(0, SideLeft, SideRight),
     };
     let mut v = match cfg {
-        1 => vec![sce(FrontCenter)],
-        2 => vec![cpe(FrontLeft, FrontRight)],
-        3 => vec![sce(FrontCenter), cpe(FrontLeft, FrontRight)],
-        4 => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
-            sce(BackCenter),
-        ],
-        5 => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
-            surround_pair(),
-        ],
-        6 => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
-            surround_pair(),
-            lfe,
-        ],
-        7 if matches!(layout, FixedLayout::Raw(Policy::Specification)) => vec![
-            sce(FrontCenter),
-            cpe(FrontLeftOfCenter, FrontRightOfCenter),
-            cpe(FrontLeft, FrontRight),
-            cpe(SideLeft, SideRight),
-            lfe,
-        ],
-        11 => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
-            surround_pair(),
-            sce(BackCenter),
-            lfe,
-        ],
+        1 => vec![mono],
+        2 => vec![stereo],
+        3 => vec![mono, stereo],
+        4 => vec![mono, stereo, sce_slot(0, BackCenter)],
+        5 => vec![mono, stereo, surround_pair()],
+        6 => vec![mono, stereo, surround_pair(), lfe],
+        7 if matches!(
+            layout,
+            FixedLayout::Raw(RawLayout::Specification) | FixedLayout::Adts(Policy::Specification)
+        ) =>
+        {
+            vec![
+                mono,
+                cpe_slot(0, FrontLeftOfCenter, FrontRightOfCenter),
+                stereo,
+                cpe_slot(0, SideLeft, SideRight),
+                lfe,
+            ]
+        }
+        11 => vec![mono, stereo, surround_pair(), sce_slot(0, BackCenter), lfe],
         14 => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
+            mono,
+            stereo,
             surround_pair(),
             lfe,
-            cpe(TopFrontLeft, TopFrontRight),
+            cpe_slot(0, TopFrontLeft, TopFrontRight),
         ],
+        // Configuration 12, and 7 in the conventional layout.
         _ => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
-            cpe(SideLeft, SideRight),
-            cpe(BackLeft, BackRight),
+            mono,
+            stereo,
+            cpe_slot(0, SideLeft, SideRight),
+            cpe_slot(0, BackLeft, BackRight),
             lfe,
         ],
     };
@@ -1204,201 +1372,235 @@ fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
     v
 }
 
-/// Speaker assignment for a PCE. Returns the slots and whether an ambiguous layout
-/// keeps PCE order instead of native speaker order.
-fn pce_slots(p: &Pce, adts: bool) -> (Vec<Slot>, bool) {
-    use Speaker::{
-        BackCenter, BackLeft, BackRight, BottomFrontCenter, BottomFrontLeft, BottomFrontRight,
-        FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight, FrontRightOfCenter, LowFrequency,
-        LowFrequency2, SideLeft, SideRight, TopBackCenter, TopBackLeft, TopBackRight, TopCenter,
-        TopFrontCenter, TopFrontLeft, TopFrontRight, TopSideLeft, TopSideRight,
-    };
-    let mut slots = Vec::new();
-    let mut unordered = false;
-    let normal = |v: &[crate::pce::PceElement]| -> Vec<crate::pce::PceElement> {
-        v.iter().filter(|e| e.height == 0).copied().collect()
-    };
-    let front = normal(&p.front);
-    let side = normal(&p.side);
-    let back = normal(&p.back);
-    let sce = |t, s| Slot {
+/// A pair can be coded by one channel-pair element or two adjacent singles.
+enum SpeakerGroup {
+    Pair(u8),
+    TwoSingles(u8, u8),
+    Single(u8),
+}
+
+impl SpeakerGroup {
+    fn slots(self, slots: &mut Vec<Slot>, pair: (Speaker, Speaker), single: Speaker) {
+        match self {
+            Self::Pair(tag) => slots.push(cpe_slot(tag, pair.0, pair.1)),
+            Self::TwoSingles(left, right) => {
+                slots.push(sce_slot(left, pair.0));
+                slots.push(sce_slot(right, pair.1));
+            }
+            Self::Single(tag) => slots.push(sce_slot(tag, single)),
+        }
+    }
+}
+
+fn speaker_groups(
+    elements: impl Iterator<Item = crate::pce::PceElement>,
+) -> impl Iterator<Item = SpeakerGroup> {
+    let mut elements = elements.peekable();
+    std::iter::from_fn(move || {
+        let first = elements.next()?;
+        Some(if first.is_cpe {
+            SpeakerGroup::Pair(first.tag)
+        } else if let Some(second) = elements.next_if(|element| !element.is_cpe) {
+            SpeakerGroup::TwoSingles(first.tag, second.tag)
+        } else {
+            SpeakerGroup::Single(first.tag)
+        })
+    })
+}
+
+fn sce_slot(tag: u8, speaker: Speaker) -> Slot {
+    Slot {
         kind: ElementId::Sce,
-        tag: t,
-        speakers: [Some(s), None],
+        tag,
+        speakers: [Some(speaker), None],
         planes: [None; 2],
-    };
-    let cpe = |t, a, b| Slot {
+    }
+}
+
+fn cpe_slot(tag: u8, left: Speaker, right: Speaker) -> Slot {
+    Slot {
         kind: ElementId::Cpe,
-        tag: t,
-        speakers: [Some(a), Some(b)],
+        tag,
+        speakers: [Some(left), Some(right)],
         planes: [None; 2],
-    };
-    // front
-    let nfch: usize = front.iter().map(|e| if e.is_cpe { 2 } else { 1 }).sum();
-    let mut rest: &[crate::pce::PceElement] = &front;
-    if nfch % 2 == 1
-        && let Some(e) = front.first()
+    }
+}
+
+fn front_slots(front: &[crate::pce::PceElement], slots: &mut Vec<Slot>) -> bool {
+    use Speaker::{FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight, FrontRightOfCenter};
+    let front = front
+        .iter()
+        .copied()
+        .filter(|e| e.height == crate::pce::Height::Normal);
+    let channels: usize = front.clone().map(|e| 1 + usize::from(e.is_cpe)).sum();
+    let mut front = front.peekable();
+    let mut unordered = false;
+    if !channels.is_multiple_of(2) {
+        if let Some(center) = front.next_if(|e| !e.is_cpe) {
+            slots.push(sce_slot(center.tag, FrontCenter));
+        } else {
+            unordered = true;
+        }
+    }
+
+    // A front-of-center pair precedes the normal front pair when both are coded.
+    let pairs = speaker_groups(front.clone())
+        .filter(|g| !matches!(g, SpeakerGroup::Single(_)))
+        .count();
+    unordered |= pairs > 2;
+    for group in speaker_groups(front.clone()) {
+        if let SpeakerGroup::Single(tag) = group {
+            unordered = true;
+            slots.push(sce_slot(tag, FrontCenter));
+        }
+    }
+    for (index, group) in speaker_groups(front)
+        .filter(|group| !matches!(group, SpeakerGroup::Single(_)))
+        .enumerate()
     {
-        if !e.is_cpe {
-            slots.push(sce(e.tag, FrontCenter));
-            rest = &front[1..];
-        } else {
-            unordered = true;
-        }
-    }
-    // group into pairs (CPE, or two consecutive SCEs)
-    enum Pair {
-        Cpe(u8),
-        Sces(u8, u8),
-    }
-    let mut pairs: Vec<Pair> = Vec::new();
-    let mut k = 0;
-    while k < rest.len() {
-        if rest[k].is_cpe {
-            pairs.push(Pair::Cpe(rest[k].tag));
-            k += 1;
-        } else if k + 1 < rest.len() && !rest[k + 1].is_cpe {
-            pairs.push(Pair::Sces(rest[k].tag, rest[k + 1].tag));
-            k += 2;
-        } else {
-            unordered = true;
-            slots.push(sce(rest[k].tag, FrontCenter));
-            k += 1;
-        }
-    }
-    if pairs.len() > 2 {
-        unordered = true;
-    }
-    for (pi, pr) in pairs.iter().enumerate() {
-        let (a, b) = if pairs.len() >= 2 && pi == 0 {
+        let pair = if index == 0 && pairs >= 2 {
             (FrontLeftOfCenter, FrontRightOfCenter)
         } else {
             (FrontLeft, FrontRight)
         };
-        match *pr {
-            Pair::Cpe(t) => slots.push(cpe(t, a, b)),
-            Pair::Sces(t0, t1) => {
-                slots.push(sce(t0, a));
-                slots.push(sce(t1, b));
-            }
-        }
+        group.slots(slots, pair, FrontCenter);
     }
-    // side
-    let mut k = 0;
-    while k < side.len() {
-        if side[k].is_cpe {
-            slots.push(cpe(side[k].tag, SideLeft, SideRight));
-            k += 1;
-        } else if k + 1 < side.len() && !side[k + 1].is_cpe {
-            slots.push(sce(side[k].tag, SideLeft));
-            slots.push(sce(side[k + 1].tag, SideRight));
-            k += 2;
-        } else {
-            unordered = true;
-            slots.push(sce(side[k].tag, SideLeft));
-            k += 1;
-        }
+    unordered
+}
+
+fn side_slots(side: &[crate::pce::PceElement], slots: &mut Vec<Slot>) -> bool {
+    use Speaker::{SideLeft, SideRight};
+    let mut unordered = false;
+    for group in speaker_groups(
+        side.iter()
+            .copied()
+            .filter(|e| e.height == crate::pce::Height::Normal),
+    ) {
+        unordered |= matches!(group, SpeakerGroup::Single(_));
+        group.slots(slots, (SideLeft, SideRight), SideLeft);
     }
-    // back
-    let mut back_pairs = back.iter().filter(|e| e.is_cpe).count();
-    if !adts {
-        back_pairs += back
-            .split(|e| e.is_cpe)
-            .map(|singles| singles.len() / 2)
-            .sum::<usize>();
-    }
-    let mut first_back_pair_to_side = side.is_empty() && back_pairs >= 2;
-    let mut back_speakers = |can_use_side| {
-        if first_back_pair_to_side && can_use_side {
-            first_back_pair_to_side = false;
+    unordered
+}
+
+fn back_slots(back: &[crate::pce::PceElement], slots: &mut Vec<Slot>, has_side: bool, adts: bool) {
+    use Speaker::{BackCenter, BackLeft, BackRight, SideLeft, SideRight};
+    let back = back
+        .iter()
+        .copied()
+        .filter(|e| e.height == crate::pce::Height::Normal);
+    let can_be_side = |group: &SpeakerGroup| match group {
+        SpeakerGroup::Pair(_) => true,
+        SpeakerGroup::TwoSingles(..) => !adts,
+        SpeakerGroup::Single(_) => false,
+    };
+    let mut side = !has_side
+        && speaker_groups(back.clone())
+            .filter(can_be_side)
+            .nth(1)
+            .is_some();
+    for group in speaker_groups(back) {
+        let pair = if side && can_be_side(&group) {
+            side = false;
             (SideLeft, SideRight)
         } else {
             (BackLeft, BackRight)
-        }
+        };
+        group.slots(slots, pair, BackCenter);
+    }
+}
+
+fn height_slots(p: &Pce, slots: &mut Vec<Slot>) {
+    use Speaker::{
+        BottomFrontCenter, BottomFrontLeft, BottomFrontRight, TopBackCenter, TopBackLeft,
+        TopBackRight, TopCenter, TopFrontCenter, TopFrontLeft, TopFrontRight, TopSideLeft,
+        TopSideRight,
     };
-    let mut k = 0;
-    while k < back.len() {
-        if back[k].is_cpe {
-            let (left, right) = back_speakers(true);
-            slots.push(cpe(back[k].tag, left, right));
-            k += 1;
-        } else if k + 1 < back.len() && !back[k + 1].is_cpe {
-            let (left, right) = back_speakers(!adts);
-            slots.push(sce(back[k].tag, left));
-            slots.push(sce(back[k + 1].tag, right));
-            k += 2;
-        } else {
-            slots.push(sce(back[k].tag, BackCenter));
-            k += 1;
+    for (layer, left, right, center) in [
+        (&p.front, TopFrontLeft, TopFrontRight, TopFrontCenter),
+        (&p.side, TopSideLeft, TopSideRight, TopCenter),
+        (&p.back, TopBackLeft, TopBackRight, TopBackCenter),
+    ] {
+        for e in layer.iter().filter(|e| e.height == crate::pce::Height::Top) {
+            slots.push(if e.is_cpe {
+                cpe_slot(e.tag, left, right)
+            } else {
+                sce_slot(e.tag, center)
+            });
         }
     }
-    for (k, &t) in p.lfe.iter().enumerate() {
+    for e in p
+        .front
+        .iter()
+        .chain(p.side.iter())
+        .chain(p.back.iter())
+        .filter(|e| e.height == crate::pce::Height::Bottom)
+    {
+        slots.push(if e.is_cpe {
+            cpe_slot(e.tag, BottomFrontLeft, BottomFrontRight)
+        } else {
+            sce_slot(e.tag, BottomFrontCenter)
+        });
+    }
+}
+
+/// Speaker assignment for a PCE. Returns the slots and whether an ambiguous layout
+/// keeps PCE order instead of native speaker order.
+fn pce_slots(p: &Pce, adts: bool) -> (Vec<Slot>, PlaneOrder) {
+    let mut slots = Vec::new();
+    let unordered_front = front_slots(&p.front, &mut slots);
+    let unordered_side = side_slots(&p.side, &mut slots);
+    let unordered = unordered_front || unordered_side;
+    back_slots(
+        &p.back,
+        &mut slots,
+        p.side
+            .iter()
+            .any(|e| e.height == crate::pce::Height::Normal),
+        adts,
+    );
+    for (index, &tag) in p.lfe.iter().enumerate() {
         slots.push(Slot {
             kind: ElementId::Lfe,
-            tag: t,
+            tag,
             speakers: [
-                Some(if k == 0 { LowFrequency } else { LowFrequency2 }),
+                Some(if index == 0 {
+                    Speaker::LowFrequency
+                } else {
+                    Speaker::LowFrequency2
+                }),
                 None,
             ],
             planes: [None; 2],
         });
     }
-    // height layers
-    for e in p.front.iter().filter(|e| e.height == 1) {
-        slots.push(if e.is_cpe {
-            cpe(e.tag, TopFrontLeft, TopFrontRight)
-        } else {
-            sce(e.tag, TopFrontCenter)
-        });
-    }
-    for e in p.side.iter().filter(|e| e.height == 1) {
-        slots.push(if e.is_cpe {
-            cpe(e.tag, TopSideLeft, TopSideRight)
-        } else {
-            sce(e.tag, TopCenter)
-        });
-    }
-    for e in p.back.iter().filter(|e| e.height == 1) {
-        slots.push(if e.is_cpe {
-            cpe(e.tag, TopBackLeft, TopBackRight)
-        } else {
-            sce(e.tag, TopBackCenter)
-        });
-    }
-    for e in p
-        .front
-        .iter()
-        .chain(&p.side)
-        .chain(&p.back)
-        .filter(|e| e.height == 2)
-    {
-        slots.push(if e.is_cpe {
-            cpe(e.tag, BottomFrontLeft, BottomFrontRight)
-        } else {
-            sce(e.tag, BottomFrontCenter)
-        });
-    }
+    height_slots(p, &mut slots);
     if unordered {
-        // FFmpeg falls back to an unspecified layout in PCE element order
-        let mut ordered = Vec::new();
-        for e in p.front.iter().chain(&p.side).chain(&p.back) {
-            let kind = if e.is_cpe {
-                ElementId::Cpe
-            } else {
-                ElementId::Sce
-            };
-            if let Some(s) = slots.iter().find(|s| s.kind == kind && s.tag == e.tag) {
-                ordered.push(s.clone());
-            }
-        }
-        for s in &slots {
-            if s.kind == ElementId::Lfe {
-                ordered.push(s.clone());
-            }
-        }
-        slots = ordered;
+        let ordered = p
+            .front
+            .iter()
+            .chain(p.side.iter())
+            .chain(p.back.iter())
+            .filter_map(|element| {
+                let kind = if element.is_cpe {
+                    ElementId::Cpe
+                } else {
+                    ElementId::Sce
+                };
+                slots
+                    .iter()
+                    .find(|s| s.kind == kind && s.tag == element.tag)
+            });
+        slots = ordered
+            .chain(slots.iter().filter(|s| s.kind == ElementId::Lfe))
+            .cloned()
+            .collect();
     }
-    (slots, unordered)
+    let order = if unordered {
+        PlaneOrder::Program
+    } else {
+        PlaneOrder::Native
+    };
+    (slots, order)
 }
 
 /// data_stream_element(), skipped.
@@ -1416,9 +1618,7 @@ fn skip_dse(br: &mut CachedBitReader<'_>, block_start: usize) {
     br.skip(count * 8);
 }
 
-/// Whether the EXT_FILL payload at `br` (`bits` bits after its extension type) carries a
-/// "libfaac <major>.<minor>" encoder signature. FFmpeg then skips the first 1024 output
-/// samples (faac's encoder delay); the decoder does the same for output parity.
+/// Whether the fill payload signals 1024 samples of encoder priming.
 fn has_libfaac_signature(br: &CachedBitReader<'_>, bits: usize) -> bool {
     let mut r = *br;
     r.skip(13);
@@ -1433,7 +1633,6 @@ fn has_libfaac_signature(br: &CachedBitReader<'_>, bits: usize) -> bool {
     is_libfaac_signature(&txt[..n])
 }
 
-/// sscanf("libfaac %d.%d") == 2 equivalent.
 fn is_libfaac_signature(t: &[u8]) -> bool {
     let Some(rest) = t.strip_prefix(b"libfaac") else {
         return false;
@@ -1467,25 +1666,26 @@ fn is_libfaac_signature(t: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::cce::CceState;
 
     #[test]
     fn adts_program_keeps_the_back_pair_and_its_plane_order() {
-        use crate::pce::PceElement;
+        use crate::pce::{List, PceElement};
         let pair = PceElement {
             is_cpe: true,
             ..PceElement::default()
         };
+        let mut elements = [PceElement::default(), pair].into_iter();
         let pce = Pce {
-            front: vec![PceElement::default(), pair],
-            back: vec![PceElement { tag: 1, ..pair }],
-            lfe: vec![0],
+            front: List::read(2, || elements.next().unwrap()),
+            back: List::read(1, || PceElement { tag: 1, ..pair }),
+            lfe: List::read(1, || 0),
             ..Pce::default()
         };
-        let (mut slots, unordered) = pce_slots(&pce, true);
-        let layout = Core::layout_of(&mut slots, false, unordered).unwrap();
+        let (mut slots, plane_order) = pce_slots(&pce, true);
+        let layout = Core::layout_of(&mut slots, false, plane_order).unwrap();
         let planes: Vec<_> = slots.iter().map(|slot| slot.planes).collect();
         assert_eq!(
             layout.speakers(),
@@ -1507,20 +1707,6 @@ pub(crate) mod tests {
                 [Some(3), None]
             ]
         );
-    }
-
-    /// `value`'s `Debug` text without the counters of the pools it is charged to.
-    pub(crate) fn without_pools(value: &impl core::fmt::Debug) -> String {
-        let text = format!("{value:?}");
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find("Budget(") {
-            out.push_str(&rest[..at]);
-            let end = rest[at..].find("})").map_or(rest.len(), |e| at + e + 2);
-            rest = &rest[end..];
-        }
-        out.push_str(rest);
-        out
     }
 
     /// The bytes `make` leaves charged to a fresh pool while its result lives.
@@ -1550,11 +1736,7 @@ pub(crate) mod tests {
                 (e.decoded, e.bs_tag) = (DecodedChannels::Both, 9);
                 e.cd[0].global_gain = 120;
                 e.renew();
-                assert_eq!(
-                    without_pools(&e),
-                    without_pools(&fresh()),
-                    "{aot:?} {kind:?}"
-                );
+                e.assert_same_state(&fresh());
             }
         }
     }
@@ -1591,7 +1773,6 @@ pub(crate) mod tests {
         let limit = crate::Limits::default().live_storage_bytes;
         let pool = Budget::new(limit).unwrap().used();
         let worst = pool + 48 * element + 16 * cce + output;
-        eprintln!("element {element}, cce {cce}, output {output}, worst {worst}");
         assert!(worst <= limit, "{worst} > {limit}");
     }
 }

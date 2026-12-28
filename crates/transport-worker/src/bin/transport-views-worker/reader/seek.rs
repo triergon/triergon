@@ -1,25 +1,24 @@
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicBool;
+use triergon_mpegts::reader::SeekOptions;
 
 use triergon_core::container::{
     Event, PacketInfo, RandomAccess, SeekMethod, SeekPolicy, SeekRequest, TrackId,
 };
 use triergon_core::{Budget, Bytes, Rounding, Step, Time, TimeBase, WorkBudget};
 use triergon_harness_protocol::digest::{fold, fold_framed, signed};
-use triergon_mpegts::{AccessUnit, PacketFormat, Reader, ReaderLimits, SourceEpochs};
+use triergon_mpegts::{AccessUnit, Reader, ReaderConfig, SourceEpochs};
 
-use super::{CAPACITY, SOURCE, WINDOW, WORK, capabilities, explain, supply};
+use super::{CAPACITY, WINDOW, WORK};
+use crate::input::{SOURCE, capabilities, explain, packet_format, supply};
 use triergon_harness_runner::{Operation, Totals};
 
 pub(super) fn operation<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, String> {
     let [size, program, pid, target, policy, options @ ..] = args else {
         return Err("expected SIZE PROGRAM PID PTS90 POLICY [REPEAT_PTS90] [epoch=CLOCK:CONFIG epoch-start=BYTES]".into());
     };
-    let format = match *size {
-        "188" => PacketFormat::Ts188,
-        "192" => PacketFormat::M2ts192,
-        _ => return Err("expected TS188 or M2TS192".into()),
-    };
+    let format = packet_format(Some(size))?;
     let policy = match *policy {
         "previous" => SeekPolicy::PreviousRandomAccess,
         "preroll" => SeekPolicy::PlaybackPreroll,
@@ -36,10 +35,10 @@ pub(super) fn operation<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<
         input.len(),
         size.parse().map_err(explain)?,
     )?;
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         format,
         program: Some(program.parse().map_err(explain)?),
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let pool = Budget::new(CAPACITY).map_err(explain)?;
     let bytes = Bytes::copy_from_slice(&pool, input).map_err(explain)?;
@@ -123,7 +122,14 @@ impl SeekCase {
         trace: &mut Option<&mut dyn Write>,
     ) -> Result<(), String> {
         reader
-            .request_seek_in_epoch_and_index(self.request, self.epochs, 4096)
+            .request_seek_with_options(
+                self.request,
+                SeekOptions {
+                    epochs: Some(self.epochs),
+                    index_entries: NonZeroUsize::new(4096),
+                    ..SeekOptions::default()
+                },
+            )
             .map_err(explain)?;
         self.drain(reader, bytes, work, trace, SeekMethod::BoundedScan)?;
         if let Some(target) = self.repeat {
@@ -132,7 +138,13 @@ impl SeekCase {
                 ..self.request
             };
             reader
-                .request_seek_in_epoch(request, self.epochs)
+                .request_seek_with_options(
+                    request,
+                    SeekOptions {
+                        epochs: Some(self.epochs),
+                        ..SeekOptions::default()
+                    },
+                )
                 .map_err(explain)?;
             self.drain(reader, bytes, work, trace, SeekMethod::Index)?;
         }

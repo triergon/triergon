@@ -64,7 +64,7 @@ fn open(bytes: &[u8], recover: bool) -> Result<Movie> {
     let mut feed = Feed::new(source, &pool)?;
     let mut input = InputCursor::new(&pool, SourceId(1), caps, 31)?;
     let mut opener = if recover {
-        MovieOpen::new_recovery(&input, OpenLimits::default())?
+        triergon_isobmff::compat::mov::recovery::open_movie(&input, OpenLimits::default())?
     } else {
         MovieOpen::new(&input, OpenLimits::default())?
     };

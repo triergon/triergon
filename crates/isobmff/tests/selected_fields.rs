@@ -253,6 +253,22 @@ fn required_stz2_widths_and_opaque_odd_nibbles_preserve_source_ranges() {
 }
 
 #[test]
+fn compact_sizes_reject_trailing_bytes() {
+    let mut table = include_bytes!("fixtures/table-fields/w4-odd-tail-0.bin").to_vec();
+    let at = table.windows(4).position(|bytes| bytes == b"stz2").unwrap() - 4;
+    let size = u32::from_be_bytes(table[at..at + 4].try_into().unwrap());
+    table.insert(at + size as usize, 0);
+    table[at..at + 4].copy_from_slice(&(size + 1).to_be_bytes());
+    let table_len = u32::try_from(table.len()).unwrap();
+    table[..4].copy_from_slice(&table_len.to_be_bytes());
+    let budget = Budget::new(16 << 10).unwrap();
+    assert_eq!(
+        build("stbl", &table, None, &budget, 1).unwrap_err(),
+        Error::Invalid("stz2 trailing bytes")
+    );
+}
+
+#[test]
 fn required_signed_trun_fields_preserve_version_bits_and_composed_clocks() {
     exercise("trun", 10);
 }

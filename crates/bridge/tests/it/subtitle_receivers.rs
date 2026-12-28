@@ -1,12 +1,13 @@
 use crate::support::sequential::*;
 use crate::support::*;
+use triergon_bridge::subtitles::BitmapQueueLimits;
 use triergon_bridge::subtitles::{bitmap as bitmap_bridge, text as text_bridge};
 use triergon_core::{Budget, Bytes, Error as C, SourceCapabilities, Time, WorkBudget};
 use triergon_playback::{ByteSource, mp4::Mp4Event};
 use triergon_playback::{SourceOwner, mp4::ProgressiveLimits, *};
 
 #[test]
-fn tx3g_real_reader_handoff_retains_source_sample_and_exact_clock_after_teardown() {
+fn tx3g_handoff_retains_source_sample_and_exact_clock_after_teardown() {
     use text_bridge::*;
     use triergon_subtitles::text;
     let (mut p, b, _, _) = player(
@@ -37,7 +38,7 @@ fn tx3g_real_reader_handoff_retains_source_sample_and_exact_clock_after_teardown
     ));
     assert_eq!(b.used(), before);
     let result = loop {
-        if let TextStep::Cue(o) = bridge.step(&mut WorkBudget::new(1), &off()).unwrap() {
+        if let TextStep::Output(o) = bridge.step(&mut WorkBudget::new(1), &off()).unwrap() {
             break o;
         }
     };
@@ -61,7 +62,7 @@ fn tx3g_real_reader_handoff_retains_source_sample_and_exact_clock_after_teardown
 }
 
 #[test]
-fn matroska_utf8_text_bridge_reads_the_real_reader_without_field_repair() {
+fn matroska_utf8_bridge_retains_source_packet_fields() {
     use text_bridge::*;
     use triergon_subtitles::text;
     let raw = include_bytes!("../../../playback/tests/fixtures/mkv/observed-11.mkv");
@@ -79,7 +80,7 @@ fn matroska_utf8_text_bridge_reads_the_real_reader_without_field_repair() {
         )
         .unwrap(),
     );
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(ByteSource::new(ID, Bytes::copy_from_slice(&b, raw).unwrap(), 7).unwrap()),
         Selection::All,
@@ -103,7 +104,7 @@ fn matroska_utf8_text_bridge_reads_the_real_reader_without_field_repair() {
     );
     bridge.provide(source).unwrap();
     let result = loop {
-        if let TextStep::Cue(o) = bridge.step(&mut WorkBudget::new(1), &off()).unwrap() {
+        if let TextStep::Output(o) = bridge.step(&mut WorkBudget::new(1), &off()).unwrap() {
             break o;
         }
     };
@@ -143,7 +144,7 @@ fn authored_ass_documents_keep_exact_source_bytes() {
     let mut cues = 0;
     for _ in 0..100_000 {
         match bridge.step(&mut WorkBudget::new(1), &off()).unwrap() {
-            TextStep::Cue(o) => {
+            TextStep::Output(o) => {
                 assert_eq!(o.cue.input.payload.as_ref(), bytes);
                 assert!(o.cue.decoded_utf8.is_none());
                 cues += 1;
@@ -190,7 +191,7 @@ fn text_steps(
     for _ in 0..100_000 {
         match bridge.step(&mut WorkBudget::new(1), &off())? {
             TextStep::Yield => {}
-            TextStep::Cue(o) => seen.push(Ok(o.cue.decoded_utf8.unwrap().to_vec())),
+            TextStep::Output(o) => seen.push(Ok(o.cue.decoded_utf8.unwrap().to_vec())),
             TextStep::Refused(rejection) => seen.push(Err(rejection)),
             TextStep::NeedPacket | TextStep::Finished => return Ok(seen),
         }
@@ -244,11 +245,11 @@ fn bitmap_input(b: &Budget, raw: &[u8]) -> bitmap_bridge::BitmapInput<&'static s
         scope: bitmap_scope(),
         sequence: 11,
         raw: Bytes::copy_from_slice(b, raw).unwrap(),
-        clock: triergon_subtitles::pgs::Clock {
-            pts: None,
-            dts: None,
-            timebase: triergon_core::TimeBase::new(1, 90_000).unwrap(),
-        },
+        clock: triergon_subtitles::pgs::Clock::timestamps(
+            None,
+            None,
+            triergon_core::TimeBase::new(1, 90_000).unwrap(),
+        ),
         duration: None,
         metadata: "original caller packet metadata",
     }
@@ -259,8 +260,7 @@ fn pgs_compatibility_bridge_keeps_the_first_event_and_fences_packet_owners() {
     use bitmap_bridge::*;
     use triergon_subtitles::compat::pgs;
     let b = pool();
-    let raw =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-pgs-two-pixel.packet");
+    let raw = include_bytes!("../fixtures/bitmap/original-pgs-two-pixel.packet");
     let mut bridge = PgsBridge::new(
         &b,
         bitmap_scope(),
@@ -302,7 +302,9 @@ fn pgs_compatibility_bridge_keeps_the_first_event_and_fences_packet_owners() {
     assert_eq!(event.pts_microseconds, Some(100_000));
     assert_eq!(event.rectangles().len(), 1);
     assert_eq!(event.rectangles()[0].pixels().as_ref(), &[1, 2]);
-    let Some(PgsQueueAction::Show(picture)) = retained.packet_clock_action().unwrap() else {
+    let Some(PgsQueueAction::Show(picture)) =
+        retained.packet_clock_action(BitmapQueueLimits::default())
+    else {
         panic!("PGS queue picture");
     };
     assert_eq!(picture.start_ns, 100_000_000);
@@ -383,7 +385,7 @@ fn pgs_packet_clock_queue_distinguishes_a_clear_from_no_output() {
                 _ => panic!("expected demux PES output"),
             }
         };
-        let action = output.packet_clock_action().unwrap();
+        let action = output.packet_clock_action(BitmapQueueLimits::default());
         if index == 0 {
             assert!(action.is_none());
         } else {
@@ -405,8 +407,7 @@ fn bitmap_foreign_pool_rejection_returns_original_packet_without_poisoning_sessi
     use triergon_subtitles::compat::pgs;
     let b = pool();
     let foreign = pool();
-    let raw =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-pgs-two-pixel.packet");
+    let raw = include_bytes!("../fixtures/bitmap/original-pgs-two-pixel.packet");
     let mut bridge = PgsBridge::new(
         &b,
         bitmap_scope(),
@@ -440,8 +441,7 @@ fn bitmap_reset_uses_new_source_fence_and_keeps_old_output() {
     use bitmap_bridge::*;
     use triergon_subtitles::compat::pgs;
     let b = pool();
-    let raw =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-pgs-two-pixel.packet");
+    let raw = include_bytes!("../fixtures/bitmap/original-pgs-two-pixel.packet");
     let mut bridge = PgsBridge::new(
         &b,
         bitmap_scope(),
@@ -496,10 +496,9 @@ fn bitmap_reset_uses_new_source_fence_and_keeps_old_output() {
 #[test]
 fn dvd_receiver_presents_the_first_unit_of_a_packet_and_discards_the_tail() {
     use bitmap_bridge::*;
-    let raw =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-dvd-two-units-tail.spu");
+    let raw = include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu");
     let b = pool();
-    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), DvdBridgeConfig::default()).unwrap();
+    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), DvdBridgeConfig::default());
     assert!(matches!(
         receiver.step(&mut WorkBudget::new(0), &off()).unwrap(),
         DvdReceiverStep::NeedPacket
@@ -540,8 +539,7 @@ fn dvd_receiver_unit_limit_is_an_error_that_drops_the_packet() {
     use bitmap_bridge::*;
     use triergon_subtitles::compat::dvd::Limits;
     let b = pool();
-    let raw =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-dvd-two-units-tail.spu");
+    let raw = include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu");
     let config = DvdBridgeConfig {
         limits: Limits {
             max_unit: raw.len() - 1,
@@ -549,7 +547,7 @@ fn dvd_receiver_unit_limit_is_an_error_that_drops_the_packet() {
         },
         ..DvdBridgeConfig::default()
     };
-    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), config).unwrap();
+    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), config);
     receiver
         .provide(bitmap_input(&b, raw))
         .unwrap_or_else(|e| panic!("{:?}", e.error));
@@ -573,8 +571,7 @@ fn dvd_presentation_preserves_precise_pts_and_explicit_clear() {
     use bitmap_bridge::*;
     use triergon_core::Time;
 
-    let bytes =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-dvd-two-units-tail.spu");
+    let bytes = include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu");
     for (pts, dts, stop, start_ns) in [
         (Some(90_001), Some(-42), Some(90_u16), 1_000_011_111),
         (None, Some(-42), Some(0), -466_667),
@@ -596,7 +593,7 @@ fn dvd_presentation_preserves_precise_pts_and_explicit_clear() {
         input.clock.dts = dts;
         let mut config = DvdBridgeConfig::default();
         config.settings.canvas = Some([720, 480]);
-        let mut receiver = DvdReceiver::new(&b, bitmap_scope(), config).unwrap();
+        let mut receiver = DvdReceiver::new(&b, bitmap_scope(), config);
         receiver
             .provide(input)
             .unwrap_or_else(|e| panic!("{:?}", e.error));
@@ -622,13 +619,20 @@ fn dvd_presentation_preserves_precise_pts_and_explicit_clear() {
         );
         assert!(!presentation.picture.forced);
         assert_eq!(presentation.picture.row(1).unwrap(), &[1]);
-        let queued = out.packet_clock_picture().unwrap().unwrap();
+        let queued = out
+            .packet_clock_picture(BitmapQueueLimits::default())
+            .unwrap();
         assert_eq!(queued.canvas, Some([720, 480]));
         assert_eq!(queued.start_ns, start_ns);
         assert_eq!(queued.picture.palette(), presentation.picture.palette());
         // The queue places nothing on a canvas it cannot use.
         out.canvas = Some([159, 480]);
-        assert_eq!(out.packet_clock_picture().unwrap().unwrap().canvas, None);
+        assert_eq!(
+            out.packet_clock_picture(BitmapQueueLimits::default())
+                .unwrap()
+                .canvas,
+            None
+        );
         drop((out, receiver));
         assert_eq!(b.used(), Budget::control_storage_bytes());
     }
@@ -674,13 +678,16 @@ fn dvd_stop_only_packet_produces_no_packet_clock_picture() {
 
     let b = pool();
     let raw = [0, 10, 0, 4, 0, 0, 0, 4, 2, 0xff];
-    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), DvdBridgeConfig::default()).unwrap();
+    let mut receiver = DvdReceiver::new(&b, bitmap_scope(), DvdBridgeConfig::default());
     receiver
         .provide(bitmap_input(&b, &raw))
         .unwrap_or_else(|e| panic!("{:?}", e.error));
     let out = dvd_next(&mut receiver, 32).unwrap();
     assert!(out.picture.is_none());
-    assert!(out.packet_clock_picture().unwrap().is_none());
+    assert!(
+        out.packet_clock_picture(BitmapQueueLimits::default())
+            .is_none()
+    );
 }
 
 #[test]
@@ -689,15 +696,14 @@ fn dvd_receiver_carries_colours_across_packets_and_fences_reset() {
 
     let b = pool();
     let scope = bitmap_scope();
-    let fixture =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-dvd-two-units-tail.spu");
+    let fixture = include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu");
     let first = &fixture[..30];
     // The same unit without its colour and contrast commands.
     let mut inherited = [first[..11].as_ref(), &first[17..]].concat();
     let size = u16::try_from(inherited.len()).unwrap();
     inherited[..2].copy_from_slice(&size.to_be_bytes());
 
-    let mut receiver = DvdReceiver::new(&b, scope, DvdBridgeConfig::default()).unwrap();
+    let mut receiver = DvdReceiver::new(&b, scope, DvdBridgeConfig::default());
     receiver
         .provide(bitmap_input(&b, first))
         .unwrap_or_else(|error| panic!("{:?}", error.error));
@@ -789,4 +795,53 @@ pub(crate) fn dvd_next<M>(
         }
     }
     panic!("DVD receiver exhausted work limit");
+}
+
+#[test]
+fn caption_extractor_pressure_retains_the_accepted_packet() {
+    use triergon_bridge::subtitles::caption::{
+        CaptionBridge, CaptionStep, CaptionUnit, CaptionVideo,
+    };
+    use triergon_core::TimeBase;
+    use triergon_subtitles::compat::cc::{Options, VideoCoding};
+
+    let pool = Budget::new(128 << 10).unwrap();
+    let mut bridge = CaptionBridge::new(
+        &pool,
+        ID,
+        0,
+        CaptionVideo {
+            coding: VideoCoding::Mpeg2Pes,
+            time_base: TimeBase::HZ_90000,
+            max_packet_bytes: 1024,
+        },
+        &[],
+        Options::default(),
+    )
+    .unwrap();
+    let unit = CaptionUnit {
+        data: Bytes::copy_from_slice(&pool, &[0; 512]).unwrap(),
+        pts: Some(0),
+        dts: None,
+        duration: None,
+    };
+    bridge.provide(unit.clone()).unwrap();
+
+    let hold = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        bridge.step(&mut WorkBudget::new(1024), &off()),
+        Err(C::Backpressure { .. })
+    ));
+    drop(hold);
+
+    let refusal = bridge.provide(unit).unwrap_err();
+    assert_eq!(
+        refusal.error,
+        C::Invalid("caption unit pending or finished")
+    );
+    assert!(matches!(
+        bridge.step(&mut WorkBudget::new(2), &off()).unwrap(),
+        CaptionStep::NeedPacket
+    ));
+    bridge.provide(refusal.unit).unwrap();
 }

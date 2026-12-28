@@ -1,22 +1,84 @@
 //! Admission checks every HLS lane makes before accepting a PES.
-use triergon_core::{Error, Result, Time};
-use triergon_mpegts::compat::pes::DemuxTimeView;
-use triergon_playback::{TrackKey, pes_feed::PesFacts};
+use crate::feed::{AdmittedCarriage, ProgramTrack};
+use triergon_core::{Budget, Error, Result, Time};
+use triergon_mpegts::{
+    compat::pes::{DemuxPayloadKind, DemuxTimeView, PayloadCursor, PesFacts, PesInput, SpentLists},
+    pes::stream_id,
+};
 
 /// Ticks per second of PES timestamps: the rate of [`triergon_core::TimeBase::HZ_90000`].
 pub(crate) const PES_CLOCK_HZ: u32 = 90_000;
 
-/// The demux packet flag of a PES whose payload the demuxer marks corrupt.
-pub(crate) const PES_CORRUPT: u32 = 2;
+/// The accepted PES stream ID and completeness for an elementary reader.
+#[derive(Clone, Copy)]
+pub(crate) enum PesRule {
+    Avc,
+    Aac,
+    Hevc,
+    Dolby,
+}
 
-/// Whether a PES belongs to an HLS lane's track and configuration epoch.
-pub(crate) fn lane_track(track: TrackKey, configuration_epoch: u64, packet: &PesFacts<'_>) -> bool {
-    track
-        == (TrackKey::Ts {
-            program: packet.program,
-            pid: packet.pid,
-        })
-        && packet.source_epochs.configuration == configuration_epoch
+#[inline(always)]
+pub(crate) fn admit(
+    config: &AdmittedCarriage,
+    packet: &PesFacts<'_>,
+    pool: &Budget,
+    rule: PesRule,
+    finite: bool,
+) -> Result<()> {
+    let (correct_stream, association, damaged) = match rule {
+        PesRule::Avc => (
+            stream_id::VIDEO.contains(&packet.source_header.stream_id),
+            "AVC TS PES track or configuration",
+            "AVC TS corrupt or empty PES",
+        ),
+        PesRule::Aac => (
+            packet.stream_id == stream_id::AUDIO_FIRST,
+            "HLS AAC PES track or configuration",
+            "HLS AAC corrupt or empty PES",
+        ),
+        PesRule::Hevc => (
+            stream_id::VIDEO.contains(&packet.stream_id),
+            "HLS HEVC PES track or configuration",
+            "HLS HEVC corrupt or empty PES",
+        ),
+        PesRule::Dolby => (
+            packet.stream_id == stream_id::PRIVATE_STREAM_1,
+            "HLS Dolby PES track or configuration",
+            "HLS Dolby needs a complete clean finite PES",
+        ),
+    };
+    let avc = matches!(rule, PesRule::Avc);
+    if config.track != (ProgramTrack::new(packet.program, packet.pid))
+        || packet.source_epochs.configuration != config.configuration_epoch
+        || !correct_stream
+        || (!avc && packet.source_header.stream_id != packet.stream_id)
+    {
+        return Err(Error::Invalid(association));
+    }
+    let incomplete = if matches!(rule, PesRule::Dolby) {
+        !finite || packet.payload_kind != DemuxPayloadKind::DeclaredComplete
+    } else {
+        packet.payload_kind == DemuxPayloadKind::DeclaredIncomplete
+    };
+    if packet.is_corrupt() || incomplete || packet.payload_len == 0 || packet.empty {
+        return Err(Error::Invalid(damaged));
+    }
+    if !packet.payload_budget.same_pool(pool) || (!avc && !packet.header_budget.same_pool(pool)) {
+        return Err(Error::ForeignPool);
+    }
+    Ok(())
+}
+
+#[inline]
+pub(crate) fn take_payload<P: PesInput>(
+    mailbox: &mut Option<P>,
+    spent: &mut SpentLists,
+) -> Option<PayloadCursor> {
+    let (payload, mut header) = mailbox.take()?.into_parts();
+    header.clear();
+    spent.header = Some(header);
+    Some(payload.into_cursor())
 }
 
 /// Whether the demux clock view describes this PES and its header's raw stamps.

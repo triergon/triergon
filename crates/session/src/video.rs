@@ -6,7 +6,7 @@
 //! the clock and publishes it once the clock reaches its PTS.
 use crate::SessionState;
 use crate::lane::{OnRefusal, Phase, Refusals};
-use crate::queue::{FeedError, QueueLimits, UnitQueue, packet_pts};
+use crate::queue::{QueueLimits, UnitQueue, packet_pts};
 use std::sync::Arc;
 use triergon_codec::{DynVideoDecoder, Error};
 use triergon_core::container::PacketInfo;
@@ -90,18 +90,18 @@ impl VideoSession {
     /// A new stream: old input, decoder state and picture go and `decoder` takes over;
     /// `None` unloads the lane ([`SessionState::Idle`]).
     pub fn load(&mut self, decoder: Option<Box<DynVideoDecoder>>) {
-        self.reset(true);
+        self.clear(true);
         self.decoder = decoder;
     }
     /// Seek: queued input is discarded and the decoder drops its state but its parameter
     /// sets; the lane keeps its decoder, and the last picture stays on screen.
-    pub fn flush(&mut self) {
-        self.reset(false);
+    pub fn reset(&mut self) {
+        self.clear(false);
         if let Some(decoder) = self.decoder.as_mut() {
             decoder.reset();
         }
     }
-    fn reset(&mut self, clear_picture: bool) {
+    fn clear(&mut self, clear_picture: bool) {
         self.generation += 1;
         self.queue.clear();
         if let Some(ahead) = self.ahead.take() {
@@ -117,26 +117,26 @@ impl VideoSession {
     pub fn canvas(&self) -> Canvas {
         self.scaler.canvas()
     }
-    /// Increases with every [`load`](Self::load) and [`flush`](Self::flush).
+    /// Increases with every [`load`](Self::load) and [`reset`](Self::reset).
     pub fn generation(&self) -> u64 {
         self.generation
     }
     /// Queue one Annex-B access unit with its PTS in nanoseconds on the caller's clock
     /// (`None` when unknown), the clock [`step`](Self::step) is given. Refused as
     /// [`AudioSession::feed`](crate::AudioSession::feed) refuses.
-    pub fn feed(&mut self, au: &[u8], pts: Option<i64>) -> Result<(), FeedError> {
+    pub fn feed(&mut self, au: &[u8], pts: Option<i64>) -> Result<(), Error> {
         self.phase.admit(self.decoder.is_some())?;
         self.queue.push(au, pts)
     }
     /// Queue an Annex B packet, rounding its PTS down to nanoseconds and preserving
-    /// an absent PTS. A PTS outside `i64` nanoseconds is [`FeedError::Invalid`].
+    /// an absent PTS. A PTS outside `i64` nanoseconds is [`Error::Overflow`].
     /// Other refusals follow [`Self::feed`].
-    pub fn feed_packet(&mut self, packet: &impl PacketInfo) -> Result<(), FeedError> {
+    pub fn feed_packet(&mut self, packet: &impl PacketInfo) -> Result<(), Error> {
         self.feed(packet.payload(), packet_pts(packet)?)
     }
     /// No more input for this generation: the decoder drains and the lane
     /// reports `Ended` once every picture has been published.
-    pub fn end_of_stream(&mut self) {
+    pub fn finish(&mut self) {
         if self.decoder.is_some() && self.phase == Phase::Open {
             self.phase = Phase::Ending;
         }
@@ -176,16 +176,23 @@ impl VideoSession {
             if let Some(view) = decoder.receive() {
                 let mut rgba = self.spare.take().unwrap_or_default();
                 rgba.resize(self.scaler.canvas().bytes(), 0);
-                self.scaler.letterbox(&view, &mut rgba);
+                if self.scaler.letterbox(&view, &mut rgba).is_err() {
+                    self.phase = Phase::Failed(Error::Internal("session canvas length"));
+                    self.queue.clear();
+                    return;
+                }
                 self.ahead = Some(Ahead {
                     pts: view.pts,
                     rgba,
                 });
                 continue;
             }
-            match self.queue.pop() {
-                Some(unit) => {
-                    if let Err(error) = decoder.send(&unit.data, unit.pts)
+            match self
+                .queue
+                .pop_if(|_| true, |data, pts, _| decoder.send(data, pts))
+            {
+                Some(result) => {
+                    if let Err(error) = result
                         && self.refusals.refuse(error) == OnRefusal::Fail
                     {
                         self.phase = Phase::Failed(error);
@@ -211,7 +218,7 @@ impl VideoSession {
         self.phase.state(self.decoder.is_some(), pending)
     }
     /// Access units the decoder refused since the last [`load`](Self::load) or
-    /// [`flush`](Self::flush).
+    /// [`reset`](Self::reset).
     pub fn refusals(&self) -> u64 {
         self.refusals.count
     }

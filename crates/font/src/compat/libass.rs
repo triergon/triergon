@@ -12,7 +12,7 @@ mod matching;
 
 pub use matching::{FaceInfo, Request, select};
 
-use crate::cmap::{self, Charmap};
+use crate::cmap::{Charmap, preferred_unicode};
 use crate::fixed::mul_fix;
 use crate::name::Platform;
 use crate::outline::Outline;
@@ -84,7 +84,8 @@ pub fn at_size(font: &Font, height: i32) -> Result<SizedFont<'_>> {
 }
 
 /// libass's ascent and descent of the size in 26.6 pixels: the ascender and
-/// negated descender of [`vertical_metrics`] times the y scale.
+/// negated descender of [`vertical_metrics`] times the y scale, narrowed
+/// to the renderer's signed 32-bit line metrics.
 pub fn ascent_descent(sized: &SizedFont<'_>) -> (i32, i32) {
     let face = vertical_metrics(sized.font());
     let y_scale = sized.metrics().y_scale;
@@ -93,7 +94,8 @@ pub fn ascent_descent(sized: &SizedFont<'_>) -> (i32, i32) {
 }
 
 /// The scale libass gives HarfBuzz for the size: units per em times the
-/// 16.16 scales, shifted down by 16.
+/// 16.16 scales, shifted down by 16 and narrowed to the shaper's signed
+/// 32-bit scale.
 pub fn harfbuzz_scale(sized: &SizedFont<'_>) -> (i32, i32) {
     let upem = u64::from(sized.font().units_per_em());
     let scale = |s: i64| ((s.cast_unsigned().wrapping_mul(upem)) >> 16) as i32;
@@ -108,28 +110,31 @@ pub fn harfbuzz_scale(sized: &SizedFont<'_>) -> (i32, i32) {
 /// Symbol (3, 0). A face without Windows charmaps keeps
 /// [`Font::unicode_charmap`]. Without one of those, it is the first charmap.
 pub fn text_charmap_index(font: &Font) -> Option<usize> {
-    text_charmap_among(font.charmaps())
+    text_charmap_among(font.charmaps()).map(|(index, _)| index)
 }
 
 /// The charmap at [`text_charmap_index`].
 pub fn text_charmap(font: &Font) -> Option<Charmap<'_>> {
-    text_charmap_index(font).and_then(|index| font.charmap(index))
+    text_charmap_among(font.charmaps()).map(|(_, charmap)| charmap)
 }
 
 /// [`text_charmap_index`] over a face's charmaps in their order.
 pub(crate) fn text_charmap_among<'f>(
     charmaps: impl Iterator<Item = Charmap<'f>> + Clone,
-) -> Option<usize> {
-    let windows = |encoding: Option<u16>| {
-        charmaps.clone().position(|c| {
-            c.platform() == Platform::Windows && encoding.is_none_or(|e| c.encoding_id() == e)
-        })
+) -> Option<(usize, Charmap<'f>)> {
+    let charmaps = charmaps.enumerate();
+    let mut windows = charmaps
+        .clone()
+        .filter(|(_, charmap)| charmap.platform() == Platform::Windows);
+    let encoded = |id| {
+        let mut windows = windows.clone();
+        windows.find(|(_, charmap)| charmap.encoding_id() == id)
     };
-    windows(Some(10))
-        .or_else(|| windows(Some(1)))
-        .or_else(|| windows(None))
-        .or_else(|| cmap::unicode_charmap(charmaps.clone()))
-        .or_else(|| charmaps.clone().next().map(|_| 0))
+    encoded(10)
+        .or_else(|| encoded(1))
+        .or_else(|| windows.next())
+        .or_else(|| preferred_unicode(charmaps.clone()))
+        .or_else(|| charmaps.clone().next())
 }
 
 /// `charmap`, one of `font`'s, read as libass reads text through it.
@@ -231,7 +236,8 @@ pub fn synthesis(font: &Font, weight: u32, slant: u32) -> Synthesis {
 }
 
 /// The emboldening strength libass uses at the size, in 26.6 units: the em
-/// in pixels over 64.
+/// in pixels over 64, narrowed to the outline emboldener's signed 32-bit
+/// distance.
 pub fn embolden_strength(sized: &SizedFont<'_>) -> i32 {
     (mul_fix(
         i64::from(sized.font().units_per_em()),

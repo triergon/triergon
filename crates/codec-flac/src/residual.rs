@@ -47,10 +47,11 @@ pub(crate) fn read<S: Sample>(
             "predictor order above the first partition",
         ))?;
     let escape = (1 << coding.parameter_bits()) - 1;
-    let mut rest = samples.get_mut(order..).unwrap_or_default();
+    let mut rest = &mut samples[order..];
+    // Legacy encoders can emit an empty first partition. It still has a Rice parameter.
     let mut len = first;
-    while !rest.is_empty() {
-        let (partition, tail) = rest.split_at_mut(len.min(rest.len()));
+    loop {
+        let (partition, tail) = rest.split_at_mut(len);
         bits.refill();
         match bits.take(coding.parameter_bits()) {
             parameter if parameter == escape => {
@@ -63,6 +64,9 @@ pub(crate) fn read<S: Sample>(
         if bits.past_end(end) {
             return Err(PAST_THE_END);
         }
+        if tail.is_empty() {
+            break;
+        }
         rest = tail;
         len = partition_len;
     }
@@ -71,6 +75,7 @@ pub(crate) fn read<S: Sample>(
 }
 
 const PAST_THE_END: DecodeError = DecodeError::Invalid("residual past the end of the frame");
+const OUT_OF_RANGE: DecodeError = DecodeError::Invalid("residual of magnitude 2^31 or more");
 
 /// An escaped partition: samples of `width` bits (0 to 31) each.
 fn read_escaped<S: Sample>(bits: &mut RiceReader<'_>, width: u32, partition: &mut [S]) {
@@ -99,7 +104,10 @@ fn read_rice<S: Sample>(
     match k {
         0..=8 => read_rice_groups::<S, 4>(bits, k, end, partition),
         9..=13 => read_rice_groups::<S, 3>(bits, k, end, partition),
-        _ => read_rice_groups::<S, 2>(bits, k, end, partition),
+        14..=26 => read_rice_groups::<S, 2>(bits, k, end, partition),
+        // Only k > 26 lets a cached code's value pass 32 bits; a loop of its own keeps the
+        // reader's test for it out of the loops above (+0.79% on 24-bit FLAC otherwise).
+        _ => read_rice_groups::<S, 1>(bits, k, end, partition),
     }
 }
 
@@ -114,14 +122,35 @@ fn read_rice_groups<S: Sample, const GROUP: usize>(
     for group in &mut groups {
         bits.refill();
         for x in group {
-            *x = S::from(unfold(bits.rice_in_partition(k, end).ok_or(PAST_THE_END)?));
+            *x = S::from(residual(bits, k, end)?);
         }
     }
     for x in groups.into_remainder() {
         bits.refill();
-        *x = S::from(unfold(bits.rice_in_partition(k, end).ok_or(PAST_THE_END)?));
+        *x = S::from(residual(bits, k, end)?);
     }
     Ok(())
+}
+
+/// One Rice-coded residual.
+#[inline(always)]
+fn residual(bits: &mut RiceReader<'_>, k: u32, end: usize) -> Result<i32, DecodeError> {
+    match bits.rice_in_partition(k, end) {
+        Some(folded) => Ok(unfold(folded)),
+        None => Err(refusal(bits, end)),
+    }
+}
+
+/// Why the reader refused a code: it crossed the end of the frame, or it ended inside the
+/// frame with a folded value of 2^32 - 1 or more, a residual of magnitude 2^31 or more,
+/// which RFC 9639 section 9.2.7.3 forbids.
+#[cold]
+fn refusal(bits: &RiceReader<'_>, end: usize) -> DecodeError {
+    if bits.past_end(end) {
+        PAST_THE_END
+    } else {
+        OUT_OF_RANGE
+    }
 }
 
 /// Zigzag decoding: 0, 1, 2, 3, ... to 0, -1, 1, -2, ...
@@ -149,6 +178,55 @@ mod tests {
             assert_eq!(exact.position(), end);
             assert_eq!(&samples[..len], &[-2; 5][..len]);
         }
+    }
+
+    /// A Rice2 residual of one partition (order 0) with parameter `k`: `zeros` zeros, the
+    /// stop bit and `k` low bits, ones except the last when `odd_low` is false.
+    fn one_residual(k: u32, zeros: usize, odd_low: bool) -> Vec<u8> {
+        let mut bits = format!("010000{k:05b}");
+        bits += &"0".repeat(zeros);
+        bits.push('1');
+        bits += &"1".repeat(k as usize - 1);
+        bits.push(if odd_low { '1' } else { '0' });
+        while bits.len() % 8 != 0 {
+            bits.push('0');
+        }
+        bits.as_bytes()
+            .chunks(8)
+            .map(|byte| {
+                byte.iter()
+                    .fold(0, |value, &bit| (value << 1) | (bit - b'0'))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_residual_of_the_most_negative_value_is_refused() {
+        // RFC 9639 section 9.2.7.3: |residual| < 2^31. The folded value 2^32 - 1 is -2^31,
+        // 2^32 - 2 is 2^31 - 1. k = 30 keeps the code in the reader's cache; k = 20 takes
+        // its path for codes longer than the cache.
+        for (k, zeros) in [(30, 3), (27, 31), (20, (1 << 12) - 1)] {
+            for odd in [false, true] {
+                let data = one_residual(k, zeros, odd);
+                let mut reader = CachedBitReader::new(&data);
+                let mut samples = [0_i32; 1];
+                let result = read(&mut reader, 0, &mut samples);
+                if odd {
+                    assert_eq!(result, Err(OUT_OF_RANGE), "k = {k}");
+                } else {
+                    assert_eq!(result, Ok(()), "k = {k}");
+                    assert_eq!(samples, [i32::MAX], "k = {k}");
+                }
+            }
+        }
+        // One more zero: a folded value beyond 32 bits.
+        let data = one_residual(30, 4, false);
+        let result = read(&mut CachedBitReader::new(&data), 0, &mut [0_i32; 1]);
+        assert_eq!(result, Err(OUT_OF_RANGE));
+        // A code that crosses the end of the frame keeps its own refusal.
+        let data = one_residual(20, (1 << 12) - 1, true);
+        let mut short = CachedBitReader::with_end(&data, 11 + (1 << 12));
+        assert_eq!(read(&mut short, 0, &mut [0_i32; 1]), Err(PAST_THE_END));
     }
 
     #[test]

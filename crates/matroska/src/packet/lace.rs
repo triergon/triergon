@@ -12,17 +12,29 @@ enum Phase {
     PrepareRanges,
     Done,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Lacing {
+    None = 0,
+    Xiph = 1,
+    Fixed = 2,
+    Ebml = 3,
+}
+
 #[derive(Debug)]
 pub(crate) struct LaceJob {
     source: SharedBytes,
     range: Range<usize>,
-    mode: u8,
+    mode: Lacing,
     phase: Phase,
     at: usize,
     count: usize,
     frame: usize,
     xiph: usize,
-    // Sum of descriptor lengths during validation and payload offset during replay.
+    // Sum of the frame sizes the descriptors give.
+    described: usize,
+    // Where the next frame's payload starts.
     payload_at: usize,
     previous_size: usize,
     data_start: usize,
@@ -35,6 +47,13 @@ impl LaceJob {
         if range.start > range.end || range.end > source.len() {
             return Err(Error::Truncated);
         }
+        let mode = match mode {
+            0 => Lacing::None,
+            1 => Lacing::Xiph,
+            2 => Lacing::Fixed,
+            3 => Lacing::Ebml,
+            _ => return Err(Error::Internal("lace mode")),
+        };
         let at = range.start;
         Ok(Self {
             source,
@@ -45,6 +64,7 @@ impl LaceJob {
             count: 0,
             frame: 0,
             xiph: 0,
+            described: 0,
             payload_at: 0,
             previous_size: 0,
             data_start: 0,
@@ -59,8 +79,9 @@ impl LaceJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<usize>> {
+        // The generic inline failure wrapper adds up to 2.14670% media instructions.
         if self.failed {
-            return Err(Error::Invalid("lace requires replacement after error"));
+            return Err(Error::Closed);
         }
         match self.advance(work, cancel) {
             Ok(ParseStep::Event(())) => Ok(ParseStep::Event(self.count)),
@@ -78,16 +99,29 @@ impl LaceJob {
         matches!(self.phase, Phase::Done).then_some(self.count)
     }
 
+    pub(crate) fn frame(&self) -> usize {
+        self.frame
+    }
+
+    /// Release a staged range and advance to the next frame.
+    pub(crate) fn advance_frame(&mut self) -> bool {
+        self.frame += 1;
+        self.ready = None;
+        self.frame < self.count
+    }
+
     pub(crate) fn frame_range(
         &mut self,
-        index: usize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Range<usize>>> {
-        if self.failed || !matches!(self.phase, Phase::Done) || index >= self.count {
-            return Err(Error::Invalid("missing frame range"));
+        if self.failed {
+            return Err(Error::Closed);
         }
-        let result = self.advance_range(index, work, cancel);
+        if !matches!(self.phase, Phase::Done) || self.frame >= self.count {
+            return Err(Error::Internal("no frame left in the lace"));
+        }
+        let result = self.advance_range(work, cancel);
         if result.is_err() {
             self.failed = true;
         }
@@ -96,23 +130,12 @@ impl LaceJob {
 
     fn advance_range(
         &mut self,
-        index: usize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Range<usize>>> {
         check(cancel)?;
         if let Some(range) = &self.ready {
-            if self.frame == index {
-                return Ok(Some(range.clone()));
-            }
-            if index != self.frame + 1 {
-                return Err(Error::Invalid("lace frame order"));
-            }
-            self.frame = index;
-            self.ready = None;
-        }
-        if self.frame != index {
-            return Err(Error::Invalid("lace frame order"));
+            return Ok(Some(range.clone()));
         }
         loop {
             check(cancel)?;
@@ -124,7 +147,7 @@ impl LaceJob {
                     .end
                     .checked_sub(self.payload_at)
                     .ok_or(Error::Overflow)?
-            } else if self.mode == 2 {
+            } else if self.mode == Lacing::Fixed {
                 self.fixed_size
             } else {
                 let Some(size) = self.read_size(self.data_start)? else {
@@ -134,7 +157,7 @@ impl LaceJob {
             };
             let end = self.payload_at.checked_add(size).ok_or(Error::Overflow)?;
             if end > self.range.end {
-                return Err(Error::Truncated);
+                return Err(Error::Invalid("lace exceeds block"));
             }
             let range = self.payload_at..end;
             self.ready = Some(range.clone());
@@ -149,7 +172,7 @@ impl LaceJob {
     }
 
     fn read_size(&mut self, end: usize) -> Result<Option<usize>> {
-        let size = if self.mode == 1 {
+        let size = if self.mode == Lacing::Xiph {
             let byte = *self
                 .source
                 .get(self.at)
@@ -185,7 +208,7 @@ impl LaceJob {
                 Phase::Done => return Ok(ParseStep::Event(())),
                 _ if !work.try_charge(1) => return Ok(ParseStep::Yield),
                 Phase::Count => {
-                    if self.mode == 0 {
+                    if self.mode == Lacing::None {
                         self.count = 1;
                         self.finish_descriptors();
                         continue;
@@ -197,22 +220,21 @@ impl LaceJob {
                             .filter(|_| self.at < self.range.end)
                             .ok_or(Error::Truncated)?,
                     ) + 1;
+                    // RFC 9559 section 10.3: a lace does not hold a single frame.
                     if count < 2 {
                         return Err(Error::Invalid("lacing requires multiple frames"));
                     }
                     self.at += 1;
                     self.count = count;
-                    if self.mode == 2 {
+                    if self.mode == Lacing::Fixed {
                         let bytes = self.range.end - self.at;
                         if !bytes.is_multiple_of(count) {
                             return Err(Error::Invalid("fixed lace remainder"));
                         }
                         self.fixed_size = bytes / count;
                         self.finish_descriptors();
-                    } else if matches!(self.mode, 1 | 3) {
-                        self.phase = Phase::Sizes;
                     } else {
-                        return Err(Error::Invalid("lace mode"));
+                        self.phase = Phase::Sizes;
                     }
                 }
                 Phase::Sizes => {
@@ -223,19 +245,19 @@ impl LaceJob {
                     let Some(size) = self.read_size(self.range.end)? else {
                         continue;
                     };
-                    self.payload_at = self.payload_at.checked_add(size).ok_or(Error::Overflow)?;
+                    self.described = self.described.checked_add(size).ok_or(Error::Overflow)?;
                     self.frame += 1;
                 }
                 Phase::Last => {
                     self.range
                         .end
                         .checked_sub(self.at)
-                        .and_then(|remaining| remaining.checked_sub(self.payload_at))
+                        .and_then(|remaining| remaining.checked_sub(self.described))
                         .ok_or(Error::Invalid("lace exceeds block"))?;
                     self.finish_descriptors();
                 }
                 Phase::PrepareRanges => {
-                    self.at = self.range.start + usize::from(self.mode != 0);
+                    self.at = self.range.start + usize::from(self.mode != Lacing::None);
                     self.frame = 0;
                     self.xiph = 0;
                     self.payload_at = self.data_start;

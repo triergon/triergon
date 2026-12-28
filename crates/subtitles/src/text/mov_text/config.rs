@@ -48,6 +48,7 @@ enum Phase {
 
 #[derive(Debug)]
 pub(super) struct Configuration {
+    // Carrying the font name and extradata in typed phases adds up to 0.327% instructions.
     pub raw: Option<Bytes>,
     pub style: Style,
     pub fonts: BudgetVec<Font>,
@@ -75,12 +76,7 @@ impl Configuration {
             if !bytes.belongs_to(pool) {
                 return Err(Error::ForeignPool);
             }
-            if bytes.len() > limits.maximum_config_bytes {
-                return Err(Error::Limit {
-                    requested: bytes.len(),
-                    maximum: limits.maximum_config_bytes,
-                });
-            }
+            crate::bound_bytes(bytes.len(), limits.max_config_bytes)?;
         }
         Ok(Self {
             raw: raw.cloned(),
@@ -105,23 +101,13 @@ impl Configuration {
     pub(super) fn first_font(&self, id: u16) -> usize {
         self.fonts.as_slice().partition_point(|font| font.id < id)
     }
-    /// The name of font table entry `index` up to its first NUL.
-    // Carrying the font name and extradata in typed phases costs up to 0.327% more instructions.
-    pub(super) fn font_name(&self, index: usize) -> Result<&[u8]> {
-        let font = self
-            .fonts
-            .as_slice()
-            .get(index)
-            .ok_or(Error::Invalid("mov_text font index"))?;
-        let raw = self
-            .raw
-            .as_ref()
-            .ok_or(Error::Invalid("mov_text font table without extradata"))?;
-        let name = raw
-            .as_ref()
-            .get(font.name.clone())
-            .ok_or(Error::Truncated)?;
-        Ok(until_nul(name))
+    /// The extradata; empty without any.
+    fn extradata(&self) -> &[u8] {
+        self.raw.as_ref().map_or(&[], AsRef::as_ref)
+    }
+    /// The name of `font`, an entry of the font table, up to its first NUL.
+    pub(super) fn font_name(&self, font: &Font) -> &[u8] {
+        until_nul(&self.extradata()[font.name.clone()])
     }
     fn fallback(&mut self) {
         self.fallback = true;
@@ -132,7 +118,6 @@ impl Configuration {
     // Splitting the style and font reads into helpers costs up to 2.32% more instructions.
     pub(super) fn poll(
         &mut self,
-        _pool: &Budget,
         limits: Limits,
         funding: &mut Funding,
         caller: &mut WorkBudget,
@@ -170,11 +155,8 @@ impl Configuration {
                         _ => 0,
                     };
                     self.count = usize::from(u16::from_be_bytes([bytes[38], bytes[39]]));
-                    if self.count > limits.maximum_fonts {
-                        return Err(Error::Limit {
-                            requested: self.count,
-                            maximum: limits.maximum_fonts,
-                        });
+                    if self.count > limits.max_fonts {
+                        return Err(Error::Policy("mov_text font count"));
                     }
                     let enough = self
                         .count
@@ -193,8 +175,7 @@ impl Configuration {
                         // a style's entries are found by binary search; a
                         // unit per entry and comparison level.
                         let n = self.fonts.len();
-                        let levels = usize::try_from(usize::BITS - n.leading_zeros())
-                            .map_err(|_| Error::Overflow)?;
+                        let levels = (usize::BITS - n.leading_zeros()) as usize;
                         if !funding.pay(1 + n * levels, caller)? {
                             return Ok(false);
                         }
@@ -205,12 +186,7 @@ impl Configuration {
                         self.phase = Phase::Header;
                         continue;
                     }
-                    // Carrying extradata in the typed font phase costs up to 0.327% more instructions.
-                    let raw = self
-                        .raw
-                        .as_ref()
-                        .ok_or(Error::Invalid("mov_text font table without extradata"))?;
-                    let bytes = raw.as_ref();
+                    let bytes = self.extradata();
                     let Some(header) = bytes.get(self.at..self.at.saturating_add(3)) else {
                         self.fallback();
                         continue;
@@ -239,12 +215,10 @@ impl Configuration {
                         return Ok(false);
                     }
                     let range = self.at + 3..end;
-                    self.fonts
-                        .try_push(Font {
-                            id,
-                            name: range.clone(),
-                        })
-                        .map_err(|e| e.error)?;
+                    self.fonts.try_push(Font {
+                        id,
+                        name: range.clone(),
+                    })?;
                     if id == self.style.font {
                         self.default_font = Some(range);
                     }
@@ -309,21 +283,36 @@ impl Configuration {
         let color = (u32::from(255 - style.alpha) << 24) | style.color;
         let background = if defaults { 0 } else { self.background };
         let align = if defaults { 2 } else { self.alignment };
-        write!(h,"[Script Info]\n; Script generated by FFmpeg/Lavc63.1.100\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nScaledBorderAndShadow: yes\nYCbCr Matrix: None\n\n[V4+ Styles]\n").map_err(|_|Error::Overflow)?;
+        write!(
+            h,
+            crate::ass_header!(
+                "PlayResX: {width}\nPlayResY: {height}\n",
+                "ScaledBorderAndShadow: yes\nYCbCr Matrix: None\n\n[V4+ Styles]\n",
+            ),
+            width = width,
+            height = height,
+        )
+        .map_err(|_| Error::Overflow)?;
         h.append(b"Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,")?;
         if let Some(range) = self.default_font.as_ref().filter(|_| !defaults) {
-            // Carrying the name and extradata in typed phases costs up to 0.327% more instructions.
-            let raw = self
-                .raw
-                .as_ref()
-                .ok_or(Error::Invalid("mov_text font table without extradata"))?;
-            let bytes = &raw.as_ref()[range.clone()];
-            h.append(until_nul(bytes))?;
+            h.append(until_nul(&self.extradata()[range.clone()]))?;
         } else {
             h.append(b"Arial")?;
         }
-        write!(h,",{},&H{:x},&H{:x},&H{:x},&H{:x},{},{},{},0,100,100,0,0,1,1,0,{},10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",style.size,color,color,background,background,
-               -i32::from(style.face&1!=0),-i32::from(style.face&2!=0),-i32::from(style.face&4!=0),align).map_err(|_|Error::Overflow)?;
+        write!(
+            h,
+            ",{},&H{:x},&H{:x},&H{:x},&H{:x},{},{},{},0,100,100,0,0,1,1,0,{},10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+            style.size,
+            color,
+            color,
+            background,
+            background,
+            -i32::from(style.face & 1 != 0),
+            -i32::from(style.face & 2 != 0),
+            -i32::from(style.face & 4 != 0),
+            align,
+        )
+        .map_err(|_| Error::Overflow)?;
         Ok(h)
     }
 }

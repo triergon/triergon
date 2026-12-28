@@ -11,6 +11,7 @@
 )]
 
 mod codebook;
+pub mod compat;
 mod floor0;
 mod floor1;
 mod mapping;
@@ -21,20 +22,22 @@ mod tables;
 mod window;
 
 use triergon_bitstream::LsbReader;
+use triergon_codec::SampleFormat;
 use triergon_codec::mdct::Imdct;
-use triergon_codec::{
-    AudioDecoder, BudgetVec, DownmixLevels, Reservation, native_order, vorbis_order,
+use triergon_codec::{AudioDecoder, BudgetVec, Decoded, Reservation, native_order, vorbis_order};
+pub use triergon_codec::{
+    AudioFrame, Budget, ChannelLayout, Concealment, DecodeError, Error, Speaker,
 };
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 use triergon_framing::vorbis::{VorbisHeaders, VorbisIdentification};
 
+use compat::ffmpeg::Policy;
 use floor0::Coefficients;
 use floor1::Points;
 use mapping::{Mapping, Mode, decouple};
 use residue::Member;
-use setup::{Floor, Setup, ilog};
+use setup::{FloorIndex, Setup, ilog};
 use spectra::Spectra;
-use window::{Block, Slopes, fade_out, fold, overlap_add};
+use window::{Block, Blocks, Slopes, fold, overlap_add};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,21 +58,22 @@ impl Default for Limits {
 }
 
 /// The floor one channel decoded in the current packet.
-#[derive(Clone, Copy, Debug)]
-enum Curve {
-    /// No energy: the channel's output is zero.
-    Unused,
-    /// Floor 0 with this amplitude and the channel's `coefficients`.
-    Lsp(u64),
-    /// Floor 1 with the channel's `points`.
-    Linear,
-}
-
 #[derive(Clone, Debug)]
-struct ChannelFloor {
-    curve: Curve,
-    points: Points,
-    coefficients: Coefficients,
+#[expect(
+    clippy::large_enum_variant,
+    reason = "preallocated scratch avoids packet allocations"
+)]
+enum ChannelFloor {
+    Unused,
+    Lsp {
+        index: u8,
+        amplitude: u64,
+        coefficients: Coefficients,
+    },
+    Linear {
+        index: u8,
+        points: Points,
+    },
 }
 
 /// A Vorbis I decoder.
@@ -77,16 +81,16 @@ struct ChannelFloor {
 /// Each audio packet yields the samples from the centre of the previous block to the
 /// centre of its own, `previous / 4 + current / 4` per channel; the first packet after
 /// construction or [`Decoder::reset`] only primes the overlap and yields none.
-/// Planes follow FFmpeg's native channel order.
+/// Planes follow the `triergon-codec` channel order.
 #[derive(Debug)]
 pub struct Decoder {
     sample_rate: u32,
     layout: ChannelLayout,
     /// Output plane of each coded channel.
     planes: [u8; ChannelLayout::CAPACITY],
-    blocksizes: [usize; 2],
+    blocksizes: Blocks<usize>,
     setup: Setup,
-    imdct: [Imdct; 2],
+    imdct: Blocks<Imdct>,
     slopes: Slopes,
     /// The spectrum of each channel in the current block.
     spectra: Spectra,
@@ -101,10 +105,8 @@ pub struct Decoder {
     previous: Option<Block>,
     /// Charge of the output frame the last packet sized.
     output: Reservation,
+    policy: Policy,
 }
-
-/// Scale of the inverse MDCT that gives output at full scale 1.0.
-const IMDCT_SCALE: f64 = 1.0;
 
 impl Decoder {
     /// A decoder for `configuration`, the identification, comment and setup headers
@@ -122,7 +124,7 @@ impl Decoder {
     /// As [`Decoder::new`], charging the caller's pool.
     pub fn new_in(configuration: &[u8], budget: &Budget) -> Result<Decoder, DecodeError> {
         let headers = VorbisHeaders::from_laced(configuration)
-            .map_err(|_| DecodeError::Invalid("Vorbis configuration"))?;
+            .map_err(|error| header_error(error, "truncated Vorbis configuration"))?;
         Decoder::from_headers_in(
             headers.identification,
             headers.comment,
@@ -139,10 +141,8 @@ impl Decoder {
         setup: &[u8],
         budget: &Budget,
     ) -> Result<Decoder, DecodeError> {
-        let id = VorbisIdentification::parse(identification).map_err(|error| match error {
-            Error::Unsupported(what) => DecodeError::Unsupported(what),
-            _ => DecodeError::Invalid("identification header"),
-        })?;
+        let id = VorbisIdentification::parse(identification)
+            .map_err(|error| header_error(error, "truncated Vorbis identification header"))?;
         if !comment.starts_with(b"\x03vorbis") {
             return Err(DecodeError::Invalid("comment header"));
         }
@@ -154,15 +154,11 @@ impl Decoder {
         let setup = Setup::parse(setup, channels, blocksizes, budget)?;
 
         let half = blocksizes[1] / 2;
+        // Unit scale puts the output at full scale 1.0.
         let imdct = [
-            Imdct::new(blocksizes[0], IMDCT_SCALE, budget)?,
-            Imdct::new(blocksizes[1], IMDCT_SCALE, budget)?,
+            Imdct::new(blocksizes[0], 1.0, budget)?,
+            Imdct::new(blocksizes[1], 1.0, budget)?,
         ];
-        let floor = ChannelFloor {
-            curve: Curve::Unused,
-            points: [0; floor1::MAX_POINTS],
-            coefficients: [0.0; floor0::MAX_ORDER],
-        };
         let interleaves = setup.residues.iter().any(residue::Residue::interleaves);
         let classes = setup
             .residues
@@ -174,12 +170,12 @@ impl Decoder {
             sample_rate: id.sample_rate,
             layout,
             planes,
-            blocksizes,
-            imdct,
+            blocksizes: Blocks(blocksizes),
+            imdct: Blocks(imdct),
             slopes: Slopes::new(blocksizes, budget)?,
             spectra: Spectra::new(channels, half, budget)?,
             overlap: Spectra::new(channels, half, budget)?,
-            floors: BudgetVec::try_filled(budget, floor, channels)?,
+            floors: BudgetVec::try_filled(budget, ChannelFloor::Unused, channels)?,
             dct: BudgetVec::try_filled(budget, 0.0, half)?,
             scratch: residue::Scratch {
                 interleaved: BudgetVec::try_filled(
@@ -192,7 +188,15 @@ impl Decoder {
             setup,
             previous: None,
             output: Reservation::empty(budget),
+            policy: Policy::Specification,
         })
+    }
+
+    /// Selects the coupling convention and how subsequent packets handle exhaustion.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Output sample rate.
@@ -212,11 +216,19 @@ impl Decoder {
     /// # Errors
     ///
     /// Refuses an invalid audio packet or a storage charge the pool cannot cover.
-    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
+    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
+        self.decode_packet(au, out).inspect_err(|_| out.clear())
+    }
+
+    fn decode_packet(
+        &mut self,
+        au: &[u8],
+        out: &mut AudioFrame,
+    ) -> Result<Concealment, DecodeError> {
         let r = &mut LsbReader::new(au);
-        let mode = self.read_mode(r).inspect_err(|_| out.clear())?;
+        let mode = self.read_mode(r)?;
         let block = mode.block;
-        let half = self.blocksizes[block as usize] / 2;
+        let half = self.blocksizes[block] / 2;
         let Decoder {
             setup,
             spectra,
@@ -225,19 +237,51 @@ impl Decoder {
             ..
         } = self;
         let mapping = &setup.mappings[usize::from(mode.mapping)];
-        decode_floors(setup, mapping, r, floors).inspect_err(|_| out.clear())?;
-        // Spectral lines past `coded` are zero in every channel until the transform.
-        let coded = decode_residues(setup, mapping, r, half, floors, spectra, scratch);
-        for step in mapping.coupling.iter().rev() {
-            let (magnitude, angle) =
-                spectra.pair_mut(usize::from(step.magnitude), usize::from(step.angle));
-            decouple(&mut magnitude[..coded], &mut angle[..coded]);
+        let floors_read = decode_floors(setup, mapping, r, floors);
+        if r.overrun() && self.policy == Policy::Specification {
+            floors.fill(ChannelFloor::Unused);
+            self.synthesize(block, 0, out)?;
+            return Ok(Concealment::INPUT_TRUNCATED);
         }
-        apply_floors(setup, mapping, block, floors, spectra, coded);
-        self.synthesize(block, out).inspect_err(|_| out.clear())
+        floors_read?;
+        // Spectral lines past `coded` are zero in every channel until the transform.
+        let mut residue_start = *r;
+        let mut coded = decode_residues::<true>(setup, mapping, r, half, floors, spectra, scratch);
+        let exhausted = r.overrun();
+        if exhausted && self.policy == Policy::Specification {
+            // Replay only an exhausted residue to remove vectors decoded from implied bits.
+            // Checking every partition for exhaustion adds 1.664989% instructions on stereo.
+            coded = decode_residues::<false>(
+                setup,
+                mapping,
+                &mut residue_start,
+                half,
+                floors,
+                spectra,
+                scratch,
+            );
+        }
+        for step in mapping.coupling.iter().rev() {
+            let channels = [usize::from(step.magnitude), usize::from(step.angle)];
+            // Setup refuses a step that couples a channel with itself.
+            let Some([magnitude, angle]) = spectra.disjoint_mut(channels) else {
+                continue;
+            };
+            let (magnitude, angle) = (&mut magnitude[..coded], &mut angle[..coded]);
+            match self.policy {
+                Policy::Specification => decouple::<false>(magnitude, angle),
+                Policy::Reference => decouple::<true>(magnitude, angle),
+            }
+        }
+        self.synthesize(block, coded, out)?;
+        Ok(if exhausted {
+            Concealment::INPUT_TRUNCATED
+        } else {
+            Concealment::default()
+        })
     }
 
-    /// Drop the overlap after a discontinuity: the next packet primes it again.
+    /// Clears the overlap after a discontinuity. The next packet primes it again.
     pub fn reset(&mut self) {
         self.previous = None;
     }
@@ -262,18 +306,24 @@ impl Decoder {
         Ok(mode)
     }
 
-    /// Inverse MDCT and overlap-add of every channel into `out` (sections 4.3.7, 4.3.8).
-    fn synthesize(&mut self, block: Block, out: &mut AudioFrame) -> Result<(), DecodeError> {
-        let half = self.blocksizes[block as usize] / 2;
+    /// Applies each floor curve, inverse MDCT and overlap-add (sections 4.3.6–4.3.8).
+    fn synthesize(
+        &mut self,
+        block: Block,
+        coded: usize,
+        out: &mut AudioFrame,
+    ) -> Result<(), DecodeError> {
+        let half = self.blocksizes[block] / 2;
         let quarter = half / 2;
-        let len = self.previous.map_or(0, |previous| {
-            self.blocksizes[previous as usize] / 4 + quarter
-        });
+        let len = self
+            .previous
+            .map_or(0, |previous| self.blocksizes[previous] / 4 + quarter);
         out.try_resize(self.layout.channels(), len, &mut self.output)?;
         out.layout = self.layout;
         out.sample_rate = self.sample_rate;
         out.samples_per_channel = len;
-        let imdct = &mut self.imdct[block as usize];
+        out.sample_format = SampleFormat::Float;
+        let imdct = &mut self.imdct[block];
         let dct = &mut self.dct[..half];
         for ((spectrum, saved), (floor, &plane)) in self
             .spectra
@@ -282,25 +332,55 @@ impl Decoder {
             .zip(self.floors.iter().zip(&self.planes))
         {
             let lapped = self.previous.map(|previous| {
-                let len = self.blocksizes[previous as usize] / 4;
+                let len = self.blocksizes[previous] / 4;
                 (&saved[..len], self.slopes.between(previous, block))
             });
             let out = &mut out.planes[usize::from(plane)];
-            if matches!(floor.curve, Curve::Unused) {
+            let active = match floor {
+                ChannelFloor::Lsp {
+                    index,
+                    amplitude,
+                    coefficients,
+                } => {
+                    self.setup.lsp_floors[usize::from(*index)].apply(
+                        block,
+                        *amplitude,
+                        coefficients,
+                        &mut spectrum[..coded],
+                    );
+                    true
+                }
+                ChannelFloor::Linear { index, points } => {
+                    self.setup.linear_floors[usize::from(*index)]
+                        .apply(points, &mut spectrum[..coded]);
+                    true
+                }
+                ChannelFloor::Unused => false,
+            };
+            if !active {
                 if let Some((previous, slope)) = lapped {
-                    fade_out(previous, slope, out);
+                    overlap_add::<true>(previous, &[], slope, out);
                 }
                 saved[..quarter].fill(0.0);
             } else {
                 imdct.dct4(&spectrum[..half], dct);
                 if let Some((previous, slope)) = lapped {
-                    overlap_add(previous, dct, slope, out);
+                    overlap_add::<false>(previous, dct, slope, out);
                 }
                 fold(dct, &mut saved[..quarter]);
             }
         }
         self.previous = Some(block);
         Ok(())
+    }
+}
+
+fn header_error(error: Error, truncated: &'static str) -> DecodeError {
+    match error {
+        Error::Invalid(detail) => DecodeError::Invalid(detail),
+        Error::Unsupported(detail) => DecodeError::Unsupported(detail),
+        Error::Truncated => DecodeError::Invalid(truncated),
+        error => error.into(),
     }
 }
 
@@ -312,17 +392,26 @@ fn decode_floors(
     floors: &mut [ChannelFloor],
 ) -> Result<(), DecodeError> {
     for (floor, &submap) in floors.iter_mut().zip(mapping.mux.iter()) {
-        let number = mapping.submaps[usize::from(submap)].floor;
-        floor.curve = match &setup.floors[usize::from(number)] {
-            Floor::Lsp(lsp) => match lsp.decode(r, &setup.codebooks, &mut floor.coefficients)? {
-                Some(amplitude) => Curve::Lsp(amplitude),
-                None => Curve::Unused,
-            },
-            Floor::Linear(linear) => {
-                if linear.decode(r, &setup.codebooks, &mut floor.points) {
-                    Curve::Linear
+        *floor = match mapping.submaps[usize::from(submap)].floor {
+            FloorIndex::Lsp(index) => {
+                let lsp = &setup.lsp_floors[usize::from(index)];
+                let mut coefficients = [0.0; floor0::MAX_ORDER];
+                match lsp.decode(r, &setup.codebooks, &mut coefficients)? {
+                    Some(amplitude) => ChannelFloor::Lsp {
+                        index,
+                        amplitude,
+                        coefficients,
+                    },
+                    None => ChannelFloor::Unused,
+                }
+            }
+            FloorIndex::Linear(index) => {
+                let linear = &setup.linear_floors[usize::from(index)];
+                let mut points = [0; floor1::MAX_POINTS];
+                if linear.decode(r, &setup.codebooks, &mut points) {
+                    ChannelFloor::Linear { index, points }
                 } else {
-                    Curve::Unused
+                    ChannelFloor::Unused
                 }
             }
         };
@@ -333,7 +422,8 @@ fn decode_floors(
 /// Residue decode by submap (sections 4.3.3, 4.3.4): a channel's residue is coded if
 /// its floor is used or it is coupled with a channel whose floor is. Returns how many
 /// leading spectral lines of any channel may be nonzero.
-fn decode_residues(
+#[inline(never)]
+fn decode_residues<const ZERO_EXTEND: bool>(
     setup: &Setup,
     mapping: &Mapping,
     r: &mut LsbReader<'_>,
@@ -344,7 +434,7 @@ fn decode_residues(
 ) -> usize {
     let mut coded = [false; ChannelLayout::CAPACITY];
     for (coded, floor) in coded.iter_mut().zip(floors) {
-        *coded = !matches!(floor.curve, Curve::Unused);
+        *coded = !matches!(floor, ChannelFloor::Unused);
     }
     for step in mapping.coupling.iter() {
         let (m, a) = (usize::from(step.magnitude), usize::from(step.angle));
@@ -369,7 +459,7 @@ fn decode_residues(
             };
             count += 1;
         }
-        let lines = setup.residues[usize::from(submap.residue)].decode(
+        let lines = setup.residues[usize::from(submap.residue)].decode::<ZERO_EXTEND>(
             r,
             &setup.codebooks,
             half,
@@ -382,30 +472,7 @@ fn decode_residues(
     coded_lines
 }
 
-/// The dot product of each channel's floor curve and residue (section 4.3.6) over the
-/// first `coded` lines; the floor leaves the zero lines after them zero.
-fn apply_floors(
-    setup: &Setup,
-    mapping: &Mapping,
-    block: Block,
-    floors: &[ChannelFloor],
-    spectra: &mut Spectra,
-    coded: usize,
-) {
-    for ((spectrum, floor), &submap) in spectra.channels_mut().zip(floors).zip(mapping.mux.iter()) {
-        let spectrum = &mut spectrum[..coded];
-        let number = mapping.submaps[usize::from(submap)].floor;
-        match (floor.curve, &setup.floors[usize::from(number)]) {
-            (Curve::Lsp(amplitude), Floor::Lsp(lsp)) => {
-                lsp.apply(block, amplitude, &floor.coefficients, spectrum);
-            }
-            (Curve::Linear, Floor::Linear(linear)) => linear.apply(&floor.points, spectrum),
-            _ => spectrum.fill(0.0),
-        }
-    }
-}
-
-/// FFmpeg's layout for `channels` coded channels and the output plane of each: the
+/// The layout for `channels` coded channels and the output plane of each: the
 /// Vorbis order mapped to native order up to 8 channels; beyond that, coded order
 /// without positions.
 fn output_layout(channels: usize) -> Option<(ChannelLayout, [u8; ChannelLayout::CAPACITY])> {
@@ -419,13 +486,11 @@ fn output_layout(channels: usize) -> Option<(ChannelLayout, [u8; ChannelLayout::
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
-        Decoder::decode(self, au, out)?;
-        Ok(None)
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
+        Ok(Decoded {
+            downmix: None,
+            concealment: Decoder::decode(self, au, out)?,
+        })
     }
 
     fn reset(&mut self) {

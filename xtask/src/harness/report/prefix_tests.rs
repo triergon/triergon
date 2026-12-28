@@ -315,7 +315,7 @@ fn the_font_features_are_registered_prefix_features() {
     let reviewed = reviewed_inputs(root).unwrap();
     for feature in &features {
         let directory = if feature.id == "font-store" {
-            "harness/features/font-store/inputs"
+            crate::fixtures::font_store::INPUTS
         } else {
             ".research/fonts/files"
         };

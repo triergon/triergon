@@ -5,17 +5,18 @@ use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, Step, WorkBudget,
 };
 use triergon_mpegts::reader::SourceEvent;
-use triergon_mpegts::reader::UnframedVideo;
+use triergon_mpegts::reader::SourceEventView;
+use triergon_mpegts::reader::UnframedVideoPolicy;
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
-use triergon_mpegts::{Reader, ReaderEvent, ReaderLimits};
+use triergon_mpegts::{Reader, ReaderConfig, ReaderEvent};
 
 const LEADING_BYTES: Error = Error::Invalid("Annex B leading bytes");
 
-fn report() -> ReaderLimits {
-    ReaderLimits {
-        unframed_video_policy: UnframedVideo::Report,
-        ..ReaderLimits::default()
+fn report() -> ReaderConfig {
+    ReaderConfig {
+        unframed_video_policy: UnframedVideoPolicy::Report,
+        ..ReaderConfig::default()
     }
 }
 
@@ -27,7 +28,7 @@ fn opaque_avc_and_hevc_report_one_original_run_at_eof() {
         transport.pes(PID, 0xe0, b"opaque\0", Some(90_000), None);
         transport.pes(PID, 0xe0, b"\0\x02tail", Some(93_000), None);
 
-        let mut strict = Drive::new(&transport.bytes, ReaderLimits::default(), 23, 1);
+        let mut strict = Drive::new(&transport.bytes, ReaderConfig::default(), 23, 1);
         loop {
             match strict.next() {
                 Err(error) => {
@@ -50,12 +51,12 @@ fn opaque_avc_and_hevc_report_one_original_run_at_eof() {
         while let Some(event) = reader.next().unwrap() {
             match event {
                 Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                    TraceEvent::Pes(_) => source_pes += 1,
-                    TraceEvent::Finished => finished = true,
+                    SourceEventView::Pes(_) => source_pes += 1,
+                    SourceEventView::Other(TraceEvent::Finished) => finished = true,
                     _ => (),
                 },
                 Event::Other(ReaderEvent::Transport(_) | ReaderEvent::Continuity { .. }) => (),
-                Event::Other(ReaderEvent::IncompleteVideo(observation)) => {
+                Event::Other(ReaderEvent::UnframedVideo(observation)) => {
                     assert!(!finished);
                     assert_eq!(source_pes, 2);
                     assert!(video.replace(observation).is_none());
@@ -76,7 +77,7 @@ fn opaque_avc_and_hevc_report_one_original_run_at_eof() {
         assert_eq!(video.clock().unwrap().pts.ticks90, Some(90_000));
         assert_eq!(video.clock().unwrap().dts.ticks90, None);
         for (origin, pts) in video.sources().iter().zip([90_000, 93_000]) {
-            let TraceEvent::Pes(pes) = origin.pes.event() else {
+            let SourceEventView::Pes(pes) = origin.pes.event() else {
                 panic!("missing original PES");
             };
             assert_eq!(pes.header.pts_raw33, Some(pts));
@@ -171,23 +172,25 @@ fn seen(raw: &[u8], chunk: usize, work: u64, route_epoch: Option<u64>) -> Vec<Se
     while let Some(event) = reader.next().unwrap() {
         seen.push(match event {
             Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                TraceEvent::Pes(pes) => Seen::Pes(pes.payload_len),
-                TraceEvent::Diagnostic(fault) => Seen::Fault(fault.kind),
-                TraceEvent::Timeline { .. } => Seen::Timeline,
-                TraceEvent::ProgramMap { active: true, .. } => Seen::Map,
+                SourceEventView::Pes(pes) => Seen::Pes(pes.payload_len),
+                SourceEventView::Other(TraceEvent::Diagnostic(fault)) => Seen::Fault(fault.kind),
+                SourceEventView::Other(TraceEvent::Timeline { .. }) => Seen::Timeline,
+                SourceEventView::ProgramMap { active: true, .. } => Seen::Map,
                 _ => continue,
             },
-            Event::Other(ReaderEvent::IncompleteVideo(video)) => Seen::Run(
+            Event::Other(ReaderEvent::UnframedVideo(video)) => Seen::Run(
                 video.bytes().as_ref().to_vec(),
                 video.clock().and_then(|clock| clock.pts.ticks90),
                 match video.ended_by().map(SourceEvent::event) {
                     None => Ended::Source,
-                    Some(TraceEvent::Diagnostic(fault)) => Ended::Fault(fault.kind),
-                    Some(TraceEvent::Continuity {
+                    Some(SourceEventView::Other(TraceEvent::Diagnostic(fault))) => {
+                        Ended::Fault(fault.kind)
+                    }
+                    Some(SourceEventView::Other(TraceEvent::Continuity {
                         outcome: ContinuityOutcome::SignalledDiscontinuity,
                         ..
-                    }) => Ended::Signalled,
-                    Some(TraceEvent::ProgramMap { .. }) => Ended::Map,
+                    })) => Ended::Signalled,
+                    Some(SourceEventView::ProgramMap { .. }) => Ended::Map,
                     Some(other) => panic!("unexpected end of a run: {other:?}"),
                 },
             ),
@@ -401,7 +404,7 @@ impl<'a> Tight<'a> {
                     return Ok(Stop::Paused(request));
                 }
                 Step::NeedInput(request) => self.supply(request)?,
-                Step::Ready(Event::Other(ReaderEvent::IncompleteVideo(video))) => {
+                Step::Ready(Event::Other(ReaderEvent::UnframedVideo(video))) => {
                     return Ok(Stop::Run(video.bytes().as_ref().to_vec()));
                 }
                 Step::Backpressure(_) => return Ok(Stop::Pressure),

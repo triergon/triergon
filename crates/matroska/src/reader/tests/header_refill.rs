@@ -69,9 +69,9 @@ fn header_refill_is_canonical_and_disabled_for_resolver_opening_seek_and_scan() 
         first,
         activity: Activity::Blocks,
     };
-    reader.stream.scan_remaining = Some(100);
+    reader.stream.scan = Some(ScanAllowance { left: 100, read: 0 });
     disabled(&reader);
-    reader.stream.scan_remaining = None;
+    reader.stream.scan = None;
     reader.control = Control::Head;
     assert!(
         reader
@@ -83,7 +83,7 @@ fn header_refill_is_canonical_and_disabled_for_resolver_opening_seek_and_scan() 
     wrong.maximum += 1;
     assert!(matches!(
         reader.header_refill_for_request(&wrong),
-        Err(Error::Invalid("canonical header supply identity changed"))
+        Err(Error::Internal("canonical header supply identity changed"))
     ));
     assert_eq!(reader.position(), 0);
 }

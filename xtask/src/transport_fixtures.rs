@@ -12,6 +12,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::corpus::{Paths, authored};
+use crate::fixtures::ts::{
+    CLOCK_MODULUS, Fill, Mux as Transport, Pes as Part, m2ts as wrap_m2ts, pat, pmt,
+};
 use crate::harness::worker;
 use crate::json::{self, Value};
 use crate::sha256;
@@ -28,7 +31,6 @@ const ORIGINAL_INPUTS_SHA: &str =
 const OPERATION: &str = "mpegts-access-unit-packets";
 const PROGRAM: u16 = 7;
 const PID: u16 = 256;
-const CLOCK_MODULUS: u64 = 1 << 33;
 const DVB_EAC3: &str = "harness/fixtures/hls/dvb-hevc-eac3-32000.ts";
 
 const ATSC_EAC3_SEED: &str = "harness/fixtures/hls/replay-avc-eac3-00.ts";
@@ -76,6 +78,7 @@ const SOURCES: [(&str, &str); 9] = [
 pub fn source_inputs() -> Vec<String> {
     [
         "xtask/src/transport_fixtures.rs",
+        "xtask/src/fixtures/ts.rs",
         "harness/features/mpegts-access-units/contract.json",
         "harness/features/mpegts-access-units/corpus.json",
     ]
@@ -85,12 +88,6 @@ pub fn source_inputs() -> Vec<String> {
     .collect()
 }
 
-fn text<'a>(v: &'a Value, key: &str) -> R<&'a str> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing {key}"))
-}
-
 fn cases(v: &Value) -> R<&[Value]> {
     v.get("cases")
         .and_then(Value::as_array)
@@ -98,15 +95,13 @@ fn cases(v: &Value) -> R<&[Value]> {
 }
 
 fn entities(row: &Value) -> &[Value] {
-    row.get("entities")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    json::items(row, "entities")
 }
 
 fn checked_input(root: &Path, record: &Value) -> R<String> {
-    let path = text(record, "file")?;
+    let path = record.text("file")?;
     let raw = fs::read(root.join(path)).map_err(|e| format!("{path}: {e}"))?;
-    if sha256::hex(&raw) != text(record, "sha256")? {
+    if sha256::hex(&raw) != record.text("sha256")? {
         return Err(format!("original input changed: {path}"));
     }
     Ok(path.to_owned())
@@ -197,69 +192,7 @@ fn original(root: &Path) -> R<Vec<Case>> {
         .collect()
 }
 
-// Independent fixture writer: H.222.0 PAT/PMT CRC, adaptation stuffing,
-// continuity counters and finite PES.
-struct Transport {
-    bytes: Vec<u8>,
-    counters: [u8; 8192],
-}
-
 impl Transport {
-    fn new() -> Self {
-        Self {
-            bytes: Vec::new(),
-            counters: [0; 8192],
-        }
-    }
-
-    fn payload(&mut self, pid: u16, raw: &[u8]) {
-        self.payload_chunks(pid, raw, 184);
-    }
-
-    fn payload_chunks(&mut self, pid: u16, raw: &[u8], size: usize) {
-        for (index, chunk) in raw.chunks(size).enumerate() {
-            let mut packet = [0xff; 188];
-            let cc = &mut self.counters[usize::from(pid)];
-            packet[..4].copy_from_slice(&[
-                0x47,
-                ((pid >> 8) as u8) | if index == 0 { 0x40 } else { 0 },
-                pid as u8,
-                0x10 | *cc,
-            ]);
-            *cc = (*cc + 1) & 15;
-            let at = if chunk.len() == 184 {
-                4
-            } else {
-                packet[3] |= 0x20;
-                packet[4] = (183 - chunk.len()) as u8;
-                if packet[4] != 0 {
-                    packet[5] = 0;
-                }
-                188 - chunk.len()
-            };
-            packet[at..].copy_from_slice(chunk);
-            self.bytes.extend_from_slice(&packet);
-        }
-    }
-
-    fn section(&mut self, pid: u16, mut section: Vec<u8>) {
-        let mut crc = u32::MAX;
-        for byte in &section {
-            crc ^= u32::from(*byte) << 24;
-            for _ in 0..8 {
-                crc = (crc << 1)
-                    ^ if crc & 0x8000_0000 != 0 {
-                        0x04c1_1db7
-                    } else {
-                        0
-                    };
-            }
-        }
-        section.extend_from_slice(&crc.to_be_bytes());
-        section.insert(0, 0);
-        self.payload(pid, &section);
-    }
-
     fn tables(&mut self, codec: &Codec, descriptors: &[u8]) -> R<()> {
         self.tables_for(&[(codec, PID, descriptors)])
     }
@@ -278,57 +211,12 @@ impl Transport {
                 return Err("DVB AC-3 descriptor requires its flags byte".into());
             }
         }
-        self.section(
-            0,
-            vec![0, 0xb0, 13, 0, 9, 0xc1, 0, 0, 0, PROGRAM as u8, 0xf0, 0],
-        );
-        let mut pmt = vec![
-            2,
-            0xb0,
-            (13 + streams.iter().map(|(_, _, d)| 5 + d.len()).sum::<usize>()) as u8,
-            0,
-            PROGRAM as u8,
-            0xc1 | (version << 1),
-            0,
-            0,
-            0xe1,
-            0,
-            0xf0,
-            0,
-        ];
-        for (codec, pid, descriptors) in streams {
-            pmt.extend_from_slice(&[
-                codec.stream_type,
-                0xe0 | (pid >> 8) as u8,
-                *pid as u8,
-                0xf0,
-                descriptors.len() as u8,
-            ]);
-            pmt.extend_from_slice(descriptors);
-        }
-        self.section(4096, pmt);
+        self.section(0, &pat(9, &[(PROGRAM, 4096)]), Fill::Adaptation);
+        let streams = streams
+            .iter()
+            .map(|(codec, pid, descriptors)| (codec.stream_type, *pid, *descriptors));
+        self.section(4096, &pmt(PROGRAM, version, PID, streams), Fill::Adaptation);
         Ok(())
-    }
-
-    fn pcr(&mut self, base: u64, discontinuity: bool) {
-        let mut packet = [0xff; 188];
-        packet[..6].copy_from_slice(&[
-            0x47,
-            (PID >> 8) as u8,
-            PID as u8,
-            0x20 | (self.counters[usize::from(PID)].wrapping_sub(1) & 15),
-            183,
-            0x10 | if discontinuity { 0x80 } else { 0 },
-        ]);
-        packet[6..12].copy_from_slice(&[
-            (base >> 25) as u8,
-            (base >> 17) as u8,
-            (base >> 9) as u8,
-            (base >> 1) as u8,
-            ((base & 1) as u8) << 7 | 0x7e,
-            0,
-        ]);
-        self.bytes.extend_from_slice(&packet);
     }
 
     fn pes(&mut self, stream_id: u8, part: &Part<'_>) -> R<()> {
@@ -336,54 +224,7 @@ impl Transport {
     }
 
     fn pes_at(&mut self, pid: u16, stream_id: u8, part: &Part<'_>) -> R<()> {
-        self.pes_at_chunks(pid, stream_id, part, 184)
-    }
-
-    fn pes_at_chunks(&mut self, pid: u16, stream_id: u8, part: &Part<'_>, size: usize) -> R<()> {
-        let mut optional = Vec::new();
-        for (value, prefix) in [
-            (part.pts, if part.dts.is_some() { 3 } else { 2 }),
-            (part.dts, 1),
-        ] {
-            if let Some(value) = value {
-                if value >= CLOCK_MODULUS {
-                    return Err("clock exceeds 33 source bits".into());
-                }
-                optional.extend_from_slice(&[
-                    (prefix << 4) | ((value >> 29) as u8 & 0x0e) | 1,
-                    (value >> 22) as u8,
-                    ((value >> 14) as u8 & 0xfe) | 1,
-                    (value >> 7) as u8,
-                    ((value << 1) as u8 & 0xfe) | 1,
-                ]);
-            }
-        }
-        let length = if part.unbounded {
-            0
-        } else {
-            u16::try_from(part.body.len() + optional.len() + 3).map_err(|e| e.to_string())?
-        };
-        let mut pes = vec![
-            0,
-            0,
-            1,
-            stream_id,
-            (length >> 8) as u8,
-            length as u8,
-            if part.aligned { 0x84 } else { 0x80 },
-            if part.dts.is_some() {
-                0xc0
-            } else if part.pts.is_some() {
-                0x80
-            } else {
-                0
-            },
-            optional.len() as u8,
-        ];
-        pes.extend(optional);
-        pes.extend_from_slice(part.body);
-        self.payload_chunks(pid, &pes, size);
-        Ok(())
+        self.append_pes(pid, stream_id, part, 184)
     }
 
     fn finish(self, m2ts: bool) -> Vec<u8> {
@@ -394,19 +235,9 @@ impl Transport {
     }
 }
 
-/// Give each whole transport packet the four-byte extra header of its carrier.
-fn wrap_m2ts(input: &[u8], header: impl Fn(u32) -> u32) -> Vec<u8> {
-    let mut output = Vec::with_capacity(input.len() / 188 * 192);
-    for (index, packet) in input.chunks_exact(188).enumerate() {
-        output.extend_from_slice(&header(index as u32).to_be_bytes());
-        output.extend_from_slice(packet);
-    }
-    output
-}
-
 /// Convert a TS188 fixture with 100 microseconds between packet arrivals.
 pub fn program_m2ts(source: &Path, target: &Path) -> R<()> {
-    let bytes = fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let bytes = crate::files::read(source)?;
     if bytes.is_empty() || !bytes.len().is_multiple_of(188) {
         return Err("input is not whole TS188 packets".into());
     }
@@ -414,7 +245,7 @@ pub fn program_m2ts(source: &Path, target: &Path) -> R<()> {
         return Err(format!("packet {index} has no sync byte"));
     }
     let output = wrap_m2ts(&bytes, |index| index.wrapping_mul(2700) & 0x3fff_ffff);
-    fs::write(target, output).map_err(|e| format!("{}: {e}", target.display()))
+    crate::files::write(target, output)
 }
 
 struct Codec {
@@ -425,14 +256,6 @@ struct Codec {
     bytes: Vec<u8>,
     first: usize,
     header: usize,
-}
-
-struct Part<'a> {
-    body: &'a [u8],
-    pts: Option<u64>,
-    dts: Option<u64>,
-    unbounded: bool,
-    aligned: bool,
 }
 
 fn part(body: &[u8], pts: Option<u64>, dts: Option<u64>) -> Part<'_> {
@@ -631,13 +454,10 @@ fn audio(root: &Path, ac3: bool) -> R<Codec> {
         let trace = json::parse(std::str::from_utf8(&trace).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         let trace = trace.get("data").ok_or("missing source data")?;
-        let tracks = trace
-            .get("tracks")
-            .and_then(Value::as_array)
-            .ok_or("missing source tracks")?;
+        let tracks = trace.list("tracks")?;
         if !tracks
             .iter()
-            .any(|t| t.get("private").and_then(Value::as_str) == Some("118856e500"))
+            .any(|t| json::string_field(t, "private") == Some("118856e500"))
         {
             return Err("AAC source is no longer LC/48kHz/mono".into());
         }
@@ -650,8 +470,8 @@ fn audio(root: &Path, ac3: bool) -> R<Codec> {
                     .find(|packet| packet.get("track") == Some(&Value::int(1)))
             })
             .ok_or("missing source AAC packet")?;
-        let payload: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
-        if packet.get("payload").and_then(Value::as_str) != Some(payload.as_str()) {
+        let payload = crate::files::hex(&body);
+        if json::string_field(packet, "payload") != Some(payload.as_str()) {
             return Err("AAC raw bytes differ from the recorded LC source".into());
         }
         let length = body.len() + 7;
@@ -775,7 +595,7 @@ fn interleaved_audio_case(ac3: &Codec, aac: &Codec, second_ac3: bool) -> R<Case>
 fn coded_input<'a>(cases: &'a [Case], id: &str) -> R<&'a [u8]> {
     cases
         .iter()
-        .find(|case| case.row.get("id").and_then(Value::as_str) == Some(id))
+        .find(|case| json::string_field(&case.row, "id") == Some(id))
         .and_then(|case| case.bytes.as_deref())
         .ok_or_else(|| format!("missing coded input {id}"))
 }
@@ -942,51 +762,41 @@ fn adts_unbounded_cases(codec: &Codec) -> R<[Case; 4]> {
     ])
 }
 
-fn loas_element(aac: &[u8], reuse_config: bool) -> R<Vec<u8>> {
-    // ISO/IEC 14496-3 §1.7.3: one stream, one subframe and a byte length.
-    let mut mux = Vec::new();
-    let mut used = 0;
-    let mut write = |value: u16, width: u8| {
-        for shift in (0..width).rev() {
-            if used == 0 {
-                mux.push(0);
-            }
-            *mux.last_mut().unwrap() |= ((value >> shift & 1) as u8) << (7 - used);
-            used = (used + 1) % 8;
+/// An ISO/IEC 14496-3 §1.7.3 AudioSyncStream with one AAC layer. A
+/// configuration uses a 48 kHz mono AAC-LC AudioSpecificConfig.
+fn loas_aac(payload: &[u8], configured: bool, subframes: u8) -> Option<Vec<u8>> {
+    let mut mux = crate::fixtures::BitWriter::default();
+    mux.flag(!configured);
+    if configured {
+        // Version zero, shared time framing, one program and layer.
+        mux.put(1 << 13 | u32::from(subframes.checked_sub(1)?) << 7, 15);
+        mux.put(0x1188, 16); // 1024 samples per frame
+        mux.put(0, 3); // Variable payload length.
+        mux.put(255, 8); // Variable-rate buffer fullness.
+        mux.put(0, 2); // No other data or header CRC.
+    }
+    for _ in 0..subframes {
+        for _ in 0..payload.len() / 255 {
+            mux.put(255, 8);
         }
-    };
-    write(u16::from(reuse_config), 1);
-    if !reuse_config {
-        write(0, 1); // audioMuxVersion
-        write(1, 1); // allStreamsSameTimeFraming
-        write(0, 6 + 4 + 3); // subframe, program and layer counts minus one
-        write(0x1188, 16); // AAC-LC, 48 kHz, mono, 1024 samples
-        write(0, 3); // frameLengthType
-        write(255, 8); // latmBufferFullness
-        write(0, 2); // no other data or CRC
+        mux.put((payload.len() % 255) as u32, 8);
+        for &byte in payload {
+            mux.put(u32::from(byte), 8);
+        }
     }
-    let mut chunks = aac.chunks_exact(255);
-    for _ in &mut chunks {
-        write(255, 8);
-    }
-    write(chunks.remainder().len() as u16, 8);
-    for &byte in aac {
-        write(u16::from(byte), 8);
-    }
-    let length = u16::try_from(mux.len()).map_err(|_| "LOAS element too large")?;
-    if length > 0x1fff {
-        return Err("LOAS element too large".into());
-    }
+    let length = u16::try_from(mux.data.len())
+        .ok()
+        .filter(|&n| n <= 0x1fff)?;
     let [high, low] = length.to_be_bytes();
-    let mut envelope = vec![0x56, 0xe0 | high, low];
-    envelope.extend(mux);
-    Ok(envelope)
+    let mut frame = vec![0x56, 0xe0 | high, low];
+    frame.extend(mux.data);
+    Some(frame)
 }
 
 fn latm_cases(aac: &Codec) -> R<[Case; 8]> {
     let raw = &aac.bytes[aac.header..aac.first];
-    let first = loas_element(raw, false)?;
-    let next = loas_element(raw, true)?;
+    let first = loas_aac(raw, true, 1).ok_or("LOAS element too large")?;
+    let next = loas_aac(raw, false, 1).ok_or("LOAS element too large")?;
     let codec = Codec {
         name: "latm-aac-lc",
         stream_type: 0x11,
@@ -1236,7 +1046,7 @@ fn contract(cases: &[Case]) -> R<Value> {
             Value::strings(
                 cases
                     .iter()
-                    .map(|c| text(&c.row, "profile"))
+                    .map(|c| c.row.text("profile"))
                     .collect::<R<Vec<_>>>()?,
             ),
         ),
@@ -1270,7 +1080,7 @@ impl Recording<'_> {
 }
 
 fn reference(root: &Path, input: &Path, row: &Value, recording: Recording<'_>) -> R<Value> {
-    let id = text(row, "id")?;
+    let id = row.text("id")?;
     let mut argv: Vec<OsString> = vec![recording.worker.into(), "ts-au-fold".into(), input.into()];
     argv.extend(crate::harness::report::case_arguments(row));
     let Some(done) = worker::run_in(&argv, &[], Some(root), worker::DEFAULT_TIMEOUT)? else {
@@ -1320,7 +1130,7 @@ fn save_reference_result(
         && observation
             .get("data")
             .filter(|data| **data != Value::Null)
-            .is_some_and(|data| text(data, "operation").ok() != Some(OPERATION))
+            .is_some_and(|data| data.text("operation").ok() != Some(OPERATION))
     {
         return Err("reference worker ran a different operation".into());
     }
@@ -1329,19 +1139,13 @@ fn save_reference_result(
 
 // Bind completion/refusal facts and work, excluding raw logs and timing data.
 fn observation_hash(observation: &Value) -> String {
-    let mut data = observation.get("data").cloned().unwrap_or(Value::Null);
+    let mut data = json::or_null(observation, "data");
     if let Value::Object(fields) = &mut data {
         fields.retain(|(key, _)| key != "elapsed_ns");
     }
     let stable = Value::object([
-        (
-            "status",
-            observation.get("status").cloned().unwrap_or(Value::Null),
-        ),
-        (
-            "exit",
-            observation.get("exit").cloned().unwrap_or(Value::Null),
-        ),
+        ("status", json::or_null(observation, "status")),
+        ("exit", json::or_null(observation, "exit")),
         ("data", data),
     ]);
     sha256::hex(json::canonical(&stable).as_bytes())
@@ -1354,7 +1158,7 @@ fn expected(observation: &Value) -> Value {
     let Some(data) = observation.get("data") else {
         return Value::Null;
     };
-    if data.get("operation").and_then(Value::as_str) != Some(OPERATION)
+    if json::string_field(data, "operation") != Some(OPERATION)
         || data.get("iterations") != Some(&Value::int(1))
         || data.get("eof") != Some(&Value::Bool(true))
     {
@@ -1415,7 +1219,7 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
                 refusal.clone(),
             )?;
         }
-        let file = text(&case.row, "file")?;
+        let file = case.row.text("file")?;
         let input = if let Some(bytes) = &case.bytes {
             let input = paths.out.join(file);
             fs::write(&input, bytes).map_err(|e| e.to_string())?;
@@ -1428,7 +1232,7 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
         }
         let (work, result_hash) = if let Some(recording) = recording {
             let observation = reference(&paths.root, &input, &case.row, recording)?;
-            let id = text(&case.row, "id")?;
+            let id = case.row.text("id")?;
             let work = expected(&observation);
             if work == Value::Null {
                 return Err(format!(
@@ -1465,10 +1269,10 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
             if structural != case.row {
                 return Err(format!(
                     "AU input, arguments or request association changed: {}",
-                    text(&case.row, "id")?
+                    case.row.text("id")?
                 ));
             }
-            let digest = text(pin, "reference_result_sha256")?;
+            let digest = pin.text("reference_result_sha256")?;
             if digest.len() != 64
                 || !digest
                     .bytes()
@@ -1652,13 +1456,13 @@ pub fn main(root: &Path, args: &[String]) -> R<()> {
             let registered =
                 crate::harness::comparison::reference_named(&identity, "ffmpeg-formats-native")?;
             let path = root
-                .join(text(&registered, "path")?)
+                .join(registered.text("path")?)
                 .canonicalize()
                 .map_err(|e| e.to_string())?;
             if worker != path {
                 return Err("reference worker differs from the registered formats build".into());
             }
-            Ok((worker, text(&registered, "sha256")?.to_owned()))
+            Ok((worker, registered.text("sha256")?.to_owned()))
         })
         .transpose()?;
     let directory = observations

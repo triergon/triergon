@@ -1,5 +1,6 @@
 //! Compare seekable MP4 range playback and dedicated video sample entries.
 
+use crate::packet_fold::Work;
 use crate::runner::{Invocation, MAX_INPUT, Result, Totals, measure};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::MediaKind;
@@ -15,7 +16,10 @@ use triergon_isobmff::{
             EncodedEditContext as EditContext, EncodedEditJob as EditJob,
             EncodedEditLimits as EditLimits, EncodedEditPlan,
         },
-        encoded::{EncodedSelection as DescriptionSelection, EncodedStreamJob as ConfigurationJob},
+        encoded::{
+            EncodedSelection as DescriptionSelection, EncodedStream,
+            EncodedStreamJob as ConfigurationJob,
+        },
         seek::SeekLimits,
     },
     config::{AacConfigurationJob, ConfigurationLimits, ObjectTypeScan},
@@ -34,30 +38,21 @@ const OPERATION: &str = "mp4-range-playback";
 const WINDOW: usize = 32 * 1024;
 const WORK: u64 = 4096;
 
-#[derive(Default)]
-struct Work {
-    packets: u64,
-    bytes: u64,
-    digest: u64,
-}
-
-impl Work {
+impl Work<()> {
     fn configuration(&mut self, tag: [u8; 4], data: &[u8]) {
         fold(&mut self.digest, u64::from(u32::from_le_bytes(tag)));
         fold(&mut self.digest, data.len() as u64);
         fold_bytes(&mut self.digest, data);
     }
 
-    fn packet(&mut self, packet: &Mp4Packet) -> Result<()> {
+    fn range_packet(&mut self, packet: &Mp4Packet) -> Result<()> {
         let row = packet
             .occurrence
             .as_ref()
             .ok_or("missing projected packet")?;
         let clock = &row.demux;
         let bytes = packet.source.payload.as_ref();
-        let skip = packet.encoded_skip_samples.unwrap_or_default();
-        let trim_start = u32::from_le_bytes(skip[..4].try_into()?);
-        let trim_end = u32::from_le_bytes(skip[4..8].try_into()?);
+        let trim = packet.sample_trim.unwrap_or_default();
         for field in [
             u64::from(row.track_id),
             signed(clock.pts.unwrap_or(i64::MIN)),
@@ -66,10 +61,10 @@ impl Work {
             packet.source.sample.range.start,
             bytes.len() as u64,
             u64::from(clock.flags),
-            u64::from(trim_start),
-            u64::from(trim_end),
-            u64::from(skip[8]),
-            u64::from(skip[9]),
+            u64::from(trim.start),
+            u64::from(trim.end),
+            0,
+            0,
         ] {
             fold(&mut self.digest, field);
         }
@@ -78,15 +73,28 @@ impl Work {
         self.bytes += bytes.len() as u64;
         Ok(())
     }
+}
 
-    fn totals(self) -> Totals {
-        Totals {
-            packets: self.packets,
-            bytes: self.bytes,
-            digest: self.digest,
-            refusal: None,
-        }
-    }
+fn read_configuration(
+    track: &MovieTrack,
+    input: &mut InputCursor,
+    major_brand: Option<[u8; 4]>,
+    description: u32,
+    grant: u64,
+    cancel: &AtomicBool,
+) -> Result<EncodedStream> {
+    let mut config = ConfigurationJob::new_range_playback(
+        track.header(),
+        track.table(),
+        input,
+        DescriptionSelection {
+            major_brand,
+            description,
+            limits: ConfigurationLimits::default(),
+        },
+    )?;
+    while config.poll(input, &mut WorkBudget::new(grant), cancel)? != CursorStatus::Ready {}
+    Ok(config.take(input, cancel)?)
 }
 
 pub(crate) fn prepare_edit(
@@ -104,32 +112,39 @@ pub(crate) fn prepare_edit(
         return Err("encoded edit requires one sample description".into());
     };
     let header = track.header();
-    let mut config = ConfigurationJob::new_range_playback(
-        header,
-        table,
+    let config = read_configuration(
+        track,
         input,
-        DescriptionSelection {
-            major_brand: movie.major_brand(),
-            description: description.index,
-            limits: ConfigurationLimits::default(),
-        },
+        movie.major_brand(),
+        description.index,
+        grant,
+        cancel,
     )?;
-    while config.poll(input, &mut WorkBudget::new(grant), cancel)? != CursorStatus::Ready {}
-    let configs = [config.take(input, cancel)?];
-    let mut job = EditJob::new_range_playback(
+    project_edits(
         EditContext {
             table,
             edits,
-            stream: &configs[0],
+            stream: &config,
             media_base: header.time_base()?,
             movie_base: movie.header().time_base()?,
         },
-        &configs,
         input,
-        EditLimits::default(),
-    )?;
+        grant,
+        cancel,
+    )
+    .map(Some)
+}
+
+fn project_edits(
+    context: EditContext<'_>,
+    input: &mut InputCursor,
+    grant: u64,
+    cancel: &AtomicBool,
+) -> Result<EncodedEditPlan> {
+    let configs = std::slice::from_ref(context.stream);
+    let mut job = EditJob::new_range_playback(context, configs, input, EditLimits::default())?;
     while job.poll(input, &mut WorkBudget::new(grant), cancel)? != CursorStatus::Ready {}
-    Ok(Some(job.take(input, cancel)?))
+    Ok(job.take(input, cancel)?)
 }
 
 #[derive(Clone, Copy)]
@@ -174,14 +189,13 @@ struct Tracks {
 
 /// Checks each track, folds the configurations the session compares and
 /// prepares the edit plans.
-// One function on purpose: the track setup inside the timed operation; a split is a hot-path change not yet measured.
 #[inline(never)]
 fn prepare_tracks(
     pool: &Budget,
     movie: &Movie,
     input: &mut InputCursor,
     cancel: &AtomicBool,
-    result: &mut Work,
+    result: &mut Work<()>,
 ) -> Result<Tracks> {
     let work = || WorkBudget::new(WORK);
     let major_brand = movie.major_brand();
@@ -219,7 +233,7 @@ fn prepare_tracks(
                 let mut scan = ObjectTypeScan::new(entry, ConfigurationLimits::default())?;
                 loop {
                     if let Some((object_type, _)) = scan.poll(&mut work())? {
-                        if object_type != 0xe0 {
+                        if object_type != triergon_bridge::subtitles::mp4_dvd::OBJECT_TYPE_VOBSUB {
                             return Err("unexpected MP4 subpicture object type".into());
                         }
                         break;
@@ -258,18 +272,14 @@ fn prepare_tracks(
             }
             None
         } else if edits.is_some() || codec.is_some() {
-            let mut config = ConfigurationJob::new_range_playback(
-                header,
-                table,
+            let config = read_configuration(
+                track,
                 input,
-                DescriptionSelection {
-                    major_brand,
-                    description: descriptions[0].index,
-                    limits: ConfigurationLimits::default(),
-                },
+                major_brand,
+                descriptions[0].index,
+                WORK,
+                cancel,
             )?;
-            while config.poll(input, &mut work(), cancel)? != CursorStatus::Ready {}
-            let config = config.take(input, cancel)?;
             if let Some(codec) = codec {
                 let tag = config.source_description().format;
                 let stream = config.demux();
@@ -283,21 +293,18 @@ fn prepare_tracks(
             None
         };
         let plan = if let Some(edits) = edits {
-            let configs = [config.ok_or("missing MP4 edit configuration")?];
-            let mut edit = EditJob::new_range_playback(
+            Some(project_edits(
                 EditContext {
                     table,
                     edits,
-                    stream: &configs[0],
+                    stream: &config.ok_or("missing MP4 edit configuration")?,
                     media_base: header.time_base()?,
                     movie_base,
                 },
-                &configs,
                 input,
-                EditLimits::default(),
-            )?;
-            while edit.poll(input, &mut work(), cancel)? != CursorStatus::Ready {}
-            Some(edit.take(input, cancel)?)
+                WORK,
+                cancel,
+            )?)
         } else {
             None
         };
@@ -339,7 +346,7 @@ fn seek_to(
     player: &mut Mp4RangePlayer<'_, ByteSource>,
     seek: Seek,
     tracks: &Tracks,
-    result: &mut Work,
+    result: &mut Work<()>,
     cancel: &AtomicBool,
 ) -> Result<()> {
     let work = || WorkBudget::new(WORK);
@@ -378,9 +385,9 @@ fn seek_to(
         player.prepare_seek(request)?
     };
     while !job.poll(&mut work(), cancel)? {}
-    let mut command = job.finish()?;
+    let command = job.finish()?;
     if recovery {
-        let landing = command.landing();
+        let landing = command.receipt();
         let opus = landing.opus_recovery.ok_or("missing Opus recovery")?;
         let sample_clock = TimeBase::new(1, 48_000)?;
         let samples = opus
@@ -398,6 +405,7 @@ fn seek_to(
             fold(&mut result.digest, field);
         }
     }
+    let mut command = Some(command);
     while !player.apply_seek(&mut command, &mut work(), cancel)? {}
     Ok(())
 }
@@ -421,7 +429,7 @@ fn session(pool: &Budget, data: &Bytes, seek: Option<Seek>) -> Result<Totals> {
         let progress = player.read_output(&mut output, &mut work(), &cancel)?;
         if let Some(item) = output.take() {
             match item.event() {
-                Event::Mp4(Mp4Event::Packet(packet)) => result.packet(packet)?,
+                Event::Mp4(Mp4Event::Packet(packet)) => result.range_packet(packet)?,
                 Event::Mp4(Mp4Event::Configuration(_)) | Event::Seek(_) => {}
                 _ => return Err("unexpected range playback output".into()),
             }

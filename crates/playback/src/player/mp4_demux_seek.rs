@@ -1,23 +1,26 @@
 //! Demux-clock seeks of a complete MP4 source: the MOV demux view's seek across
 //! all tracks, planned from the tables and applied to a player.
 
-use super::{ClockChoice, Player, SeekIntent, Selection, TrackKey};
+use super::{ClockChoice, OutputBuffer, Playback, SeekIntent, Selection, TrackKey};
 use crate::{
     Engine, MAXIMUM_TRACKS, Result, Source,
     engine::Mp4RangeLanding,
     engine::mp4::demux_replay::DemuxReplay,
-    mp4::catalogue::{CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue},
+    mp4::catalogue::{CatalogueChange, CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue},
     mp4::open::{MetadataReadScope, Movie},
     mp4::plan::{PlanView, PreparedMp4, include_media_track},
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use triergon_core::{Budget, BudgetVec, Error, Time, WorkBudget};
 use triergon_isobmff::{
     BuildStatus,
     compat::mov::{
         clock::MediaClock,
         edits::EncodedEditPlan,
-        packets::{DemuxProfile, DemuxTrack},
+        packets::DemuxTrack,
         seek::{GlobalSeekJob, SeekLanding, SeekLimits},
     },
 };
@@ -38,26 +41,44 @@ struct Anchor {
     track: u32,
     occurrence: u64,
     seen: u64,
+    // Store a one-based index so an undiscovered row occupies the same word.
+    row: Option<NonZeroUsize>,
+}
+
+#[derive(Debug)]
+struct Scan {
+    receipt: SeekLanding,
+    tracks: usize,
+    pending: usize,
     row: usize,
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the active seek is stepped inline"
+)]
+enum Phase<'a> {
+    Planning(GlobalSeekJob<'a>),
+    Scanning(Scan),
+    Ready {
+        receipt: SeekLanding,
+        replay: DemuxReplay,
+    },
+    Failed(Error),
 }
 
 /// Plans a demux-clock seek from the sample tables, within work budgets.
 #[derive(Debug)]
 pub struct Mp4DemuxSeekJob<'a> {
     plan: &'a PreparedMp4,
-    global: Option<GlobalSeekJob<'a>>,
-    receipt: Option<SeekLanding>,
+    phase: Phase<'a>,
     request: Mp4DemuxSeekRequest,
     target: Time,
     selection: Selection,
     generation: u64,
     progressive_generation: Option<u64>,
     anchors: [Anchor; MAXIMUM_TRACKS],
-    tracks: usize,
-    pending: usize,
-    row: usize,
-    replay: Option<DemuxReplay>,
-    failure: Option<Error>,
 }
 
 /// A planned demux-clock seek, valid for the generation it was planned in.
@@ -102,7 +123,7 @@ impl Mp4DemuxSeekCommand {
     }
 }
 
-impl<S: Source> Player<S> {
+impl<S: Source, B: OutputBuffer> Playback<S, B> {
     /// Reuse the complete Movie from the same open transaction. The seek job
     /// uses its compact sample tables and never reads payload bytes.
     pub fn prepare_mp4_demux_seek<'a>(
@@ -111,7 +132,7 @@ impl<S: Source> Player<S> {
         request: Mp4DemuxSeekRequest,
         selection: Selection,
     ) -> Result<Mp4DemuxSeekJob<'a>> {
-        let Some(engine @ Engine::Mp4(_)) = self.engine.as_ref() else {
+        let Some(engine @ Engine::Mp4(_)) = self.engine() else {
             return Err(Error::Invalid("demux seek requires MP4"));
         };
         self.check_demux_seek_clock()?;
@@ -141,16 +162,19 @@ impl<S: Source> Player<S> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<RetiredCatalogue>> {
-        self.prepare_progressive_commit(next, command.seek(), work, cancel)?
-            .map(CatalogueCommit::commit)
-            .transpose()
+        self.prepare_catalogue_change(
+            next,
+            CatalogueChange::ProgressiveSeek(command.seek()),
+            work,
+            cancel,
+        )?
+        .map(CatalogueCommit::commit)
+        .transpose()
     }
 
     fn check_demux_seek_clock(&self) -> Result<()> {
         if self.clock != ClockChoice::Demux {
-            return Err(Error::Unsupported(
-                "demux seek requires a complete MP4 range plan",
-            ));
+            return Err(Error::Invalid("demux seek requires the demux clock"));
         }
         Ok(())
     }
@@ -197,16 +221,7 @@ impl<'a> Mp4DemuxSeekJob<'a> {
             return Err(Error::SourceMismatch);
         }
         selection.validate(engine)?;
-        let selected = plan.track(request.video)?;
-        if selected.snapshot.handler != *b"vide"
-            || !selected.snapshot.enabled
-            || !selection.includes(TrackKey::Mp4(request.video))
-        {
-            return Err(Error::Invalid(
-                "demux seek requires a selected MP4 video track",
-            ));
-        }
-        let base = MediaClock::from_source(selected.snapshot.base.require()?)?.demux_base;
+        let base = demux_seek_base(plan, selection, request.video)?;
         let target = Time::from_ticks(i128::from(request.timestamp), base)?;
         let global = demux_global_seek(
             movie,
@@ -216,21 +231,29 @@ impl<'a> Mp4DemuxSeekJob<'a> {
         )?;
         Ok(Self {
             plan,
-            global: Some(global),
-            receipt: None,
+            phase: Phase::Planning(global),
             request,
             target,
             selection,
             generation: engine.generation(),
             progressive_generation,
             anchors: [Anchor::default(); MAXIMUM_TRACKS],
-            tracks: 0,
-            pending: 0,
-            row: 0,
-            replay: None,
-            failure: None,
         })
     }
+}
+
+pub(super) fn demux_seek_base(
+    plan: &PreparedMp4,
+    selection: Selection,
+    video: u32,
+) -> Result<triergon_core::TimeBase> {
+    let selected = plan.track(video)?;
+    if !selected.is_enabled_video() || !selection.includes(TrackKey::Mp4(video)) {
+        return Err(Error::Invalid(
+            "demux seek requires a selected MP4 video track",
+        ));
+    }
+    Ok(MediaClock::from_source(selected.snapshot.base.require()?)?.demux_base)
 }
 
 pub(super) fn demux_global_seek<'a>(
@@ -240,12 +263,9 @@ pub(super) fn demux_global_seek<'a>(
     media_tracks_only: bool,
 ) -> Result<GlobalSeekJob<'a>> {
     let tracks = movie.tracks();
-    let maximum = request.limits.index.packets.max_tracks.min(64);
+    let maximum = request.limits.index.packets.max_tracks.min(MAXIMUM_TRACKS);
     if tracks.len() > maximum {
-        return Err(Error::Limit {
-            requested: tracks.len(),
-            maximum,
-        });
+        return Err(Error::Policy("MP4 seek track count"));
     }
     let mut demux_tracks = BudgetVec::new(movie.pool());
     demux_tracks.try_reserve_exact(tracks.len())?;
@@ -288,7 +308,6 @@ pub(super) fn demux_global_seek<'a>(
             request.video,
             request.timestamp,
             request.limits,
-            DemuxProfile::NoParseNoFillin,
         )?
     })
 }
@@ -296,89 +315,122 @@ pub(super) fn demux_global_seek<'a>(
 impl Mp4DemuxSeekJob<'_> {
     /// Plans within `work`, and returns whether the plan is complete. A failure is final.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
-        if let Some(error) = self.failure {
+        if let Phase::Failed(error) = self.phase {
             return Err(error);
         }
-        let result = self.scan(work, cancel);
+        let result = self.advance(work, cancel);
         if let Err(error) = result {
-            self.failure = Some(error);
-            self.global = None;
+            self.phase = Phase::Failed(error);
         }
         result
     }
 
-    fn scan(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
+    fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if self.replay.is_some() {
-            return Ok(true);
+        loop {
+            match &mut self.phase {
+                Phase::Failed(error) => return Err(*error),
+                Phase::Ready { .. } => return Ok(true),
+                Phase::Planning(job) => {
+                    if job.poll(work, cancel)? == BuildStatus::Yield || !work.try_charge(1) {
+                        return Ok(false);
+                    }
+                }
+                Phase::Scanning(scan) => {
+                    let Some(replay) = Self::scan(
+                        self.plan,
+                        self.request,
+                        scan,
+                        &mut self.anchors,
+                        work,
+                        cancel,
+                    )?
+                    else {
+                        return Ok(false);
+                    };
+                    self.phase = Phase::Ready {
+                        receipt: scan.receipt.clone(),
+                        replay,
+                    };
+                    return Ok(true);
+                }
+            }
+            let phase = std::mem::replace(&mut self.phase, Phase::Failed(Error::Closed));
+            self.phase = match phase {
+                Phase::Planning(job) => {
+                    let plan = job.finish()?;
+                    let tracks = plan.anchors().len();
+                    for (slot, anchor) in self.anchors.iter_mut().zip(plan.anchors()) {
+                        *slot = Anchor {
+                            track: anchor.track_id,
+                            occurrence: anchor.occurrence,
+                            seen: 0,
+                            row: None,
+                        };
+                    }
+                    Phase::Scanning(Scan {
+                        receipt: plan.landing().clone(),
+                        tracks,
+                        pending: tracks,
+                        row: 0,
+                    })
+                }
+                other => other,
+            };
         }
-        if let Some(global) = &mut self.global {
-            if global.poll(work, cancel)? == BuildStatus::Yield {
-                return Ok(false);
-            }
-            if !work.try_charge(1) {
-                return Ok(false);
-            }
-            let global = self
-                .global
-                .take()
-                .ok_or(Error::Invalid("demux seek planner missing"))?
-                .finish()?;
-            self.receipt = Some(global.landing().clone());
-            self.tracks = global.anchors().len();
-            self.pending = self.tracks;
-            for (slot, anchor) in self.anchors.iter_mut().zip(global.anchors()) {
-                *slot = Anchor {
-                    track: anchor.track_id,
-                    occurrence: anchor.occurrence,
-                    seen: 0,
-                    row: usize::MAX,
-                };
-            }
-        }
-        let rows = self.plan.demux_rows();
-        while self.pending != 0 {
+    }
+
+    fn scan(
+        plan: &PreparedMp4,
+        request: Mp4DemuxSeekRequest,
+        scan: &mut Scan,
+        anchors: &mut [Anchor; MAXIMUM_TRACKS],
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<DemuxReplay>> {
+        let rows = plan.demux_rows();
+        while scan.pending != 0 {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             if !work.try_charge(1) {
-                return Ok(false);
+                return Ok(None);
             }
-            if self.row as u64 >= self.request.limits.index.max_entries {
-                return Err(Error::Limit {
-                    requested: self.row.saturating_add(1),
-                    maximum: usize::try_from(self.request.limits.index.max_entries)
-                        .map_err(|_| Error::Overflow)?,
-                });
+            if scan.row as u64 >= request.limits.index.max_entries {
+                return Err(Error::Policy("MP4 seek index row count"));
             }
-            let row = rows.get(self.row).ok_or(Error::Invalid(
+            let row = rows.get(scan.row).ok_or(Error::Invalid(
                 "demux seek occurrence absent from playback plan",
             ))?;
-            let anchor = self.anchors[..self.tracks]
+            let anchor = anchors[..scan.tracks]
                 .iter_mut()
                 .find(|anchor| anchor.track == row.track_id)
                 .ok_or(Error::Invalid("demux seek track absent from playback plan"))?;
-            if anchor.row == usize::MAX {
+            if anchor.row.is_none() {
                 if anchor.seen == anchor.occurrence {
-                    anchor.row = self.row;
-                    self.pending -= 1;
+                    anchor.row = scan.row.checked_add(1).and_then(NonZeroUsize::new);
+                    scan.pending -= 1;
                 } else {
                     anchor.seen = anchor.seen.checked_add(1).ok_or(Error::Overflow)?;
                 }
             }
-            self.row += 1;
+            scan.row += 1;
         }
-        let mut tracks = [0; 64];
-        let mut starts = [0; 64];
-        let receipt = self
-            .receipt
-            .as_ref()
-            .ok_or(Error::Invalid("demux seek receipt missing"))?;
-        for (i, anchor) in self.anchors[..self.tracks].iter().enumerate() {
-            let row = &rows[anchor.row];
-            if anchor.track == self.request.video
+        let mut tracks = [0; MAXIMUM_TRACKS];
+        let mut starts = [0; MAXIMUM_TRACKS];
+        let receipt = &scan.receipt;
+        for (i, anchor) in anchors[..scan.tracks].iter().enumerate() {
+            let index = anchor
+                .row
+                .ok_or(Error::Invalid(
+                    "demux seek occurrence absent from playback plan",
+                ))?
+                .get()
+                - 1;
+            let row = &rows[index];
+            if anchor.track == request.video
                 && (row.source != receipt.selected.occurrence.source
                     || row.demux != receipt.selected.occurrence.demux
                     || row.edit != receipt.selected.occurrence.edit)
@@ -388,25 +440,19 @@ impl Mp4DemuxSeekJob<'_> {
                 ));
             }
             tracks[i] = anchor.track;
-            starts[i] = anchor.row;
+            starts[i] = index;
         }
-        self.replay = Some(DemuxReplay::new(
-            &tracks[..self.tracks],
-            &starts[..self.tracks],
-            rows,
-        )?);
-        Ok(true)
+        DemuxReplay::new(&tracks[..scan.tracks], &starts[..scan.tracks], rows).map(Some)
     }
 
     /// The seek command. Fails with the job's failure, or with `Invalid` before the plan
     /// is complete.
     pub fn finish(self) -> Result<Mp4DemuxSeekCommand> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let replay = self
-            .replay
-            .ok_or(Error::Invalid("playback demux seek still pending"))?;
+        let (receipt, replay) = match self.phase {
+            Phase::Ready { receipt, replay } => (receipt, replay),
+            Phase::Failed(error) => return Err(error),
+            _ => return Err(Error::Invalid("playback demux seek still pending")),
+        };
         let offset = self.plan.demux_rows()[replay.first_row()]
             .source
             .range
@@ -419,9 +465,7 @@ impl Mp4DemuxSeekJob<'_> {
             target: self.target,
             selection: self.selection,
             replay,
-            receipt: self
-                .receipt
-                .ok_or(Error::Invalid("demux seek receipt missing"))?,
+            receipt,
             offset,
         })
     }

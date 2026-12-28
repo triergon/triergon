@@ -4,23 +4,11 @@ use crate::{
     Access, Sample,
     compat::mov::clocks::{ClockField, MediaClock},
     fields,
-    movie::{EditEntry, SampleDescription, TrackHeader},
+    movie::{ProjectedEdit, SampleDescription, TrackHeader},
     table::SampleTable,
 };
 use std::ops::Range;
 use triergon_core::{Bytes, Error, Result, Rounding, Time, TimeBase};
-
-/// An edit-list entry placed on the movie timeline.
-#[derive(Clone, Copy, Debug)]
-pub struct ProjectedEdit {
-    /// The source edit with duration in movie ticks and origin in media ticks.
-    pub entry: EditEntry,
-    /// The presentation time at which the edit starts: the sum of the durations of
-    /// the entries before it.
-    pub movie_start: Time,
-    /// The `mvhd` time base in which `entry.segment_duration` counts.
-    pub movie_base: TimeBase,
-}
 
 /// Projects one source sample, on its own, to the packet FFmpeg's MOV demuxer
 /// reports for it.
@@ -192,43 +180,14 @@ impl StreamView {
                 return Err(Error::Unsupported("codec/carriage catalogue"));
             }
         };
-        let mdhd = header.raw_mdhd.payload();
-        let (version, _) = fields::full(mdhd)?;
-        let language_at = match version {
-            0 => 20,
-            1 => 32,
-            _ => return Err(Error::Unsupported("media header version")),
-        };
-        let packed = fields::u16_at(mdhd, language_at)?;
-        let mut language = [0; 3];
-        for (i, byte) in language.iter_mut().enumerate() {
-            let value = u8::try_from((packed >> (10 - 5 * i)) & 31).map_err(|_| Error::Overflow)?;
-            if !(1..=26).contains(&value) || packed & 0x8000 != 0 {
-                return Err(Error::Unsupported("legacy/unmapped media language"));
-            }
-            *byte = value + 0x60;
-        }
-        let hdlr = header.raw_hdlr.payload();
-        // Other QuickTime Pascal/component-name layouts are not silently treated
-        // as this ISO-shaped, null-terminated handler-name observation profile.
-        if fields::u32_at(hdlr, 4)? != 0 || fields::slice(hdlr, 12, 12)? != [0; 12] {
-            return Err(Error::Unsupported("legacy handler catalogue"));
-        }
-        let tail = hdlr.get(24..).ok_or(Error::Truncated)?;
-        if tail.len() > 256 {
-            return Err(Error::Limit {
-                requested: tail.len(),
-                maximum: 256,
-            });
-        }
-        let name_len = tail
-            .iter()
-            .position(|&c| c == 0)
-            .ok_or(Error::Unsupported("unterminated handler name"))?;
-        if !tail[..name_len].iter().all(u8::is_ascii) {
-            return Err(Error::Unsupported("non-ASCII handler name"));
-        }
-        let name_start = usize::from(header.raw_hdlr.header().header_size) + 24;
+        let packed = header.language_word("media header version")?;
+        let language = crate::movie::packed_language(packed)
+            .ok_or(Error::Unsupported("legacy/unmapped media language"))?;
+        let handler_name = header.iso_handler_name(
+            "legacy handler catalogue",
+            "unterminated handler name",
+            "non-ASCII handler name",
+        )?;
         Ok(Self {
             track_id: header.track_id,
             codec,
@@ -240,10 +199,7 @@ impl StreamView {
                 .bytes()
                 .slice(extra_start..entry.raw().bytes().len())?,
             language,
-            handler_name: header
-                .raw_hdlr
-                .bytes()
-                .slice(name_start..name_start + name_len)?,
+            handler_name,
             vendor_id,
         })
     }
@@ -303,18 +259,16 @@ impl PacketProjector {
         }
         self.project_inner(source, Clock::DemuxEdit(edit, decode_start))
     }
-    /// Regular-only reference observation, after a bounded whole-wire-run scan.
-    /// A raw32 signed demux interpretation is deliberately distinct from source
-    /// ctts-v0 unsigned semantics. Never call this for a fragment trun offset.
+    /// Projects a regular sample using the shift from the track's timing runs.
+    /// The MOV view reads the composition offset as a signed 32-bit value.
     pub(crate) fn project_regular(&self, source: &Sample, shift: i64) -> Result<PacketView> {
         if source.fragment_flags.is_some() {
             return Err(Error::Invalid("regular clock applied to fragment"));
         }
         self.project_inner(source, Clock::Regular { shift })
     }
-    /// Reference fragment-only clock view, independently of source knownness.
-    /// Demux controls support raw32 signed CTO in either wire version and
-    /// compensation by the whole track's negative minimum. Not source semantics.
+    /// Projects a fragment sample using a supplied decode clock and the track's
+    /// minimum signed composition offset.
     pub(crate) fn project_fragment(
         &self,
         source: &Sample,
@@ -373,8 +327,7 @@ impl PacketProjector {
             Clock::Regular { .. } | Clock::Fragment { .. } => (None, None),
         };
         let mut flags = u32::from(source.is_container_sync());
-        // Observed on the reference worker: explicit empty stss still makes its
-        // first packet key. This does not grant source random-access/recovery proof.
+        // An explicitly empty `stss` marks the first projected packet as key.
         if self.sync_entries == Some(0) && source.ordinal == 1 {
             flags |= 1;
         }

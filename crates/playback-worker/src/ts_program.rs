@@ -11,19 +11,22 @@
 use crate::packet_fold::{Packet, Work, drive};
 use crate::runner::Result;
 use std::sync::atomic::AtomicBool;
+use triergon_core::source::ByteSource;
 use triergon_core::{Budget, Bytes, InputCursor, SourceCapabilities, SourceId, WorkBudget};
 use triergon_mpegts::{
     PacketFormat, ParseLimits,
     clock::SourceTimePolicy,
     compat::pes::{DemuxPacket, DemuxTimeView, PrivateAudioCarriage, RegisteredCarriage},
-    psi::{DescriptorNamespace, DvbNamespaceEvidence},
+    psi::DescriptorNamespace,
 };
+use triergon_playback::ProgramOptions;
+use triergon_playback::compat::DemuxEvent;
 use triergon_playback::compat::pes::{
     self, Carriage, PidSelection,
     startup::{Startup, StartupStep},
 };
 use triergon_playback::{
-    ByteSource, ClockChoice, Event, Format, Player, PlayerPolicy, Progress, Selection, SourceOwner,
+    ClockChoice, Event, Format, Player, PlayerPolicy, Progress, Selection, SourceOwner,
     probe::SelectedInput,
 };
 
@@ -32,8 +35,7 @@ const OPERATION: &str = "ts-program-pes";
 const PROGRAM: u16 = 1;
 const WINDOW: usize = 32 * 1024;
 const WORK: u64 = 1 << 16;
-const NAMESPACE: DescriptorNamespace =
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+const NAMESPACE: DescriptorNamespace = DescriptorNamespace::Dvb;
 
 fn carriage(name: &str) -> Option<Carriage> {
     Some(match name {
@@ -98,10 +100,14 @@ fn player(
     };
     let input = InputCursor::new(pool, id, caps, WINDOW)?;
     let source = SourceOwner::new(ByteSource::new(id, raw.clone(), WINDOW)?);
-    let limits = ParseLimits::default();
-    let policy = SourceTimePolicy::Unanchored;
+    let mut options = ProgramOptions {
+        program: PROGRAM,
+        limits: ParseLimits::default(),
+        clock: SourceTimePolicy::Unanchored,
+        namespace: NAMESPACE,
+    };
     let mut player = if format == PacketFormat::Ts188 {
-        let engine = pes::open(input, PROGRAM, limits, policy, NAMESPACE, selections)?;
+        let engine = pes::open(input, options, selections)?;
         Player::new(engine, source, Selection::All, PlayerPolicy::default())?
     } else {
         let mut startup = Startup::new_m2ts_prefix(SelectedInput {
@@ -110,33 +116,21 @@ fn player(
             format: Format::Ts(format),
         })?;
         while startup.advance(&mut WorkBudget::new(WORK), &cancel)? != StartupStep::Ready {}
-        let bound = startup.finish()?;
-        if let [
-            PidSelection {
-                pid,
-                carriage: Carriage::Registered(carriage),
-            },
-        ] = selections
-        {
-            bound.into_player(
-                PROGRAM,
-                limits,
-                policy,
-                *pid,
-                *carriage,
-                Selection::All,
-                PlayerPolicy::default(),
-            )?
-        } else {
-            bound.into_program_player(
-                PROGRAM,
-                limits,
-                policy,
-                NAMESPACE,
-                selections,
-                PlayerPolicy::default(),
-            )?
+        if matches!(
+            selections,
+            [PidSelection {
+                carriage: Carriage::Registered(_),
+                ..
+            }]
+        ) {
+            options.namespace = DescriptorNamespace::Unspecified;
         }
+        startup.finish()?.into_player(
+            options,
+            selections,
+            Selection::All,
+            PlayerPolicy::default(),
+        )?
     };
     player.set_clock_view(ClockChoice::Demux)?;
     Ok(player)
@@ -152,8 +146,8 @@ pub fn operate(pool: &Budget, raw: &Bytes, argument: &str, mut work: Work) -> Re
         let progress = player.read_output(&mut pending, &mut WorkBudget::new(WORK), &cancel)?;
         if let Some(output) = pending.take() {
             match output.event() {
-                Event::DemuxPes { packet, clock } => fold(&mut work, packet, clock)?,
-                Event::PesRefusal { track, error, .. } => {
+                Event::Demux(DemuxEvent::Pes { packet, clock }) => fold(&mut work, packet, clock)?,
+                Event::Demux(DemuxEvent::Refusal { track, error, .. }) => {
                     return Err(format!("PES refusal on {track:?}: {error:?}").into());
                 }
                 _ => {}

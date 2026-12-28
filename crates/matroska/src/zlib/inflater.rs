@@ -1,6 +1,6 @@
 //! Resumable DEFLATE over one bounded immutable compressed packet. This source
 //! uses the sibling RFC-authored bit reader; no native/reference source is used.
-use super::{Bits, InflateLimits, adler32, header};
+use super::{Bits, InflateLimits, adler32, combine_adler, header};
 use crate::{Error, Result, step::ParseStep, storage::SharedBytes};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, WorkBudget};
@@ -238,7 +238,7 @@ impl Build {
                     let count = (lengths.len() - self.at)
                         .min(work.remaining().saturating_add(1).min(32) as usize);
                     if !work.try_charge((count - 1) as u64) {
-                        return Err(Error::Invalid("table work accounting"));
+                        return Err(Error::Internal("table work accounting"));
                     }
                     for &length in &lengths[self.at..self.at + count] {
                         let width = usize::from(length);
@@ -295,7 +295,7 @@ impl Build {
                         .min(work.remaining().saturating_add(1).min(32) as usize);
                     for offset in 0..count {
                         if offset != 0 && !work.try_charge(1) {
-                            return Err(Error::Invalid("table work accounting"));
+                            return Err(Error::Internal("table work accounting"));
                         }
                         let width = usize::from(lengths[self.at]);
                         let symbol = self.at;
@@ -322,7 +322,7 @@ impl Build {
                     let remaining = (last - self.pending_key) / self.pending_stride + 1;
                     let count = remaining.min(work.remaining().saturating_add(1).min(64) as usize);
                     if !work.try_charge((count - 1) as u64) {
-                        return Err(Error::Invalid("table work accounting"));
+                        return Err(Error::Internal("table work accounting"));
                     }
                     for _ in 0..count {
                         tree.quick[self.pending_key] = self.pending_entry;
@@ -483,9 +483,7 @@ impl Inflater {
         if !source.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        let limit = limits
-            .output_bytes
-            .min(source.len().saturating_mul(limits.expansion_ratio));
+        let limit = limits.maximum_output_bytes(source.len());
         let initial = source.len().saturating_mul(8).clamp(256, 8192).min(limit);
         Ok(Self {
             source,
@@ -526,8 +524,9 @@ impl Inflater {
     /// [`ParseStep::Backpressure`] when the pool cannot hold more output, then
     /// [`ParseStep::Event`] with the output once Adler-32 matches, repeated on later
     /// calls. Fails with [`Error::Invalid`] or [`Error::Truncated`] for a malformed
-    /// stream, [`Error::Unsupported`] for a preset dictionary, [`Error::Policy`] past
-    /// `limits` and [`Error::Cancelled`]; after a failure it only fails again.
+    /// stream, [`Error::Unsupported`] for a preset dictionary, [`Error::Limit`] past
+    /// the applicable byte bound, [`Error::Policy`] past the work bound, and
+    /// [`Error::Cancelled`]; after a failure it only fails again.
     pub(crate) fn step(
         &mut self,
         work: &mut WorkBudget,
@@ -552,9 +551,7 @@ impl State {
         let Some(needed) = self.output.len().checked_add(extra) else {
             return Err(Error::Overflow);
         };
-        if needed > self.limit {
-            return Err(Error::Policy("inflated output bytes or expansion ratio"));
-        }
+        crate::step::check_byte_limit(needed, self.limit)?;
         if needed > self.output.capacity() {
             return self.grow_output(needed, resume);
         }
@@ -581,18 +578,7 @@ impl State {
         } else {
             &mut self.grown
         };
-        buffer.try_reserve_exact(target).or_else(|error| {
-            if target > needed
-                && matches!(
-                    error,
-                    Error::Backpressure { .. } | Error::Limit { .. } | Error::Overflow
-                )
-            {
-                buffer.try_reserve_exact(needed)
-            } else {
-                Err(error)
-            }
-        })?;
+        crate::storage::copy_vec::reserve_up_to(buffer, target, needed)?;
         if empty {
             return Ok(true);
         }
@@ -756,7 +742,7 @@ impl State {
     #[inline(always)]
     fn charge_batch(count: usize, work: &mut WorkBudget) -> Result<()> {
         if count == 0 || !work.try_charge((count - 1) as u64) {
-            return Err(Error::Invalid("inflate batch work accounting"));
+            return Err(Error::Internal("inflate batch work accounting"));
         }
         Ok(())
     }
@@ -770,10 +756,9 @@ impl State {
             self.failed = true;
             return Err(Error::Cancelled);
         }
+        // The generic inline failure wrapper adds up to 2.14670% media instructions.
         if self.failed {
-            return Err(Error::Invalid(
-                "inflater requires explicit replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         // Borrow the immutable source once per step, and keep the bit reader
         // local across phase dispatch. Every return saves the exact cursor;
@@ -785,19 +770,53 @@ impl State {
         let result = self.advance(source, &mut bits, work, cancel);
         self.position.save(&bits);
         match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
+            Err(Error::Backpressure(pressure)) => Ok(ParseStep::Backpressure(pressure)),
             Err(error) => {
                 self.failed = true;
                 Err(error)
             }
             value => value,
         }
+    }
+    // Keeps dynamic-alphabet length decoding outside the literal and match loop.
+    #[inline(never)]
+    fn read_lengths(
+        &mut self,
+        bits: &mut Bits<'_>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if self.at == self.literals + self.distances {
+            if self.lengths[256] == 0 {
+                return Err(Error::Invalid("missing end-of-block code"));
+            }
+            self.dynamic.get_or_insert_with(DynamicCodes::new).build = Build::new(false);
+            self.phase = Phase::BuildLiterals;
+            return Ok(());
+        }
+        let code = self
+            .dynamic
+            .get_or_insert_with(DynamicCodes::new)
+            .code_tree
+            .symbol(bits)?;
+        let (value, count) = match code {
+            0..=15 => (code as u8, 1),
+            16 if self.at != 0 => (self.lengths[self.at - 1], bits.take(2)? as usize + 3),
+            17 => (0, bits.take(3)? as usize + 3),
+            18 => (0, bits.take(7)? as usize + 11),
+            _ => return Err(Error::Invalid("code-length repeat without predecessor")),
+        };
+        if self.at + count > self.literals + self.distances {
+            return Err(Error::Invalid("code-length repeat overrun"));
+        }
+        self.phase = Phase::Repeat {
+            value,
+            remaining: count,
+        };
+        if Self::next_unit(work, cancel)? {
+            self.repeat_lengths(value, count, work)?;
+        }
+        Ok(())
     }
     fn advance(
         &mut self,
@@ -946,41 +965,7 @@ impl State {
                         self.phase = Phase::BuildCodes;
                     }
                 }
-                Phase::Lengths => {
-                    if self.at == self.literals + self.distances {
-                        if self.lengths[256] == 0 {
-                            return Err(Error::Invalid("missing end-of-block code"));
-                        }
-                        self.dynamic.get_or_insert_with(DynamicCodes::new).build =
-                            Build::new(false);
-                        self.phase = Phase::BuildLiterals;
-                        continue;
-                    }
-                    let code = self
-                        .dynamic
-                        .get_or_insert_with(DynamicCodes::new)
-                        .code_tree
-                        .symbol(bits)?;
-                    let (value, count) = match code {
-                        0..=15 => (code as u8, 1),
-                        16 if self.at != 0 => {
-                            (self.lengths[self.at - 1], bits.take(2)? as usize + 3)
-                        }
-                        17 => (0, bits.take(3)? as usize + 3),
-                        18 => (0, bits.take(7)? as usize + 11),
-                        _ => return Err(Error::Invalid("code-length repeat without predecessor")),
-                    };
-                    if self.at + count > self.literals + self.distances {
-                        return Err(Error::Invalid("code-length repeat overrun"));
-                    }
-                    self.phase = Phase::Repeat {
-                        value,
-                        remaining: count,
-                    };
-                    if Self::next_unit(work, cancel)? {
-                        self.repeat_lengths(value, count, work)?;
-                    }
-                }
+                Phase::Lengths => self.read_lengths(bits, work, cancel)?,
                 Phase::Repeat { value, remaining } => {
                     self.repeat_lengths(value, remaining, work)?;
                 }
@@ -1020,12 +1005,7 @@ impl State {
                     let count = Self::batch_count(output.len() - at, 4096, work);
                     Self::charge_batch(count, work)?;
                     let chunk = adler32(&output.as_slice()[at..at + count], cancel)?;
-                    let old_a = self.a;
-                    self.a = (self.a + (chunk & 0xffff) + 65520) % 65521;
-                    self.b = ((u64::from(self.b)
-                        + u64::from(chunk >> 16)
-                        + count as u64 * ((u64::from(old_a) + 65520) % 65521))
-                        % 65521) as u32;
+                    (self.a, self.b) = combine_adler(self.a, self.b, chunk, count);
                     self.phase = Phase::Checksum { at: at + count };
                 }
                 Phase::Freeze => {

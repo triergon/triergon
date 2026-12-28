@@ -1,9 +1,6 @@
 //! Deblocking edge and boundary strength derivation for a coding unit (8.7.2).
 
-use super::{
-    Cu, PART_2NXN, PART_2NXND, PART_2NXNU, PART_NLX2N, PART_NRX2N, PART_NX2N, PART_NXN,
-    SliceDecoder,
-};
+use super::{Cu, Partition, SliceDecoder};
 use crate::picture::{Mv, Pixel, PuMotion};
 use crate::state::*;
 
@@ -21,7 +18,9 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             if cn == cur_ctb {
                 return true;
             }
-            if s.st.ctb_slice_addr[cn] != s.sh.slice_addr_rs && !s.sh.loop_filter_across_slices {
+            if s.st.ctb_slice_addr[cn] != core::num::NonZeroU32::new(!s.sh.slice_addr_rs)
+                && !s.sh.loop_filter_across_slices
+            {
                 return false;
             }
             if !pps.loop_filter_across_tiles
@@ -90,15 +89,15 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         }
         self.st.any_deblock = true;
         let pu_v: Option<u32> = match cu.part {
-            PART_NX2N | PART_NXN => Some(n / 2),
-            PART_NLX2N => Some(n / 4),
-            PART_NRX2N => Some(3 * n / 4),
+            Partition::Vertical | Partition::Quarters => Some(n / 2),
+            Partition::LeftQuarter => Some(n / 4),
+            Partition::RightQuarter => Some(3 * n / 4),
             _ => None,
         };
         let pu_h: Option<u32> = match cu.part {
-            PART_2NXN | PART_NXN => Some(n / 2),
-            PART_2NXNU => Some(n / 4),
-            PART_2NXND => Some(3 * n / 4),
+            Partition::Horizontal | Partition::Quarters => Some(n / 2),
+            Partition::TopQuarter => Some(n / 4),
+            Partition::BottomQuarter => Some(3 * n / 4),
             _ => None,
         };
         if !self.inner_edges && pu_v.is_none() && pu_h.is_none() {
@@ -190,12 +189,11 @@ fn bs_at(
     sp: usize,
     sq: usize,
 ) -> u8 {
-    let fp = blk[ip].flags;
-    let fq = blk[iq].flags;
-    if (fp | fq) & F_INTRA != 0 {
+    let flags = blk[ip].flags.union(blk[iq].flags);
+    if flags.has(BlockFlags::INTRA) {
         return 2;
     }
-    if tu_edge && (fp | fq) & F_NZ != 0 {
+    if tu_edge && flags.has(BlockFlags::NONZERO) {
         return 1;
     }
     let mp = &motion[ip];

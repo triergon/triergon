@@ -8,7 +8,7 @@
 //! [`validate`] grades it.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,8 +18,9 @@ use super::acceptance::{LINUX_CPU_KEY, active_cpu};
 pub use super::comparison::Work;
 use super::diff::equal;
 use super::linux::py_int;
-use super::validation::{array, field, text};
+use super::validation::text;
 use super::worker::{self, arg, data, ok};
+use crate::files::ExclusiveFile;
 use crate::json::Value;
 use crate::pyrandom::PyRandom;
 use crate::stats;
@@ -47,7 +48,7 @@ pub fn validate_module_absence(
         ]);
     }
     for (index, sample) in raw.iter().enumerate() {
-        let order = array(sample, "order")?;
+        let order = sample.list("order")?;
         if order.len() != 2
             || !order.contains(&Value::str("candidate"))
             || !order.contains(&Value::str("reference"))
@@ -62,7 +63,7 @@ pub fn validate_module_absence(
             ]);
         }
     }
-    let observations = array(clock, "timing_module_observations")?;
+    let observations = clock.list("timing_module_observations")?;
     if stages.len() != observations.len() {
         return Err("timing module observations are incomplete".into());
     }
@@ -70,7 +71,7 @@ pub fn validate_module_absence(
         if text(observation, "stage")? != stage {
             return Err("timing module observation stage mismatch".into());
         }
-        let state = field(observation, "state")?;
+        let state = observation.field("state")?;
         if text(state, "status")?
             != if require_linux {
                 "module-absent"
@@ -88,29 +89,26 @@ pub fn validate_module_absence(
 /// every 10 ms or so, and a pair can be shorter than that.
 const CONTAMINATION_WINDOW: Duration = Duration::from_millis(125);
 
-/// The exclusive host-wide measurement lock; fails at once if it is held.
-pub struct Lock(File);
+/// The exclusive host-wide measurement lock.
+pub struct Lock {
+    _file: ExclusiveFile,
+}
 
+/// Reserve the measurement lock, failing at once if it is held.
 pub fn lock() -> Result<Lock, String> {
     let path = std::env::temp_dir().join(LOCK_NAME);
-    let mut file = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .read(true)
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    file.try_lock()
+    let mut lock = ExclusiveFile::lock(file)
         .map_err(|_| "another measurement holds the benchmark lock".to_owned())?;
-    file.set_len(0).map_err(|e| e.to_string())?;
-    write!(file, "{}", std::process::id()).map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())?;
-    Ok(Lock(file))
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
+    lock.0.set_len(0).map_err(|e| e.to_string())?;
+    write!(lock.0, "{}", std::process::id()).map_err(|e| e.to_string())?;
+    lock.0.flush().map_err(|e| e.to_string())?;
+    Ok(Lock { _file: lock })
 }
 
 fn is_linux() -> bool {
@@ -562,6 +560,28 @@ impl Pairs {
 /// The stopping rule a timing record names when it may stop early.
 pub const EARLY_STOP_RULE: &str = "median-two-blocks-v1";
 
+/// The stopping rule and observed stop recorded by a paired collection.
+pub(super) fn early_stop_record(pairs: Pairs, stopped_at: Option<usize>) -> Option<Value> {
+    let ceiling = pairs.stop_below?;
+    Some(Value::object([
+        ("rule", Value::str(EARLY_STOP_RULE)),
+        ("planned_pairs", Value::int(pairs.planned as i64)),
+        ("ceiling", Value::float(ceiling)),
+        (
+            "stopped_after",
+            stopped_at.map_or(Value::Null, |count| Value::int(count as i64)),
+        ),
+        (
+            "interval",
+            Value::str(if stopped_at.is_some() {
+                "order statistics of the look"
+            } else {
+                "bootstrap"
+            }),
+        ),
+    ]))
+}
+
 /// The pairs a session set out to run: its pairs, or the planned pairs of one
 /// that may stop early.
 pub fn planned_pairs(record: &Value) -> Option<i128> {
@@ -582,25 +602,24 @@ fn early_stop(values: &[(f64, f64)], pairs: Pairs) -> Option<stats::Interval> {
     .flatten()
 }
 
-fn status_only(
+fn failed_record<'a>(
     status: &str,
-    samples: &[Value],
-    warmups: &[Value],
-    observations: &[Value],
-    extra: Vec<(&str, Value)>,
+    samples: Vec<Value>,
+    warmups: Vec<Value>,
+    observations: Vec<Value>,
+    extra: impl IntoIterator<Item = (&'a str, Value)>,
 ) -> Value {
-    let mut fields = vec![
-        ("status", Value::str(status)),
-        ("samples", Value::Array(samples.to_vec())),
-        ("warmups", Value::Array(warmups.to_vec())),
-        (
-            "timing_module_observations",
-            Value::Array(observations.to_vec()),
-        ),
-        ("timing_module_policy", Value::str(MODULE_POLICY)),
-    ];
-    fields.extend(extra);
-    Value::object(fields)
+    Value::object(
+        [
+            ("status", Value::str(status)),
+            ("samples", Value::Array(samples)),
+            ("warmups", Value::Array(warmups)),
+            ("timing_module_observations", Value::Array(observations)),
+            ("timing_module_policy", Value::str(MODULE_POLICY)),
+        ]
+        .into_iter()
+        .chain(extra),
+    )
 }
 
 /// Up to three attempts; a contaminated attempt is kept and retried.
@@ -685,7 +704,7 @@ fn retry_contaminated(
         if let Value::Object(fields) = &mut result {
             fields.push(("seed".into(), Value::int(seed)));
         }
-        if result.get("status").and_then(Value::as_str) != Some("contaminated") {
+        if crate::json::string_field(&result, "status") != Some("contaminated") {
             if let Value::Object(fields) = &mut result {
                 fields.push((
                     "rejected_contaminated_attempts".into(),
@@ -801,33 +820,25 @@ fn benchmark_once(
         ));
         argv
     };
+    macro_rules! failed {
+        ($status:expr $(, $name:literal => $value:expr)? $(,)?) => {
+            return Ok(failed_record($status, samples, warmups, observations, [$(($name, $value))?]))
+        };
+    }
     macro_rules! module_check {
         ($stage:expr) => {{
             let state = timing_module_state();
+            let failure = match crate::json::string_field(&state, "status") {
+                Some("module-absent" | "not-applicable") => None,
+                Some("module-loaded") => Some("timing-module-loaded"),
+                _ => Some("timing-environment-invalid"),
+            };
             observations.push(Value::object([
                 ("stage", Value::str($stage)),
-                ("state", state.clone()),
+                ("state", state),
             ]));
-            let status = state
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            if !matches!(status.as_str(), "module-absent" | "not-applicable") {
-                return Ok(Value::object([
-                    (
-                        "status",
-                        Value::str(if status == "module-loaded" {
-                            "timing-module-loaded"
-                        } else {
-                            "timing-environment-invalid"
-                        }),
-                    ),
-                    ("samples", Value::Array(samples)),
-                    ("warmups", Value::Array(warmups)),
-                    ("timing_module_observations", Value::Array(observations)),
-                    ("timing_module_policy", Value::str(MODULE_POLICY)),
-                ]));
+            if let Some(status) = failure {
+                failed!(status);
             }
         }};
     }
@@ -835,28 +846,14 @@ fn benchmark_once(
         ($observation:expr) => {
             match $observation {
                 Ok(value) => value,
-                Err(error) => {
-                    return Ok(status_only(
-                        "timing-environment-invalid",
-                        &samples,
-                        &warmups,
-                        &observations,
-                        vec![("error", Value::str(error))],
-                    ));
-                }
+                Err(error) => failed!("timing-environment-invalid", "error" => Value::str(error)),
             }
         };
     }
     module_check!("before-timing-session");
     let busy = observe!(competing_builds());
     if !busy.is_empty() {
-        return Ok(status_only(
-            "contaminated",
-            &samples,
-            &warmups,
-            &observations,
-            vec![("contaminants", Value::strings(busy))],
-        ));
+        failed!("contaminated", "contaminants" => Value::strings(busy));
     }
     let hashes: Vec<(&str, String)> = workers
         .iter()
@@ -865,13 +862,7 @@ fn benchmark_once(
     let input_sha = match crate::files::sha256(input) {
         Ok(hash) => hash,
         Err(error) => {
-            return Ok(status_only(
-                "input-check-failed",
-                &samples,
-                &warmups,
-                &observations,
-                vec![("input_error", Value::str(error))],
-            ));
+            failed!("input-check-failed", "input_error" => Value::str(error));
         }
     };
     for (name, worker) in &workers {
@@ -886,25 +877,13 @@ fn benchmark_once(
         ]));
         module_check!(format!("after-warmup:{name}"));
         if !ok(&warm) {
-            return Ok(status_only(
-                "warmup-failed",
-                &samples,
-                &warmups,
-                &observations,
-                vec![("result", warm)],
-            ));
+            failed!("warmup-failed", "result" => warm);
         }
     }
     let Ok(warm_work) =
         super::comparison::warmup_work(&warmups, i128::from(iterations), &operation.work)
     else {
-        return Ok(status_only(
-            "unequal-work",
-            &samples,
-            &warmups,
-            &observations,
-            vec![],
-        ));
+        failed!("unequal-work");
     };
     let mut before = observe!(cpu_snapshot());
     let mut watch = ContaminationWatch::new(before.clone());
@@ -946,13 +925,7 @@ fn benchmark_once(
                 stopped = early_stop(&values, pairs);
             }
             Err(status) => {
-                return Ok(status_only(
-                    status,
-                    &samples,
-                    &warmups,
-                    &observations,
-                    vec![("contaminants", Value::strings(busy))],
-                ));
+                failed!(status, "contaminants" => Value::strings(busy));
             }
         }
         before = after;
@@ -975,24 +948,12 @@ fn benchmark_once(
     }
     let busy = observe!(watch.close());
     if !busy.is_empty() {
-        return Ok(status_only(
-            "contaminated",
-            &samples,
-            &warmups,
-            &observations,
-            vec![("contaminants", Value::strings(busy))],
-        ));
+        failed!("contaminated", "contaminants" => Value::strings(busy));
     }
     let input_after = match crate::files::sha256(input) {
         Ok(hash) => hash,
         Err(error) => {
-            return Ok(status_only(
-                "input-check-failed",
-                &samples,
-                &warmups,
-                &observations,
-                vec![("input_error", Value::str(error))],
-            ));
+            failed!("input-check-failed", "input_error" => Value::str(error));
         }
     };
     let unchanged = [candidate, reference]
@@ -1002,13 +963,7 @@ fn benchmark_once(
         .all(|(w, (_, h))| crate::files::sha256(w).is_ok_and(|d| &d == h))
         && input_after == input_sha;
     if !unchanged {
-        return Ok(status_only(
-            "worker-or-input-changed",
-            &samples,
-            &warmups,
-            &observations,
-            vec![],
-        ));
+        failed!("worker-or-input-changed");
     }
     let summary = match stopped {
         Some(interval) => interval,
@@ -1040,27 +995,8 @@ fn benchmark_once(
         ("iterations", Value::int(iterations)),
         ("pairs", Value::int(values.len() as i64)),
     ];
-    if let Some(ceiling) = pairs.stop_below {
-        record.push((
-            "early_stop",
-            Value::object([
-                ("rule", Value::str(EARLY_STOP_RULE)),
-                ("planned_pairs", Value::int(pairs.planned as i64)),
-                ("ceiling", Value::float(ceiling)),
-                (
-                    "stopped_after",
-                    stopped.map_or(Value::Null, |_| Value::int(values.len() as i64)),
-                ),
-                (
-                    "interval",
-                    Value::str(if stopped.is_some() {
-                        "order statistics of the look"
-                    } else {
-                        "bootstrap"
-                    }),
-                ),
-            ]),
-        ));
+    if let Some(stop) = early_stop_record(pairs, stopped.map(|_| values.len())) {
+        record.push(("early_stop", stop));
     }
     record.extend([
         ("ratio", interval_value(&summary)),
@@ -1149,10 +1085,7 @@ pub struct Expected<'a> {
 /// pair, the same work in both warmups and every pair, and a ratio interval
 /// that the samples reproduce. Returns that interval.
 pub fn validate(timing: &Value, expected: &Expected<'_>) -> Result<stats::Interval, String> {
-    let raw = timing
-        .get("samples")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let raw = crate::json::items(timing, "samples");
     let (Some(pairs), Some(iterations)) = (
         py_int(timing.get("pairs")),
         py_int(timing.get("iterations")),
@@ -1161,7 +1094,7 @@ pub fn validate(timing: &Value, expected: &Expected<'_>) -> Result<stats::Interv
     };
     if timing
         .get("early_stop")
-        .is_some_and(|stop| stop.get("rule").and_then(Value::as_str) != Some(EARLY_STOP_RULE))
+        .is_some_and(|stop| crate::json::string_field(stop, "rule") != Some(EARLY_STOP_RULE))
     {
         return Err("timing names an unknown early stop rule".into());
     }
@@ -1288,7 +1221,7 @@ impl Graded {
     /// refuses, or the status the session ended with.
     pub fn status(&self) -> &str {
         match (
-            self.record.get("status").and_then(Value::as_str),
+            crate::json::string_field(&self.record, "status"),
             &self.interval,
         ) {
             (_, Ok(_)) => "measured",
@@ -1303,7 +1236,7 @@ impl Graded {
     pub fn into_fields(self) -> Vec<(String, Value)> {
         let mut fields = vec![("status".to_owned(), Value::str(self.status()))];
         match (
-            self.record.get("status").and_then(Value::as_str),
+            crate::json::string_field(&self.record, "status"),
             &self.interval,
         ) {
             (_, Ok(interval)) => fields.push(("ratio".to_owned(), interval_value(interval))),
@@ -1382,7 +1315,7 @@ impl Lock {
             ]),
             Err(error) => return Err(error),
         };
-        let interval = match record.get("status").and_then(Value::as_str) {
+        let interval = match crate::json::string_field(&record, "status") {
             Some("measured") => {
                 let hashes = Value::object([
                     ("candidate", Value::str(crate::files::sha256(candidate)?)),

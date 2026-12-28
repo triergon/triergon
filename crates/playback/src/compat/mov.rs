@@ -8,7 +8,7 @@ use crate::{
     mp4::plan::{Mp4IndexJob, PlanLimits, PreparedMp4},
 };
 use triergon_core::InputCursor;
-use triergon_isobmff::compat::mov::edits::EncodedEditPlan;
+use triergon_isobmff::compat::mov::edits::{DemuxMovie, EncodedEditPlan};
 
 /// Index regular edited packets from front metadata and one finite media
 /// extent. Packets follow source byte order and carry the encoded trim.
@@ -27,7 +27,7 @@ pub fn forward_encoded_edits<'a>(
 /// audio and video tracks
 /// ([`DemuxEditsJob`](triergon_isobmff::compat::mov::edits::DemuxEditsJob)), which then
 /// govern their packets, skip samples and seeks as on [`index_encoded_range`].
-pub fn index(movie: &Movie, limits: PlanLimits) -> Result<Mp4IndexJob<'_>> {
+pub fn index(movie: &DemuxMovie, limits: PlanLimits) -> Result<Mp4IndexJob<'_>> {
     Mp4IndexJob::demux(movie, limits)
 }
 

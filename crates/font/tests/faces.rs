@@ -1,6 +1,6 @@
 mod support;
 
-use support::{bytes, cff_tables, cjk_tables, collection, font, truetype_tables};
+use support::{bytes, cff_tables, cjk_tables, collection, composite, font, glyf, truetype_tables};
 use triergon_core::{Budget, Bytes, Error, WorkBudget};
 use triergon_font::compat::libass::{self, FaceInfo, Request, select};
 use triergon_font::{
@@ -444,6 +444,34 @@ fn collections_select_faces_and_matching_scores_styles() {
 }
 
 #[test]
+fn a_glyph_nested_in_itself_fails_its_outline_and_its_advance_alike() {
+    let mut tables = truetype_tables(400, 0, "Test Sans", "Regular");
+    let endless = composite(&[(0, 0, 0, 0, None)]);
+    let (glyf, loca) = glyf(&[endless, Vec::new(), Vec::new(), Vec::new()]);
+    for (tag, table) in &mut tables {
+        match &*tag {
+            b"glyf" => table.clone_from(&glyf),
+            b"loca" => table.clone_from(&loca),
+            _ => {}
+        }
+    }
+    let (budget, bytes) = bytes(&font(b"\0\x01\0\0", &tables));
+    for (depth, error) in [
+        (16, Error::Policy("glyph nesting depth")),
+        (100, Error::Invalid("composite glyphs nest too deeply")),
+    ] {
+        let limits = Limits {
+            depth,
+            ..Limits::default()
+        };
+        let font = Font::new(bytes.clone(), 0, &budget, limits).unwrap();
+        assert_eq!(load(&font, 0, &budget).unwrap_err(), error);
+        let sized = libass::at_size(&font, 1280).unwrap();
+        assert_eq!(sized.default_advance(GlyphId(0)), Err(error));
+    }
+}
+
+#[test]
 fn limits_and_budgets_bound_outlines() {
     let data = font(
         b"\0\x01\0\0",
@@ -567,7 +595,7 @@ fn vertical_advances_follow_each_way_freetype_reads_them() {
                 .unwrap();
             assert_eq!(
                 (metrics.vertical_advance, metrics.linear_vertical_advance),
-                (advance, i64::from(advance)),
+                (advance, advance),
                 "face {index}, glyph {glyph}"
             );
         }
@@ -640,4 +668,19 @@ fn cff_faces_list_freetype_charmaps_in_its_order() {
         [(0x80, 1), (0x81, 2), (0x82, 3), (0x83, 4), (0xc0, 9)]
     );
     assert_eq!(names.encoding(), CharEncoding::Unicode);
+}
+
+#[test]
+fn matching_an_unsigned_weight_has_the_same_score_in_checked_builds() {
+    let font = parse(&font(
+        b"\0\x01\0\0",
+        &truetype_tables(400, 0, "Test Sans", "Regular"),
+    ));
+    let request = Request {
+        family: "Test Sans",
+        weight: u32::MAX,
+        slant: 0,
+        character: None,
+    };
+    assert_eq!(FaceInfo::new(&font).score(&request), 16_777_067);
 }

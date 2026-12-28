@@ -24,6 +24,7 @@ use crate::harness::bounds::{CaseBounds, case_bounds};
 use crate::harness::measured::{Measured, Source};
 use crate::harness::policy::Policy;
 use crate::harness::reuse;
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -372,10 +373,6 @@ fn pack_zstd(files: &[(String, PathBuf)], file: File, name: &str) -> Result<(), 
     }
 }
 
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
 /// How long the archive keeps a set, which follows from where it lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Retention {
@@ -525,8 +522,8 @@ fn gate_results(
     let sources: Vec<Option<(String, Source)>> = listed
         .iter()
         .map(|result| {
-            let path = result.get("path").and_then(Value::as_str)?;
-            let command = result.get("command").and_then(Value::as_str)?;
+            let path = json::string_field(result, "path")?;
+            let command = json::string_field(result, "command")?;
             let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
             Some((directory.to_owned(), Source::of(command)?))
         })
@@ -669,9 +666,7 @@ pub fn measure(root: &Path, names: &[String]) -> Result<String, String> {
             .iter()
             .filter(|set| s(set, "retention") == Some(Retention::Kept.label()))
             .filter(|set| {
-                set.get("results")
-                    .and_then(Value::as_array)
-                    .unwrap_or_default()
+                json::items(set, "results")
                     .iter()
                     .any(|result| result.get("target").is_none())
             })
@@ -903,13 +898,7 @@ pub fn restorable(root: &Path) -> Result<Vec<(String, String)>, String> {
     Ok(sets(root)?
         .iter()
         .filter(|set| s(set, "retention") == Some(Retention::Kept.label()))
-        .filter(|set| {
-            set.get("results")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-                .iter()
-                .any(reuse::restored)
-        })
+        .filter(|set| json::items(set, "results").iter().any(reuse::restored))
         .filter_map(|set| Some((s(set, "name")?.to_owned(), s(set, "key")?.to_owned())))
         .collect())
 }
@@ -986,7 +975,14 @@ struct Unpack<'a> {
     /// The files the archive has held so far, written or not: the index's position.
     seen: usize,
     unpacked: usize,
-    current: Option<(BufWriter<File>, sha256::Sha256, PathBuf)>,
+    current: Option<Extracting>,
+}
+
+struct Extracting {
+    writer: BufWriter<File>,
+    hash: sha256::Sha256,
+    destination: PathBuf,
+    pending: crate::files::PendingFile,
 }
 
 impl Unpack<'_> {
@@ -1018,43 +1014,56 @@ impl TarFiles for Unpack<'_> {
         let Some(relative) = path.strip_prefix(&self.prefix) else {
             return Ok(());
         };
-        if relative.is_empty()
-            || Path::new(relative)
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+        if relative.is_empty() || !crate::files::plain(relative) {
             return Err(format!("{name}: {path} escapes the set"));
         }
         let out = self.target.join(relative);
         fs::create_dir_all(out.parent().expect("file has a parent"))
             .map_err(|e| format!("{}: {e}", out.display()))?;
-        let file = File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-        self.current = Some((BufWriter::new(file), sha256::Sha256::default(), out));
+        let (pending, file) = crate::files::PendingFile::create(&out)?;
+        self.current = Some(Extracting {
+            writer: BufWriter::new(file),
+            hash: sha256::Sha256::default(),
+            destination: out,
+            pending,
+        });
         Ok(())
     }
 
     fn data(&mut self, chunk: &[u8]) -> Result<(), String> {
-        let Some((file, hash, out)) = self.current.as_mut() else {
+        let Some(file) = self.current.as_mut() else {
             return Ok(());
         };
-        hash.update(chunk);
-        file.write_all(chunk)
-            .map_err(|e| format!("{}: {e}", out.display()))
+        file.hash.update(chunk);
+        file.writer
+            .write_all(chunk)
+            .map_err(|e| format!("{}: {e}", file.destination.display()))
     }
 
     fn end(&mut self) -> Result<(), String> {
-        if let Some((mut file, hash, out)) = self.current.take() {
-            file.flush()
-                .map_err(|e| format!("{}: {e}", out.display()))?;
+        if let Some(Extracting {
+            writer,
+            hash,
+            destination,
+            pending,
+        }) = self.current.take()
+        {
+            writer
+                .into_inner()
+                .map_err(|e| format!("{}: {e}", destination.display()))?;
             if let Some(indexed) = self.indexed()?
                 && Some(hash.finish_hex().as_str()) != s(indexed, "sha256")
             {
                 return Err(format!(
                     "{}: {} differs from the index",
                     self.name,
-                    out.strip_prefix(self.target).unwrap_or(&out).display()
+                    destination
+                        .strip_prefix(self.target)
+                        .unwrap_or(&destination)
+                        .display()
                 ));
             }
+            pending.publish(&destination)?;
             self.unpacked += 1;
         }
         self.seen += 1;

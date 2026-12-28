@@ -1,46 +1,34 @@
 //! Reproduce audio view fixtures from the selected public or authored sources.
 
+use crate::DECODER;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path};
 use std::process::Command;
 
-use crate::harness::{features, linux, validation};
-use crate::json::{self, Value};
-use crate::{fetch, process, sha256};
+use crate::fixtures::{publish_pinned, required_pins, with_stage};
+use crate::harness::validation;
+use crate::json;
+use crate::process;
 
-const DECODER: &str = ".research/reference-decode/install/bin/ffmpeg";
 const FLAC: &str = ".research/flac-generated";
 const MP3: &str = ".research/mp3/vectors";
 const OGG: &str = ".research/ogg-page-inputs";
 
 pub(super) fn prepare(root: &Path) -> Result<(), String> {
     copies(root)?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_nanos();
-    let stage = root.join(format!(
-        ".research/audio-fixtures-{}-{stamp}",
-        std::process::id()
-    ));
-    crate::harness::report::create_output(&stage)?;
-    let result = mpeg_audio(root, &stage)
-        .and_then(|()| ogg(root, &stage))
-        .and_then(|()| flac(root, &stage));
-    let clean = fs::remove_dir_all(&stage).map_err(|e| format!("{}: {e}", stage.display()));
-    result.and(clean)
+    with_stage(root, |stage| {
+        mpeg_audio(root, stage)?;
+        ogg(root, stage)?;
+        flac(root, stage)
+    })
 }
 
 fn copies(root: &Path) -> Result<(), String> {
     let streams = crate::codecs::derived::streams(root)?;
     let workloads = json::read(&root.join("harness/codecs/workloads.json"))?;
     let mut count = 0;
-    for row in workloads
-        .get("workloads")
-        .and_then(Value::as_array)
-        .ok_or("missing workloads")?
-    {
+    for row in workloads.list("workloads")? {
         let path = validation::text(row, "path")?;
         if !path.starts_with(".research/codec-inputs/")
             || !validation::text(row, "origin")?.starts_with("FATE")
@@ -52,7 +40,7 @@ fn copies(root: &Path) -> Result<(), String> {
             .iter()
             .find(|stream| stream.sha256 == pin)
             .ok_or_else(|| format!("{path}: missing pinned stream recipe"))?;
-        publish(&root.join(&source.path), &root.join(path), pin)?;
+        publish_pinned(&root.join(&source.path), &root.join(path), pin)?;
         count += 1;
     }
     println!("Verified {count} audio workload copies");
@@ -70,11 +58,7 @@ fn mpeg_audio(root: &Path, stage: &Path) -> Result<(), String> {
     }
     let manifest = json::read(&root.join(crate::codecs::derived::MANIFEST))?;
     let mut pins = BTreeMap::new();
-    for row in manifest
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("missing correctness vectors")?
-    {
+    for row in manifest.list("vectors")? {
         if let Ok(file) = Path::new(validation::text(row, "path")?).strip_prefix(MP3) {
             pins.insert(file, validation::hash(row, "sha256")?);
         }
@@ -87,7 +71,7 @@ fn mpeg_audio(root: &Path, stage: &Path) -> Result<(), String> {
         let pin = pins
             .get(file)
             .ok_or_else(|| format!("{}: no MPEG audio pin", file.display()))?;
-        publish(&entry.path(), &root.join(MP3).join(file), pin)?;
+        publish_pinned(&entry.path(), &root.join(MP3).join(file), pin)?;
         count += 1;
     }
     println!("Verified {count} authored MPEG audio inputs");
@@ -95,20 +79,10 @@ fn mpeg_audio(root: &Path, stage: &Path) -> Result<(), String> {
 }
 
 fn ogg(root: &Path, stage: &Path) -> Result<(), String> {
-    let pins: BTreeMap<_, _> = features::required_inputs(root)?
-        .into_iter()
-        .filter_map(|input| {
-            let file = input.path.strip_prefix(root.join(OGG)).ok()?;
-            Some((file.to_path_buf(), input.sha256?))
-        })
-        .collect();
+    let pins = required_pins(root, |path| path.strip_prefix(OGG).ok())?;
     let manifest = json::read(&root.join("harness/codecs/reader-manifest.json"))?;
     let mut count = 0;
-    for row in manifest
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("missing reader vectors")?
-    {
+    for row in manifest.list("vectors")? {
         let source = validation::text(row, "path")?;
         if validation::text(row, "lane")? != "reader-ogg"
             || !source.starts_with(".research/fate-samples/")
@@ -128,7 +102,7 @@ fn ogg(root: &Path, stage: &Path) -> Result<(), String> {
             return Err("invalid Ogg fixture name".into());
         }
         let source = root.join(source);
-        if linux::file_sha(&source)? != validation::hash(row, "sha256")? {
+        if crate::files::sha256(&source)? != validation::hash(row, "sha256")? {
             return Err(format!("{} differs from its pin", source.display()));
         }
         let output = stage.join(file);
@@ -147,7 +121,7 @@ fn ogg(root: &Path, stage: &Path) -> Result<(), String> {
                 .args(["-c", "copy", "-fflags", "+bitexact", "-f", "ogg"])
                 .arg(&output),
         )?;
-        publish(&output, &root.join(OGG).join(file), pin)?;
+        publish_pinned(&output, &root.join(OGG).join(file), pin)?;
         count += 1;
     }
     println!("Verified {count} Ogg remuxes from FATE");
@@ -155,13 +129,7 @@ fn ogg(root: &Path, stage: &Path) -> Result<(), String> {
 }
 
 fn flac(root: &Path, stage: &Path) -> Result<(), String> {
-    let files: BTreeMap<_, _> = features::required_inputs(root)?
-        .into_iter()
-        .filter_map(|input| {
-            let name = input.path.strip_prefix(root.join(FLAC)).ok()?;
-            Some((name.to_path_buf(), input.sha256?))
-        })
-        .collect();
+    let files = required_pins(root, |path| path.strip_prefix(FLAC).ok())?;
     let output = stage.join("flac");
     process::run(
         Command::new(crate::python::interpreter())
@@ -178,18 +146,8 @@ fn flac(root: &Path, stage: &Path) -> Result<(), String> {
         ) {
             return Err("invalid FLAC fixture name".into());
         }
-        publish(&output.join(name), &root.join(FLAC).join(name), pin)?;
+        publish_pinned(&output.join(name), &root.join(FLAC).join(name), pin)?;
     }
     println!("Verified {} authored FLAC inputs", files.len());
     Ok(())
-}
-
-fn publish(source: &Path, output: &Path, pin: &str) -> Result<(), String> {
-    let bytes = fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
-    if sha256::hex(&bytes) != pin {
-        return Err(format!("{} differs from its pin", output.display()));
-    }
-    let parent = output.parent().ok_or("fixture without a directory")?;
-    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    fetch::publish(output, &bytes)
 }

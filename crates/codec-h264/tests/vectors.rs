@@ -54,9 +54,8 @@ fn out_of_set(name: &str) -> bool {
 fn frame_bytes(p: &Picture) -> Vec<u8> {
     let mut v = Vec::with_capacity(p.width * p.height * 3 / 2);
     for pl in &p.planes {
-        for r in 0..pl.height {
-            v.extend_from_slice(pl.row(r));
-        }
+        assert!(matches!(pl.row(0), triergon_codec_h264::Row::U8(_)));
+        pl.write_raw(&mut v);
     }
     v
 }
@@ -84,9 +83,6 @@ fn decode_file(data: &[u8]) -> (Vec<String>, Option<DecodeError>) {
     (md, unsupported)
 }
 
-/// Reports a check that did not run on the test run's own standard error, where it shows
-/// although the test passes: the check's input is kept outside the repository. One write,
-/// so the line stays whole beside the test harness's output.
 #[test]
 fn conformance_vectors_bit_exact() {
     let dir = vectors_dir();

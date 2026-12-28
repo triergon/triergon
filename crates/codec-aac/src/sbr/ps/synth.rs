@@ -8,15 +8,9 @@
 //! (n - 6)) whose delay of 6 slots is taken up by the 6 look-ahead slots SBR hands over,
 //! so every band is processed at zero delay; synthesis adds the sub-bands of a QMF band.
 //! The decorrelator runs a chain of three all-pass sections of 3, 4 and 5 slots with
-//! fractional delays (phase rotations at each band's frequency) below QMF band 23, a delay
-//! of 14 slots up to band 34 and of one slot above. Observed behaviour, given by no
-//! available text and documented with its probes where it is implemented: the lead delay
-//! and phase before the sections ([`Kind::AllPass`]), the taper of the coefficients over
-//! the QMF bands ([`layout`]), the state the decorrelator keeps over the stream
-//! ([`Line`]) and the transient ducking, which attenuates the decorrelated signal per
-//! parameter band after power drops ([`Synth::ducking`]). The constants,
-//! prototypes and band maps are recovered from the reference decoder's output
-//! (`harness/codecs/aac/ps`, tables in `tables.rs`).
+//! fractional delays (phase rotations at each band's frequency) below QMF band 23,
+//! a delay of 14 slots up to band 34 and of one slot above. Transient ducking attenuates
+//! the decorrelated signal per parameter band after power drops.
 
 use super::tables as t;
 use crate::error::Result;
@@ -48,10 +42,6 @@ enum Kind {
     /// A lead delay, then three all-pass sections.
     AllPass {
         /// Phase factor exp(-i pi `FRACT0` f) of the lead delay of `LEAD_DELAY` slots.
-        /// Observed behaviour, given by no available text (Purnhagen section 4.1 has the
-        /// sections only): probes d06 (a lead of 2 slots fits to -114 dB, of 1 or 3 slots to
-        /// -46 dB), d08, d10 and d25 (`FRACT0`), rerun by `signal/dec/recover_dec.py` in
-        /// `harness/codecs/aac/ps`, stages 1 and 5.
         lead: Cpx,
         /// Per section the fractional-delay phase exp(-i pi `FRACT[m]` f).
         frac: [Cpx; 3],
@@ -87,15 +77,45 @@ pub(super) struct Layout {
     pub(super) image_pars: [bool; MAX_PAR],
 }
 
-/// A split band as the tables give it: (QMF band, split Q, sub-band mask, parameter band,
-/// decorrelator frequency, image band).
-type LowBand = (u8, u8, u16, u8, f64, bool);
+type LowBandEntry = (u8, u8, u16, u8, f64, bool);
+
+/// A hybrid band within a split QMF band.
+#[derive(Clone, Copy)]
+struct LowBand {
+    qmf: u8,
+    split: u8,
+    mask: u16,
+    parameter: u8,
+    frequency: f64,
+    image: bool,
+}
+
+impl LowBand {
+    const fn new((qmf, split, mask, parameter, frequency, image): LowBandEntry) -> Self {
+        Self {
+            qmf,
+            split,
+            mask,
+            parameter,
+            frequency,
+            image,
+        }
+    }
+
+    const fn table<const N: usize>(entries: [LowBandEntry; N]) -> [Self; N] {
+        let mut result = [Self::new(entries[0]); N];
+        let mut i = 1;
+        while i < N {
+            result[i] = Self::new(entries[i]);
+            i += 1;
+        }
+        result
+    }
+}
 
 /// The decorrelator state line of each 20-band split band, in `LOW_20` order: QMF band 0's
 /// bands by increasing frequency (sub-bands 6, 7, 0, 1, 2+5, 3+4), then QMF bands 1 and 2
-/// as listed. Observed behaviour: probe o12 (a joint regression over the state each band
-/// of a frame takes from the bands of the other layout's last frame) gives every QMF-0
-/// band exactly one source with coefficient 1.000 and this order, in both directions.
+/// as listed.
 const LINES_20: [u8; 10] = [2, 1, 3, 0, 4, 5, 6, 7, 8, 9];
 
 fn cis(x: f64) -> Cpx {
@@ -103,22 +123,21 @@ fn cis(x: f64) -> Cpx {
 }
 
 /// The hybrid bands of one configuration. Above the split bands the all-pass coefficients
-/// taper as a_m (1 - `SLOPE` (k - split)) in QMF band k: observed behaviour, given by no
-/// available text; probes d08, d10, d14 and d16 (slope, start at the first QMF band not
-/// split, none in the split bands), rerun by `signal/dec/recover_dec.py` stages 1, 2 and 5.
+/// taper as a_m (1 - `SLOPE` (k - split)) in QMF band k.
 ///
 /// Each band owns one of the decorrelator's 91 state lines ([`Line`]). The 34-band split
 /// bands take theirs in sub-band order: QMF band 0's sub-bands m = 0..11 lines 0..11, QMF
 /// band 1's m = 0..7 lines 12..19, QMF bands 2, 3 and 4 four lines each from 20. The
 /// 20-band split bands take `LINES_20`. QMF band k above the split takes the line after
-/// the split bands' plus k - split: 32 + (k - 5) or 10 + (k - 3). Only how the two
-/// layouts' lines correspond is observable (probes o04, o05, o12, o13).
+/// the split bands' plus k - split: 32 + (k - 5) or 10 + (k - 3).
 fn layout(big: bool) -> Layout {
     use std::f64::consts::PI;
+    const LOW_20: [LowBand; t::LOW_20.len()] = LowBand::table(t::LOW_20);
+    const LOW_34: [LowBand; t::LOW_34.len()] = LowBand::table(t::LOW_34);
     let (low, qmf_par, split): (&[LowBand], &[(u8, u8)], usize) = if big {
-        (&t::LOW_34, &t::QMF_PAR_34, 5)
+        (&LOW_34, &t::QMF_PAR_34, 5)
     } else {
-        (&t::LOW_20, &t::QMF_PAR_20, 3)
+        (&LOW_20, &t::QMF_PAR_20, 3)
     };
     let all_pass = |f: f64, s: f64| Kind::AllPass {
         lead: cis(-PI * t::FRACT0 * f),
@@ -128,7 +147,15 @@ fn layout(big: bool) -> Layout {
     let mut bands = Vec::with_capacity(MAX_HYBRID);
     let mut taps = Vec::with_capacity(MAX_LOW);
     let mut image_pars = [false; MAX_PAR];
-    for (i, &(k, q, mask, par, f, image)) in low.iter().enumerate() {
+    for (i, &band) in low.iter().enumerate() {
+        let LowBand {
+            qmf: k,
+            split: q,
+            mask,
+            parameter: par,
+            frequency: f,
+            image,
+        } = band;
         let g = match (big, q) {
             (false, 8) => &t::PROTO_20_Q8,
             (false, _) => &t::PROTO_20_Q4,
@@ -154,7 +181,7 @@ fn layout(big: bool) -> Layout {
         image_pars[par as usize] |= image;
         let line = if big {
             // one sub-band per band: the sub-bands of the QMF bands below, then the index
-            low.iter().filter(|b| b.0 < k).count() + mask.trailing_zeros() as usize
+            low.iter().filter(|b| b.qmf < k).count() + mask.trailing_zeros() as usize
         } else {
             usize::from(LINES_20[i])
         };
@@ -178,7 +205,7 @@ fn layout(big: bool) -> Layout {
         } else if k >= t::LONG_START {
             Kind::Delay(t::LONG_DELAY)
         } else {
-            // the observed coefficient taper (see above)
+            // Taper the all-pass coefficients above the split bands.
             all_pass(k as f64 + 0.5, 1.0 - t::SLOPE * (k - split) as f64)
         };
         bands.push(Band {
@@ -208,6 +235,7 @@ pub(super) fn layouts() -> &'static [Layout; 2] {
 /// Per-slot mixing matrices of one frame, per parameter band: h11, h12, h21, h22 real parts,
 /// then imaginary parts; `image` holds the imaginary parts for the image bands.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct SlotMatrix {
     pub(super) re: [f32; 4],
     pub(super) im: [f32; 4],
@@ -216,34 +244,35 @@ pub(super) struct SlotMatrix {
 
 /// One line of decorrelator state, kept over the whole stream.
 ///
-/// Observed behaviour, given by no available text. Each band of a layout owns one of 91
+/// Each band of a layout owns one of 91
 /// lines ([`layout`]); a frame reads its layout's lines as stored and writes back what it
 /// updates, and everything else keeps its value, lines the other layout left included. A
-/// registered 20 <-> 34 change clears every line and the ducking state of all 34
-/// parameter bands; a layout change registered while the PS was off (a corner) clears
-/// nothing, so the bands of the new layout take the state of the old layout's bands on
-/// the same line. Every band writes its inputs, which the plain delays and the lead delay
-/// read whatever kind of band wrote them; only all-pass bands write the section state.
-/// Probes: o01 (the corner restarts nothing), o04 (state by line), o05 and o05c (the
-/// lattice form of the sections), o09 and o12 (QMF band 0's 20-band lines), o13 (stale
-/// lines, section state written by the all-pass bands only, a registered change clearing
-/// every line; the composed model of this rule against the reference, whole streams, at
-/// most 1.4e-8 rms), all in `harness/codecs/aac/ps/signal/open`.
+/// registered change between 20 and 34 bands clears every line and the ducking state
+/// of all 34 parameter bands. If PS was off when it received the change, each band of
+/// the new layout inherits the old layout's state from the same line. All bands write
+/// their inputs for the delays to read. Only all-pass bands write the section state.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Line {
     /// The last `INPUTS` inputs, oldest first.
     input: [Cpx; INPUTS],
     /// The sections' lattice state s (3, 4 and 5 values, oldest first): with input u and
     /// output y, y\[t\] = Q s\[t - d\] - a u\[t\] and s\[t\] = u\[t\] + a y\[t\]. The
-    /// transfer function is (-a + Q z^-d) / (1 - a Q z^-d) in any form; the stored values
-    /// show only when a band of another coefficient takes them (o05: direct forms I and
-    /// II, transposed II and the lattice with Q stored leave 1e-7 to 6e-6 in QMF bands
-    /// 3..22).
+    /// transfer function is (-a + Q z^-d) / (1 - a Q z^-d). Values carried into another
+    /// layout remain valid when its band uses a different coefficient.
     sections: [Cpx; SECTION_STATE],
     /// Some input is nonzero.
     input_live: bool,
     /// Some section value is nonzero.
     sections_live: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
+struct Ducking {
+    peak: f32,
+    smoothed_difference: f32,
+    smoothed_power: f32,
 }
 
 /// Signal state and scratch of the synthesis.
@@ -255,7 +284,7 @@ pub(super) struct Synth {
     lines: BudgetVec<Line>,
     /// Ducking state per parameter band: peak, smoothed peak excess, smoothed power. A
     /// 20-band frame keeps the values of bands 20..33.
-    duck: [[f32; 3]; MAX_PAR],
+    duck: [Ducking; MAX_PAR],
     /// Scratch: hybrid samples of the split bands, ducking gains per slot.
     low: BudgetVec<[Cpx; SLOTS]>,
     gain: BudgetVec<[f32; MAX_PAR]>,
@@ -266,11 +295,16 @@ pub(super) struct Synth {
 }
 
 impl Synth {
+    #[cfg(test)]
+    pub(super) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [history, duck, complex], [lines, low, gain, matrix]);
+    }
+
     pub(super) fn new(budget: &Budget) -> Result<Synth> {
         Ok(Synth {
             history: [[Cpx::default(); AHEAD]; MAX_SPLIT],
             lines: BudgetVec::try_filled(budget, Line::default(), MAX_HYBRID)?,
-            duck: [[0.0; 3]; MAX_PAR],
+            duck: [Ducking::default(); MAX_PAR],
             low: BudgetVec::try_filled(budget, [Cpx::default(); SLOTS], MAX_LOW)?,
             gain: BudgetVec::try_filled(budget, [0.0; MAX_PAR], SLOTS)?,
             matrix: BudgetVec::try_filled(budget, [SlotMatrix::default(); MAX_PAR], SLOTS)?,
@@ -288,7 +322,7 @@ impl Synth {
     /// registered change between 20 and 34 bands (the hybrid filter history is kept).
     pub(super) fn restart(&mut self) {
         self.lines.fill(Line::default());
-        self.duck = [[0.0; 3]; MAX_PAR];
+        self.duck = [Ducking::default(); MAX_PAR];
     }
 
     /// Process one frame in configuration `big`: `x` (38 slots: 32 of the frame and 6
@@ -379,15 +413,7 @@ impl Synth {
     /// - g = E / (γ Q) when γ Q > E, else 1, multiplying the decorrelated signal of b's
     ///   bands in the same slot.
     ///
-    /// a = exp(-4/15) (fit 0.7659282906 ± 4.7e-7; `PEAK_DECAY`), c = 1/4 (`SMOOTH`) and
-    /// γ = 3/2 (`DUCK_LIMIT`). Probes duck-p01 to duck-p13 establish the form: gains per
-    /// parameter band (p01, p04), fits of the candidates on tone envelopes (p02, p03, p05),
-    /// the form against every stream (p06, p10, both configurations), its details (p07,
-    /// p08, p11 to p13) and the constants (p09). Eleven other candidates are rejected, each
-    /// by a probe (`harness/codecs/aac/ps/README.md`). Both derivations of this form
-    /// remembered a reducer of this kind in FFmpeg with roughly these constants; neither
-    /// seeded a fit with them, and the memory may have put the form among the candidates.
-    /// The form rests on the probes.
+    /// a = exp(-4/15), c = 1/4 and γ = 3/2.
     fn ducking(&mut self, lay: &Layout, x: &[[Cpx; 64]], live: &[bool; MAX_HYBRID]) {
         let peak_decay = t::PEAK_DECAY as f32;
         let smooth = t::SMOOTH as f32;
@@ -408,11 +434,11 @@ impl Synth {
         for row in self.gain.iter_mut() {
             for (g, s) in row.iter_mut().zip(self.duck.iter_mut()).take(lay.pars) {
                 let p = *g;
-                s[0] = p.max(peak_decay * s[0]);
-                s[1] += smooth * (s[0] - p - s[1]);
-                s[2] += smooth * (p - s[2]);
-                *g = if limit * s[1] > s[2] {
-                    s[2] / (limit * s[1])
+                s.peak = p.max(peak_decay * s.peak);
+                s.smoothed_difference += smooth * (s.peak - p - s.smoothed_difference);
+                s.smoothed_power += smooth * (p - s.smoothed_power);
+                *g = if limit * s.smoothed_difference > s.smoothed_power {
+                    s.smoothed_power / (limit * s.smoothed_difference)
                 } else {
                     1.0
                 };

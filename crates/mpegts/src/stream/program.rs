@@ -16,7 +16,7 @@ pub struct ActiveProgram<'a> {
 impl<'a> ActiveProgram<'a> {
     /// The 16-bit program number selected for this transport reader.
     pub fn program_number(self) -> u16 {
-        self.stream.program
+        self.stream.program_number()
     }
     /// The 5-bit version of the accepted PMT section.
     pub fn version(self) -> u8 {
@@ -24,7 +24,7 @@ impl<'a> ActiveProgram<'a> {
     }
     /// The PID that carries the program's PCR; `None` when the map signals none (0x1FFF).
     pub fn pcr_pid(self) -> Option<u16> {
-        self.stream.pcr_pid
+        self.stream.pcr_pid()
     }
     /// The whole accepted PMT section, CRC included.
     pub fn section(self) -> &'a Bytes {
@@ -152,9 +152,18 @@ mod tests {
                     clock: 0,
                     configuration: 0,
                 },
-                continuity: None,
-                assembler: None,
-                reuse: None,
+                continuity: super::super::Continuity::new(256).unwrap(),
+                assembler: super::super::PesAssembler::new(
+                    256,
+                    true,
+                    budget.clone(),
+                    crate::ParseLimits::default(),
+                    SourceEpochs {
+                        clock: 0,
+                        configuration: 0,
+                    },
+                )
+                .unwrap(),
             };
             let stream = ProgramStream {
                 route: &route,

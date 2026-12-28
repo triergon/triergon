@@ -34,7 +34,7 @@ ROOT = Path.cwd()
 OUT = ROOT / "harness/fixtures/subtitle-text"
 MOV_TEXT = ROOT / "crates/subtitles/tests/mov-text-fixtures"
 TEXT = ROOT / "crates/subtitles/tests/text-fixtures/fixtures"
-CHARSET = ROOT / "crates/subtitles/tests/receiver-mapping-data/cases74.rs"
+CHARSET = ROOT / "crates/subtitles/tests/receiver-mapping-data/cases.rs"
 PGS = ROOT / "crates/subtitles/tests/pgs-receiver-recorded"
 # The packet clock of every authored ASS packet: 1/1000, PTS 1 s, duration 2 s.
 ASS_CLOCK = (1, 1000, 1000, 2000)

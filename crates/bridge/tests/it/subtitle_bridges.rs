@@ -2,21 +2,24 @@
 //! MP4 video, each through its playback bridge. Fixtures and expected values:
 //! `fixtures/subtitles/README.md`.
 use crate::support::{collect, off, run_open};
+use std::sync::atomic::AtomicBool;
+use triergon_bridge::subtitles::BitmapQueueLimits;
 use triergon_bridge::subtitles::{
     bitmap::{DvdReceiver, DvdReceiverStep, PgsBridge, PgsQueueAction, PgsStep},
     caption::{CaptionBridge, CaptionStep, CaptionUnit, CaptionVideo},
-    mp4_dvd::Mp4DvdSetup,
+    mp4_dvd::{Mp4DvdSetup, SelectedSample},
     text::{TextBridge, TextSource, TextStep},
     ts::pgs::{PgsTsStep, PgsTsTrack},
     ts::teletext::{TeletextStep, TeletextTsBridge},
 };
 use triergon_core::{
-    Budget, Bytes, InputCursor, Result, SourceCapabilities, SourceId, Time, WorkBudget,
+    Budget, Bytes, Error, InputCursor, Result, SourceCapabilities, SourceId, Time, WorkBudget,
 };
 use triergon_isobmff::{Limits, Next, config::ConfigurationLimits, movie::EntryLayout};
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
+use triergon_mpegts::psi::DescriptorNamespace;
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, ParseLimits, clock::SourceTimePolicy};
+use triergon_playback::ProgramOptions;
 use triergon_playback::{
     SourceOwner,
     mp4::{Mp4Event, Mp4IndexJob, Mp4Open, Mp4Packet, OpenLimits, PlanLimits},
@@ -37,7 +40,7 @@ fn pool() -> Budget {
 }
 
 fn dvb() -> DescriptorNamespace {
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile)
+    DescriptorNamespace::Dvb
 }
 
 fn ts_player(
@@ -46,7 +49,7 @@ fn ts_player(
     format: PacketFormat,
     namespace: DescriptorNamespace,
     selection: Selection,
-) -> Player<ByteSource> {
+) -> QueuedPlayer<ByteSource> {
     let capabilities = SourceCapabilities {
         length: Some(raw.len() as u64),
         random_access: true,
@@ -55,14 +58,16 @@ fn ts_player(
     let engine = Engine::ts(
         input,
         format,
-        1,
-        ParseLimits::default(),
-        SourceTimePolicy::RelativeEpochZero,
-        namespace,
+        ProgramOptions {
+            program: 1,
+            limits: ParseLimits::default(),
+            clock: SourceTimePolicy::RelativeEpochZero,
+            namespace,
+        },
     )
     .unwrap();
     let source = ByteSource::new(ID, Bytes::copy_from_slice(pool, raw).unwrap(), 512).unwrap();
-    Player::new(
+    QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(source),
         selection,
@@ -71,7 +76,7 @@ fn ts_player(
     .unwrap()
 }
 
-fn mp4_player(pool: &Budget, raw: &[u8], selection: Selection) -> Result<Player<ByteSource>> {
+fn mp4_player(pool: &Budget, raw: &[u8], selection: Selection) -> Result<QueuedPlayer<ByteSource>> {
     let capabilities = SourceCapabilities {
         length: Some(raw.len() as u64),
         random_access: true,
@@ -91,7 +96,7 @@ fn mp4_player(pool: &Budget, raw: &[u8], selection: Selection) -> Result<Player<
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default())?;
     while !index.poll(&mut WorkBudget::new(64), &off())? {}
     let engine = Engine::mp4(opened.input, index.finish()?, 1 << 20)?;
-    Player::new(engine, opened.source, selection, PlayerPolicy::default())
+    QueuedPlayer::new_queued(engine, opened.source, selection, PlayerPolicy::default())
 }
 
 fn subtitle_only(track: TrackKey) -> Selection {
@@ -128,7 +133,7 @@ fn cues(text: &mut TextBridge, source: TextSource) -> Vec<(Vec<u8>, Option<Time>
         match text.step(&mut WorkBudget::new(64), &off()).unwrap() {
             TextStep::Yield => {}
             TextStep::NeedPacket => return out,
-            TextStep::Cue(event) => {
+            TextStep::Output(event) => {
                 let cue = event.cue;
                 assert_eq!(cue.input.format, text::Format::OpaqueAss);
                 out.push((cue.input.payload.to_vec(), cue.start, cue.duration));
@@ -218,9 +223,16 @@ fn ts_pgs_reaches_the_pgs_bridge() {
             continue;
         }
         let mut mailbox = Some(output);
-        assert!(track.push(&mut mailbox).unwrap());
+        assert!(track.provide(&mut mailbox).unwrap());
+        // A cancelled step keeps the pushed PES for the next one.
+        assert_eq!(
+            track
+                .step(&mut WorkBudget::new(7), &AtomicBool::new(true))
+                .err(),
+            Some(Error::Cancelled)
+        );
         let input = loop {
-            match track.poll(&mut WorkBudget::new(7)).unwrap() {
+            match track.step(&mut WorkBudget::new(7), &off()).unwrap() {
                 PgsTsStep::Yield => {}
                 PgsTsStep::Packet(input) => break input,
                 PgsTsStep::NeedPacket => panic!("pushed PES lost"),
@@ -233,17 +245,19 @@ fn ts_pgs_reaches_the_pgs_bridge() {
             match pgs.step(&mut WorkBudget::new(64), &off()).unwrap() {
                 PgsStep::Yield => {}
                 PgsStep::NeedPacket => break,
-                PgsStep::Output(output) => match output.packet_clock_action().unwrap() {
-                    Some(PgsQueueAction::Show(picture)) => {
-                        let rect = picture.rectangles().next().unwrap();
-                        actions.push((
-                            picture.start_ns,
-                            Some((rect.x, rect.y, rect.width, rect.height)),
-                        ));
+                PgsStep::Output(output) => {
+                    match output.packet_clock_action(BitmapQueueLimits::default()) {
+                        Some(PgsQueueAction::Show(picture)) => {
+                            let rect = picture.rectangles().next().unwrap();
+                            actions.push((
+                                picture.start_ns,
+                                Some((rect.x, rect.y, rect.width, rect.height)),
+                            ));
+                        }
+                        Some(PgsQueueAction::Clear { at_ns }) => actions.push((at_ns, None)),
+                        None => {}
                     }
-                    Some(PgsQueueAction::Clear { at_ns }) => actions.push((at_ns, None)),
-                    None => {}
-                },
+                }
                 PgsStep::Finished => panic!("unexpected PGS step"),
             }
         }
@@ -275,7 +289,7 @@ fn teletext_ts_reaches_the_text_bridge() {
     let mut seen = Vec::new();
     let mut step = |bridge: &mut TeletextTsBridge, seen: &mut Vec<_>| loop {
         let mut work = WorkBudget::new(teletext::Decoder::MAX_PACKET_WORK);
-        match bridge.poll(&mut work, &off()).unwrap() {
+        match bridge.step(&mut work, &off()).unwrap() {
             TeletextStep::Yield => {}
             TeletextStep::NeedPacket => return false,
             TeletextStep::Finished => return true,
@@ -300,10 +314,10 @@ fn teletext_ts_reaches_the_text_bridge() {
         {
             continue;
         }
-        assert!(bridge.push(&mut Some(output)).unwrap());
+        assert!(bridge.provide(&mut Some(output)).unwrap());
         assert!(!step(&mut bridge, &mut seen));
     }
-    bridge.finish_input();
+    bridge.finish();
     assert!(step(&mut bridge, &mut seen));
     // The reference's events: PES times of 10 s on, bounded by the PCR half
     // a second before each.
@@ -340,22 +354,54 @@ fn mp4_dvd_reaches_the_dvd_receiver() {
         .iter()
         .find(|o| mp4_packet(o).is_some_and(|p| p.configuration.track.handler == *b"subp"))
         .expect("subp packet");
-    let track_id = mp4_packet(first).unwrap().configuration.track.track_id;
-    let mut setup = Mp4DvdSetup::new(first, ConfigurationLimits::default()).unwrap();
+    let configuration = &mp4_packet(first).unwrap().configuration;
+    let track_id = configuration.track.track_id;
+    let mut setup = Mp4DvdSetup::from_description(
+        first.packet_scope(),
+        track_id,
+        configuration.track.handler,
+        configuration.revision,
+        &configuration.description,
+        ConfigurationLimits::default(),
+    )
+    .unwrap();
     let track = loop {
-        if let Some(track) = setup.poll(&mut WorkBudget::new(8)).unwrap() {
+        // A cancelled step reads nothing and can be repeated.
+        assert_eq!(
+            setup
+                .step(&mut WorkBudget::new(8), &AtomicBool::new(true))
+                .err(),
+            Some(Error::Cancelled)
+        );
+        if let Some(track) = setup.step(&mut WorkBudget::new(8), &off()).unwrap() {
             break track;
         }
     };
     assert!(track.config().settings.palette.is_some());
-    let mut receiver = DvdReceiver::new(&b, track.scope(), track.config()).unwrap();
+    let mut receiver = DvdReceiver::new(&b, track.scope(), track.config());
     let mut pictures = Vec::new();
     for (sequence, output) in outputs.iter().enumerate() {
-        let Some(input) = track.packet(output, sequence as u64).unwrap() else {
+        let Some(packet) = mp4_packet(output) else {
+            continue;
+        };
+        let Some(input) = track
+            .packet_from_source(
+                output.packet_scope(),
+                SelectedSample {
+                    track: packet.configuration.track.track_id,
+                    configuration: packet.configuration.revision,
+                    clock: packet.configuration.track.base,
+                    delivery: output.delivery(),
+                },
+                &packet.source,
+                sequence as u64,
+            )
+            .unwrap()
+        else {
             continue;
         };
         // Sample ordinals count from one.
-        let index = input.metadata.source.sample.ordinal - 1;
+        let index = input.metadata.sample.ordinal - 1;
         receiver
             .provide(input)
             .unwrap_or_else(|e| panic!("{:?}", e.error));
@@ -469,11 +515,11 @@ fn caption_cues(
     let mut text = TextBridge::new(b, ID, 0, generation, text::Limits::default());
     let mut seen = Vec::new();
     let mut drive = |bridge: &mut CaptionBridge, seen: &mut Vec<_>| loop {
-        match bridge.poll(&mut WorkBudget::new(97), &off()).unwrap() {
+        match bridge.step(&mut WorkBudget::new(97), &off()).unwrap() {
             CaptionStep::Yield => {}
-            CaptionStep::NeedUnit => return false,
+            CaptionStep::NeedPacket => return false,
             CaptionStep::Finished => return true,
-            CaptionStep::Cue(source) => seen.extend(cues(&mut text, source)),
+            CaptionStep::Output(source) => seen.extend(cues(&mut text, source)),
         }
     };
     for unit in units {
@@ -499,8 +545,8 @@ fn caption_fixture(b: &Budget) -> (Vec<CaptionUnit>, Vec<u8>, CaptionVideo, u64)
     let configuration = avc_configuration(video[0]);
     let clock = CaptionVideo {
         coding: cc::VideoCoding::Nal(
-            Codec::H264,
-            Framing::of_configuration(Codec::H264, &configuration),
+            Codec::Avc,
+            Framing::of_configuration(Codec::Avc, &configuration),
         ),
         time_base: video[0].configuration.track.base.require().unwrap(),
         max_packet_bytes: PACKET_LIMIT,

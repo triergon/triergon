@@ -6,12 +6,12 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
-use triergon_core::{Error, Result, WorkBudget, round_ties_even_i32};
+use triergon_core::{Error, Result, WorkBudget};
 
 use super::compose::{Border, Effects};
 use crate::bitmap::Bitmap;
 use crate::fp;
-use crate::geometry::{OUTLINE_MAX, Rect, Vector};
+use crate::geometry::{OUTLINE_MAX, Rect, Vector, round_ties_even_i32};
 use crate::raster::Raster;
 use crate::shape::Shape;
 use crate::stroke::{Pen, stroke as stroke_outline};
@@ -324,13 +324,32 @@ impl BorderStroke {
     }
 }
 
-/// The state of one run of glyphs composited together: the sub-pixel origin
-/// its first drawn glyph sets, and whether a glyph has drawn.
+/// The sub-pixel origin of a composited run, set by its first drawn glyph.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Run {
-    offset: RunOffset,
-    // An optional origin set when adding the first bitmap cost up to 0.086% more instructions.
-    drawn: bool,
+    origin: Origin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Origin {
+    /// Of the last glyph placed: no glyph is drawn yet.
+    Provisional(RunOffset),
+    /// Of the first drawn glyph.
+    Fixed(RunOffset),
+}
+
+impl Origin {
+    fn offset(self) -> RunOffset {
+        match self {
+            Self::Provisional(offset) | Self::Fixed(offset) => offset,
+        }
+    }
+}
+
+impl Default for Origin {
+    fn default() -> Self {
+        Self::Provisional(RunOffset::default())
+    }
 }
 
 /// Where a glyph's border bitmap comes from once the glyph is placed.
@@ -400,13 +419,15 @@ impl Run {
             effects,
             transform,
         } = request;
-        let starts = !self.drawn;
-        let continued = (!starts).then_some(self.offset);
+        let continued = match self.origin {
+            Origin::Provisional(_) => None,
+            Origin::Fixed(offset) => Some(offset),
+        };
         let quantized = BitmapTransform::quantize(transform.matrix(), shape.cbox(), continued)?;
-        if starts {
-            self.offset = quantized.remainder;
-        }
-        let offset = self.offset;
+        let offset = continued.unwrap_or_else(|| {
+            self.origin = Origin::Provisional(quantized.remainder);
+            quantized.remainder
+        });
         let mut out = GlyphPlacement {
             fill: quantized.placed,
             border: PlacedBorder::None,
@@ -450,15 +471,17 @@ impl Run {
     /// when neither draws anything: a bitmap without pixels counts as none,
     /// and a glyph without bitmaps is left out of the run, so the next glyph
     /// sets the run's sub-pixel origin.
-    pub(crate) fn add<B>(
+    fn add<B: Deref<Target = Bitmap>>(
         &mut self,
         fill: Option<PlacedBitmap<B>>,
         border: Option<PlacedBitmap<B>>,
     ) -> Option<GlyphBitmaps<B>> {
+        let draws = |placed: &PlacedBitmap<B>| !placed.bitmap.data().is_empty();
+        let (fill, border) = (fill.filter(draws), border.filter(draws));
         if fill.is_none() && border.is_none() {
             return None;
         }
-        self.drawn = true;
+        self.origin = Origin::Fixed(self.origin.offset());
         Some(GlyphBitmaps { fill, border })
     }
 }
@@ -516,14 +539,15 @@ impl<B> GlyphBitmaps<B> {
 
 #[cfg(test)]
 impl GlyphBitmaps {
-    /// A glyph bitmap without a border, at `origin`.
-    pub(crate) fn of_fill(bitmap: Bitmap, origin: Vector) -> Self {
+    /// A glyph with a fill and perhaps a border, both at the frame's origin.
+    pub(crate) fn of(fill: Bitmap, border: Option<Bitmap>) -> Self {
+        let placed = |bitmap| PlacedBitmap {
+            bitmap: Arc::new(bitmap),
+            origin: Vector::default(),
+        };
         Self {
-            fill: Some(PlacedBitmap {
-                bitmap: Arc::new(bitmap),
-                origin,
-            }),
-            border: None,
+            fill: Some(placed(fill)),
+            border: border.map(placed),
         }
     }
 }
@@ -615,7 +639,11 @@ impl GlyphSource for Drawing {
         let Some(at) = at else {
             return Ok(None);
         };
-        Ok(Self::placed(draw_box(raster, &at.transform, work)?, at))
+        let unit_box = Shape::unit_box(&raster.budget)?;
+        Ok(Self::placed(
+            raster.draw(&unit_box, &at.transform, work)?,
+            at,
+        ))
     }
 
     fn border(
@@ -684,22 +712,6 @@ impl Run {
         };
         Ok(self.add(fill, border))
     }
-}
-
-/// The bitmap of an opaque box: [`Shape::unit_box`] under the quantised
-/// `transform`, drawn from the one unit square the raster keeps.
-fn draw_box(
-    raster: &mut Raster,
-    transform: &BitmapTransform,
-    work: &mut WorkBudget,
-) -> Result<Option<Bitmap>> {
-    let unit_box = match raster.unit_box.take() {
-        Some(unit_box) => unit_box,
-        None => Shape::unit_box(&raster.budget)?,
-    };
-    let drawn = raster.draw(&unit_box, transform, work);
-    raster.unit_box = Some(unit_box);
-    drawn
 }
 
 #[cfg(test)]
@@ -791,5 +803,22 @@ mod tests {
         let after_nothing = run.place(&request(&square, &square_at)).unwrap();
         let first = Run::default().place(&request(&square, &square_at)).unwrap();
         assert_eq!(after_nothing.fill, first.fill);
+    }
+
+    #[test]
+    fn an_empty_source_bitmap_does_not_join_the_run() {
+        use super::PlacedBitmap;
+        use crate::Bitmap;
+        use std::sync::Arc;
+
+        let budget = Budget::new(4096).unwrap();
+        let bitmap = Bitmap::new(&budget, 0, usize::MAX, &Limits::default()).unwrap();
+        let fill = PlacedBitmap {
+            bitmap: Arc::new(bitmap),
+            origin: Vector::default(),
+        };
+        let mut run = Run::default();
+        assert!(run.add(Some(fill.clone()), Some(fill)).is_none());
+        assert_eq!(run, Run::default());
     }
 }

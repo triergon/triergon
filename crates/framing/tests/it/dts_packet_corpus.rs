@@ -84,13 +84,13 @@ fn compare_file(path: &Path, stream: &str, packets: usize) {
             }
         };
         let packed = dts::inspect_header_bits(packet, packet.len() * 8).unwrap();
-        assert!(owned.syntax_complete() && packed.syntax_complete());
-        assert_eq!(owned.issues().bits(), packed.issues());
-        assert_eq!(owned.views(), packed.views());
+        assert!(owned.header().syntax_complete() && packed.syntax_complete());
+        assert_eq!(owned.header().issues(), packed.issues());
+        assert_eq!(owned.header().views(), packed.views());
         for field in DtsCoreField::ALL {
-            assert_eq!(owned.field(field), packed.field(field));
+            assert_eq!(owned.header().field(field), packed.field(field));
         }
-        let length = usize::try_from(owned.views().declared_frame_bytes.unwrap()).unwrap();
+        let length = usize::try_from(owned.header().views().declared_frame_bytes.unwrap()).unwrap();
         let core_size = core_sizes.next().expect("missing filtered packet");
         assert_eq!(length, core_size, "core length at byte {}", identity.offset);
         let (core, remaining) = expected.split_at(core_size);

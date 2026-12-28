@@ -10,10 +10,7 @@ pub(super) fn run(
     pid: u16,
     out: &mut Output<'_, '_>,
 ) -> Result<(), Stop> {
-    let caps = SourceCapabilities {
-        length: Some(bytes.len() as u64),
-        random_access: false,
-    };
+    let caps = capabilities(bytes.len(), false);
     let cancel = AtomicBool::new(false);
     let limits = ParseLimits::default();
     let mut source = TransportStream::new(pool.clone(), PacketFormat::Ts188, limits, program)?;
@@ -29,7 +26,7 @@ pub(super) fn run(
                 return Err("source completed without an opaque recovery trigger".into());
             }
             Step::Ready(_) | Step::Yield => {}
-            Step::NeedInput(request) => provide(&mut cursor, bytes, request)?,
+            Step::NeedInput(request) => supply(&mut cursor, bytes, request)?,
             Step::End(_) => source.end_of_source()?,
         }
     };
@@ -70,7 +67,6 @@ pub(super) fn run(
                     let spans = match observation {
                         RecoveredPes::Accepted(packet) => packet.spans.as_slice(),
                         RecoveredPes::Faulted(packet) => packet.spans.as_slice(),
-                        RecoveredPes::PesFault(packet) => packet.spans.as_slice(),
                     };
                     for span in spans {
                         let source = span.source;
@@ -89,7 +85,7 @@ pub(super) fn run(
                 }
                 return packet(&recovered, program, pid, &cancel, out);
             }
-            Step::NeedInput(request) => provide(&mut cursor, bytes, request)?,
+            Step::NeedInput(request) => supply(&mut cursor, bytes, request)?,
             Step::Yield => {}
             Step::End(_) => return Err("opaque recovery ended before publication".into()),
         }
@@ -123,17 +119,6 @@ fn packet(
             (packet.pid, time.pts90, time.dts90, packet.position)
         }
         RecoveredPes::Faulted(packet) => {
-            let time = clock
-                .project_transport_fault(packet, &mut grant, cancel)?
-                .ok_or("transport clock yielded")?;
-            (
-                packet.pid,
-                Some(time.pts90),
-                Some(time.dts90),
-                packet.position,
-            )
-        }
-        RecoveredPes::PesFault(packet) => {
             let time = clock
                 .project_pes_fault(packet, &mut grant, cancel)?
                 .ok_or("PES clock yielded")?;

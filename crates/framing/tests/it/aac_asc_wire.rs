@@ -451,7 +451,7 @@ fn unselected_objects_channels_frequencies_and_extensions_are_explicit() {
 fn descriptor_and_comment_bounds_preserve_complete_failure_membership() {
     let (b, _) = pce([15, 15, 15, 3, 7, 15], &[0; 255]);
     let pool = Budget::new(100_000).unwrap();
-    for lim in [
+    for (index, lim) in [
         AacConfigLimits {
             maximum_record_bytes: b.bytes.len() - 1,
             ..limits()
@@ -464,16 +464,24 @@ fn descriptor_and_comment_bounds_preserve_complete_failure_membership() {
             maximum_comment_bytes: 254,
             ..limits()
         },
-    ] {
-        assert!(matches!(
-            run(
-                &pool,
-                Bytes::copy_from_slice(&pool, &b.bytes).unwrap(),
-                b.len,
-                lim
-            ),
-            Err(Error::Limit { .. })
-        ));
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let outcome = run(
+            &pool,
+            Bytes::copy_from_slice(&pool, &b.bytes).unwrap(),
+            b.len,
+            lim,
+        );
+        if index == 1 {
+            assert!(matches!(
+                outcome,
+                Err(Error::Policy("AAC program config element count"))
+            ));
+        } else {
+            assert!(matches!(outcome, Err(Error::Limit { .. })));
+        }
     }
 }
 

@@ -11,68 +11,6 @@ use crate::{
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, InputCursor, InputToken, Result, SourceId, WorkBudget};
 
-pub(crate) fn calendar_qt_seconds(seconds: u64) -> Result<[u8; 27]> {
-    let days = seconds / 86400;
-    let prior = |year: u64| {
-        let y = year - 1;
-        365 * y + y / 4 - y / 100 + y / 400
-    };
-    let origin = prior(1904);
-    if days >= prior(10000) - origin {
-        return Err(Error::Unsupported(
-            "encoded creation four-digit year profile",
-        ));
-    }
-    let (mut lo, mut hi) = (1904, 10000u64);
-    while lo + 1 < hi {
-        let mid = lo + (hi - lo) / 2;
-        if prior(mid) - origin <= days {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let year = lo;
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let months = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let mut left = days - (prior(year) - origin);
-    let mut month = 1;
-    for n in months {
-        if left < n {
-            break;
-        }
-        left -= n;
-        month += 1;
-    }
-    let mut out = *b"0000-00-00T00:00:00.000000Z";
-    let mut digits = |at: usize, width: usize, mut value: u64| {
-        for i in (at..at + width).rev() {
-            out[i] = b'0' + (value % 10) as u8;
-            value /= 10;
-        }
-    };
-    digits(0, 4, year);
-    digits(5, 2, month);
-    digits(8, 2, left + 1);
-    digits(11, 2, (seconds % 86400) / 3600);
-    digits(14, 2, (seconds % 3600) / 60);
-    digits(17, 2, seconds % 60);
-    Ok(out)
-}
-
 /// Validate the exact retained source descriptions, independently of which
 /// description happens to provide initial public extradata.
 pub(crate) fn validate_configs(
@@ -93,10 +31,7 @@ pub(crate) fn validate_range_configs(
         return Err(Error::Invalid("encoded description coverage"));
     }
     if configs.len() > 64 {
-        return Err(Error::Limit {
-            requested: configs.len(),
-            maximum: 64,
-        });
+        return Err(Error::Unsupported("more than 64 encoded descriptions"));
     }
     let first = &configs[0];
     for (declared, config) in table.descriptions().iter().zip(configs) {
@@ -104,13 +39,7 @@ pub(crate) fn validate_range_configs(
         if !actual.raw().bytes().belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        if actual.index != declared.index
-            || actual.format != declared.format
-            || actual.data_reference_index != declared.data_reference_index
-            || actual.raw().header() != declared.raw().header()
-            || actual.raw().bytes().as_ref().as_ptr() != declared.raw().bytes().as_ref().as_ptr()
-            || actual.raw().bytes().len() != declared.raw().bytes().len()
-        {
+        if !actual.same_source(declared) {
             return Err(Error::Invalid("encoded description source association"));
         }
         if config.kind() != first.kind() || config.demux().time_base != first.demux().time_base {
@@ -132,11 +61,6 @@ pub(crate) fn validate_range_configs(
 pub struct EncodedInitial {
     demux: StreamView,
     source_initial_description: u32,
-    #[expect(
-        dead_code,
-        reason = "Retains the source box and includes it in Debug output"
-    )]
-    initial_config: BoxView,
     metadata_description: BoxView,
 }
 impl EncodedInitial {
@@ -170,7 +94,6 @@ impl EncodedInitial {
         Ok(Self {
             demux,
             source_initial_description: first.description_index,
-            initial_config: used.configuration_box().clone(),
             metadata_description: configs[0].source_description().raw().clone(),
         })
     }
@@ -256,18 +179,7 @@ impl<'a> EncodedConfigSequence<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<EncodedConfigStep> {
-        if !self.pool.same_pool(input.budget()) {
-            return Err(Error::ForeignPool);
-        }
-        if input.source() != self.source {
-            return Err(Error::SourceMismatch);
-        }
-        if input.generation() != self.token.generation() {
-            return Err(Error::StaleGeneration {
-                expected: self.token.generation(),
-                received: input.generation(),
-            });
-        }
+        crate::require_input_generation(input, &self.pool, self.source, self.token.generation())?;
         input.read_into(&mut [], work, cancel)?;
         if !work.try_charge(1) {
             return Ok(EncodedConfigStep::Yield);

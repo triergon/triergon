@@ -1,5 +1,6 @@
 //! Owned packet handoff to the PGS and DVD receivers. Each output keeps its
 //! packet's owner, and unknown clocks stay unknown.
+use super::{BitmapQueueAction, BitmapQueueLimits};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -40,8 +41,7 @@ pub struct BitmapInput<M> {
 }
 #[derive(Debug)]
 struct Data<M> {
-    // Unconditional input with out-of-line queue checks raises PGS view counts by 0.12%.
-    input: Option<BitmapInput<M>>,
+    input: BitmapInput<M>,
     /// Keeps the owner's allocation charged to the pool while it lives.
     _charge: Reservation,
 }
@@ -55,12 +55,10 @@ impl<M> Clone for BitmapOwner<M> {
 }
 impl<M> BitmapOwner<M> {
     /// The packet.
-    #[expect(
-        clippy::expect_used,
-        reason = "every owner is built holding its input and never gives it up"
-    )]
+    // Inlining a direct packet accessor raises PGS comparison counts by up to 1.08%.
+    #[inline(never)]
     pub fn input(&self) -> &BitmapInput<M> {
-        self.0.input.as_ref().expect("published bitmap packet")
+        &self.0.input
     }
 }
 /// A refused packet, returned with the reason.
@@ -90,51 +88,25 @@ fn check<M>(pool: &Budget, scope: BitmapScope, input: &BitmapInput<M>) -> Result
     Ok(())
 }
 
-fn packet_queue_start_ns(clock: pgs::Clock) -> Result<i64> {
-    // A packet clock marks a missing time with the signed minimum.
+fn packet_queue_start_ns(clock: pgs::Clock) -> i64 {
     let known = |tick: &i64| *tick != i64::MIN;
-    let start = match clock.pts.filter(known).or_else(|| clock.dts.filter(known)) {
-        Some(tick) => clock
-            .timebase
-            .rescale(
-                tick,
-                TimeBase::new(1, 1_000_000_000)?,
-                Rounding::NearestAway,
-            )
-            .unwrap_or(i64::MIN),
-        None => 0,
-    };
-    Ok(start)
+    clock
+        .pts
+        .filter(known)
+        .or_else(|| clock.dts.filter(known))
+        .map_or(0, |tick| {
+            clock
+                .timebase
+                .rescale(tick, TimeBase::NANOSECONDS, Rounding::NearestAway)
+                .unwrap_or(i64::MIN)
+        })
 }
-
-fn queue_canvas_dimensions(width: u32, height: u32) -> bool {
-    (160..=8192).contains(&width) && (160..=8192).contains(&height)
-}
-#[expect(
-    clippy::result_large_err,
-    reason = "returns exact caller metadata and packet on admission failure"
-)]
-fn owner<M>(
-    pool: &Budget,
-    scope: BitmapScope,
-    input: BitmapInput<M>,
-) -> std::result::Result<BitmapOwner<M>, BitmapRejection<M>> {
-    if let Err(error) = check(pool, scope, &input) {
-        return Err(BitmapRejection { input, error });
-    }
-    allocate_owner(pool, input)
-}
-
-#[expect(
-    clippy::result_large_err,
-    reason = "returns exact caller metadata and packet on allocation failure"
-)]
 fn allocate_owner<M>(
     pool: &Budget,
     input: BitmapInput<M>,
 ) -> std::result::Result<BitmapOwner<M>, BitmapRejection<M>> {
-    // An `Arc` allocates two atomic counters, then the data at its alignment;
-    // the charge includes the padding the caller metadata's alignment adds.
+    // Estimate the Arc allocation as two atomic counters followed by the data,
+    // including the padding required by the caller metadata's alignment.
     let layout = match std::alloc::Layout::new::<[std::sync::atomic::AtomicUsize; 2]>()
         .extend(std::alloc::Layout::new::<Data<M>>())
     {
@@ -151,7 +123,7 @@ fn allocate_owner<M>(
         Err(error) => return Err(BitmapRejection { input, error }),
     };
     Ok(BitmapOwner(Arc::new(Data {
-        input: Some(input),
+        input,
         _charge: charge,
     })))
 }
@@ -162,10 +134,22 @@ pub struct PgsBridge<M> {
     pool: Budget,
     scope: BitmapScope,
     decoder: compat::pgs::Decoder,
-    pending: Option<BitmapOwner<M>>,
-    pushed: bool,
-    finished: bool,
+    pending: Option<BitmapPacket<M>>,
+    end: PgsEnd,
     maximum_packet: usize,
+}
+
+#[derive(Debug)]
+enum BitmapPacket<M> {
+    Input(BitmapOwner<M>),
+    Decoder(BitmapOwner<M>),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PgsEnd {
+    Open,
+    Ending,
+    Draining,
 }
 /// One decoded packet with the receiver's output for it.
 #[derive(Debug)]
@@ -177,36 +161,29 @@ pub struct PgsOutput<M> {
 }
 
 /// What a packet-clock bitmap queue does for one PGS output.
-#[derive(Clone, Copy, Debug)]
-pub enum PgsQueueAction<'a> {
-    /// An event without rectangles clears the track.
-    Clear {
-        /// The packet-clock time of the clear, in nanoseconds.
-        at_ns: i64,
-    },
-    /// Show a picture.
-    Show(PgsQueuePicture<'a>),
-}
+pub type PgsQueueAction<'a> = BitmapQueueAction<PgsQueuePicture<'a>>;
 
 /// A PGS picture for a packet-clock bitmap queue.
 #[derive(Clone, Copy, Debug)]
 pub struct PgsQueuePicture<'a> {
     /// The start on the packet clock in nanoseconds: the PTS, else the DTS, else zero.
+    /// A time outside the nanosecond range is `i64::MIN`.
     pub start_ns: i64,
-    /// The presentation canvas in pixels, when each side lies within 160 to 8,192.
+    /// The presentation canvas in pixels, when accepted by the queue.
     pub canvas: Option<[u16; 2]>,
     rectangles: &'a [compat::pgs::Rect],
+    maximum_side: u32,
 }
 
 impl<'a> PgsQueuePicture<'a> {
-    /// The displayable rectangles: nonempty, at most 8,192 pixels on a side, and with
-    /// every pixel present.
+    /// The displayable rectangles: nonempty, within the side limit, with every
+    /// pixel present.
     pub fn rectangles(self) -> impl Iterator<Item = &'a compat::pgs::Rect> {
-        self.rectangles.iter().filter(|r| {
+        self.rectangles.iter().filter(move |r| {
             r.width > 0
                 && r.height > 0
-                && r.width <= 8192
-                && r.height <= 8192
+                && u32::from(r.width) <= self.maximum_side
+                && u32::from(r.height) <= self.maximum_side
                 && r.stride >= r.width
                 && r.pixels().len()
                     >= usize::from(r.stride) * (usize::from(r.height) - 1) + usize::from(r.width)
@@ -218,42 +195,32 @@ impl<M> PgsOutput<M> {
     /// Project the receiver's first event to the packet-clock bitmap
     /// queue. A zero-rectangle event clears the track. An absent event or an
     /// event whose rectangles cannot be displayed leaves the queue unchanged.
-    pub fn packet_clock_action(&self) -> Result<Option<PgsQueueAction<'_>>> {
-        let Some(event) = self.decoded.subtitle() else {
-            return Ok(None);
-        };
-        let start_ns = packet_queue_start_ns(self.packet.input().clock)?;
+    pub fn packet_clock_action(&self, limits: BitmapQueueLimits) -> Option<PgsQueueAction<'_>> {
+        let event = self.decoded.subtitle()?;
+        let start_ns = packet_queue_start_ns(self.packet.input().clock);
         let rectangles = event.rectangles();
         if rectangles.is_empty() {
-            return Ok(Some(PgsQueueAction::Clear { at_ns: start_ns }));
+            return Some(PgsQueueAction::Clear { at_ns: start_ns });
         }
         let [width, height] = self.decoded.canvas;
-        let canvas =
-            queue_canvas_dimensions(u32::from(width), u32::from(height)).then_some([width, height]);
+        let canvas = limits
+            .accepts_canvas(u32::from(width), u32::from(height))
+            .then_some([width, height]);
         let picture = PgsQueuePicture {
             start_ns,
             canvas,
-            rectangles: &rectangles[..rectangles.len().min(8)],
+            rectangles: &rectangles[..rectangles.len().min(limits.maximum_rectangles.get())],
+            maximum_side: limits.maximum_side,
         };
-        Ok(picture
+        picture
             .rectangles()
             .next()
-            .map(|_| PgsQueueAction::Show(picture)))
+            .map(|_| PgsQueueAction::Show(picture))
     }
 }
 
 /// One step of a [`PgsBridge`].
-#[derive(Debug)]
-pub enum PgsStep<M> {
-    /// The work budget ran out, or input was pushed: step again.
-    Yield,
-    /// Provide the next packet, or `finish`.
-    NeedPacket,
-    /// One decoded packet.
-    Output(PgsOutput<M>),
-    /// After `finish`, the receiver drained.
-    Finished,
-}
+pub type PgsStep<M> = super::ReceiverStep<PgsOutput<M>>;
 impl<M> PgsBridge<M> {
     /// A receiver for packets of `scope`.
     pub fn new(
@@ -268,23 +235,18 @@ impl<M> PgsBridge<M> {
             scope,
             decoder,
             pending: None,
-            pushed: false,
-            finished: false,
+            end: PgsEnd::Open,
             maximum_packet: limits.max_packet_bytes,
         })
     }
     /// Takes the next packet. Refuses it, returning it, while a packet is pending or
     /// after `finish` (`Invalid`), above the packet limit (`Limit`), outside the scope,
     /// or when its owner cannot be charged.
-    #[expect(
-        clippy::result_large_err,
-        reason = "returns exact packet owner on refusal"
-    )]
     pub fn provide(
         &mut self,
         input: BitmapInput<M>,
     ) -> std::result::Result<(), BitmapRejection<M>> {
-        if self.pending.is_some() || self.finished {
+        if self.pending.is_some() || !matches!(self.end, PgsEnd::Open) {
             return Err(BitmapRejection {
                 input,
                 error: Error::Invalid("bitmap packet pending or finished"),
@@ -300,24 +262,28 @@ impl<M> PgsBridge<M> {
                 },
             });
         }
-        self.pending = Some(owner(&self.pool, self.scope, input)?);
-        self.pushed = false;
+        if let Err(error) = check(&self.pool, self.scope, &input) {
+            return Err(BitmapRejection { input, error });
+        }
+        self.pending = Some(BitmapPacket::Input(allocate_owner(&self.pool, input)?));
         Ok(())
     }
     /// Marks the end of the track's packets.
     pub fn finish(&mut self) {
-        self.finished = true;
+        if matches!(self.end, PgsEnd::Open) {
+            self.end = PgsEnd::Ending;
+        }
     }
     /// Binds the receiver to a new scope with fresh decoder state, dropping a pending
-    /// packet; `false` when `w` had no work left. Fails with `Invalid` for the current
+    /// packet; `false` when `work` had no work left. Fails with `Invalid` for the current
     /// scope.
     pub fn reset(
         &mut self,
         scope: BitmapScope,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
     ) -> Result<bool> {
-        if c.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         if scope == self.scope {
@@ -325,61 +291,64 @@ impl<M> PgsBridge<M> {
                 "bitmap reset needs a new source generation/configuration fence",
             ));
         }
-        if !w.try_charge(1) {
+        if !work.try_charge(1) {
             return Ok(false);
         }
-        self.decoder.reset(c)?;
+        self.decoder.reset(cancel)?;
         self.pending = None;
-        self.pushed = false;
-        self.finished = false;
+        self.end = PgsEnd::Open;
         self.scope = scope;
         Ok(true)
     }
-    /// Decodes within `w`.
-    pub fn step(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<PgsStep<M>> {
-        if c.load(Ordering::Relaxed) {
+    /// Decodes within `work`. A malformed packet fails the decoder. Reset
+    /// to a new scope before submitting more packets.
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PgsStep<M>> {
+        if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if w.remaining() == 0 {
+        if work.remaining() == 0 {
             return Ok(PgsStep::Yield);
         }
-        if let Some(input) = self.pending.as_ref() {
-            if !self.pushed {
-                if !w.try_charge(1) {
-                    return Ok(PgsStep::Yield);
-                }
-                let p = input.input();
-                self.decoder.push(p.raw.clone(), &p.clock, c)?;
-                self.pushed = true;
+        match self.pending.take() {
+            Some(BitmapPacket::Input(packet)) => {
+                work.try_charge(1);
+                let input = packet.input();
+                let result = self.decoder.push(input.raw.clone(), &input.clock, cancel);
+                self.pending = Some(if result.is_ok() {
+                    BitmapPacket::Decoder(packet)
+                } else {
+                    BitmapPacket::Input(packet)
+                });
+                result?;
                 return Ok(PgsStep::Yield);
             }
-        } else if self.finished {
-            if !self.pushed {
-                if !w.try_charge(1) {
-                    return Ok(PgsStep::Yield);
+            packet @ Some(BitmapPacket::Decoder(_)) => self.pending = packet,
+            None => match self.end {
+                PgsEnd::Open => return Ok(PgsStep::NeedPacket),
+                PgsEnd::Ending => {
+                    work.try_charge(1);
+                    self.decoder.finish_input(cancel)?;
+                    self.end = PgsEnd::Draining;
                 }
-                self.decoder.finish_input(c)?;
-                self.pushed = true;
-            }
-        } else {
-            return Ok(PgsStep::NeedPacket);
+                PgsEnd::Draining => {}
+            },
         }
-        match self.decoder.poll(w, c)? {
+        match self.decoder.poll(work, cancel)? {
             compat::pgs::Status::Yield => Ok(PgsStep::Yield),
             compat::pgs::Status::End => Ok(PgsStep::Finished),
             compat::pgs::Status::NeedInput => {
                 self.pending = None;
-                self.pushed = false;
                 Ok(PgsStep::NeedPacket)
             }
-            compat::pgs::Status::Ready => Ok(PgsStep::Output(PgsOutput {
-                packet: self
-                    .pending
-                    .as_ref()
-                    .ok_or(Error::Invalid("PGS packet owner"))?
-                    .clone(),
-                decoded: self.decoder.take_output(c)?,
-            })),
+            compat::pgs::Status::Ready => {
+                let Some(BitmapPacket::Decoder(packet)) = &self.pending else {
+                    return Err(Error::Internal("PGS packet owner"));
+                };
+                Ok(PgsStep::Output(PgsOutput {
+                    packet: packet.clone(),
+                    decoded: self.decoder.take_output(cancel)?,
+                }))
+            }
         }
     }
 }
@@ -478,8 +447,9 @@ pub struct DvdPresentation<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct DvdQueuePicture<'a> {
     /// The start on the packet clock in nanoseconds: the PTS, else the DTS, else zero.
+    /// A time outside the nanosecond range is `i64::MIN`.
     pub start_ns: i64,
-    /// The configuration's canvas, when each side lies within 160 to 8,192.
+    /// The configuration's canvas, within the queue's canvas limits.
     pub canvas: Option<[u32; 2]>,
     /// The decoded subpicture.
     pub picture: &'a DvdPicture,
@@ -527,30 +497,18 @@ impl<M> DvdOutput<M> {
     /// then zero. The queue ends a picture when its track is superseded or
     /// cleared. Use `presentation` for DVD's explicit display offsets. The
     /// canvas is the configuration's, when the queue can place pictures on it.
-    pub fn packet_clock_picture(&self) -> Result<Option<DvdQueuePicture<'_>>> {
-        let Some(picture) = &self.picture else {
-            return Ok(None);
-        };
-        Ok(Some(DvdQueuePicture {
-            start_ns: packet_queue_start_ns(self.packet.input().clock)?,
-            canvas: self.canvas.filter(|&[w, h]| queue_canvas_dimensions(w, h)),
+    pub fn packet_clock_picture(&self, limits: BitmapQueueLimits) -> Option<DvdQueuePicture<'_>> {
+        let picture = self.picture.as_ref()?;
+        Some(DvdQueuePicture {
+            start_ns: packet_queue_start_ns(self.packet.input().clock),
+            canvas: self.canvas.filter(|&[w, h]| limits.accepts_canvas(w, h)),
             picture,
-        }))
+        })
     }
 }
 
 /// One step of a [`DvdReceiver`].
-#[derive(Debug)]
-pub enum DvdReceiverStep<M> {
-    /// The work budget ran out: step again.
-    Yield,
-    /// Provide the next packet, or `finish`.
-    NeedPacket,
-    /// One decoded packet.
-    Output(DvdOutput<M>),
-    /// After `finish`, the receiver drained.
-    Finished,
-}
+pub type DvdReceiverStep<M> = super::ReceiverStep<DvdOutput<M>>;
 
 /// FFmpeg's DVD receiver ([`compat::dvd::Decoder`]) over one track's packets,
 /// in order, with one pending packet. Units are reassembled across packets
@@ -562,35 +520,28 @@ pub struct DvdReceiver<M> {
     scope: BitmapScope,
     decoder: compat::dvd::Decoder,
     canvas: Option<[u32; 2]>,
-    packet: Option<BitmapOwner<M>>,
-    /// The last step yielded, so the next one resumes the decoder.
-    yielded: bool,
+    packet: Option<BitmapPacket<M>>,
     last_sequence: Option<u64>,
     finished: bool,
 }
 
 impl<M> DvdReceiver<M> {
     /// A receiver for packets of `scope`.
-    pub fn new(pool: &Budget, scope: BitmapScope, config: DvdBridgeConfig) -> Result<Self> {
-        Ok(Self {
+    pub fn new(pool: &Budget, scope: BitmapScope, config: DvdBridgeConfig) -> Self {
+        Self {
             pool: pool.clone(),
             scope,
             canvas: config.settings.canvas,
             decoder: compat::dvd::Decoder::new(pool, config.settings, config.limits),
             packet: None,
-            yielded: false,
             last_sequence: None,
             finished: false,
-        })
+        }
     }
 
     /// Takes the next packet. Refuses it, returning it, outside the scope, while a
     /// packet is pending or after `finish`, or when its `sequence` does not increase
     /// (`Invalid`).
-    #[expect(
-        clippy::result_large_err,
-        reason = "returns exact source packet and metadata on admission failure"
-    )]
     pub fn provide(
         &mut self,
         input: BitmapInput<M>,
@@ -611,7 +562,7 @@ impl<M> DvdReceiver<M> {
                 error: Error::Invalid("DVD receiver packet sequence"),
             });
         }
-        self.packet = Some(owner(&self.pool, self.scope, input)?);
+        self.packet = Some(BitmapPacket::Input(allocate_owner(&self.pool, input)?));
         self.last_sequence = Some(sequence);
         Ok(())
     }
@@ -641,12 +592,12 @@ impl<M> DvdReceiver<M> {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        *self = Self::new(&self.pool, scope, config)?;
+        *self = Self::new(&self.pool, scope, config);
         Ok(true)
     }
 
     /// Decode the pending packet. Running out of work or memory keeps it
-    /// pending; any other error drops it.
+    /// pending; any other error drops it. Cancellation ends the receiver.
     pub fn step(
         &mut self,
         work: &mut WorkBudget,
@@ -654,7 +605,6 @@ impl<M> DvdReceiver<M> {
     ) -> Result<DvdReceiverStep<M>> {
         if cancel.load(Ordering::Relaxed) {
             self.decoder.abandon();
-            self.yielded = false;
             self.packet = None;
             self.finished = true;
             return Err(Error::Cancelled);
@@ -666,15 +616,16 @@ impl<M> DvdReceiver<M> {
                 DvdReceiverStep::NeedPacket
             });
         };
-        let status = if self.yielded {
-            self.decoder.resume(work)
-        } else {
-            self.decoder.decode(&packet.input().raw, work)
+        let (packet, status) = match packet {
+            BitmapPacket::Input(packet) => {
+                let status = self.decoder.decode(&packet.input().raw, work);
+                (packet, status)
+            }
+            BitmapPacket::Decoder(packet) => (packet, self.decoder.resume(work)),
         };
-        self.yielded = matches!(status, Ok(compat::dvd::Status::Yield));
         let picture = match status {
             Ok(compat::dvd::Status::Yield) => {
-                self.packet = Some(packet);
+                self.packet = Some(BitmapPacket::Decoder(packet));
                 return Ok(DvdReceiverStep::Yield);
             }
             Ok(compat::dvd::Status::Nothing) => None,
@@ -687,13 +638,13 @@ impl<M> DvdReceiver<M> {
             ) {
                 Ok(picture) => Some(picture),
                 Err(error) => {
-                    self.packet = Some(packet);
+                    self.packet = Some(BitmapPacket::Input(packet));
                     self.decoder.rewind()?;
                     return Err(error);
                 }
             },
             Err(error @ Error::Backpressure { .. }) => {
-                self.packet = Some(packet);
+                self.packet = Some(BitmapPacket::Input(packet));
                 return Err(error);
             }
             Err(error) => return Err(error),
@@ -712,11 +663,7 @@ fn packet_milliseconds<M>(input: &BitmapInput<M>) -> Option<u32> {
     let ms = input
         .clock
         .timebase
-        .rescale(
-            duration,
-            TimeBase::new(1, 1_000).ok()?,
-            Rounding::NearestAway,
-        )
+        .rescale(duration, TimeBase::MILLISECONDS, Rounding::NearestAway)
         .ok()?;
     Some(u32::try_from(ms).unwrap_or(u32::MAX))
 }
@@ -730,7 +677,7 @@ mod arc_layout_regression {
     #[repr(align(4096))]
     struct AlignedMetadata(u8);
 
-    // The allocation an `Arc` makes: two counters, then the data.
+    // Two counters followed by the aligned data used in the charge estimate.
     #[repr(C)]
     struct ArcStorageWitness<T> {
         _strong: AtomicUsize,
@@ -749,11 +696,7 @@ mod arc_layout_regression {
             },
             sequence: 11,
             raw,
-            clock: pgs::Clock {
-                pts: None,
-                dts: None,
-                timebase: TimeBase::new(1, 90_000).unwrap(),
-            },
+            clock: pgs::Clock::timestamps(None, None, TimeBase::new(1, 90_000).unwrap()),
             duration: None,
             metadata: AlignedMetadata(17),
         }
@@ -764,21 +707,12 @@ mod arc_layout_regression {
         let pool = Budget::new(1 << 20).unwrap();
         let raw = Bytes::copy_from_slice(&pool, b"source owner layout proof").unwrap();
         let input = fixture(&pool, raw.clone());
-        let scope = input.scope;
         let before = pool.used();
-        let Ok(value) = owner(&pool, scope, input) else {
+        let Ok(value) = allocate_owner(&pool, input) else {
             panic!("sufficient policy refused valid aligned metadata")
         };
         let required = size_of::<ArcStorageWitness<Data<AlignedMetadata>>>();
         let actual = pool.used() - before;
-        println!(
-            "ARC_LAYOUT word={} data_size={} data_alignment={} charged={} required={}",
-            size_of::<usize>(),
-            size_of::<Data<AlignedMetadata>>(),
-            align_of::<Data<AlignedMetadata>>(),
-            actual,
-            required
-        );
         assert_eq!(align_of::<Data<AlignedMetadata>>(), 4096);
         assert_eq!(
             actual, required,
@@ -804,15 +738,8 @@ mod arc_layout_regression {
         let required = size_of::<ArcStorageWitness<Data<AlignedMetadata>>>();
         let held = pool.reserve(pool.available() - (required - 1)).unwrap();
         let before = pool.used();
-        match owner(&pool, scope, input) {
-            Ok(value) => {
-                println!(
-                    "ARC_LIMIT available_before={} required={} incorrectly_charged={}",
-                    required - 1,
-                    required,
-                    pool.used() - before
-                );
-                drop(value);
+        match allocate_owner(&pool, input) {
+            Ok(_) => {
                 panic!(
                     "aligned Arc allocation must refuse when required storage exceeds available policy by one byte"
                 );

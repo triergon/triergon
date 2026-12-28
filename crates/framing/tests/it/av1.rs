@@ -27,6 +27,7 @@ fn error_class(error: Error) -> &'static str {
         Error::Unsupported(_) => "unsupported",
         Error::Invalid(_) => "invalid",
         Error::Limit { .. } => "limit",
+        Error::Policy("AV1 OBU count") => "policy",
         Error::Overflow => "overflow",
         _ => panic!("unexpected fixture error {error:?}"),
     }
@@ -361,7 +362,7 @@ fn obu_input_identity_starvation_and_zero_work_are_not_eof() {
         reader.provide(
             &InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 0,
                 Bytes::copy_from_slice(&other, &[0x2a, 1, 0x80]).unwrap()
             )
@@ -378,7 +379,7 @@ fn obu_input_identity_starvation_and_zero_work_are_not_eof() {
         .provide(
             &InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 0,
                 source.slice(0..0).unwrap(),
             )
@@ -734,10 +735,7 @@ fn obu_count_failure_preserves_prior_owned_output() {
     };
     assert!(matches!(
         reader.step(&mut WorkBudget::new(100), &AtomicBool::new(false)),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("AV1 OBU count"))
     ));
     assert_eq!(first.wire_bytes().as_ref(), &[0x12, 0]);
 }
@@ -999,9 +997,6 @@ fn temporal_unit_fences_yield_cancel_and_enforces_both_size_limits() {
     let mut job = Av1TemporalUnitJob::new(&input, None, true, limits).unwrap();
     assert!(matches!(
         job.step(&mut WorkBudget::new(2), &cancel),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("AV1 temporal unit OBU count"))
     ));
 }

@@ -18,6 +18,10 @@
     feature = "elementary"
 ))]
 mod any;
+#[cfg(feature = "codecs")]
+mod decode;
+#[cfg(feature = "codecs")]
+mod feed;
 mod probe;
 
 #[cfg(any(
@@ -27,7 +31,11 @@ mod probe;
     feature = "ogg",
     feature = "elementary"
 ))]
-pub use any::{AnyOther, AnyPacket, AnyReader, Replayed, open_blocking, open_sequential};
+pub use any::{AnyOther, AnyPacket, AnyReader, Replayed, open, open_seekable};
+#[cfg(feature = "codecs")]
+pub use decode::{MediaDecoder, Output};
+#[cfg(feature = "codecs")]
+pub use feed::TrackFeed;
 pub use probe::{Probed, SourceFormat, probe, probe_whole};
 pub use triergon_core::blocking::Blocking;
 pub use triergon_core::container::{
@@ -35,6 +43,7 @@ pub use triergon_core::container::{
     MasteringDisplay, MediaKind, Origin, PacketInfo, RandomAccess, ReaderStep, SeekMethod,
     SeekPolicy, SeekReceipt, SeekRequest, Sourced, TrackId, TrackInfo, Trim,
 };
+pub use triergon_core::source;
 pub use triergon_core::{
     Backpressure, Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken,
     InputWindow, Result, Rounding, SourceCapabilities, SourceFailure, SourceId, SourceLocation,
@@ -50,25 +59,6 @@ pub use triergon_elementary as elementary;
 #[cfg(feature = "framing")]
 /// Codec configuration readers and packet framing adapters.
 pub use triergon_framing as framing;
-#[cfg(feature = "framing")]
-/// Frame container packets for decoders using neutral packet and track information.
-pub use triergon_framing::access;
-
-/// Run a framing job to its next output, supplying a fresh work budget on each
-/// yield. Returns `None` when the job completes without another output. The job's
-/// errors and cancellation are returned unchanged.
-#[cfg(feature = "framing")]
-pub fn run_build<T>(
-    mut step: impl FnMut(&mut WorkBudget) -> Result<framing::BuildStep<T>>,
-) -> Result<Option<T>> {
-    loop {
-        match step(&mut WorkBudget::new(1 << 20))? {
-            framing::BuildStep::Ready(value) => return Ok(Some(value)),
-            framing::BuildStep::Yield => {}
-            framing::BuildStep::Complete => return Ok(None),
-        }
-    }
-}
 
 #[cfg(feature = "playback")]
 /// Read segment feeds and progressive MPEG transport.
@@ -102,13 +92,12 @@ pub use triergon_subtitles as subtitles;
 #[cfg(feature = "session")]
 pub mod codec {
     pub use triergon_codec::{
-        AudioDecoder, AudioFrame, ChannelLayout, Colour, DecodeError, DownmixLevels,
-        DynAudioDecoder, DynVideoDecoder, PictureView, Plane, SampleFormat, Speaker,
-        SurroundEncoding, VideoDecoder,
+        AudioCodec, AudioDecoder, AudioFrame, ChannelLayout, Colour, Concealment, DecodeError,
+        Decoded, DownmixLevels, DynAudioDecoder, DynVideoDecoder, PictureView, Plane, SampleFormat,
+        Speaker, SurroundEncoding, VideoCodec, VideoDecoder,
     };
     /// Pixel formats, colour conversion and letterboxing.
     pub use triergon_pixel as pixel;
-    pub use triergon_session::{AudioCodec, VideoCodec};
 
     #[cfg(feature = "codecs")]
     /// Decode AAC audio.

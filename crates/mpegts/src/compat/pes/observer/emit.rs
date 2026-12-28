@@ -1,11 +1,12 @@
 //! Storage growth, packet scheduling and emission.
 use super::{
-    Arena, CompactDemuxPacket, CompactPayload, DemuxBoundary, DemuxObserver, DemuxPayloadKind,
-    DemuxSpan, Emission, Growth, PES_CORRUPT,
+    Arena, DemuxBoundary, DemuxObserver, DemuxPacket, DemuxPayloadKind, DemuxSpan, Emission,
+    Growth, NO_PENDING, PES_CORRUPT, PublishedPayload,
 };
+use crate::compat::check_cancel;
 use crate::pes::HEADER_MAX;
-use crate::{AssemblyStep, SourceRange, limit};
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::{AssemblyStep, SourceRange};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, SourceLocation, WorkBudget};
 
 impl DemuxObserver {
@@ -58,7 +59,7 @@ impl DemuxObserver {
             self.limits.source_spans.min(HEADER_MAX)
         };
         if len >= maximum {
-            return Err(limit(len.saturating_add(1), maximum));
+            return Err(Error::Policy("MPEG-TS source span count"));
         }
         if capacity > len {
             return Ok(true);
@@ -76,15 +77,14 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if self.growth.is_none() {
-            self.growth = Some(Growth::plan(arena, len, maximum, item_bytes)?);
-        }
-        let growth = self
-            .growth
-            .as_mut()
-            .ok_or(Error::Invalid("pending PES buffer growth missing"))?;
+        let growth = if let Some(growth) = &mut self.growth {
+            growth
+        } else {
+            self.growth
+                .insert(Growth::plan(arena, len, maximum, item_bytes)?)
+        };
         if growth.arena != arena {
-            return Err(Error::Invalid("invalid PES buffer growth stage"));
+            return Err(Error::Internal("invalid PES buffer growth stage"));
         }
         let paid = work.take(growth.remaining);
         growth.remaining -= paid;
@@ -92,9 +92,7 @@ impl DemuxObserver {
             return Ok(false);
         }
         let target = growth.target;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         match arena {
             Arena::Header => self.header_ranges.try_reserve_exact(target - len)?,
             Arena::Payload => self.spans.try_reserve_exact(target - self.spans.len())?,
@@ -105,10 +103,7 @@ impl DemuxObserver {
     }
 
     pub(super) fn begin_pes(&mut self) -> Result<()> {
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
         let local_position = if let Some(context) = &self.demux_input {
             context.position(
                 self.scope.entity,
@@ -133,12 +128,10 @@ impl DemuxObserver {
             offset: pending.carrier.source_offset,
         });
         self.active = true;
-        self.raw_header = [0; HEADER_MAX];
-        self.header_used = 0;
-        self.header_target = 6;
+        self.raw_header.reset();
         self.header = None;
         self.declared_total = None;
-        self.body_limit = None;
+        self.body_remaining = None;
         self.time_header_applies = true;
         self.corrupt = false;
         self.header_ranges.clear();
@@ -162,7 +155,7 @@ impl DemuxObserver {
                 || continuation
                 || forced_corrupt
                 || self.corrupt
-                || self.body_limit != Some(self.payload_len()))
+                || self.body_remaining != Some(0))
         {
             return Err(self.finite_private_error(
                 "private audio requires a complete undamaged finite PES",
@@ -172,9 +165,7 @@ impl DemuxObserver {
         if self.payload_len() == 0 {
             return Err(Error::Unsupported("empty PES payload at emission"));
         }
-        let incomplete = self
-            .body_limit
-            .is_some_and(|expected| expected != self.payload_len());
+        let incomplete = self.body_remaining.is_some_and(|remaining| remaining != 0);
         let kind = if !self.time_header_applies {
             DemuxPayloadKind::HeaderlessContinuation
         } else if header.declared_packet_length == 0 {
@@ -197,15 +188,14 @@ impl DemuxObserver {
         Ok(())
     }
 
-    pub(super) fn poll_emit(
+    pub(super) fn poll_emit<P: PublishedPayload>(
         &mut self,
+        emission: Emission,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<CompactDemuxPacket>> {
+    ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         while self.output_header.len() < self.header_ranges.len() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if !self.reserve(Arena::OutputHeader, work, cancel)? || !work.try_charge(1) {
                 return Ok(AssemblyStep::Yield);
             }
@@ -217,13 +207,8 @@ impl DemuxObserver {
         if !work.try_charge(1) {
             return Ok(AssemblyStep::Yield);
         }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        let emission = self
-            .emission
-            .ok_or(Error::Invalid("pending PES emission missing"))?;
-        let origin = self.origin.ok_or(Error::Invalid(
+        check_cancel(cancel)?;
+        let origin = self.origin.ok_or(Error::Internal(
             "PES emission is missing its source position",
         ))?;
         let header = if emission.continue_without_header {
@@ -231,9 +216,9 @@ impl DemuxObserver {
         } else {
             self.header.take()
         }
-        .ok_or(Error::Invalid("PES emission is missing its source header"))?;
+        .ok_or(Error::Internal("PES emission is missing its source header"))?;
         let span_count = self.span_count();
-        let packet = CompactDemuxPacket {
+        let packet = DemuxPacket {
             program: self.scope.program,
             pid: self.scope.pid,
             source_origin: origin,
@@ -248,7 +233,7 @@ impl DemuxObserver {
             header_source_ranges: self.output_header.take(),
             time_header_applies: self.time_header_applies,
             payload_len: self.payload_len(),
-            payload: CompactPayload::new(self.spans.take(), span_count, self.groups_payload_runs()),
+            spans: P::from_spans(self.spans.take(), span_count, self.groups_payload_runs()),
         };
         self.reset_payload_extent();
         self.corrupt = false;
@@ -256,7 +241,7 @@ impl DemuxObserver {
         if emission.continue_without_header {
             self.active = true;
             self.time_header_applies = false;
-            self.body_limit = None;
+            self.body_remaining = None;
         } else {
             self.active = false;
         }

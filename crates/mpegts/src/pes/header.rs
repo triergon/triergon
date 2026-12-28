@@ -4,6 +4,172 @@ use triergon_core::{Budget, Bytes, Error, Result, WorkBudget};
 /// The `packet_start_code_prefix` that begins every PES packet (H.222.0 §2.4.3.7).
 pub(crate) const START_CODE_PREFIX: [u8; 3] = [0, 0, 1];
 
+// Copying decoded prefix fields added 0.052% to PGS instructions.
+/// The common six-byte packet prefix, before format-specific header data.
+#[derive(Clone, Copy)]
+pub(crate) struct PacketPrefix<'a>(&'a [u8; 6]);
+
+impl<'a> PacketPrefix<'a> {
+    #[inline]
+    pub(crate) fn read(bytes: &'a [u8]) -> Option<Self> {
+        let prefix = bytes.first_chunk::<6>()?;
+        (prefix[..3] == START_CODE_PREFIX).then_some(Self(prefix))
+    }
+
+    pub(crate) fn stream_id(self) -> u8 {
+        self.0[3]
+    }
+
+    pub(crate) fn packet_length(self) -> u16 {
+        u16::from_be_bytes([self.0[4], self.0[5]])
+    }
+
+    pub(crate) fn declared_total(self) -> Option<usize> {
+        declared_total(self.packet_length())
+    }
+
+    #[inline]
+    pub(crate) fn optional_header_total(self, maximum: usize) -> Result<Option<usize>> {
+        let total = self.declared_total();
+        if let Some(total) = total {
+            if total > maximum {
+                return Err(crate::limit(total, maximum));
+            }
+            if total < HeaderTarget::OPTIONAL_PREFIX.bytes() {
+                return Err(Error::Invalid("PES optional-header length"));
+            }
+        }
+        Ok(total)
+    }
+}
+
+pub(crate) fn declared_total(length: u16) -> Option<usize> {
+    (length != 0).then_some(HeaderTarget::PACKET_PREFIX.bytes() + usize::from(length))
+}
+
+/// The next complete grammar boundary in a staged PES header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub(crate) struct HeaderTarget(usize);
+
+pub(crate) enum HeaderStage {
+    PacketPrefix,
+    OptionalPrefix,
+    OptionalData,
+}
+
+impl HeaderTarget {
+    pub(crate) const PACKET_PREFIX: Self = Self(6);
+    pub(crate) const OPTIONAL_PREFIX: Self = Self(9);
+
+    pub(crate) fn from_complete(header: &PesHeader) -> Self {
+        Self(header.as_bytes().len())
+    }
+
+    pub(crate) fn with_optional_data(length: u8) -> Self {
+        Self(Self::OPTIONAL_PREFIX.bytes() + usize::from(length))
+    }
+
+    pub(crate) const fn bytes(self) -> usize {
+        self.0
+    }
+
+    pub(crate) const fn stage(self) -> HeaderStage {
+        match self {
+            Self::PACKET_PREFIX => HeaderStage::PacketPrefix,
+            Self::OPTIONAL_PREFIX => HeaderStage::OptionalPrefix,
+            _ => HeaderStage::OptionalData,
+        }
+    }
+}
+
+/// Header progress for a cutter whose carrier state stores its header bytes separately.
+/// The wire bounds fit both the byte position and next check in one word.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C, align(8)))]
+#[cfg_attr(target_pointer_width = "32", repr(C, align(4)))]
+pub(crate) struct HeaderProgress {
+    used: u16,
+    target: u16,
+}
+
+impl HeaderProgress {
+    pub(crate) const START: Self = Self {
+        used: 0,
+        target: HeaderTarget::PACKET_PREFIX.0 as u16,
+    };
+
+    pub(crate) const fn used(self) -> usize {
+        self.used as usize
+    }
+
+    pub(crate) const fn target(self) -> HeaderTarget {
+        HeaderTarget(self.target as usize)
+    }
+
+    pub(crate) fn update(&mut self, used: usize, target: HeaderTarget) {
+        debug_assert!(used <= super::HEADER_MAX);
+        self.used = used as u16;
+        self.target = target.0 as u16;
+    }
+
+    pub(crate) fn rewind(&mut self, consumed: usize, bytes: &[u8; super::HEADER_MAX]) {
+        let used = self.used() - consumed;
+        let target = if used < HeaderTarget::PACKET_PREFIX.bytes() {
+            HeaderTarget::PACKET_PREFIX
+        } else if used < HeaderTarget::OPTIONAL_PREFIX.bytes() {
+            HeaderTarget::OPTIONAL_PREFIX
+        } else {
+            HeaderTarget::with_optional_data(bytes[8])
+        };
+        self.update(used, target);
+    }
+}
+
+const _: () = assert!(super::HEADER_MAX <= u16::MAX as usize);
+
+/// Storage and progress of a header split across source carriers.
+// Preserve the existing 64-bit byte, count and target offsets of 0, 264 and 272.
+#[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
+pub(crate) struct HeaderBuffer {
+    pub(crate) bytes: [u8; super::HEADER_MAX],
+    pub(crate) used: usize,
+    pub(crate) target: HeaderTarget,
+}
+
+impl HeaderBuffer {
+    pub(crate) const fn new() -> Self {
+        Self {
+            bytes: [0; super::HEADER_MAX],
+            used: 0,
+            target: HeaderTarget::PACKET_PREFIX,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.used = 0;
+        self.target = HeaderTarget::PACKET_PREFIX;
+    }
+
+    #[inline]
+    pub(crate) fn append(&mut self, bytes: &[u8]) {
+        self.used = append_header(&mut self.bytes, self.used, bytes);
+    }
+}
+
+/// Append the bytes admitted by the current grammar boundary.
+#[inline]
+pub(crate) fn append_header(
+    header: &mut [u8; super::HEADER_MAX],
+    used: usize,
+    bytes: &[u8],
+) -> usize {
+    let end = used + bytes.len();
+    header[used..end].copy_from_slice(bytes);
+    end
+}
+
 /// A PES that does not begin with the start code prefix.
 pub(crate) const START_CODE: &str = "PES start code";
 
@@ -67,8 +233,8 @@ pub(crate) fn parse_timed_header(
     if used > maximum || work.remaining() < used as u64 + 3 {
         return None;
     }
-    let length = usize::from(u16::from_be_bytes([prefix[4], prefix[5]]));
-    let declared = (length != 0).then_some(length + 6);
+    let length = u16::from_be_bytes([prefix[4], prefix[5]]);
+    let declared = declared_total(length);
     if declared.is_some_and(|total| total < used || total > maximum) {
         return None;
     }
@@ -83,7 +249,7 @@ pub(crate) fn parse_timed_header(
     Some((
         PesHeader {
             stream_id: prefix[3],
-            declared_packet_length: u16::from_be_bytes([prefix[4], prefix[5]]),
+            declared_packet_length: length,
             pts_raw33,
             dts_raw33,
             data_alignment_indicator: prefix[6] & 4 != 0,

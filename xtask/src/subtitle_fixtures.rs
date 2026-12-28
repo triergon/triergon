@@ -104,12 +104,6 @@ fn output(mut command: Command) -> R<String> {
     String::from_utf8(child.stdout).map_err(|e| e.to_string())
 }
 
-fn string<'a>(row: &'a Value, key: &str) -> R<&'a str> {
-    row.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing string {key}"))
-}
-
 fn cases(doc: &Value) -> R<&[Value]> {
     doc.get("cases")
         .and_then(Value::as_array)
@@ -125,13 +119,10 @@ struct Recorder<'a> {
 
 impl Recorder<'_> {
     fn row(&self, input: &Value, previous: Option<&Value>) -> R<Value> {
-        let file = string(input, "file")?;
-        let path = self.corpus.join(
-            input
-                .get("input_file")
-                .and_then(Value::as_str)
-                .unwrap_or(file),
-        );
+        let file = input.text("file")?;
+        let path = self
+            .corpus
+            .join(json::string_field(input, "input_file").unwrap_or(file));
         // The worker opens a pathname. Give it the same snapshot that we hash,
         // keeping the filename for reference demuxers that use its extension.
         let scratch = TempDir::new(None)?;
@@ -139,9 +130,7 @@ impl Recorder<'_> {
         fs::copy(&path, &sample).map_err(|e| format!("{}: {e}", path.display()))?;
         let sha = sha256::file_hex(&sample).map_err(|e| format!("{}: {e}", sample.display()))?;
         let args = input
-            .get("arguments")
-            .and_then(Value::as_array)
-            .ok_or("missing arguments array")?
+            .list("arguments")?
             .iter()
             .map(|arg| arg.as_str().ok_or("non-string worker argument"))
             .collect::<Result<Vec<_>, _>>()?;
@@ -153,19 +142,19 @@ impl Recorder<'_> {
             ));
         }
         let mut fields = vec![
-            ("id", Value::str(string(input, "id")?)),
-            ("profile", Value::str(string(input, "profile")?)),
+            ("id", Value::str(input.text("id")?)),
+            ("profile", Value::str(input.text("profile")?)),
         ];
         if self.family.repo_inputs() {
-            fields.push(("group", Value::str(string(input, "group")?)));
+            fields.push(("group", Value::str(input.text("group")?)));
         }
         fields.extend([
             ("file", Value::str(file)),
             ("sha256", Value::str(&sha)),
-            ("rights", Value::str(string(input, "rights")?)),
+            ("rights", Value::str(input.text("rights")?)),
         ]);
         if !self.family.repo_inputs() {
-            fields.push(("source", Value::str(string(input, "source")?)));
+            fields.push(("source", Value::str(input.text("source")?)));
         }
         fields.push(("arguments", Value::strings(args)));
         if let Some(target) = self.target {
@@ -175,7 +164,7 @@ impl Recorder<'_> {
                     return Err("missing expected_by_target object".into());
                 };
                 if targets.iter().any(|(name, _)| name != target)
-                    && (string(row, "sha256")? != sha
+                    && (row.text("sha256")? != sha
                         || row.get("arguments") != input.get("arguments"))
                 {
                     return Err("input SHA-256 or arguments changed for another target pin".into());
@@ -198,7 +187,7 @@ impl Recorder<'_> {
         let mut old = BTreeMap::new();
         if let Some(doc) = earlier {
             for row in cases(doc)? {
-                let id = string(row, "id")?;
+                let id = row.text("id")?;
                 if old.insert(id, row).is_some() {
                     return Err(format!("{id}: duplicate previous case"));
                 }
@@ -207,7 +196,7 @@ impl Recorder<'_> {
         let mut ids = BTreeSet::new();
         let mut recorded = Vec::with_capacity(rows.len());
         for input in rows {
-            let id = string(input, "id")?;
+            let id = input.text("id")?;
             if !ids.insert(id) {
                 return Err(format!("{id}: duplicate authored case"));
             }
@@ -292,9 +281,10 @@ pub fn main(root: &Path, args: &[String]) -> R<()> {
             .read(true)
             .open(name)
             .map_err(|e| format!("{}: {e}", manifest.display()))?;
-        lock.try_lock()
-            .map_err(|e| format!("locking {}: {e}", manifest.display()))?;
-        Some(lock)
+        Some(
+            crate::files::ExclusiveFile::lock(lock)
+                .map_err(|e| format!("locking {}: {e}", manifest.display()))?,
+        )
     } else {
         None
     };
@@ -327,7 +317,7 @@ pub fn main(root: &Path, args: &[String]) -> R<()> {
                 return Err(format!(
                     "{}: case {} differs at row {}",
                     manifest.display(),
-                    string(row, "id")?,
+                    row.text("id")?,
                     i + 1
                 ));
             }
@@ -438,7 +428,7 @@ mod tests {
             target: None,
             corpus: f.0.clone(),
         };
-        let missing = string(&rows[0], "file").unwrap();
+        let missing = rows[0].text("file").unwrap();
         assert!(
             recorder
                 .document(&inventory, None)
@@ -496,7 +486,7 @@ print(json.dumps([dict(id=k, profile=k, group="srt", file=k, rights="authored-sy
         let rows = cases(&doc).unwrap();
         assert_eq!(
             rows.iter()
-                .map(|row| string(row, "id").unwrap())
+                .map(|row| row.text("id").unwrap())
                 .collect::<Vec<_>>(),
             ["two", "one"]
         );

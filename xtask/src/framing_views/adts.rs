@@ -1,8 +1,7 @@
 //! Aligned ADTS inputs and explicit buffer-boundary controls.
-use std::fs;
 use std::path::Path;
 
-use crate::{codecs::derived, corpus::Paths};
+use crate::{codecs::derived, corpus::Paths, fixtures::Input};
 
 use super::{Result, StreamCorpus};
 
@@ -49,8 +48,10 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
     let protected = frame(false, Some(0xabcd), 3, 2, 2047, 0, &payload);
     let mut control = |name: &str, data: &[u8]| {
         let file = format!("{name}.adts");
-        let pin = corpus.write(&file, data)?;
-        corpus.case(name, "authored", &file, &pin, "authored-synthetic", &[]);
+        let input = corpus.writer.write(&file, data)?;
+        corpus
+            .cases
+            .case(&input, name, "authored", std::iter::empty::<&str>());
         Ok::<(), String>(())
     };
     control("aligned", &base.repeat(4))?;
@@ -128,15 +129,12 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
         "ps-no-sbr-element",
     ] {
         let path = paths.root.join(format!("{PS}/{file}.adts"));
-        control(
-            file,
-            &fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
-        )?;
+        control(file, &crate::files::read(&path)?)?;
     }
     Ok(())
 }
 
-pub(super) fn fate(root: &Path, corpus: &mut StreamCorpus) -> Result<()> {
+pub(super) fn fate(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> Result<()> {
     let recipes = derived::streams_matching(root, ".adts")?;
     if recipes.len() != 36
         || TAGGED
@@ -149,21 +147,22 @@ pub(super) fn fate(root: &Path, corpus: &mut StreamCorpus) -> Result<()> {
         .iter()
         .filter(|recipe| !TAGGED.contains(&recipe.name.as_str()))
     {
-        let path = root.join(&recipe.path);
-        if !path.is_file() && !derived::make(root, &root.join(super::DECODER), recipe)? {
-            return Err(format!("{} failed its derivation pin", recipe.name));
+        if prepare {
+            let path = root.join(&recipe.path);
+            if !path.is_file() && !derived::make(root, &root.join(super::DECODER), recipe)? {
+                return Err(format!("{} failed its derivation pin", recipe.name));
+            }
+            super::verify_hash(&path, &recipe.sha256)?;
+            corpus
+                .writer
+                .write(&recipe.name, &crate::files::read(&path)?)?;
         }
-        super::verify_hash(&path, &recipe.sha256)?;
-        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let pin = corpus.write(&recipe.name, &bytes)?;
         let id = recipe.name.trim_end_matches(".adts");
-        corpus.case(
+        corpus.cases.case(
+            &Input::fetched(&recipe.name, &recipe.sha256),
             id,
             "fate",
-            &recipe.name,
-            &pin,
-            "fetched-not-redistributed",
-            &[],
+            std::iter::empty::<&str>(),
         );
     }
     Ok(())

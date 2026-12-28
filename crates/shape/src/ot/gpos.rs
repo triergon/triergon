@@ -10,9 +10,8 @@ use crate::buffer::{Attachment, Buffer, Info, Pos, Position};
 use crate::metrics::Scaled;
 use crate::tag::Direction;
 use triergon_core::Result;
-use triergon_font::read::bsearch;
+use triergon_core::checked::bsearch;
 
-/// Applies one subtable of type `kind` at the current glyph.
 pub(crate) fn apply<'a>(ctx: &mut Apply<'a, '_>, kind: LookupType, data: Data<'a>) -> Result<bool> {
     match kind {
         LookupType::Single => Ok(single(ctx, data)),
@@ -27,7 +26,6 @@ pub(crate) fn apply<'a>(ctx: &mut Apply<'a, '_>, kind: LookupType, data: Data<'a
     }
 }
 
-/// A value record format: which adjustments a record holds.
 #[derive(Clone, Copy)]
 struct ValueFormat(u16);
 
@@ -147,6 +145,12 @@ fn round(v: f32) -> i32 {
     v.round() as i32
 }
 
+/// A cell's byte offset, with an unrepresentable offset beyond the table.
+fn matrix_offset(first: usize, stride: usize, row: u32, columns: u32, column: u32) -> usize {
+    let index = (row * columns + column) as usize;
+    first.saturating_add(stride.saturating_mul(index))
+}
+
 fn single(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> bool {
     let Some(index) = coverage(data.offset16(2), ctx.buffer.cur().glyph) else {
         return false;
@@ -207,8 +211,8 @@ fn pair(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
         if class1 >= count1 || class2 >= count2 {
             return Ok(false);
         }
-        let index = (class1 * count2 + class2) as usize;
-        (data, data.at(16 + 2 * (len1 + len2) * index))
+        let offset = matrix_offset(16, 2 * (len1 + len2), class1, count2, class2);
+        (data, data.at(offset))
     };
     let (base, values) = record;
     let pos = ctx.buffer.pos.as_mut_slice();
@@ -299,7 +303,7 @@ fn cursive(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
     let (child, parent, y_offset) = if ctx.lookup_flags.right_to_left() {
         (i, j, round(entry_y - exit_y))
     } else {
-        (j, i, -round(entry_y - exit_y))
+        (j, i, round(exit_y - entry_y))
     };
     reverse_cursive_minor_offset(ctx.buffer, child, parent, 0);
     let pos = ctx.buffer.pos.as_mut_slice();
@@ -338,20 +342,41 @@ fn accepts_marks(infos: &[Info], idx: usize, ligature: bool) -> bool {
     }
 }
 
-/// The marks of a mark attachment subtable: each one's class and anchor.
 #[derive(Clone, Copy)]
-struct MarkArray<'a>(Data<'a>);
+struct MarkAttachment<'a> {
+    data: Data<'a>,
+    index: usize,
+}
 
-impl<'a> MarkArray<'a> {
-    /// The class and anchor of mark `index`; class zero and no anchor past the
-    /// marks the array holds, as HarfBuzz reads its null record.
-    fn record(self, index: u32) -> (u32, Data<'a>) {
-        let index = index as usize;
-        if index >= self.0.count(0, 2, 4) {
+impl<'a> MarkAttachment<'a> {
+    fn read(data: Data<'a>, glyph: u32) -> Option<Self> {
+        if data.u16(0) != 1 {
+            return None;
+        }
+        let index = coverage(data.offset16(2), glyph)? as usize;
+        Some(Self { data, index })
+    }
+
+    fn targets(self) -> Data<'a> {
+        self.data.offset16(4)
+    }
+
+    fn target_array(self) -> Data<'a> {
+        self.data.offset16(10)
+    }
+
+    fn anchors(self, array: Data<'a>) -> AnchorMatrix<'a> {
+        AnchorMatrix::counted(array, u32::from(self.data.u16(6)))
+    }
+
+    /// The selected mark's class and anchor, or the null record.
+    fn record(self) -> (u32, Data<'a>) {
+        let array = self.data.offset16(8);
+        if self.index >= array.count(0, 2, 4) {
             return (0, Data::EMPTY);
         }
-        let at = 2 + 4 * index;
-        (u32::from(self.0.u16(at)), self.0.offset16(at + 2))
+        let at = 2 + 4 * self.index;
+        (u32::from(array.u16(at)), array.offset16(at + 2))
     }
 }
 
@@ -365,7 +390,6 @@ struct AnchorMatrix<'a> {
 }
 
 impl<'a> AnchorMatrix<'a> {
-    /// A matrix at `data` whose row count comes first.
     fn counted(data: Data<'a>, columns: u32) -> Self {
         Self {
             data,
@@ -374,28 +398,24 @@ impl<'a> AnchorMatrix<'a> {
         }
     }
 
-    /// The anchor at `row` and `column`, if the matrix has one there.
     fn anchor(self, row: u32, column: u32) -> Option<Data<'a>> {
         if row >= self.rows || column >= self.columns {
             return None;
         }
         let anchor = self
             .data
-            .offset16(2 + 2 * (row * self.columns + column) as usize);
+            .offset16(matrix_offset(2, 2, row, self.columns, column));
         (!anchor.is_empty()).then_some(anchor)
     }
 }
 
 /// Mark-to-base (`ligature` false) and mark-to-ligature attachment.
 fn mark_to_base(ctx: &mut Apply<'_, '_>, data: Data<'_>, ligature: bool) -> Result<bool> {
-    if data.u16(0) != 1 {
-        return Ok(false);
-    }
     let idx = ctx.buffer.idx;
-    let Some(mark_index) = coverage(data.offset16(2), ctx.buffer.cur().glyph) else {
+    let Some(mark) = MarkAttachment::read(data, ctx.buffer.cur().glyph) else {
         return Ok(false);
     };
-    let bases = data.offset16(4);
+    let bases = mark.targets();
     let m = ctx.matcher_with(LookupFlags::IGNORE_MARKS, false, Values::Any);
     if ctx.last_base_until > idx {
         ctx.last_base_until = 0;
@@ -421,17 +441,14 @@ fn mark_to_base(ctx: &mut Apply<'_, '_>, data: Data<'_>, ligature: bool) -> Resu
     let Some(base_index) = coverage(bases, ctx.buffer.infos()[base].glyph) else {
         return Ok(false);
     };
-    let classes = u32::from(data.u16(6));
-    let marks = MarkArray(data.offset16(8));
-    let attach = data.offset16(10);
+    let attach = mark.target_array();
     if !ligature {
-        let anchors = AnchorMatrix::counted(attach, classes);
-        return attach_mark(ctx, marks, mark_index, anchors, base_index, base);
+        return attach_mark(ctx, mark, mark.anchors(attach), base_index, base);
     }
-    if base_index as usize >= attach.count(0, 2, 2) {
+    let Some(ligature) = attach.indexed_offset16(0, base_index as usize) else {
         return Ok(false);
-    }
-    let components = AnchorMatrix::counted(attach.offset16(2 + 2 * base_index as usize), classes);
+    };
+    let components = mark.anchors(ligature);
     if components.rows == 0 {
         return Ok(false);
     }
@@ -443,15 +460,12 @@ fn mark_to_base(ctx: &mut Apply<'_, '_>, data: Data<'_>, ligature: bool) -> Resu
     } else {
         components.rows - 1
     };
-    attach_mark(ctx, marks, mark_index, components, component, base)
+    attach_mark(ctx, mark, components, component, base)
 }
 
 fn mark_to_mark(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
-    if data.u16(0) != 1 {
-        return Ok(false);
-    }
     let idx = ctx.buffer.idx;
-    let Some(mark1) = coverage(data.offset16(2), ctx.buffer.cur().glyph) else {
+    let Some(mark) = MarkAttachment::read(data, ctx.buffer.cur().glyph) else {
         return Ok(false);
     };
     let m = ctx.matcher_with(ctx.lookup_flags.skipping_no_class(), false, Values::Any);
@@ -473,24 +487,22 @@ fn mark_to_mark(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
     if !same_base {
         return Ok(false);
     }
-    let Some(mark2) = coverage(data.offset16(4), infos[j].glyph) else {
+    let Some(mark2) = coverage(mark.targets(), infos[j].glyph) else {
         return Ok(false);
     };
-    let anchors = AnchorMatrix::counted(data.offset16(10), u32::from(data.u16(6)));
-    attach_mark(ctx, MarkArray(data.offset16(8)), mark1, anchors, mark2, j)
+    attach_mark(ctx, mark, mark.anchors(mark.target_array()), mark2, j)
 }
 
-/// Attaches the current mark, `mark` of `marks`, to the glyph at `target`
+/// Attaches the current `mark` to the glyph at `target`
 /// through the anchor of its class in `row` of `anchors`.
 fn attach_mark(
     ctx: &mut Apply<'_, '_>,
-    marks: MarkArray<'_>,
-    mark: u32,
+    mark: MarkAttachment<'_>,
     anchors: AnchorMatrix<'_>,
     row: u32,
     target: usize,
 ) -> Result<bool> {
-    let (mark_class, mark_anchor) = marks.record(mark);
+    let (mark_class, mark_anchor) = mark.record();
     let Some(target_anchor) = anchors.anchor(row, mark_class) else {
         return Ok(false);
     };
@@ -537,7 +549,6 @@ fn cross_offset(buffer: &mut Buffer, mut i: usize) -> Result<i32> {
     Ok(offset)
 }
 
-/// Clears attachments before positioning.
 pub(crate) fn start(buffer: &mut Buffer) {
     for pos in buffer.pos.as_mut_slice() {
         pos.attachment = Attachment::None;
@@ -608,5 +619,25 @@ fn propagate(pos: &mut [Pos], i: usize, direction: Direction, depth: u8) {
             p.x_offset = p.x_offset.saturating_sub(advance.x_advance);
             p.y_offset = p.y_offset.saturating_sub(advance.y_advance);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matrix_offsets_beyond_the_address_space_do_not_wrap_into_the_table() {
+        let mut bytes = [0_u8; 18];
+        bytes[..4].copy_from_slice(&[0xFF, 0xFF, 0, 16]);
+        let data = Data(&bytes);
+        let matrix = AnchorMatrix::counted(data, 0xFFFF);
+        assert_eq!(matrix.anchor(0, 0), Some(Data(&bytes[16..])));
+        assert_eq!(matrix.anchor(0x8000, 0x8000), None);
+        assert!(!data.at(matrix_offset(16, 2, 0, 0xFFFF, 0)).is_empty());
+        assert!(
+            data.at(matrix_offset(16, 2, 0x8000, 0xFFFF, 0x8000))
+                .is_empty()
+        );
     }
 }

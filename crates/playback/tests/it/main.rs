@@ -1,8 +1,10 @@
 //! Integration tests of the playback engines, player and pump.
 #![forbid(unsafe_code)]
+mod combined_probe;
 mod compat_pes;
 mod compat_pes_program;
 mod compat_pes_startup;
+mod m2ts_program;
 mod matroska;
 mod mp4_admission;
 mod mp4_catalogue;

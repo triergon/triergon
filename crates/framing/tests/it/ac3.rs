@@ -29,6 +29,7 @@ fn class(error: Error) -> &'static str {
         Error::Invalid(_) => "invalid",
         Error::Unsupported(_) => "unsupported",
         Error::Limit { .. } => "limit",
+        Error::Policy("AC-3 frame count") => "policy",
         _ => panic!("unexpected fixture error {error:?}"),
     }
 }
@@ -352,7 +353,7 @@ fn audio_source_pool_generation_starvation_and_zero_work_are_explicit() {
         reader.provide(
             &InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 0,
                 Bytes::copy_from_slice(&foreign, &[0x0b, 0x77]).unwrap()
             )
@@ -369,7 +370,7 @@ fn audio_source_pool_generation_starvation_and_zero_work_are_explicit() {
         .provide(
             &InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 0,
                 source.slice(0..0).unwrap(),
             )
@@ -529,6 +530,38 @@ fn audio_reserve_and_freeze_pressure_never_reparse_or_lose_input() {
         panic!("frame lost at freeze retry")
     };
     assert_eq!(output.bytes().as_ref(), input.as_slice());
+}
+
+#[test]
+fn invalid_frame_releases_unread_input() {
+    let pool = Budget::new(8192).unwrap();
+    let mut reader = Ac3FrameReader::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: Some(31),
+            random_access: false,
+        },
+        Ac3StreamSelection::Any,
+        limits(),
+    )
+    .unwrap();
+    let base = pool.used();
+    let request = reader.request();
+    let bytes = Bytes::copy_from_slice(&pool, &[0; 31]).unwrap();
+    reader
+        .provide_owned(InputWindow::new(request.source, request.token, 0, bytes).unwrap())
+        .unwrap();
+    assert!(pool.used() > base);
+
+    let cancel = AtomicBool::new(false);
+    let error = reader.step(&mut WorkBudget::new(32), &cancel).unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)));
+    assert_eq!(pool.used(), base);
+    assert_eq!(
+        reader.step(&mut WorkBudget::new(1), &cancel).unwrap_err(),
+        error
+    );
 }
 
 #[test]
@@ -719,17 +752,11 @@ fn config_limits_pool_and_cancel_have_no_hidden_allocations_or_partial_results()
         Ac3ConfigParser::new(&pool, SourceId(1), two, Ac3ConfigKind::Dec3, policy).unwrap();
     assert!(matches!(
         bounded.step(&mut WorkBudget::new(3), &AtomicBool::new(false)),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("E-AC-3 independent substream count"))
     ));
     assert!(matches!(
         bounded.step(&mut WorkBudget::new(3), &AtomicBool::new(false)),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("E-AC-3 independent substream count"))
     ));
     policy = config_limits();
     policy.maximum_independent_substreams = 9;
@@ -827,10 +854,7 @@ fn audio_count_limit_preserves_previously_emitted_frame() {
     };
     assert!(matches!(
         reader.step(&mut WorkBudget::new(10000), &AtomicBool::new(false)),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("AC-3 frame count"))
     ));
     drop(reader);
     assert_eq!(first.bytes().as_ref(), one.as_slice());
@@ -848,8 +872,14 @@ fn reduced_rate_field_presence_and_dependent_sample_span_are_source_facts() {
         ac3::probe_header(&unhex(row.split('\t').nth(1).unwrap())).unwrap()
     };
     let reduced = find("eac3-reduced-1");
-    assert_eq!(reduced.eac3_fscod2(), Some(1));
-    assert_eq!(reduced.eac3_numblkscod(), None);
+    assert!(matches!(
+        reduced.details,
+        Ac3FrameDetails::Eac3 {
+            fscod: 3,
+            rate_or_blocks_code: 1,
+            ..
+        }
+    ));
     assert_eq!(reduced.blocks, 6);
     assert_eq!(
         reduced.sample_span().unwrap(),
@@ -857,8 +887,14 @@ fn reduced_rate_field_presence_and_dependent_sample_span_are_source_facts() {
     );
     let independent = find("eac3-fs-0-blocks-3-stream-0");
     let dependent = find("eac3-fs-0-blocks-3-stream-1");
-    assert_eq!(dependent.eac3_fscod2(), None);
-    assert_eq!(dependent.eac3_numblkscod(), Some(3));
+    assert!(matches!(
+        dependent.details,
+        Ac3FrameDetails::Eac3 {
+            fscod: 0..=2,
+            rate_or_blocks_code: 3,
+            ..
+        }
+    ));
     assert_eq!(
         dependent.sample_span().unwrap(),
         independent.sample_span().unwrap()

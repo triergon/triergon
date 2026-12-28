@@ -10,7 +10,6 @@
     clippy::expect_used
 )]
 
-pub mod compat;
 mod error;
 mod frame;
 mod layout;
@@ -25,20 +24,19 @@ mod subframe;
 
 pub use error::DecodeError;
 pub use output::IntegerFrame;
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
+pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, CrcPolicy, Error, Speaker};
 
-use compat::ffmpeg::CrcPolicy;
 use frame::FrameDecoder;
-use output::{FloatOutput, IntegerOutput};
+use output::FloatOutput;
 use stream::Stream;
-use triergon_codec::{AudioDecoder, DownmixLevels, Reservation};
+use triergon_codec::{AudioDecoder, Concealment, Decoded, Reservation};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Bytes of storage that depends on the stream: the channel buffers and the output
     /// frames the decoder fills. The default, 7 MiB, holds the largest frame RFC 9639
-    /// allows (65536 samples of eight channels) in both outputs, the buffers of a 32-bit
+    /// allows (65535 samples of eight channels) in both outputs, the buffers of a 32-bit
     /// stereo frame, and a copy of the largest buffer while it grows.
     pub live_storage_bytes: usize,
 }
@@ -61,8 +59,10 @@ pub struct FrameInfo {
     /// The output planes: STREAMINFO's layout when the frame has its channel count, else
     /// the default layout of the frame's count.
     pub layout: ChannelLayout,
-    /// The block size, 1 to 65536 (at most STREAMINFO's maximum).
+    /// The block size, 1 to 65535 (at most STREAMINFO's maximum).
     pub samples_per_channel: usize,
+    /// Whether the frame footer's CRC-16 matched. Absent when validation is disabled.
+    pub crc_ok: Option<bool>,
 }
 
 /// A FLAC decoder: one frame per access unit.
@@ -79,8 +79,8 @@ impl Decoder {
     /// A decoder for the canonical configuration `configuration` (`fLaC` and the
     /// metadata blocks, STREAMINFO first), with a pool of the default limit.
     ///
-    /// Empty `configuration` decodes a stream picked up at a frame header, as FFmpeg
-    /// does without extradata: each frame must code its sample rate and size.
+    /// Empty `configuration` starts at a frame header. Each frame must carry its sample
+    /// rate. The first accepted frame after construction or reset supplies the sample size.
     pub fn new(configuration: &[u8]) -> Result<Decoder, DecodeError> {
         Decoder::with_limits(configuration, Limits::default())
     }
@@ -126,29 +126,38 @@ impl Decoder {
 
     /// Replaces `out` with the frame `au` holds as the lossless integer samples. On
     /// failure `out` is left empty.
+    ///
+    /// # Errors
+    ///
+    /// Refuses malformed or unsupported frames, CRC mismatches under the rejecting
+    /// policy and storage charges the pool cannot cover.
     pub fn decode_integer(
         &mut self,
         au: &[u8],
         out: &mut IntegerFrame,
     ) -> Result<FrameInfo, DecodeError> {
-        let mut output = IntegerOutput::new(out);
-        self.frames.decode(au, &mut output)
+        self.frames.decode(au, out)
     }
 
-    /// Does nothing: FLAC frames are independent, so there is no signal history to drop.
-    pub fn reset(&mut self) {}
+    /// Forgets the sample size learned from a headerless stream.
+    pub fn reset(&mut self) {
+        self.frames.reset();
+    }
 }
 
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
-        Decoder::decode(self, au, out)?;
-        Ok(None)
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
+        let info = Decoder::decode(self, au, out)?;
+        Ok(Decoded {
+            downmix: None,
+            concealment: match info.crc_ok {
+                Some(true) => Concealment::default(),
+                Some(false) => Concealment::CHECKSUM_FAILED,
+                None => Concealment::CHECKSUM_UNVERIFIED,
+            },
+        })
     }
 
     fn reset(&mut self) {

@@ -201,8 +201,13 @@ impl Run {
                                     epochs: context.epochs,
                                 };
                                 let mut observer = TransportFaultRecovery::new(
-                                    DemuxObserver::new(scope, pool.clone(), ParseLimits::default())
-                                        .unwrap(),
+                                    DemuxObserver::new_registered(
+                                        scope,
+                                        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+                                        pool.clone(),
+                                        ParseLimits::default(),
+                                    )
+                                    .unwrap(),
                                 )
                                 .unwrap();
                                 observer.bind_source_input(observed.input()).unwrap();
@@ -302,6 +307,21 @@ fn later_valid_pes_is_emitted_and_prevents_no_packets_confirmation() {
         );
         assert!(run.confirm().is_err());
     }
+}
+
+#[test]
+fn program_zero_is_refused_by_name() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let caps = SourceCapabilities {
+        length: None,
+        random_access: false,
+    };
+    let input = InputCursor::new(&pool, SourceId(1), caps, 188).unwrap();
+    let limits = ParseLimits::default();
+    assert_eq!(
+        MalformedInputCompletion::new(&input, PacketFormat::Ts188, limits, 0).unwrap_err(),
+        Error::Invalid("malformed completion requires a nonzero program number")
+    );
 }
 
 #[test]

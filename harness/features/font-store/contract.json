@@ -31,59 +31,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "oversized",
-        "all-held",
-        "access-order",
-        "rebuild",
-        "zero-size",
-        "bookkeeping-only",
-        "multiple-victims",
-        "seeded-zero",
-        "seeded-one",
-        "seeded-two",
-        "seeded-four",
-        "seeded-eight",
-        "seeded-spare"
-      ],
       "cause": "no reference implements this cache's contract"
     },
     {
       "bound": "heap",
-      "cases": [
-        "oversized",
-        "all-held",
-        "access-order",
-        "rebuild",
-        "zero-size",
-        "bookkeeping-only",
-        "multiple-victims",
-        "seeded-zero",
-        "seeded-one",
-        "seeded-two",
-        "seeded-four",
-        "seeded-eight",
-        "seeded-spare"
-      ],
       "cause": "no reference implements this cache's contract"
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "oversized",
-        "all-held",
-        "access-order",
-        "rebuild",
-        "zero-size",
-        "bookkeeping-only",
-        "multiple-victims",
-        "seeded-zero",
-        "seeded-one",
-        "seeded-two",
-        "seeded-four",
-        "seeded-eight",
-        "seeded-spare"
-      ],
       "cause": "no reference implements this cache's contract"
     }
   ]

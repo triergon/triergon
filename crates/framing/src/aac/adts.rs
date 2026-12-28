@@ -109,6 +109,15 @@ impl AacAdtsHeader {
     pub const fn raw_blocks_minus_one(self) -> u8 {
         self.prefix[6] & 3
     }
+    /// Bytes before the first raw data block. A protected frame carries a header
+    /// CRC and, for each additional block, a two-byte block position.
+    pub const fn header_bytes(self) -> usize {
+        if self.protection_absent() {
+            7
+        } else {
+            9 + 2 * self.raw_blocks_minus_one() as usize
+        }
+    }
     /// Bytes before the raw data block of a frame that holds one block: 7, or 9 when
     /// a CRC follows the header. `None` for a frame of several blocks: with a CRC
     /// such a frame has further error-check syntax, and no size is guessed for it.
@@ -166,6 +175,56 @@ pub fn inspect_adts_header(raw: &[u8]) -> Result<AacAdtsHeader> {
             .try_into()
             .map_err(|_| Error::Truncated)?,
     })
+}
+
+/// Reads and validates a seven-byte ADTS prefix. All profiles and block counts
+/// are retained, including reserved sampling indices. Fails with `Truncated` for
+/// a short prefix or `Invalid` for a wrong sync word, layer, or declared frame
+/// length smaller than the header. The frame body may be absent.
+#[inline]
+pub fn parse_adts_header(raw: &[u8]) -> Result<AacAdtsHeader> {
+    let header = inspect_adts_header(raw)?;
+    if header.syncword() != 0xfff {
+        return Err(Error::Invalid("ADTS syncword"));
+    }
+    if header.layer() != 0 {
+        return Err(Error::Invalid("ADTS layer"));
+    }
+    if usize::from(header.frame_length()) < header.header_bytes() {
+        return Err(Error::Invalid("ADTS frame length"));
+    }
+    Ok(header)
+}
+
+/// Finds the next plausible ADTS frame starting at or after `from`, returning
+/// its offset and header. A candidate has an indexed rate. A complete frame
+/// found after other bytes must end at another sync word, a recognized tag,
+/// or within one byte of the end. A frame extending past the available bytes
+/// is returned so its caller can report truncation.
+pub fn find_adts_frame(data: &[u8], from: usize) -> Option<(usize, AacAdtsHeader)> {
+    let suffix = data.get(from..)?;
+    for (offset, prefix) in suffix.windows(7).enumerate() {
+        let Ok(header) = parse_adts_header(prefix) else {
+            continue;
+        };
+        if header.frequency_index() >= 13 {
+            continue;
+        }
+        let end = offset.checked_add(usize::from(header.frame_length()));
+        let tail = end.and_then(|end| suffix.get(end..));
+        if offset == 0
+            || tail.is_none_or(|tail| {
+                tail.len() < 2
+                    || (tail[0] == 0xff && tail[1] & 0xf6 == 0xf0)
+                    || [b"TAG".as_slice(), b"ID3", b"APETAGEX"]
+                        .into_iter()
+                        .any(|tag| tail.starts_with(tag))
+            })
+        {
+            return Some((from + offset, header));
+        }
+    }
+    None
 }
 
 /// One complete ADTS frame of a single AAC LC raw data block, with the bytes it was
@@ -226,10 +285,7 @@ impl AacAdtsFrame {
 enum ParsePhase {
     Header,
     Extent(AacAdtsHeader),
-    Publish {
-        header: AacAdtsHeader,
-        crc: Option<u16>,
-    },
+    Publish(AacAdtsHeader),
 }
 
 /// The buffer is held until the frame is returned.
@@ -249,7 +305,7 @@ impl std::fmt::Debug for AacAdtsParser {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (header, failure) = match &self.state {
             ParseState::Parsing {
-                phase: ParsePhase::Extent(header) | ParsePhase::Publish { header, .. },
+                phase: ParsePhase::Extent(header) | ParsePhase::Publish(header),
                 ..
             } => (Some(*header), None),
             ParseState::Parsing { .. } | ParseState::Complete => (None, None),
@@ -346,22 +402,10 @@ impl AacAdtsParser {
                     if size < raw.len() {
                         return Err(Error::Invalid("trailing bytes after one ADTS frame"));
                     }
-                    let crc =
-                        (!h.protection_absent()).then(|| u16::from_be_bytes([raw[7], raw[8]]));
-                    *phase = ParsePhase::Publish { header: h, crc };
+                    *phase = ParsePhase::Publish(h);
                 }
-                ParsePhase::Publish { header, crc } => {
-                    let header_size = header
-                        .single_block_header_bytes()
-                        .ok_or(Error::Unsupported("ADTS block layout"))?;
-                    let payload = raw.slice(header_size..raw.len())?;
-                    let frame = AacAdtsFrame {
-                        payload,
-                        raw: raw.clone(),
-                        source: self.source,
-                        header,
-                        crc,
-                    };
+                ParsePhase::Publish(header) => {
+                    let frame = AacAdtsFrame::from_envelope(raw.clone(), self.source, header)?;
                     self.state = ParseState::Complete;
                     return Ok(BuildStep::Ready(frame));
                 }
@@ -396,6 +440,20 @@ pub struct AacAdtsParameters {
     pub copyright_id_start: bool,
 }
 impl AacAdtsParameters {
+    /// MPEG-4 AAC LC parameters for an indexed sample rate and one to six channels.
+    /// The buffer fullness is set for variable bitrate and optional flags are clear.
+    /// An unknown sampling index or a channel count without an inferred layout is
+    /// unsupported. Supply an explicit layout for channel configuration seven.
+    pub fn from_lc_channels(frequency_index: u8, channels: u8) -> Result<Self> {
+        if indexed_frequency(frequency_index).is_none() {
+            return Err(Error::Unsupported("AAC-LC ADTS sampling frequency"));
+        }
+        if !(1..=6).contains(&channels) {
+            return Err(Error::Unsupported("AAC-LC ADTS channel layout"));
+        }
+        Ok(Self::lc(frequency_index, channels))
+    }
+
     /// The parameters for the AAC LC core of the configuration `f`: an MPEG-4 header
     /// with its sampling frequency index and channel configuration, buffer fullness
     /// `0x7ff` and the other bits clear.
@@ -424,18 +482,23 @@ impl AacAdtsParameters {
                 "ASC frame/core-dependency fields not advertised by ADTS header",
             ));
         }
-        Ok(Self {
+        Ok(Self::lc(f.core_frequency.index, f.channel_configuration))
+    }
+
+    fn lc(frequency_index: u8, channel_configuration: u8) -> Self {
+        Self {
             mpeg2_id: false,
-            frequency_index: f.core_frequency.index,
-            channel_configuration: f.channel_configuration,
+            frequency_index,
+            channel_configuration,
             buffer_fullness: 0x7ff,
             private_bit: false,
             original_copy: false,
             home: false,
             copyright_id_bit: false,
             copyright_id_start: false,
-        })
+        }
     }
+
     /// Builds a header for an access unit the consumer already owns. The payload stays
     /// in its original storage. Fails when `frequency_index`, `channel_configuration`
     /// or `buffer_fullness` is out of range, or the frame of `payload_bytes` and the
@@ -482,6 +545,7 @@ impl AacAdtsParameters {
 #[derive(Clone, Debug)]
 pub struct AacAdtsOutput {
     bytes: Bytes,
+    payload: Bytes,
     source: AacSource,
     header: AacAdtsHeader,
 }
@@ -499,37 +563,46 @@ impl AacAdtsOutput {
     pub const fn constructed_header(&self) -> AacAdtsHeader {
         self.header
     }
-    /// The payload within [`bytes`](Self::bytes), sharing its allocation. Never fails
-    /// for a writer's output, which always holds the seven header bytes.
-    pub fn payload_bytes(&self) -> Result<Bytes> {
-        self.bytes.slice(7..self.bytes.len())
+    /// The payload after the seven-byte header, sharing the frame's allocation.
+    pub fn payload_bytes(&self) -> &Bytes {
+        &self.payload
     }
 }
 
 /// Wraps one raw AAC access unit in an ADTS frame: a seven-byte header, then a copy
-/// of the payload, in a pool allocation of its own.
+/// of the payload, in a pool allocation of its own. The payload is a `Bytes` the writer
+/// keeps, or a slice it borrows ([`from_slice`](Self::from_slice)).
 #[derive(Debug)]
-pub struct AacAdtsWriter {
+pub struct AacAdtsWriter<P = Bytes> {
     source: AacSource,
     header: [u8; 7],
     total: usize,
-    copied: usize,
-    reserved: bool,
-    state: WriteState,
+    state: WriteState<P>,
 }
 
 #[derive(Debug)]
-enum WriteState {
+enum WriteState<P> {
     Writing {
-        /// Released after the last byte is copied, before freezing the frame.
-        input: Option<Bytes>,
         output: BudgetVec<u8>,
+        phase: WritePhase<P>,
     },
     Complete,
     Failed(Error),
 }
 
-impl AacAdtsWriter {
+#[derive(Debug)]
+enum WritePhase<P> {
+    Payload { input: P, progress: CopyProgress },
+    Freeze,
+}
+
+#[derive(Debug)]
+enum CopyProgress {
+    Reserve,
+    Copy,
+}
+
+impl AacAdtsWriter<Bytes> {
     /// A writer for `payload`, the access unit that starts at `source`, with a
     /// header of `params`.
     ///
@@ -548,11 +621,46 @@ impl AacAdtsWriter {
         if !payload.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
+        let retained = payload.retained_storage_bytes();
+        Self::create(
+            pool,
+            source,
+            payload,
+            retained,
+            params,
+            maximum_output_bytes,
+        )
+    }
+}
+impl<'a> AacAdtsWriter<&'a [u8]> {
+    /// A writer for a `payload` the caller owns, which is not charged to `pool`. Fails as
+    /// [`new`](AacAdtsWriter::new) does, except that no pool owns the payload.
+    pub fn from_slice(
+        pool: &Budget,
+        source: AacSource,
+        payload: &'a [u8],
+        params: AacAdtsParameters,
+        maximum_output_bytes: usize,
+    ) -> Result<Self> {
+        Self::create(pool, source, payload, 0, params, maximum_output_bytes)
+    }
+}
+impl<P: AsRef<[u8]>> AacAdtsWriter<P> {
+    /// `retained` is what the pool holds for `payload` while it is copied.
+    fn create(
+        pool: &Budget,
+        source: AacSource,
+        payload: P,
+        retained: usize,
+        params: AacAdtsParameters,
+        maximum_output_bytes: usize,
+    ) -> Result<Self> {
+        let length = payload.as_ref().len();
         source
             .offset
-            .checked_add(u64::try_from(payload.len()).map_err(|_| Error::Overflow)?)
+            .checked_add(u64::try_from(length).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
-        let total = payload.len().checked_add(7).ok_or(Error::Overflow)?;
+        let total = length.checked_add(7).ok_or(Error::Overflow)?;
         if total > maximum_output_bytes {
             return Err(Error::Limit {
                 requested: total,
@@ -561,7 +669,7 @@ impl AacAdtsWriter {
         }
         let header = params.header(total)?;
         let minimum = Budget::control_storage_bytes()
-            .checked_add(payload.retained_storage_bytes())
+            .checked_add(retained)
             .and_then(|n| n.checked_add(total))
             .ok_or(Error::Overflow)?;
         if minimum > pool.limit() {
@@ -574,11 +682,12 @@ impl AacAdtsWriter {
             source,
             header,
             total,
-            copied: 0,
-            reserved: false,
             state: WriteState::Writing {
-                input: Some(payload),
                 output: BudgetVec::new(pool),
+                phase: WritePhase::Payload {
+                    input: payload,
+                    progress: CopyProgress::Reserve,
+                },
             },
         })
     }
@@ -610,30 +719,31 @@ impl AacAdtsWriter {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<BuildStep<AacAdtsOutput>> {
-        let (input, output) = match &mut self.state {
-            WriteState::Writing { input, output } => (input, output),
+        let (output, phase) = match &mut self.state {
+            WriteState::Writing { output, phase } => (output, phase),
             WriteState::Complete => return Ok(BuildStep::Complete),
             WriteState::Failed(error) => return Err(*error),
         };
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if let Some(payload) = input.as_ref() {
-            if !self.reserved {
+        if let WritePhase::Payload { input, progress } = phase {
+            if matches!(progress, CopyProgress::Reserve) {
                 if !work.try_charge(1) {
                     return Ok(BuildStep::Yield);
                 }
                 output.try_reserve_exact(self.total)?;
-                self.reserved = true;
+                *progress = CopyProgress::Copy;
             }
-            while self.copied < self.total {
+            while output.len() < self.total {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
-                let available = if self.copied < 7 {
-                    7 - self.copied
+                let copied = output.len();
+                let available = if copied < 7 {
+                    7 - copied
                 } else {
-                    (self.total - self.copied).min(4096)
+                    (self.total - copied).min(4096)
                 };
                 let count = usize::try_from(
                     work.take(u64::try_from(available).map_err(|_| Error::Overflow)?),
@@ -642,23 +752,25 @@ impl AacAdtsWriter {
                 if count == 0 {
                     return Ok(BuildStep::Yield);
                 }
-                if self.copied < 7 {
-                    output.try_extend_from_slice(&self.header[self.copied..self.copied + count])?;
+                let bytes = if copied < 7 {
+                    &self.header[copied..copied + count]
                 } else {
-                    let start = self.copied - 7;
-                    output.try_extend_from_slice(&payload[start..start + count])?;
-                }
-                self.copied += count;
+                    let start = copied - 7;
+                    &input.as_ref()[start..start + count]
+                };
+                output.try_extend_from_slice(bytes)?;
             }
-            *input = None;
+            *phase = WritePhase::Freeze;
         }
         if !work.try_charge(1) {
             return Ok(BuildStep::Yield);
         }
         let bytes = crate::freeze_whole(output)?;
+        let payload = bytes.slice(7..self.total)?;
         self.state = WriteState::Complete;
         Ok(BuildStep::Ready(AacAdtsOutput {
             bytes,
+            payload,
             source: self.source,
             header: AacAdtsHeader {
                 prefix: self.header,

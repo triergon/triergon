@@ -55,23 +55,9 @@ fn audio_parameters(descriptor: &Track) -> Result<AacAdtsParameters> {
                 .is_some_and(|hz| f64::from(hz).to_bits() == descriptor.sample_rate.to_bits())
         })
         .ok_or(Error::Unsupported("legacy Matroska AAC sampling frequency"))?;
-    let channels = u8::try_from(descriptor.channels)
-        .ok()
-        // The track carries a count. Code 7 specifies an eight-channel
-        // layout, which cannot be inferred from a count alone.
-        .filter(|count| (1..=6).contains(count))
-        .ok_or(Error::Unsupported("legacy Matroska AAC channel layout"))?;
-    Ok(AacAdtsParameters {
-        mpeg2_id: false,
-        frequency_index: frequency,
-        channel_configuration: channels,
-        buffer_fullness: 0x7ff,
-        private_bit: false,
-        original_copy: false,
-        home: false,
-        copyright_id_bit: false,
-        copyright_id_start: false,
-    })
+    const LAYOUT: Error = Error::Unsupported("legacy Matroska AAC channel layout");
+    let channels = u8::try_from(descriptor.channels).map_err(|_| LAYOUT)?;
+    AacAdtsParameters::from_lc_channels(frequency, channels).map_err(|_| LAYOUT)
 }
 
 #[cfg(test)]

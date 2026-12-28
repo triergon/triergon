@@ -14,6 +14,24 @@ fn limits() -> Limits {
     }
 }
 
+#[test]
+fn a_zero_width_bitmap_keeps_its_metadata_without_stored_rows() {
+    use triergon_core::Budget;
+    use triergon_raster::{Bitmap, Vector};
+
+    let budget = Budget::new(1024).unwrap();
+    let mut bitmap = Bitmap::new(&budget, 0, usize::MAX, &limits()).unwrap();
+    bitmap.shift_by(Vector::new(65, -1));
+    assert_eq!(bitmap.position, Vector::new(1, -1));
+    assert_eq!(bitmap.height(), usize::MAX);
+    assert!(bitmap.data().is_empty());
+    assert_eq!(bitmap.row(0), Some(&[][..]));
+    assert_eq!(bitmap.row(usize::MAX), None);
+    assert_eq!(bitmap.rows().len(), 0);
+    assert_eq!(bitmap.rows().count(), 0);
+    assert_eq!(bitmap.rows_mut().len(), 0);
+}
+
 /// The work units each exercise may spend.
 const WORK: u64 = 1 << 20;
 
@@ -72,6 +90,30 @@ fn bitmaps_beyond_libass_s_bound_are_refused() {
     }
 }
 
+#[test]
+fn rasterising_reports_the_bitmap_pool_limit() {
+    use triergon_core::{Budget, Error, WorkBudget};
+    use triergon_raster::{Outline, Raster, Shape, Vector};
+
+    let budget = Budget::new(16 << 10).unwrap();
+    let mut raster = Raster::new(&budget, Limits::default());
+    let square = |edge| {
+        let mut outline = Outline::new(&budget);
+        outline
+            .push_rect(Vector::new(0, 0), Vector::new(edge * 64, edge * 64))
+            .unwrap();
+        Shape::from_outlines(outline, Outline::new(&budget))
+    };
+    assert!(matches!(
+        raster.rasterize(&square(1024), &mut WorkBudget::new(WORK)),
+        Err(Error::Limit { requested, .. }) if requested >= 1024 * 1024
+    ));
+    assert!(matches!(
+        raster.rasterize(&square(65536), &mut WorkBudget::new(WORK)),
+        Ok(None)
+    ));
+}
+
 /// A 1×1 bitmap blurred with a variance of 5·10⁵ pixels² would need planes of
 /// about 6000 × 6000 samples, beyond a 4 MiB bitmap limit: it is refused before
 /// anything that size is allocated or worked on.
@@ -94,7 +136,7 @@ fn a_blur_beyond_the_bitmap_limit_is_refused_before_it_allocates() {
     assert!(budget.peak() < 1 << 20, "peak {}", budget.peak());
     assert_eq!(
         (bitmap.width(), bitmap.height(), bitmap.row(0)),
-        (1, 1, &[255][..])
+        (1, 1, Some(&[255][..]))
     );
 }
 
@@ -155,6 +197,37 @@ fn rasteriser_work_follows_the_tiles_filled() {
     let mut work = WorkBudget::new(tiles / 2);
     assert_eq!(
         raster.rasterize(&square, &mut work).err(),
+        Some(Error::Policy("raster work"))
+    );
+}
+
+/// The rasteriser charges a unit per segment of each region it splits or
+/// fills: a long segment is walked again in every tile it crosses.
+#[test]
+fn rasteriser_work_follows_the_segments_in_each_tile() {
+    use triergon_core::{Budget, Error, WorkBudget};
+    use triergon_raster::{Outline, Raster, SegmentKind, Shape, Vector};
+
+    // Lines from the left edge to the right one and back, each crossing every
+    // column of 64 tiles.
+    let (lines, columns) = (512, 64);
+    let budget = Budget::new(1 << 26).unwrap();
+    let mut outline = Outline::new(&budget);
+    for i in 0..lines {
+        let point = Vector::new((i % 2) * columns * 16 * 64, i * 128);
+        outline.push_segment(SegmentKind::Line, &[point]).unwrap();
+    }
+    outline.close_contour();
+    let shape = Shape::from_outlines(outline, Outline::new(&budget));
+    let mut raster = Raster::new(&budget, limits());
+    let mut work = WorkBudget::new(1 << 40);
+    raster.rasterize(&shape, &mut work).unwrap().unwrap();
+    let crossings = (lines * columns) as u64;
+    let spent = work.spent();
+    assert!(spent >= crossings, "{spent} < {crossings}");
+    let mut work = WorkBudget::new(crossings);
+    assert_eq!(
+        raster.rasterize(&shape, &mut work).err(),
         Some(Error::Policy("raster work"))
     );
 }

@@ -1,5 +1,6 @@
 //! Program tables and the routes they bind.
 use super::event::{FaultKind, TraceEvent, TraceFault};
+use super::propagate_source_error;
 use super::{DiscontinuityFlag, PcrSamples};
 use super::{PesRoute, PsiRoute, Route, TransportStream};
 use crate::SourceEpochs;
@@ -7,8 +8,8 @@ use crate::pes::PesAssembler;
 use crate::psi::{
     PatReader, PatSection, PatTable, PmtReader, ProgramMap, Section, TableStep, stream_type,
 };
-use crate::retryable;
 use crate::transport::{Continuity, pid};
+use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{BudgetVec, Bytes, Error, Result, WorkBudget};
 
@@ -77,7 +78,7 @@ impl TransportStream {
             .position(|route| route.pid == pid)
         {
             Route::Pes(index)
-        } else if self.pcr_pid == Some(pid) {
+        } else if self.pcr_pid() == Some(pid) {
             Route::Clock
         } else {
             Route::Ignore
@@ -107,9 +108,7 @@ impl TransportStream {
             }
             Route::Pes(index) => {
                 if let Some(PesRoute {
-                    assembler: Some(assembler),
-                    epochs,
-                    ..
+                    assembler, epochs, ..
                 }) = self.routes.as_mut_slice().get_mut(index)
                 {
                     assembler.discard(*epochs);
@@ -120,6 +119,7 @@ impl TransportStream {
     }
     fn apply_pat(&mut self, table: &PatTable) -> Result<()> {
         let programs = table.programs.as_slice();
+        let selected = self.selected_program();
         let entry = if self.discover_program {
             let mut media = programs.iter().filter(|entry| entry.program_number != 0);
             let entry = media
@@ -130,14 +130,14 @@ impl TransportStream {
                     "segment PAT has multiple media programs",
                 ));
             }
-            if self.program != 0 && self.program != entry.program_number {
+            if selected.is_some_and(|selected| selected != entry.program_number) {
                 return Err(Error::Unsupported("segment PAT changed media program"));
             }
             Some(entry)
         } else {
             programs
                 .iter()
-                .find(|entry| entry.program_number == self.program)
+                .find(|entry| Some(entry.program_number) == selected)
         };
         let pid = entry.map(|entry| entry.pid);
         if self.pmt.as_ref().map(|pmt| pmt.pid) != pid || self.tsid != Some(table.header.extension)
@@ -150,14 +150,13 @@ impl TransportStream {
             self.routes = BudgetVec::new(&self.budget);
             self.pmt_source = None;
             self.pmt_version = None;
-            self.pcr_pid = None;
             self.clock_continuity = None;
             self.clock_flag = DiscontinuityFlag::Clear;
             self.clock_samples = PcrSamples::Untracked;
             self.config_epoch = epoch;
         }
         if let Some(entry) = entry {
-            self.program = entry.program_number;
+            self.program = NonZeroU16::new(entry.program_number);
         }
         self.tsid = Some(table.header.extension);
         Ok(())
@@ -197,30 +196,20 @@ impl TransportStream {
                 return Ok(false);
             }
             let stream = &build.map.streams.as_slice()[build.position];
-            let reuse = self.routes.as_slice().iter().position(|old| {
-                old.pid == stream.pid
-                    && old.stream_type == stream.stream_type
-                    && old.descriptors.as_ref() == stream.descriptor_bytes.as_ref()
-            });
             let epochs = SourceEpochs {
                 clock: self.clock_epoch,
                 configuration: build.epoch,
             };
-            let assembler = if reuse.is_some() {
-                None
-            } else {
-                let mut assembler = PesAssembler::new(
-                    stream.pid,
-                    is_video_stream_type(stream.stream_type),
-                    self.budget.clone(),
-                    self.limits,
-                    epochs,
-                )?;
-                if self.unbounded_adts && stream.stream_type == stream_type::AAC_ADTS {
-                    assembler.allow_unbounded_adts();
-                }
-                Some(assembler)
-            };
+            let mut assembler = PesAssembler::new(
+                stream.pid,
+                is_video_stream_type(stream.stream_type),
+                self.budget.clone(),
+                self.limits,
+                epochs,
+            )?;
+            if self.unbounded_adts && stream.stream_type == stream_type::AAC_ADTS {
+                assembler.allow_unbounded_adts();
+            }
             build
                 .routes
                 .try_push(PesRoute {
@@ -228,9 +217,8 @@ impl TransportStream {
                     stream_type: stream.stream_type,
                     descriptors: stream.descriptor_bytes.clone(),
                     epochs,
-                    continuity: Some(Continuity::new(stream.pid)?),
+                    continuity: Continuity::new(stream.pid)?,
                     assembler,
-                    reuse,
                 })
                 .map_err(|error| error.error)?;
             build.position += 1;
@@ -243,28 +231,22 @@ impl TransportStream {
 
     /// Atomic commit: all allocations and validation precede these bounded moves.
     fn commit_map(&mut self, mut build: MapBuild) -> Result<Option<TraceEvent>> {
-        for route in build.routes.as_mut_slice() {
-            if let Some(index) = route.reuse.take() {
-                let previous = &mut self.routes.as_mut_slice()[index];
-                route.assembler = previous.assembler.take();
-                route.continuity = previous.continuity.take();
-                route.epochs = previous.epochs;
-            }
-        }
         let pcr = if build.map.pcr_pid == pid::NULL {
             None
         } else {
             Some(build.map.pcr_pid)
         };
+        let old_pcr = self.pcr_pid();
+        let binding_changed = old_pcr != pcr;
+        // An unchanged PCR PID keeps its continuity counter across map versions.
         let clock = match pcr {
-            Some(pid) => Some(Continuity::new(pid)?),
-            None => None,
+            Some(pid) if binding_changed => Some(Continuity::new(pid)?),
+            _ => None,
         };
-        let binding_changed = self.pcr_pid != pcr;
         let pending_rebind = if binding_changed && self.clock_flag == DiscontinuityFlag::Pending {
             Some(TraceFault {
                 kind: FaultKind::Program,
-                pid: self.pcr_pid,
+                pid: old_pcr,
                 location: self.location(),
                 error: Error::Invalid("pending clock signal changed PCR binding"),
                 rejected: None,
@@ -272,13 +254,25 @@ impl TransportStream {
         } else {
             None
         };
+        for route in build.routes.as_mut_slice() {
+            if let Some(previous) = self.routes.as_mut_slice().iter_mut().find(|old| {
+                old.pid == route.pid
+                    && old.stream_type == route.stream_type
+                    && old.descriptors.as_ref() == route.descriptors.as_ref()
+            }) {
+                std::mem::swap(&mut route.assembler, &mut previous.assembler);
+                std::mem::swap(&mut route.continuity, &mut previous.continuity);
+                route.epochs = previous.epochs;
+            }
+        }
         self.routes = build.routes;
         self.pmt_source = Some(build.map.source.clone());
         self.pmt_version = Some(build.map.header.version);
-        self.pcr_pid = pcr;
-        self.clock_continuity = clock;
         self.config_epoch = build.epoch;
         if binding_changed {
+            // The program keeps its time base on the new PID, so the PCR sample count
+            // and the clock epoch carry over.
+            self.clock_continuity = clock;
             self.clock_flag = DiscontinuityFlag::Clear;
         }
         if let Some(fault) = pending_rebind {
@@ -310,7 +304,7 @@ impl TransportStream {
                     self.psi = PsiWork::Table(job);
                     Ok(None)
                 }
-                Some(Err(error)) if retryable(error) => {
+                Some(Err(error)) if propagate_source_error(error) => {
                     self.psi = PsiWork::Table(job);
                     Err(error)
                 }
@@ -330,7 +324,7 @@ impl TransportStream {
                 Ok(Some(TraceEvent::Pat(table)))
             }
             Ok(TableStep::Yield | TableStep::Done) => Ok(None),
-            Err(error) if retryable(error) => Err(error),
+            Err(error) if propagate_source_error(error) => Err(error),
             Err(error) => {
                 self.collector.discard();
                 Ok(Some(self.diagnostic(FaultKind::Program, Some(0), error)))
@@ -361,7 +355,7 @@ impl TransportStream {
         };
         match job {
             Ok(job) => self.psi = PsiWork::Table(job),
-            Err(error) if retryable(error) => {
+            Err(error) if propagate_source_error(error) => {
                 self.psi = PsiWork::Section { section, table };
                 return Err(error);
             }
@@ -426,7 +420,7 @@ impl TransportStream {
                 return Ok(Some(self.diagnostic(FaultKind::Psi, pid, error)));
             }
             Ok(TableOutput::Map(map)) => {
-                if map.header.extension != self.program {
+                if map.header.extension != self.program_number() {
                     return Ok(Some(self.diagnostic(
                         FaultKind::Program,
                         pmt_pid,
@@ -494,14 +488,14 @@ mod tests {
     fn stream() -> TransportStream {
         let pool = Budget::new(64 * 1024).unwrap();
         let limits = ParseLimits::default();
-        let mut stream = TransportStream::new_single_program_progressive_feed(
+        let mut stream = TransportStream::new_feed::<true>(
             pool.clone(),
             limits,
             DescriptorNamespace::Unspecified,
         )
         .unwrap();
         stream.pmt = Some(PsiRoute::new(100, &pool, limits).unwrap());
-        stream.pcr_pid = Some(300);
+        stream.clock_continuity = Some(Continuity::new(300).unwrap());
         for pid in [256, 257] {
             stream
                 .routes
@@ -510,9 +504,15 @@ mod tests {
                     stream_type: stream_type::H264,
                     descriptors: Bytes::copy_from_slice(&pool, &[]).unwrap(),
                     epochs: stream.source_epochs(),
-                    continuity: Some(Continuity::new(pid).unwrap()),
-                    assembler: None,
-                    reuse: None,
+                    continuity: Continuity::new(pid).unwrap(),
+                    assembler: PesAssembler::new(
+                        pid,
+                        true,
+                        pool.clone(),
+                        limits,
+                        stream.source_epochs(),
+                    )
+                    .unwrap(),
                 })
                 .unwrap();
         }

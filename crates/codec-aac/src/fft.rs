@@ -23,8 +23,8 @@ use simd as kernels;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Cpx {
-    pub re: f32,
-    pub im: f32,
+    pub(crate) re: f32,
+    pub(crate) im: f32,
 }
 
 impl Cpx {
@@ -67,9 +67,8 @@ fn twiddle(k: usize, n: usize) -> (f32, f32) {
 }
 
 impl Fft {
-    pub(crate) fn new(n: usize) -> Fft {
-        assert!(n.is_power_of_two() && n >= 4);
-        let bits = n.trailing_zeros();
+    fn new(bits: u32) -> Fft {
+        let n = 1usize << bits;
         let bitrev = (0..n)
             .map(|i| ((i as u32).reverse_bits() >> (32 - bits)) as u16)
             .collect();
@@ -96,12 +95,6 @@ impl Fft {
             stages,
             last,
         }
-    }
-
-    /// Position of input sample `i` for `run_permuted` (bit reversal).
-    #[inline(always)]
-    pub(crate) fn perm(&self, i: usize) -> usize {
-        self.bitrev[i] as usize
     }
 
     #[cfg(test)]
@@ -169,15 +162,30 @@ fn bfly4(r: [f32; 4], i: [f32; 4]) -> ([f32; 4], [f32; 4]) {
     )
 }
 
+/// Transform lengths used by the QMF banks and core filterbank.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub(crate) enum DctLength {
+    QmfAnalysis = 4,
+    QmfSynthesis = 5,
+    ShortWindow = 6,
+    LongWindow = 9,
+}
+
 /// DCT-IV of even length `m` via an m/2-point complex FFT.
 #[derive(Debug)]
 pub(crate) struct Dct4 {
+    kernel: DctKernel,
+    /// y split as in `run_split` (for `run`)
+    ye: Vec<f32>,
+    yo: Vec<f32>,
+}
+#[derive(Debug)]
+struct DctKernel {
     m: usize,
     fft: Fft,
     /// pre-twiddle exp(-i pi (n + 1/4) / m) * scale
     pre: [Vec<f32>; 2],
-    /// source index n of FFT position j (bit reversal)
-    src: Vec<u16>,
     /// post-twiddle exp(-i pi k / m)
     post: [Vec<f32>; 2],
     /// pre-twiddled input, natural order
@@ -185,20 +193,15 @@ pub(crate) struct Dct4 {
     ti: Vec<f32>,
     re: Vec<f32>,
     im: Vec<f32>,
-    /// y split as in `run_split` (for `run`)
-    ye: Vec<f32>,
-    yo: Vec<f32>,
 }
 
 impl Dct4 {
-    pub(crate) fn new(m: usize, scale: f64) -> Dct4 {
-        let h = m / 2;
+    pub(crate) fn new(length: DctLength, scale: f64) -> Dct4 {
+        let order = length as u32;
+        let h = 1usize << order;
+        let m = 2 * h;
         let pi = std::f64::consts::PI;
-        let fft = Fft::new(h);
-        let mut src = vec![0u16; h];
-        for n in 0..h {
-            src[fft.perm(n)] = n as u16;
-        }
+        let fft = Fft::new(order);
         let tw = |f: fn(f64) -> f64, off: f64, s: f64| {
             (0..h)
                 .map(|n| (f(-pi * (n as f64 + off) / m as f64) * s) as f32)
@@ -208,15 +211,16 @@ impl Dct4 {
         let post = [tw(f64::cos, 0.0, 1.0), tw(f64::sin, 0.0, 1.0)];
         let z = vec![0.0; h];
         Dct4 {
-            m,
-            fft,
-            pre,
-            src,
-            post,
-            tr: z.clone(),
-            ti: z.clone(),
-            re: z.clone(),
-            im: z.clone(),
+            kernel: DctKernel {
+                m,
+                fft,
+                pre,
+                post,
+                tr: z.clone(),
+                ti: z.clone(),
+                re: z.clone(),
+                im: z.clone(),
+            },
             ye: z.clone(),
             yo: z,
         }
@@ -229,6 +233,22 @@ impl Dct4 {
     /// and, for odd log2(m/2), the post-twiddle fused with the last stage: every pass but the
     /// gather is a contiguous loop.
     pub(crate) fn run_split(&mut self, x: &[f32], ye: &mut [f32], yo: &mut [f32]) {
+        self.kernel.run(x, ye, yo);
+    }
+
+    /// Gives DCT-IV output in natural order.
+    pub(crate) fn run(&mut self, x: &[f32], y: &mut [f32]) {
+        self.kernel.run(x, &mut self.ye, &mut self.yo);
+        let m = self.kernel.m;
+        for (k, (&even, &odd)) in self.ye.iter().zip(&self.yo).enumerate() {
+            y[2 * k] = even;
+            y[m - 1 - 2 * k] = odd;
+        }
+    }
+}
+
+impl DctKernel {
+    fn run(&mut self, x: &[f32], ye: &mut [f32], yo: &mut [f32]) {
         let m = self.m;
         let h = m / 2;
         let x = &x[..m];
@@ -239,7 +259,8 @@ impl Dct4 {
         for ((r4, i4), s4) in re
             .chunks_exact_mut(4)
             .zip(im.chunks_exact_mut(4))
-            .zip(self.src.chunks_exact(4))
+            // Bit reversal is its own inverse, so the FFT order also gives the gather.
+            .zip(self.fft.bitrev.chunks_exact(4))
         {
             let g = |k: usize| s4[k] as usize;
             let (or, oi) = bfly4(
@@ -263,18 +284,6 @@ impl Dct4 {
             kernels::post(re, im, qr, qi, ye, yo);
         }
     }
-
-    /// y[k] = scale * sum_n x[n] cos(pi/m (n+1/2)(k+1/2)).
-    pub(crate) fn run(&mut self, x: &[f32], y: &mut [f32]) {
-        let (mut ye, mut yo) = (std::mem::take(&mut self.ye), std::mem::take(&mut self.yo));
-        self.run_split(x, &mut ye, &mut yo);
-        let m = self.m;
-        for (k, (&e, &o)) in ye.iter().zip(&yo).enumerate() {
-            y[2 * k] = e;
-            y[m - 1 - 2 * k] = o;
-        }
-        (self.ye, self.yo) = (ye, yo);
-    }
 }
 
 /// IMDCT / MDCT of window length n (= 2 * m coefficients).
@@ -283,18 +292,16 @@ pub(crate) struct Mdct {
     m: usize,
     dct: Dct4,
     tmp: Vec<f32>,
-    tmp2: Vec<f32>,
 }
 
 impl Mdct {
     /// `scale` multiplies the transform sum.
-    pub(crate) fn new(n: usize, scale: f64) -> Mdct {
-        let m = n / 2;
+    pub(crate) fn new(length: DctLength, scale: f64) -> Mdct {
+        let m = 2usize << length as u32;
         Mdct {
             m,
-            dct: Dct4::new(m, scale),
+            dct: Dct4::new(length, scale),
             tmp: vec![0.0; m],
-            tmp2: vec![0.0; m],
         }
     }
 
@@ -327,15 +334,14 @@ impl Mdct {
     pub(crate) fn mdct(&mut self, x: &[f32], out: &mut [f32]) {
         let m = self.m;
         let h = m / 2;
-        let u = &mut self.tmp2;
+        let u = &mut self.tmp;
         for j in 0..h {
             u[j] = -x[3 * h - 1 - j] - x[j + 3 * h];
         }
         for j in h..m {
             u[j] = x[j - h] - x[3 * h - 1 - j];
         }
-        let u2: &[f32] = &self.tmp2;
-        self.dct.run(u2, &mut out[..m]);
+        self.dct.run(u, &mut out[..m]);
     }
 }
 
@@ -355,7 +361,7 @@ mod tests {
             let x: Vec<Cpx> = (0..n).map(|_| Cpx::new(lcg(&mut s), lcg(&mut s))).collect();
             let mut yr: Vec<f32> = x.iter().map(|c| c.re).collect();
             let mut yi: Vec<f32> = x.iter().map(|c| c.im).collect();
-            Fft::new(n).run(&mut yr, &mut yi);
+            Fft::new(n.trailing_zeros()).run(&mut yr, &mut yi);
             let y: Vec<Cpx> = yr.iter().zip(&yi).map(|(&r, &i)| Cpx::new(r, i)).collect();
             for k in 0..n {
                 let (mut re, mut im) = (0f64, 0f64);
@@ -374,11 +380,12 @@ mod tests {
 
     #[test]
     fn imdct_matches_definition() {
-        for &n in &[256usize, 2048] {
-            let m = n / 2;
+        for length in [DctLength::ShortWindow, DctLength::LongWindow] {
+            let m = 2usize << length as u32;
+            let n = 2 * m;
             let mut s = 1u32;
             let x: Vec<f32> = (0..m).map(|_| lcg(&mut s)).collect();
-            let mut md = Mdct::new(n, 1.0);
+            let mut md = Mdct::new(length, 1.0);
             let mut out = vec![0.0f32; n];
             md.imdct(&x, &mut out);
             let n0 = (n as f64 / 2.0 + 1.0) / 2.0;
@@ -413,50 +420,5 @@ mod tests {
             }
             assert!(maxerr < 1e-3, "mdct n={n} err={maxerr}");
         }
-    }
-}
-
-#[cfg(test)]
-mod timing {
-    use super::*;
-    /// Development aid: `AAC_TIME=dct4|fft COUNT cargo test --release ... -- --ignored`, run
-    /// under `/usr/bin/time -l` to read instructions / cycles per call.
-    #[test]
-    #[ignore = "timing probe; run on demand with --release"]
-    fn time_transform() {
-        let which = std::env::var("AAC_TIME").unwrap_or_default();
-        let count: usize = std::env::var("AAC_COUNT")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(100000);
-        let mut d = Dct4::new(1024, 1.0);
-        let x: Vec<f32> = (0..1024).map(|i| (i as f32 * 0.37).sin()).collect();
-        let mut y = vec![0f32; 1024];
-        let n: usize = std::env::var("AAC_N")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(512);
-        let fft = Fft::new(n);
-        let (mut re, mut im) = (vec![0.1f32; n], vec![0.2f32; n]);
-        let t = std::time::Instant::now();
-        for _ in 0..count {
-            match which.as_str() {
-                "dct4" => {
-                    let (ye, yo) = y.split_at_mut(512);
-                    d.run_split(&x, ye, yo);
-                }
-                "fft" => {
-                    fft.run_permuted(&mut re, &mut im);
-                    re[3] = 0.5;
-                    im[9] = 0.25;
-                }
-                _ => {}
-            }
-        }
-        eprintln!(
-            "{which}: {:.0} ns/call {}",
-            t.elapsed().as_nanos() as f64 / count as f64,
-            y[5] + re[7]
-        );
     }
 }

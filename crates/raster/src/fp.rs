@@ -5,12 +5,7 @@
 //! semantics differ from Rust's own.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-/// The larger value as C's `a > b ? a : b`: `b` when they are equal or
-/// either is NaN, where [`f64::max`] gives the other operand for a NaN.
-#[inline(always)]
-pub fn max(a: f64, b: f64) -> f64 {
-    if a > b { a } else { b }
-}
+pub(crate) use triergon_core::ordered_max as max;
 
 /// The smaller value as C's `a > b ? b : a`: `a` when they are equal or
 /// either is NaN.

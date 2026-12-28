@@ -1,13 +1,13 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 #![warn(
+    missing_docs,
     missing_debug_implementations,
+    unreachable_pub,
     clippy::print_stdout,
     clippy::print_stderr,
     clippy::unwrap_used,
-    clippy::expect_used,
-    unreachable_pub,
-    missing_docs
+    clippy::expect_used
 )]
 // Sample kernels and per-block steps take their geometry and operands as plain
 // arguments, not parameter structs: the shape the hot paths are measured in.
@@ -16,7 +16,7 @@ mod cabac;
 mod cavlc;
 mod deblock;
 mod dpb;
-/// Stream feature inspection for classifying conformance vectors (research tooling).
+/// Stream features used to classify conformance vectors.
 #[cfg(feature = "inspect")]
 pub mod inspect;
 mod inter;
@@ -35,32 +35,34 @@ mod tables;
 mod tables_cabac_init;
 mod tables_vlc;
 
-use dpb::{Current, NewMarking, PicNums, PocState, Stored as _};
+use dpb::{Current, NewMarking, PicNums, PocBase, PocState, Stored as _};
 use mbinfo::{MbInfo, MbWidth, SliceDbk};
 use nal::{parse_header, unescape};
 use output::output_picture;
-pub use output::{ColourDescription, Picture, Plane};
 use picture::{
-    Coding, DecodedFields, FrameBuf, FrameStore, MBF_INTRA, Motion, OutputInfo, RefPic, Structure,
+    Coding, DecodedFields, Field, FrameBuf, FrameStore, MacroblockFlags, Motion, OutputInfo,
+    Structure,
 };
 use ps::{PocType, Pps, Sps, Vui};
-use slice::{Mmco, SliceHeader, SliceType};
+use slice::{Mmco, RefPicMarking, SliceHeader, SliceType};
 use slicedec::{ColInfo, CurPic, Refs, SliceCtx, SliceDecoder, Wp};
 use std::collections::VecDeque;
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use tables::{ZIGZAG4, ZIGZAG8, norm_adjust4, norm_adjust8};
 use triergon_bitstream::BitReader;
 pub use triergon_codec::{Budget, DecodeError, Error};
-use triergon_codec::{BudgetVec, Colour, PictureView, SampleAspectRatio, VideoDecoder};
+use triergon_codec::{BudgetVec, PictureView, VideoDecoder};
 use triergon_framing::avc;
 use triergon_framing::nal::AnnexBUnits;
 use triergon_framing::picture_output::levels::max_dpb_mbs;
 use triergon_framing::picture_output::{
     AvcPicture, DecodedPictures, Leave, Marking, NewPicture, PictureId, View,
 };
+pub use triergon_pixel::{ColourDescription, Picture, PlaneRef, Row};
+use triergon_pixel::{FramePool, SharedFrame};
 
-/// Error of the slice data path, which charges no storage. Without a `Budget` case it keeps
-/// every macroblock-level `Result` as small as before the budget existed.
+/// Error of the allocation-free slice data path. A macroblock-level `Result` stays two words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SliceError {
     Unsupported(&'static str),
@@ -110,7 +112,7 @@ enum Target {
     /// A frame or first field: the frame store it takes when it is finished.
     New(FrameStore),
     /// A second field: the stored frame store of its first field.
-    SecondField(PictureId),
+    SecondField(PictureId, Field),
 }
 
 #[derive(Debug)]
@@ -120,11 +122,17 @@ struct ActivePic {
     sps: Arc<Sps>,
     /// TopFieldOrderCnt and BottomFieldOrderCnt (8.2.1).
     poc: [i32; 2],
-    /// PicOrderCntMsb for pic_order_cnt_type 0, FrameNumOffset for the other types.
-    poc_base: i32,
+    poc_base: PocBase,
     /// The header of the picture's first slice: what later slices are compared with
     /// (7.4.1.2.4) and the reference marking.
     sh: SliceHeader,
+}
+
+/// Effects of 8.2.5 on a completed picture and the prior pictures it displaces.
+struct FinishedMarking {
+    new: NewMarking,
+    mmco5: bool,
+    no_output_prior: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -149,11 +157,98 @@ struct PictureScratch {
     dbk: deblock::Progress,
 }
 
+/// The parameter sets a scaling matrix comes from: the sequence, and the picture parameter
+/// set when it codes a matrix of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScaleSource {
+    sps: u32,
+    pps: Option<u32>,
+}
+
+/// How pictures of the sequence `sps` are cropped, shaped and coloured.
+fn output_info(sps: &Sps) -> OutputInfo {
+    let vui = sps.vui.unwrap_or_else(Vui::inferred);
+    OutputInfo {
+        crop: sps.crop,
+        sar: vui.sar,
+        colour: ColourDescription {
+            primaries: vui.colour_primaries,
+            transfer: vui.transfer_characteristics,
+            matrix: vui.matrix_coefficients,
+            full_range: vui.video_full_range,
+            video_signal_type_present: vui.video_signal_type_present,
+            colour_description_present: vui.colour_description_present,
+        },
+    }
+}
+
+/// The inferred frames made at the end of a frame number gap: twice the largest decoded
+/// picture buffer, so that the buffer ends as it would with every frame of the gap made.
+const INFERRED_FRAMES_KEPT: u32 = 32;
+
+/// One decoder's reusable LevelScale tables (8.5.12 and 8.5.13).
+#[derive(Debug)]
+struct LevelScale {
+    source: Option<ScaleSource>,
+    ls4: [[[i32; 16]; 6]; 6],
+    ls8: [[[i32; 64]; 6]; 2],
+}
+
+impl Default for LevelScale {
+    fn default() -> Self {
+        Self {
+            source: None,
+            ls4: [[[0; 16]; 6]; 6],
+            ls8: [[[0; 64]; 6]; 2],
+        }
+    }
+}
+
+impl LevelScale {
+    fn activate(&mut self, sps: &Sps, pps: &Pps) {
+        let source = ScaleSource {
+            sps: sps.id,
+            pps: pps.scaling.is_some().then_some(pps.id),
+        };
+        if self.source == Some(source) {
+            return;
+        }
+        let (s4, s8) = pps.scaling_lists(sps);
+        for (out, list) in self.ls4.iter_mut().zip(&s4) {
+            level_scale::<16, 4>(list, &ZIGZAG4, norm_adjust4, out);
+        }
+        for (out, list) in self.ls8.iter_mut().zip(&s8) {
+            level_scale::<64, 8>(list, &ZIGZAG8, norm_adjust8, out);
+        }
+        self.source = Some(source);
+    }
+}
+
+/// LevelScale4x4 or LevelScale8x8 (8-315, 8-316) of the `SIDE`×`SIDE` scaling list `list`,
+/// given in zig-zag order, for each qP % 6, in raster order.
+fn level_scale<const N: usize, const SIDE: usize>(
+    list: &[u8; N],
+    scan: &[u8; N],
+    norm_adjust: fn(usize, usize, usize) -> i32,
+    out: &mut [[i32; N]; 6],
+) {
+    let mut weights = [0i32; N];
+    for (&raster, &weight) in scan.iter().zip(list) {
+        weights[usize::from(raster)] = i32::from(weight);
+    }
+    for (m, row) in out.iter_mut().enumerate() {
+        for (p, scale) in row.iter_mut().enumerate() {
+            *scale = weights[p] * norm_adjust(m, p / SIDE, p % SIDE);
+        }
+    }
+}
+
 /// H.264 decoder.
 #[derive(Debug)]
 pub struct Decoder {
     spss: Vec<Option<Arc<Sps>>>,
     ppss: Vec<Option<Arc<Pps>>>,
+    level_scale: Option<Box<LevelScale>>,
     /// The decoded picture buffer: its frame stores, their marking and their output.
     dpb: DecodedPictures<FrameStore>,
     /// The frame stores not in the buffer, kept with their storage for reuse.
@@ -182,9 +277,7 @@ pub struct Decoder {
     no_samples: FrameBuf,
     /// Prediction scratch of one macroblock (a second field predicting from its first).
     mb_samples: inter::MbSamples,
-    /// Sample buffers given up by frame stores while an output picture still shared them;
-    /// reused once the caller has dropped that picture (avoids reallocating frames).
-    spare_bufs: Vec<Arc<FrameBuf>>,
+    pool: Arc<FramePool>,
     /// Motion arrays of non-reference pictures (never co-located), kept for reuse.
     spare_motion: Vec<Motion>,
 }
@@ -217,9 +310,10 @@ fn keep_decoded(
     reference: bool,
     compact: bool,
     spare_motion: &mut Vec<Motion>,
+    pool: &Arc<FramePool>,
 ) -> PictureScratch {
     let slot = usize::from(structure == Structure::Bottom);
-    fs.buf = Some(Arc::new(pic.buf));
+    fs.buf = Some(SharedFrame::new(pic.buf, pool));
     let spare = if reference && !(compact && fs.motion[slot].compact_from(&pic.motion).is_ok()) {
         std::mem::replace(&mut fs.motion[slot], pic.motion)
     } else {
@@ -228,7 +322,7 @@ fn keep_decoded(
     if spare_motion.len() < MAX_SPARE {
         spare_motion.push(spare);
     }
-    fs.fields.include(structure);
+    fs.fields.include(structure.field());
     PictureScratch {
         mbs: pic.mbs,
         slices: pic.slices,
@@ -236,29 +330,41 @@ fn keep_decoded(
     }
 }
 
-/// A sample buffer of the given size: a spare one no output picture shares any more, or a new one.
-fn recycle_buf(
-    spare: &mut Vec<Arc<FrameBuf>>,
-    w: usize,
-    h: usize,
+/// Take a reusable 8-bit frame or allocate tightly packed planes.
+fn take_frame(
+    pool: &FramePool,
+    width: usize,
+    height: usize,
     budget: &Budget,
 ) -> Result<FrameBuf, Error> {
-    if let Some(i) = spare
-        .iter()
-        .position(|b| Arc::strong_count(b) == 1 && b.width == w && b.height == h)
-        && let Ok(b) = Arc::try_unwrap(spare.swap_remove(i))
-    {
-        return Ok(b);
+    match pool.take(width, height) {
+        Some(frame) => Ok(frame),
+        None => FrameBuf::packed(budget, width, height, [0, 128, 128]),
     }
-    FrameBuf::new(w, h, budget)
 }
 
-/// Keep `b` (still shared by an output picture) as a future spare.
-fn keep_spare(spare: &mut Vec<Arc<FrameBuf>>, b: Arc<FrameBuf>) {
-    if spare.len() >= MAX_SPARE {
-        spare.remove(0);
+/// Gives an inferred frame the samples of a new frame buffer: a picture that refers to
+/// it must not show the earlier picture of a reused buffer.
+fn blank_samples(
+    fs: &mut FrameStore,
+    sps: &Sps,
+    pool: &Arc<FramePool>,
+    budget: &Budget,
+) -> Result<(), Error> {
+    let mut frame = match fs.buf.take().map(SharedFrame::reclaim) {
+        Some(Ok(frame)) => frame,
+        Some(Err(_)) | None => take_frame(
+            pool,
+            sps.pic_width_in_mbs as usize * 16,
+            sps.frame_height_in_mbs() as usize * 16,
+            budget,
+        )?,
+    };
+    for (plane, value) in frame.planes.iter_mut().zip([0, 128, 128]) {
+        plane.data.fill(value);
     }
-    spare.push(b);
+    fs.buf = Some(SharedFrame::new(frame, pool));
+    Ok(())
 }
 
 /// The frame store `target` decodes into: its own, or the stored first field's.
@@ -268,7 +374,7 @@ fn target_store<'a>(
 ) -> Option<&'a mut FrameStore> {
     match target {
         Target::New(fs) => Some(fs),
-        Target::SecondField(id) => dpb.picture_mut(*id),
+        Target::SecondField(id, _) => dpb.picture_mut(*id),
     }
 }
 
@@ -276,10 +382,11 @@ fn target_store<'a>(
 /// list counts as the largest), or `max_dec_frame_buffering` where the VUI gives it, and
 /// at least `max_num_ref_frames`.
 fn dpb_frames(sps: &Sps) -> usize {
+    const CONSTRAINT_SET3_FLAG: u8 = 0x10;
     let frame_mbs = (sps.pic_width_in_mbs * sps.frame_height_in_mbs()).max(1);
     let level_mbs = max_dpb_mbs(
         sps.profile_idc,
-        sps.constraint_flags & 0x10 != 0,
+        sps.constraint_flags & CONSTRAINT_SET3_FLAG != 0,
         sps.level_idc,
     )
     .unwrap_or(696_320);
@@ -320,6 +427,7 @@ impl Decoder {
         Decoder {
             spss: vec![None; 32],
             ppss: vec![None; 256],
+            level_scale: None,
             dpb: DecodedPictures::new(budget),
             free: Vec::new(),
             stores: 0,
@@ -337,7 +445,7 @@ impl Decoder {
             budget: budget.clone(),
             no_samples: FrameBuf::empty(budget),
             mb_samples: inter::MbSamples::new(),
-            spare_bufs: Vec::new(),
+            pool: Arc::default(),
             spare_motion: Vec::new(),
         }
     }
@@ -359,7 +467,8 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Returns the first NAL unit error and leaves the remaining units unread.
+    /// The first refusal ends the call. Later units, including subsequent slices of the
+    /// same picture, are skipped. Use [`Self::send_nal`] per unit to continue after a refusal.
     pub fn send_nals(&mut self, data: &[u8], pts: Option<i64>) -> Result<(), DecodeError> {
         self.pending_pts = pts;
         for nal in AnnexBUnits::new(data) {
@@ -384,11 +493,14 @@ impl Decoder {
         self.out.pop_front()
     }
 
-    /// End of stream: output all remaining pictures.
+    /// End of stream: output all remaining pictures. The next unit starts a new sequence,
+    /// as after [`Decoder::reset`].
     pub fn flush(&mut self) {
         self.finish_picture();
         self.close_pending_field();
         self.dpb.flush(leave(&mut self.out, &mut self.free));
+        self.poc_state = PocState::default();
+        self.max_lt_idx = None;
     }
 
     /// Discontinuity: drop the DPB (parameter sets are kept).
@@ -408,34 +520,48 @@ impl Decoder {
     }
 
     fn decode_nal(&mut self, nal: &[u8]) -> Result<(), DecodeError> {
+        if nal.is_empty() {
+            return Err(DecodeError::Invalid("empty NAL unit"));
+        }
         let Some(h) = parse_header(nal) else {
             return Err(DecodeError::Invalid("forbidden_zero_bit"));
         };
         match h.nal_unit_type {
             avc::SLICE | avc::IDR => self.decode_slice_nal(nal, h),
-            2..=4 => Err(DecodeError::Unsupported(
+            nal::PARTITION_A..=nal::PARTITION_C => Err(DecodeError::Unsupported(
                 "data partitioning (Extended profile)",
             )),
-            avc::SPS => {
+            avc::SPS | avc::PPS => {
                 self.finish_picture();
                 let len = unescape(&nal[1..], &mut self.rbsp)?;
                 let mut r = BitReader::with_end(&self.rbsp, len * 8);
-                let sps = ps::parse_sps(&mut r)?;
-                let id = sps.id as usize;
-                self.spss[id] = Some(Arc::new(sps));
-                Ok(())
-            }
-            avc::PPS => {
-                self.finish_picture();
-                let len = unescape(&nal[1..], &mut self.rbsp)?;
-                let mut r = BitReader::with_end(&self.rbsp, len * 8);
-                let pps = ps::parse_pps(&mut r, &self.spss)?;
-                let id = pps.id as usize;
-                self.ppss[id] = Some(Arc::new(pps));
+                // A replaced parameter set no longer supplies the cached level scales.
+                let is_sps = h.nal_unit_type == avc::SPS;
+                let id = if is_sps {
+                    let sps = ps::parse_sps(&mut r)?;
+                    let id = sps.id;
+                    self.spss[id as usize] = Some(Arc::new(sps));
+                    id
+                } else {
+                    let pps = ps::parse_pps(&mut r, &self.spss)?;
+                    let id = pps.id;
+                    self.ppss[id as usize] = Some(Arc::new(pps));
+                    id
+                };
+                if let Some(scale) = &mut self.level_scale
+                    && let Some(source) = scale.source
+                    && (if is_sps {
+                        source.sps == id
+                    } else {
+                        source.pps == Some(id)
+                    })
+                {
+                    scale.source = None;
+                }
                 Ok(())
             }
             // SEI, access unit delimiter, end of sequence, end of stream: a picture boundary.
-            avc::SEI | avc::AUD | 10 | 11 => {
+            avc::SEI | avc::AUD | nal::END_OF_SEQUENCE | nal::END_OF_STREAM => {
                 self.finish_picture();
                 Ok(())
             }
@@ -497,8 +623,7 @@ impl Decoder {
             Some(a) => {
                 let a = &a.sh;
                 a.frame_num != sh.frame_num
-                    || a.field_pic != sh.field_pic
-                    || (sh.field_pic && a.bottom_field != sh.bottom_field)
+                    || a.structure != sh.structure
                     || (a.nal.nal_ref_idc == 0) != (sh.nal.nal_ref_idc == 0)
                     || match sps.poc {
                         PocType::Lsb { .. } => {
@@ -507,8 +632,7 @@ impl Decoder {
                         PocType::Cycle { .. } => a.delta_poc != sh.delta_poc,
                         PocType::FrameNum => false,
                     }
-                    || a.idr != sh.idr
-                    || (sh.idr && a.idr && a.idr_pic_id != sh.idr_pic_id)
+                    || a.idr_pic_id != sh.idr_pic_id
             }
         };
         if new_pic {
@@ -530,11 +654,11 @@ impl Decoder {
             self.dpb.flush(leave(&mut self.out, &mut self.free));
         }
         self.cur_dims = Some(dims);
-        if !sh.idr {
+        if !sh.is_idr() {
             // An IDR picture's frame_num starts the count again: no gap to fill.
             self.handle_frame_num_gap(sps, sh)?;
         }
-        let structure = sh.structure();
+        let structure = sh.structure;
         // The second field of the pending first field: opposite parity, same frame_num; the
         // second field of an IDR frame may be IDR too.
         let first = self
@@ -548,17 +672,18 @@ impl Decoder {
                     structure.is_field()
                         && structure != parity
                         && frame_num == sh.frame_num
-                        && (!sh.idr || self.dpb.entries().any(|e| e.id() == id && e.picture().idr))
+                        && (!sh.is_idr()
+                            || self.dpb.entries().any(|e| e.id() == id && e.picture().idr))
                 },
             )
             .map(|first| first.id);
         if first.is_none() {
             self.close_pending_field();
         }
-        let (poc, fno) = dpb::compute_poc(sps, sh, &self.poc_state);
-        let mut target = match first {
-            Some(id) => Target::SecondField(id),
-            None => Target::New(self.alloc_store(sps)?),
+        let (poc, poc_base) = dpb::compute_poc(sps, sh, &self.poc_state);
+        let mut target = match (first, structure.field()) {
+            (Some(id), Some(field)) => Target::SecondField(id, field),
+            _ => Target::New(self.alloc_store(sps)?),
         };
         let pic = match self.prepare_picture(sps, sh, structure, poc, &mut target) {
             Ok(pic) => pic,
@@ -574,7 +699,7 @@ impl Decoder {
             target,
             sps: Arc::clone(sps),
             poc,
-            poc_base: fno,
+            poc_base,
             sh: sh.clone(),
         });
         Ok(())
@@ -593,8 +718,11 @@ impl Decoder {
     ) -> Result<CurPic, DecodeError> {
         let w = sps.pic_width_in_mbs as usize;
         let fh = sps.frame_height_in_mbs() as usize;
-        let second_field = matches!(target, Target::SecondField(_));
-        if !second_field {
+        let second_field = match target {
+            Target::SecondField(_, field) => Some(*field),
+            Target::New(_) => None,
+        };
+        if second_field.is_none() {
             // The buffer's room for the picture once it is finished.
             self.dpb.try_reserve(1)?;
         }
@@ -627,35 +755,30 @@ impl Decoder {
         motion.alloc(w * h)?;
         let fs = target_store(&mut self.dpb, target)
             .ok_or(DecodeError::Invalid("first field not stored"))?;
-        let mut buf = match fs.buf.take().map(Arc::try_unwrap) {
+        let mut buf = match fs.buf.take().map(SharedFrame::reclaim) {
             Some(Ok(b)) => b,
-            // Still held by an output picture: the second field needs the first field's samples.
-            Some(Err(a)) if second_field => match a.try_clone() {
-                Ok(b) => b,
-                Err(error) => {
-                    fs.buf = Some(a);
-                    return Err(error.into());
-                }
-            },
-            Some(Err(a)) => {
-                match recycle_buf(&mut self.spare_bufs, a.width, a.height, &self.budget) {
-                    Ok(b) => {
-                        keep_spare(&mut self.spare_bufs, a);
-                        b
-                    }
+            Some(Err(shared)) => {
+                let next = if second_field.is_some() {
+                    // The second field needs the first field's samples.
+                    shared.try_clone()
+                } else {
+                    take_frame(&self.pool, w * 16, fh * 16, &self.budget)
+                };
+                match next {
+                    Ok(frame) => frame,
                     Err(error) => {
-                        fs.buf = Some(a);
+                        fs.buf = Some(shared);
                         return Err(error.into());
                     }
                 }
             }
-            None => recycle_buf(&mut self.spare_bufs, w * 16, fh * 16, &self.budget)?,
+            None => take_frame(&self.pool, w * 16, fh * 16, &self.budget)?,
         };
-        if second_field {
-            fs.poc[structure.index()] = poc[structure.index()];
+        if let Some(field) = second_field {
+            fs.poc[field.index()] = poc[field.index()];
         } else {
             fs.fields = DecodedFields::Empty;
-            fs.coding = if sh.field_pic {
+            fs.coding = if sh.structure.is_field() {
                 Coding::Fields
             } else if sh.mbaff {
                 Coding::Mbaff
@@ -666,21 +789,11 @@ impl Decoder {
             fs.poc = poc;
             fs.pts = self.pending_pts;
             fs.non_existing = false;
-            fs.idr = sh.idr;
-            let vui = sps.vui.unwrap_or_else(Vui::inferred);
-            fs.info = OutputInfo {
-                crop: sps.crop_rect(),
-                sar: vui.sar,
-                colour: ColourDescription {
-                    primaries: vui.colour_primaries,
-                    transfer: vui.transfer_characteristics,
-                    matrix: vui.matrix_coefficients,
-                    full_range: vui.video_full_range,
-                },
-            };
+            fs.idr = sh.is_idr();
+            fs.info = output_info(sps);
             if sps.chroma_format_idc == 0 {
-                buf.cb.fill(128);
-                buf.cr.fill(128);
+                buf.planes[1].data.fill(128);
+                buf.planes[2].data.fill(128);
             }
         }
         Ok(CurPic {
@@ -724,20 +837,17 @@ impl Decoder {
                 break FrameStore::new(self.stores - 1, &self.budget);
             }
             if !self.dpb.bump(leave(&mut self.out, &mut self.free)) {
-                // Every store holds a reference picture none of which waits for output.
-                return Err(DecodeError::Policy("decoded picture buffer overflow"));
+                // Every store holds a reference picture none of which waits for output: more
+                // references than the stream's own max_num_ref_frames allows.
+                return Err(DecodeError::Invalid("decoded picture buffer overflow"));
             }
         };
-        if fs
-            .buf
-            .as_ref()
-            .is_none_or(|b| b.width != w || b.height != h)
-        {
+        if fs.buf.as_ref().is_none_or(|b| !b.same_geometry(w, h)) {
             // The old storage is released before the new buffer is charged.
             fs.buf = None;
             fs.motion = [Motion::empty(&self.budget), Motion::empty(&self.budget)];
-            match recycle_buf(&mut self.spare_bufs, w, h, &self.budget) {
-                Ok(buf) => fs.buf = Some(Arc::new(buf)),
+            match take_frame(&self.pool, w, h, &self.budget) {
+                Ok(buffer) => fs.buf = Some(SharedFrame::new(buffer, &self.pool)),
                 Err(error) => {
                     self.free.push(fs);
                     return Err(error.into());
@@ -745,6 +855,7 @@ impl Decoder {
             }
         }
         self.uid = self.uid.wrapping_add(1);
+        // ref_id packs the identifier with two field bits in a positive i32.
         fs.uid = self.uid & 0x1FFF_FFFF;
         Ok(fs)
     }
@@ -761,20 +872,27 @@ impl Decoder {
             return Ok(());
         }
         if !sps.gaps_in_frame_num_allowed {
-            // Frame loss: FFmpeg-like concealment is not attempted; proceed without inference.
+            // A gap the SPS does not allow is a frame loss; no frames are inferred for it.
             return Ok(());
         }
         self.close_pending_field();
         let mut unused = (prev + 1) % max;
-        let mut guard = 0;
-        while unused != sh.frame_num && guard < max {
-            guard += 1;
+        let mut missing = (sh.frame_num + max - unused) % max;
+        // The sliding window drops an inferred frame again once as many follow it as the
+        // buffer holds, so the frames before the last ones only step the frame numbers.
+        while missing > INFERRED_FRAMES_KEPT {
+            self.poc_state.pass_inferred_frame(unused, max);
+            unused = (unused + 1) % max;
+            missing -= 1;
+        }
+        for _ in 0..missing {
             let mut fs = self.alloc_store(sps)?;
             let mbs = sps.pic_width_in_mbs as usize * sps.frame_height_in_mbs() as usize;
             if let Err(error) = self
                 .dpb
                 .try_reserve(1)
                 .and_then(|()| fs.motion[0].alloc(mbs))
+                .and_then(|()| blank_samples(&mut fs, sps, &self.pool, &self.budget))
             {
                 self.free.push(fs);
                 return Err(error.into());
@@ -787,22 +905,15 @@ impl Decoder {
             let mut entries = dpb::by_number(self.dpb.entries_mut().collect());
             dpb::sliding_window(&mut entries, None, &nums, sps.max_num_ref_frames);
             drop(entries);
-            // POC for type != 0 follows frame_num; FrameNumOffset update.
-            let fno = if self.poc_state.prev_frame_num > unused {
-                self.poc_state
-                    .prev_frame_num_offset
-                    .wrapping_add(max as i32)
-            } else {
-                self.poc_state.prev_frame_num_offset
-            };
+            // The order count of the other types follows frame_num.
             let poc = if !matches!(sps.poc, PocType::Lsb { .. }) {
                 let mut fake = SliceHeader {
                     frame_num: unused,
-                    idr: false,
+                    idr_pic_id: None,
                     ..sh.clone()
                 };
                 fake.nal.nal_ref_idc = 1;
-                fake.field_pic = false;
+                fake.structure = Structure::Frame;
                 fake.delta_poc = [0, 0];
                 dpb::compute_poc(sps, &fake, &self.poc_state).0
             } else {
@@ -815,7 +926,7 @@ impl Decoder {
             fs.non_existing = true;
             fs.pts = None;
             for f in fs.motion[0].mb_flags.iter_mut() {
-                *f = MBF_INTRA;
+                *f = MacroblockFlags::new(true, false);
             }
             let stored = NewPicture {
                 poc: fs.frame_poc(),
@@ -826,12 +937,10 @@ impl Decoder {
             };
             // Cannot fail: the room is reserved above.
             if let Err(refused) = self.dpb.store(stored, fs) {
-                self.free.push(refused.picture);
+                self.free.push(refused.value);
                 return Err(refused.error.into());
             }
-            self.poc_state.prev_frame_num_offset = fno;
-            self.poc_state.prev_frame_num = unused;
-            self.poc_state.prev_ref_frame_num = unused;
+            self.poc_state.pass_inferred_frame(unused, max);
             unused = (unused + 1) % max;
         }
         Ok(())
@@ -851,7 +960,7 @@ impl Decoder {
         &mut self,
         sps: &Sps,
         pps: &Pps,
-        sh: SliceHeader,
+        mut sh: SliceHeader,
         len: usize,
     ) -> Result<(), DecodeError> {
         let Some(active) = self.active.as_mut() else {
@@ -861,77 +970,31 @@ impl Decoder {
         let nums = PicNums {
             frame_num: sh.frame_num,
             max_frame_num: sps.max_frame_num(),
-            structure: sh.structure(),
+            structure: sh.structure,
         };
         // The stored frame stores: while a second field is decoded, the first field of its
         // frame is one of them, visible to it.
         let dpb = dpb::by_number(self.dpb.entries().collect());
         pic.first_field = match active.target {
-            Target::SecondField(id) => dpb.iter().position(|d| d.id() == id),
+            Target::SecondField(id, _) => dpb.iter().position(|d| d.id() == id),
             Target::New(_) => None,
         };
-        // Reference lists.
-        let mut ref_list: [Vec<RefPic>; 2] = [Vec::new(), Vec::new()];
-        if !sh.slice_type.is_intra() {
-            ref_list = dpb::init_ref_lists(&dpb, &nums, sh.slice_type, pic.pic_poc());
-            for l in 0..2 {
-                let n = sh.num_ref_idx_active[l] as usize;
-                if l == 1 && sh.slice_type != SliceType::B {
-                    ref_list[1].clear();
-                    continue;
-                }
-                dpb::modify_ref_list(&dpb, &nums, &mut ref_list[l], &sh.ref_mods[l], n)?;
-            }
-        }
+        let ref_list = dpb::slice_ref_lists(&dpb, &nums, &sh, pic.pic_poc())?;
         let chroma = sps.chroma_format_idc != 0;
-        // Scaling tables.
-        let (s4, s8) = if pps.pic_scaling_matrix_present {
-            (pps.scaling4, pps.scaling8)
-        } else {
-            (sps.scaling4, sps.scaling8)
-        };
-        let mut ls4 = Box::new([[[0i32; 16]; 6]; 6]);
-        let mut ls8 = Box::new([[[0i32; 64]; 6]; 2]);
-        for i in 0..6 {
-            let mut ws = [0i32; 16];
-            for k in 0..16 {
-                ws[ZIGZAG4[k] as usize] = s4[i][k] as i32;
-            }
-            for m in 0..6 {
-                for p in 0..16 {
-                    ls4[i][m][p] = ws[p] * norm_adjust4(m, p / 4, p % 4);
-                }
-            }
-        }
-        for i in 0..2 {
-            let mut ws = [0i32; 64];
-            for k in 0..64 {
-                ws[ZIGZAG8[k] as usize] = s8[i][k] as i32;
-            }
-            for m in 0..6 {
-                for p in 0..64 {
-                    ls8[i][m][p] = ws[p] * norm_adjust8(m, p / 8, p % 8);
-                }
-            }
-        }
+        let scale = self
+            .level_scale
+            .get_or_insert_with(|| Box::new(LevelScale::default()));
+        scale.activate(sps, pps);
         let wp = match sh.slice_type {
             SliceType::P | SliceType::SP if pps.weighted_pred => Wp::Explicit,
             SliceType::B if pps.weighted_bipred_idc == 1 => Wp::Explicit,
             SliceType::B if pps.weighted_bipred_idc == 2 => Wp::Implicit,
             _ => Wp::Default,
         };
-        let mut weights = Box::new([[[(0i32, 0i32); 3]; 32]; 2]);
-        let log_wd = [sh.luma_log2_wd, sh.chroma_log2_wd];
-        if wp == Wp::Explicit {
-            for l in 0..2 {
-                for i in 0..32 {
-                    let e = sh.weights.as_ref().map(|w| w[l][i]).unwrap_or_default();
-                    weights[l][i][0] = e.luma.unwrap_or((1 << sh.luma_log2_wd, 0));
-                    weights[l][i][1] = e.chroma[0].unwrap_or((1 << sh.chroma_log2_wd, 0));
-                    weights[l][i][2] = e.chroma[1].unwrap_or((1 << sh.chroma_log2_wd, 0));
-                }
-            }
-        }
+        let (weights, log_wd) = match sh.weights.take() {
+            Some(table) => (table.entries, table.log2_denom),
+            None => (Box::new([[[(0, 0); 3]; 32]; 2]), [0; 2]),
+        };
         let col = if sh.slice_type == SliceType::B {
             // A list holds short-term and long-term references (a frame's two fields alike).
             ref_list[1].first().map(|r| ColInfo {
@@ -942,20 +1005,22 @@ impl Decoder {
         } else {
             None
         };
-        let slice_num = pic.slices.len() as u16;
-        if slice_num >= 0xFFFE {
-            return Err(DecodeError::Policy("too many slices"));
-        }
+        // Tags 1 to 0xFFFE: at most 65,534 slices per picture.
+        let slice_tag = u16::try_from(pic.slices.len() + 1)
+            .ok()
+            .filter(|&tag| tag < 0xFFFF)
+            .and_then(NonZeroU16::new)
+            .ok_or(DecodeError::Policy("too many slices"))?;
         pic.slices
             .try_push(SliceDbk {
-                disable_idc: sh.disable_deblocking_filter_idc,
+                disable_idc: u32::from(sh.disable_deblocking_filter_idc),
                 alpha_off: sh.slice_alpha_c0_offset,
                 beta_off: sh.slice_beta_offset,
             })
             .map_err(|e| e.error)?;
         let ctx = SliceCtx {
             sh,
-            slice_num,
+            slice_tag,
             cabac: pps.entropy_coding_mode,
             constrained_intra: pps.constrained_intra_pred,
             t8x8_mode: pps.transform_8x8_mode,
@@ -964,8 +1029,8 @@ impl Decoder {
                 pps.chroma_qp_index_offset,
                 pps.second_chroma_qp_index_offset,
             ],
-            ls4,
-            ls8,
+            ls4: &scale.ls4,
+            ls8: &scale.ls8,
             ref_list,
             direct_8x8_inference: sps.direct_8x8_inference,
             wp,
@@ -978,8 +1043,13 @@ impl Decoder {
             dpb: &stores,
             no_samples: &self.no_samples,
         };
+        let decoded_before = pic.decoded_mbs;
         let mut dec = SliceDecoder::new(&ctx, pic, refs, &self.rbsp, len, &mut self.mb_samples);
-        dec.run().map_err(DecodeError::from)
+        let decoded = dec.run();
+        if decoded.is_err() {
+            dec.blank_unfinished(decoded_before);
+        }
+        decoded.map_err(DecodeError::from)
     }
 
     /// Finish the active picture: deblock, reference marking (8.2.5), then removal (C.4.4),
@@ -988,9 +1058,17 @@ impl Decoder {
         let Some(mut a) = self.active.take() else {
             return;
         };
-        // Conceal undecoded macroblocks minimalistically (keep prediction-free content).
+        // A macroblock no slice began would show the earlier picture of a reused buffer.
+        if a.pic.decoded_mbs < a.pic.mbs.len() {
+            for addr in 0..a.pic.mbs.len() {
+                if a.pic.mbs[addr].slice.is_none() {
+                    a.pic.blank_mb(addr);
+                }
+            }
+        }
+        // Filter the rows not yet filtered; undecoded macroblocks keep their samples.
         deblock::finish(&mut a.pic);
-        let structure = a.sh.structure();
+        let structure = a.sh.structure;
         let is_ref = a.sh.nal.nal_ref_idc != 0;
         let compact = a.sps.frame_mbs_only && a.sps.direct_8x8_inference;
         let mut target = a.target;
@@ -1004,9 +1082,49 @@ impl Decoder {
             is_ref,
             compact,
             &mut self.spare_motion,
+            &self.pool,
         ));
         let sps = &a.sps;
         let sh = &a.sh;
+        let FinishedMarking {
+            new,
+            mmco5,
+            no_output_prior,
+        } = self.mark_finished_picture(&target, sh, sps, is_ref);
+        self.carry_picture_order(&mut target, sh, a.poc_base, a.poc, mmco5, is_ref);
+        // Removal before storage (C.4.4): an IDR picture or mmco 5 outputs or discards every
+        // prior picture; a second field does neither.
+        let second_field = matches!(target, Target::SecondField(..));
+        self.dpb.avc_remove(
+            AvcPicture {
+                idr: sh.is_idr() && !second_field,
+                mmco5: mmco5 && !second_field,
+                no_output_of_prior_pics: no_output_prior,
+            },
+            leave(&mut self.out, &mut self.free),
+        );
+        self.store_finished_picture(target, sh, new);
+        // Bumping (C.4.5.3) while the DPB is over capacity or the reorder depth exceeded.
+        let dpb_size = dpb_frames(sps);
+        let reorder = sps
+            .vui
+            .and_then(|v| v.restriction)
+            .map(|r| r.max_num_reorder_frames as usize);
+        while (self.dpb.len() > dpb_size || reorder.is_some_and(|r| self.dpb.bumpable() > r))
+            && self.dpb.bump(leave(&mut self.out, &mut self.free))
+        {}
+    }
+
+    /// Apply reference picture marking (8.2.5), keeping the new picture's marking until storage.
+    #[inline]
+    fn mark_finished_picture(
+        &mut self,
+        target: &Target,
+        sh: &SliceHeader,
+        sps: &Sps,
+        is_ref: bool,
+    ) -> FinishedMarking {
+        let structure = sh.structure;
         let nums = PicNums {
             frame_num: sh.frame_num,
             max_frame_num: sps.max_frame_num(),
@@ -1019,53 +1137,80 @@ impl Decoder {
         if is_ref {
             let mut entries = dpb::by_number(self.dpb.entries_mut().collect());
             let first = match target {
-                Target::SecondField(id) => entries.iter().position(|e| e.id() == id),
+                Target::SecondField(id, _) => entries.iter().position(|e| e.id() == *id),
                 Target::New(_) => None,
             };
             let mut cur = match first {
                 Some(at) => Current::Stored(at),
                 None => Current::New(&mut new),
             };
-            if sh.idr {
-                // All other references unused.
-                for (i, e) in entries.iter_mut().enumerate() {
-                    if Some(i) != first {
-                        e.set_marking(None, Marking::Unused);
+            match &sh.ref_marking {
+                RefPicMarking::Idr {
+                    no_output_of_prior_pics,
+                    long_term,
+                } => {
+                    for (i, entry) in entries.iter_mut().enumerate() {
+                        if Some(i) != first {
+                            entry.set_marking(None, Marking::Unused);
+                        }
+                    }
+                    no_output_prior = *no_output_of_prior_pics;
+                    let marking = if *long_term {
+                        Marking::LongTerm
+                    } else {
+                        Marking::ShortTerm
+                    };
+                    cur.mark(&mut entries, structure, marking, Some(0));
+                    self.max_lt_idx = long_term.then_some(0);
+                }
+                RefPicMarking::Adaptive(operations) => {
+                    mmco5 = dpb::apply_mmcos(
+                        &mut entries,
+                        &mut cur,
+                        &nums,
+                        operations,
+                        &mut self.max_lt_idx,
+                    );
+                    if !operations
+                        .iter()
+                        .any(|m| matches!(m, Mmco::CurrentToLongTerm { .. }))
+                    {
+                        cur.mark(&mut entries, structure, Marking::ShortTerm, None);
                     }
                 }
-                no_output_prior = sh.no_output_of_prior_pics;
-                let marking = if sh.long_term_reference_flag {
-                    Marking::LongTerm
-                } else {
-                    Marking::ShortTerm
-                };
-                cur.mark(&mut entries, structure, marking, Some(0));
-                self.max_lt_idx = sh.long_term_reference_flag.then_some(0);
-            } else {
-                let mut marked_long = false;
-                if sh.adaptive_ref_pic_marking {
-                    mmco5 =
-                        dpb::apply_mmcos(&mut entries, &mut cur, &nums, sh, &mut self.max_lt_idx);
-                    marked_long = sh
-                        .mmcos
-                        .iter()
-                        .any(|m| matches!(m, Mmco::CurrentToLongTerm { .. }));
-                } else {
+                RefPicMarking::SlidingWindow => {
                     let first_is_short = first.is_some_and(|at| {
                         entries[at].mark(structure.opposite()) == Marking::ShortTerm
                     });
                     if !first_is_short {
                         dpb::sliding_window(&mut entries, first, &nums, sps.max_num_ref_frames);
                     }
-                }
-                if !marked_long {
                     cur.mark(&mut entries, structure, Marking::ShortTerm, None);
                 }
+                RefPicMarking::NonReference => {}
             }
         }
+        FinishedMarking {
+            new,
+            mmco5,
+            no_output_prior,
+        }
+    }
+
+    /// Carry picture-order state to the next picture (8.2.1 and 8.2.5.4.5).
+    #[inline]
+    fn carry_picture_order(
+        &mut self,
+        target: &mut Target,
+        sh: &SliceHeader,
+        poc_base: PocBase,
+        mut poc: [i32; 2],
+        mmco5: bool,
+        is_ref: bool,
+    ) {
+        let structure = sh.structure;
         // POC state for the next picture.
-        let mut poc = a.poc;
-        if mmco5 && let Some(fs) = target_store(&mut self.dpb, &mut target) {
+        if mmco5 && let Some(fs) = target_store(&mut self.dpb, target) {
             let temp = match structure {
                 Structure::Frame => poc[0].min(poc[1]),
                 Structure::Top => poc[0],
@@ -1081,34 +1226,35 @@ impl Decoder {
             // After mmco 5 the picture is treated as having frame_num 0 (7.4.3).
             fs.frame_num = 0;
         }
-        if is_ref {
-            if mmco5 {
+        match poc_base {
+            PocBase::Msb(_) if !is_ref => {}
+            PocBase::Msb(_) if mmco5 => {
                 self.poc_state.prev_poc_msb = 0;
                 self.poc_state.prev_poc_lsb = if structure != Structure::Bottom {
                     poc[0]
                 } else {
                     0
                 };
-            } else {
-                self.poc_state.prev_poc_msb = a.poc_base;
+            }
+            PocBase::Msb(msb) => {
+                self.poc_state.prev_poc_msb = msb;
                 self.poc_state.prev_poc_lsb = sh.poc_lsb as i32;
             }
+            PocBase::FrameNumOffset(offset) => {
+                self.poc_state.prev_frame_num_offset = if mmco5 { 0 } else { offset };
+            }
+        }
+        if is_ref {
             self.poc_state.prev_ref_frame_num = if mmco5 { 0 } else { sh.frame_num };
         }
-        self.poc_state.prev_frame_num_offset = if mmco5 { 0 } else { a.poc_base };
         self.poc_state.prev_frame_num = if mmco5 { 0 } else { sh.frame_num };
         self.poc_state.prev_mmco5 = mmco5;
-        // Removal before storage (C.4.4): an IDR picture or mmco 5 outputs or discards every
-        // prior picture; a second field does neither.
-        let second_field = matches!(target, Target::SecondField(_));
-        self.dpb.avc_remove(
-            AvcPicture {
-                idr: sh.idr && !second_field,
-                mmco5: mmco5 && !second_field,
-                no_output_of_prior_pics: no_output_prior,
-            },
-            leave(&mut self.out, &mut self.free),
-        );
+    }
+
+    /// Store the completed picture or join its second field to the first (C.4.5).
+    #[inline]
+    fn store_finished_picture(&mut self, target: Target, sh: &SliceHeader, new: NewMarking) {
+        let structure = sh.structure;
         // Storage (C.4.5.1, C.4.5.2): every picture waits for output; a first field is
         // held from bumping until its second field joins it or none comes.
         let field = structure.is_field().then(|| structure.parity());
@@ -1136,13 +1282,13 @@ impl Decoder {
                             });
                         }
                     }
-                    Err(refused) => self.free.push(refused.picture),
+                    Err(refused) => self.free.push(refused.value),
                 }
             }
-            Target::SecondField(id) => {
+            Target::SecondField(id, second_field) => {
                 if let Some(mut first) = self.dpb.entry(id) {
                     let second = NewPicture {
-                        poc: first.picture().poc[structure.index()],
+                        poc: first.picture().poc[second_field.index()],
                         output: true,
                         marking: first.marking(structure.parity()),
                         field,
@@ -1153,15 +1299,6 @@ impl Decoder {
                 }
             }
         }
-        // Bumping (C.4.5.3) while the DPB is over capacity or the reorder depth exceeded.
-        let dpb_size = dpb_frames(sps);
-        let reorder = sps
-            .vui
-            .and_then(|v| v.restriction)
-            .map(|r| r.max_num_reorder_frames as usize);
-        while (self.dpb.len() > dpb_size || reorder.is_some_and(|r| self.dpb.bumpable() > r))
-            && self.dpb.bump(leave(&mut self.out, &mut self.free))
-        {}
     }
 }
 
@@ -1176,31 +1313,7 @@ impl VideoDecoder for Decoder {
     }
     fn receive(&mut self) -> Option<PictureView<'_>> {
         self.held = self.out.pop_front();
-        let picture = self.held.as_ref()?;
-        fn plane(p: &Plane) -> triergon_codec::Plane<'_> {
-            let (data, stride, offset) = p.raw();
-            triergon_codec::Plane::U8 {
-                data,
-                stride,
-                offset,
-            }
-        }
-        Some(PictureView {
-            width: picture.width,
-            height: picture.height,
-            bit_depth: picture.bit_depth as u8,
-            planes: [
-                plane(&picture.planes[0]),
-                plane(&picture.planes[1]),
-                plane(&picture.planes[2]),
-            ],
-            pts: picture.pts,
-            sar: SampleAspectRatio::new(picture.sar.0, picture.sar.1),
-            colour: Colour {
-                matrix: picture.colour.matrix,
-                full_range: picture.colour.full_range,
-            },
-        })
+        Some(self.held.as_ref()?.view())
     }
     fn flush(&mut self) {
         self.held = None;

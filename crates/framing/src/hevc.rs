@@ -16,7 +16,7 @@ mod access_unit;
 pub(crate) mod config;
 mod config_annexb;
 mod config_decoder;
-mod prefix;
+pub(crate) mod prefix;
 
 pub use access_unit::{HevcAnnexBAccessUnit, HevcAnnexBConfig, HevcAnnexBJob, HevcAnnexBLimits};
 pub use config::{
@@ -62,6 +62,8 @@ pub const AUD: u8 = 35;
 pub const EOS: u8 = 36;
 /// End of bitstream.
 pub const EOB: u8 = 37;
+/// Filler data.
+pub const FILLER_DATA: u8 = 38;
 /// Prefix supplemental enhancement information.
 pub const PREFIX_SEI: u8 = 39;
 /// Suffix supplemental enhancement information.
@@ -89,7 +91,7 @@ pub const fn is_slice(t: u8) -> bool {
 /// ([`is_slice`]) starts a picture by its `first_slice_segment_in_pic_flag`
 /// instead, and is `false` here.
 #[inline]
-pub const fn begins_access_unit(t: u8) -> bool {
+pub(crate) const fn begins_access_unit(t: u8) -> bool {
     matches!(t, VPS..=EOB | PREFIX_SEI | 41..=44 | 48..=55)
 }
 

@@ -74,23 +74,17 @@ impl TransportStream {
             return Ok(ObservedContinuation::Fallback);
         };
         let pid = carrier.pid();
-        let clock = self.pcr_pid == Some(pid);
+        let clock = self.pcr_pid() == Some(pid);
         if (clock && self.clock_flag == DiscontinuityFlag::Pending) || self.collector.has_pending()
         {
             return Ok(ObservedContinuation::Fallback);
         }
         let route = &mut self.routes.as_mut_slice()[index];
-        let continuity = route
-            .continuity
-            .as_mut()
-            .ok_or(Error::Invalid("PES continuity missing"))?;
+        let continuity = &mut route.continuity;
         if !continuity.expects_payload_counter(carrier.counter()) {
             return Ok(ObservedContinuation::Fallback);
         }
-        let assembler = route
-            .assembler
-            .as_mut()
-            .ok_or(Error::Invalid("PES route missing"))?;
+        let assembler = &mut route.assembler;
         let Some(bytes) = carrier.source.as_ref() else {
             return Ok(ObservedContinuation::Fallback);
         };
@@ -155,9 +149,7 @@ impl TransportStream {
             pmt.assembler.discard();
         }
         for route in self.routes.as_mut_slice() {
-            if let Some(assembler) = route.assembler.as_mut() {
-                assembler.discard(route.epochs);
-            }
+            route.assembler.discard(route.epochs);
         }
         TraceEvent::Diagnostic(TraceFault {
             kind: FaultKind::Transport,
@@ -176,112 +168,27 @@ impl TransportStream {
     /// Source faults are [`TraceEvent::Diagnostic`] events, not errors. Fails with
     /// `Cancelled` when `cancel` is set, with `Invalid` after
     /// [`TraceEvent::Finished`], and with the budget's and the input cursor's errors.
-    /// A stream built as a feed omits some events and counts them; see
-    /// [`take_feed_omissions`](Self::take_feed_omissions).
+    /// A single-program segment stream also fails here when a complete PAT names no
+    /// media program (`Invalid`), several, or another one than before (`Unsupported`).
     pub fn poll(
         &mut self,
         input: &mut InputCursor,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<TraceEvent>> {
-        // Select the full trace before entering the per-carrier loop.
-        if self.feed_omissions.is_none() {
-            return self.poll_inner::<TraceEvent, false, false, false, false>(
-                input,
-                work,
-                cancel,
-                |_, _, _, _| Ok(FeedContinuation::Emit),
-                |_| (),
-            );
-        }
-        self.poll_feed(input, work, cancel, &mut |_, _, _, _| {
-            Ok(FeedContinuation::Emit)
-        })
-    }
-
-    /// Offer stable PES continuations to a feed before publishing a trace event.
-    /// The callback receives the number of preceding events omitted in this poll
-    /// window and the current source epochs. Buffered consumes the carrier,
-    /// and Yield consumes it and returns control to the feed. Both advance
-    /// the omitted count. Emit and errors must leave the carrier unchanged.
-    /// After an error, the carrier is retained for ordinary transport delivery.
-    pub fn poll_feed(
-        &mut self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        consume: &mut impl FnMut(
-            &mut TransportPacket,
-            u64,
-            SourceEpochs,
-            &mut WorkBudget,
-        ) -> Result<FeedContinuation>,
-    ) -> Result<Step<TraceEvent>> {
-        // This mode offers literal carriers only; anything else would be emitted as it is.
-        self.poll_feed_inner::<false, false>(input, work, cancel, |item, omitted, epochs, work| {
-            let FeedItem::Carrier(FeedCarrier(FramedCarrier::Packet(packet))) = item else {
-                return Ok(FeedContinuation::Emit);
-            };
-            consume(packet, omitted, epochs, work)
-        })
-    }
-
-    /// Like poll_feed, with compact carriers for ordinary progressive TS188
-    /// continuations. Emit and errors retain the full transport event.
-    pub fn poll_feed_carriers(
-        &mut self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        consume: &mut impl FnMut(
-            FeedCarrier<'_>,
-            u64,
-            SourceEpochs,
-            &mut WorkBudget,
-        ) -> Result<FeedContinuation>,
-    ) -> Result<Step<TraceEvent>> {
-        // These modes offer no payload runs; a declined run would fall back to its carriers.
-        let mut single = |item: FeedItem<'_>, omitted, epochs, work: &mut WorkBudget| {
-            let FeedItem::Carrier(carrier) = item else {
-                return Ok(FeedContinuation::Emit);
-            };
-            consume(carrier, omitted, epochs, work)
-        };
-        if self.feed_validated_carriers {
-            self.poll_feed_inner::<true, false>(input, work, cancel, &mut single)
-        } else {
-            self.poll_feed_inner::<false, false>(input, work, cancel, &mut single)
-        }
-    }
-
-    /// Like [`Self::poll_feed_carriers`], with shared-window runs of complete TS188 carriers
-    /// on progressive feeds. Accept a run with
-    /// [`FeedPayloadRun::append_ready`](crate::stream::FeedPayloadRun::append_ready). The
-    /// callback’s [`FeedContinuation`] applies to ordinary carriers. Invalid input and
-    /// cancellation use the same errors as the ordinary feed, and callback errors propagate.
-    pub fn poll_feed_with_payload_runs(
-        &mut self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        consume: &mut impl FnMut(
-            FeedItem<'_>,
-            u64,
-            SourceEpochs,
-            &mut WorkBudget,
-        ) -> Result<FeedContinuation>,
-    ) -> Result<Step<TraceEvent>> {
-        if self.feed_validated_carriers {
-            self.poll_feed_inner::<true, true>(input, work, cancel, consume)
-        } else {
-            self.poll_feed_inner::<false, false>(input, work, cancel, consume)
-        }
+        self.poll_inner::<TraceEvent, false, false, false, false>(
+            input,
+            work,
+            cancel,
+            |_, _, _, _| Ok(FeedContinuation::Emit),
+            |_| (),
+        )
     }
 
     // A stream runs one of the two variants, so neither is inlined into the
     // other's caller: the one that runs stays contiguous.
     #[inline(never)]
-    fn poll_feed_inner<const DIRECT: bool, const RUNS: bool>(
+    pub(crate) fn poll_feed_inner<const DIRECT: bool, const RUNS: bool>(
         &mut self,
         input: &mut InputCursor,
         work: &mut WorkBudget,
@@ -319,8 +226,7 @@ impl TransportStream {
     }
 
     /// Like [`poll`](Self::poll), returning each run of null packets as one
-    /// [`CompactTraceEvent::NullRun`] instead of one transport event per packet. On a
-    /// feed stream, suppressed events are counted as by [`Self::poll`]. The same validation,
+    /// [`CompactTraceEvent::NullRun`] instead of one transport event per packet. The same validation,
     /// cancellation and budget errors apply.
     pub fn poll_compact(
         &mut self,
@@ -343,7 +249,7 @@ impl TransportStream {
         let held = self
             .held
             .take()
-            .ok_or(Error::Invalid("TS packet missing"))?;
+            .ok_or(Error::Internal("TS packet missing"))?;
         Ok(held.packet)
     }
 
@@ -428,7 +334,7 @@ impl TransportStream {
                             let held = self
                                 .held
                                 .as_ref()
-                                .ok_or(Error::Invalid("TS packet missing"))?;
+                                .ok_or(Error::Internal("TS packet missing"))?;
                             let packet = &held.packet;
                             match outcome {
                                 Some(ContinuityOutcome::First | ContinuityOutcome::Continuous)
@@ -461,7 +367,7 @@ impl TransportStream {
                             let pid = self
                                 .held
                                 .as_ref()
-                                .ok_or(Error::Invalid("TS packet missing"))?
+                                .ok_or(Error::Internal("TS packet missing"))?
                                 .packet
                                 .pid;
                             if !matches!(
@@ -492,7 +398,7 @@ impl TransportStream {
                         self.held = None;
                     }
                     // A refused carrier is published only by a feed poll.
-                    Stage::Refused => return Err(Error::Invalid("TS packet stage")),
+                    Stage::Refused => return Err(Error::Internal("TS packet stage")),
                 }
                 continue;
             }

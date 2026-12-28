@@ -32,6 +32,46 @@ fn packs_are_deterministic_and_round_trip() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn extracting_a_file_publishes_only_verified_bytes() {
+    let dir = crate::files::scratch("evidence-extract");
+    let path = dir.join("file");
+    fs::write(&path, b"existing").unwrap();
+    let listed = [Value::object([
+        ("path", Value::str("file")),
+        ("sha256", Value::str(sha256::hex(b"verified"))),
+    ])];
+    let start = || Unpack {
+        name: "evidence",
+        listed: Some(&listed),
+        set_path: "",
+        prefix: String::new(),
+        target: &dir,
+        seen: 0,
+        unpacked: 0,
+        current: None,
+    };
+    let mut rejected = start();
+    rejected.begin("file", 7).unwrap();
+    rejected.data(b"changed").unwrap();
+    assert!(
+        rejected
+            .end()
+            .unwrap_err()
+            .contains("differs from the index")
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"existing");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+    let mut accepted = start();
+    accepted.begin("file", 8).unwrap();
+    accepted.data(b"verified").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"existing");
+    accepted.end().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"verified");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// The pack of a fixed tree, byte for byte: stored gzip blocks, a pax record,
 /// a ustar prefix, a hidden file, an empty file and an executable one.
 #[test]
@@ -447,11 +487,7 @@ fn the_index_lists_every_archived_file_once() {
         let name = s(set, "name").unwrap();
         canonical(&set_path(name).unwrap(), set);
         if s(set, "retention") == Some(Retention::Kept.label()) {
-            for result in set
-                .get("results")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-            {
+            for result in json::items(set, "results") {
                 let key = s(result, "key").unwrap();
                 if let Some(other) = kept_results.insert(key.to_owned(), name.to_owned()) {
                     // Reuse takes a key's result from the one kept set that lists it.

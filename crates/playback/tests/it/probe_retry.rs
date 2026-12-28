@@ -44,12 +44,7 @@ impl Source for Once {
         if r.offset != 0 || bytes.len() > r.maximum {
             return Err(Error::Invalid("original range request changed"));
         }
-        Ok(SourceReply::Data(InputWindow::new(
-            ID,
-            r.token.clone(),
-            0,
-            bytes,
-        )?))
+        Ok(SourceReply::Data(InputWindow::new(ID, r.token, 0, bytes)?))
     }
     fn invalidate(&mut self) {}
     fn abort(&mut self) {
@@ -81,7 +76,7 @@ fn setup() -> (Probe<Once>, Budget, Arc<Mutex<Calls>>) {
 }
 fn select(p: &mut Probe<Once>) {
     for _ in 0..2048 {
-        if let ProbeProgress::Selected(f) = p
+        if let ProbeProgress::Detected(f) = p
             .advance(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap()
         {

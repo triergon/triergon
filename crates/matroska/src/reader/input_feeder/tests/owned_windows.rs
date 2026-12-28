@@ -2,6 +2,7 @@
 //! positions, cancellation, transport failures, and work traces.
 use super::*;
 use crate::ebml_kit::{element, mkv};
+use crate::test_kit;
 use crate::{element::ElementEvent, storage::PayloadOwnership};
 use triergon_core::OwnedInputBytes;
 
@@ -44,7 +45,7 @@ fn supply(
 ) -> Result<FeedStep> {
     let mut request = input.request();
     request.maximum = count;
-    feeder.feed_typed_request(input, &request, header, &AtomicBool::new(false), Some(seek))
+    feeder.feed_request(input, &request, header, &AtomicBool::new(false), Some(seek))
 }
 
 #[test]
@@ -72,7 +73,7 @@ fn expanded_header_is_the_existing_charged_owner_without_new_storage() {
 }
 
 #[test]
-fn body_request_keeps_the_original_exact_capacity_path() {
+fn body_request_has_a_separate_exact_capacity_owner() {
     let (_, source, mut feeder, mut input) = setup(90);
     assert!(matches!(
         supply(&mut feeder, &mut input, 19, false),
@@ -92,12 +93,14 @@ fn fixed_inline_header_representation_stays_literal() {
         Ok(FeedStep::Provided)
     ));
     assert!(input.buffered_owner().is_none());
-    let mut output = [0; 5];
+    let mut output = [u8::MAX; 5];
+
     let mut work = WorkBudget::new(1);
     assert!(matches!(
         input.read_into(&mut output, &mut work, &AtomicBool::new(false)),
         Ok(Step::Ready(1))
     ));
+    assert_eq!(output, [0, u8::MAX, u8::MAX, u8::MAX, u8::MAX]);
     assert_eq!(input.position(), 1);
     assert_eq!(work.remaining(), 0);
 }
@@ -146,7 +149,7 @@ fn cancellation_before_supply_does_not_move_source_or_publish_view() {
     let request = input.request();
     let cancelled = AtomicBool::new(true);
     assert!(matches!(
-        feeder.feed_typed_request(&mut input, &request, true, &cancelled, Some(seek)),
+        feeder.feed_request(&mut input, &request, true, &cancelled, Some(seek)),
         Err(Error::Cancelled)
     ));
     assert_eq!(feeder.reader_mut().position(), 0);
@@ -163,14 +166,10 @@ fn previous_transport_failure_wins_over_new_cancellation() {
     let (_, _, mut feeder, mut input) = setup(90);
     let request = input.request();
     input
-        .fail(
-            request.source,
-            request.token.clone(),
-            SourceFailure::Transport,
-        )
+        .fail(request.source, request.token, SourceFailure::Transport)
         .unwrap();
     assert!(matches!(
-        feeder.feed_typed_request(
+        feeder.feed_request(
             &mut input,
             &request,
             true,
@@ -207,14 +206,14 @@ fn stale_request_cannot_reposition_or_publish_an_old_owner() {
     let request = input.request();
     input.reset(17).unwrap();
     assert!(matches!(
-        feeder.feed_typed_request(
+        feeder.feed_request(
             &mut input,
             &request,
             true,
             &AtomicBool::new(false),
             Some(seek)
         ),
-        Err(Error::Invalid("blocking input request identity changed"))
+        Err(Error::Internal("blocking input request identity changed"))
     ));
     assert_eq!(feeder.reader_mut().position(), 0);
     assert!(input.buffered_owner().is_none());
@@ -265,17 +264,7 @@ fn trace(raw: &[u8], owned: bool, quantum: u64, policy: PayloadOwnership) -> Vec
     } else {
         InputFeeder::new(cursor, 8192).unwrap()
     };
-    let mut parser = ElementReader::new(
-        &pool,
-        SourceId(7033),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        8192,
-    )
-    .unwrap();
+    let mut parser = test_kit::envelope(&pool, SourceId(7033), None, true, 8192);
     parser.set_payload_ownership(policy);
     let cancel = AtomicBool::new(false);
     let mut rows = Vec::new();
@@ -297,7 +286,7 @@ fn trace(raw: &[u8], owned: bool, quantum: u64, policy: PayloadOwnership) -> Vec
             ParseStep::NeedInput(request) => format!("need {} {}", request.offset, request.maximum),
             ParseStep::Yield => "yield".into(),
             ParseStep::Finished => "finished".into(),
-            ParseStep::Backpressure { .. } => panic!("unexpected ample-pool pressure"),
+            ParseStep::Backpressure(_) => panic!("unexpected ample-pool pressure"),
         };
         rows.push(format!(
             "{tag}|pos{}|left{}",
@@ -314,10 +303,10 @@ fn trace(raw: &[u8], owned: bool, quantum: u64, policy: PayloadOwnership) -> Vec
                         plan.expanded().offset,
                         plan.expanded().maximum
                     ));
-                    feed.feed_typed_header_refill(parser.range_input(), &plan, &cancel, None)
+                    feed.feed_header_refill(parser.range_input(), &plan, &cancel, None)
                 } else {
                     rows.push(format!("supply {} {}", request.offset, request.maximum));
-                    feed.feed_typed_request(parser.range_input(), &request, header, &cancel, None)
+                    feed.feed_request(parser.range_input(), &request, header, &cancel, None)
                 }
                 .unwrap();
                 assert!(matches!(supplied, FeedStep::Provided | FeedStep::End));

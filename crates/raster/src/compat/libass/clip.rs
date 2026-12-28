@@ -101,14 +101,19 @@ impl Clip {
         let dst_y = i64::from(origin.y) + i64::from(bitmap.position.y);
         let split = i64::from(split) - dst_x;
         let size = (bitmap.width() as i64, bitmap.height() as i64);
-        let mut spans = [Span::default(); 4];
-        let count = if self.inverse {
-            self.outside(dst_x, dst_y, size, frame, &mut spans)
+        let bands;
+        let inside;
+        let spans: &[Span] = if self.inverse {
+            bands = self.outside(dst_x, dst_y, size, frame);
+            &bands
         } else {
-            self.inside(dst_x, dst_y, size, frame, &mut spans)
+            inside = self.inside(dst_x, dst_y, size, frame);
+            std::slice::from_ref(&inside)
         };
         let mut parts = ClipParts::default();
-        for span in spans[..count].iter().filter(|s| !s.is_empty()) {
+        for span in spans.iter().filter(|s| !s.is_empty()) {
+            // A visible part lies in the frame or the content area, so its
+            // position fits 32 bits.
             let part = |x0: i64, x1: i64, colour| ClipPart {
                 position: Vector::new((dst_x + x0) as i32, (dst_y + span.y0) as i32),
                 source_x: x0 as usize,
@@ -129,14 +134,7 @@ impl Clip {
 
     /// A normal clip: the clip rectangle clamped to the frame (the lower
     /// bound first, then the upper), within the bitmap.
-    fn inside(
-        &self,
-        dst_x: i64,
-        dst_y: i64,
-        (w, h): (i64, i64),
-        frame: &ClipFrame,
-        spans: &mut [Span; 4],
-    ) -> usize {
+    fn inside(&self, dst_x: i64, dst_y: i64, (w, h): (i64, i64), frame: &ClipFrame) -> Span {
         let Rect {
             x_min: left,
             y_min: top,
@@ -147,29 +145,17 @@ impl Clip {
         let clamp = |v: i32, extent: i64| i64::from(v).max(0).min(extent);
         let (x0, y0) = (clamp(left, fw), clamp(top, fh));
         let (x1, y1) = (clamp(right, fw), clamp(bottom, fh));
-        let span = Span {
+        Span {
             x0: (x0 - dst_x).max(0),
             y0: (y0 - dst_y).max(0),
-            x1: w + (x1 - dst_x - w).min(0),
-            y1: h + (y1 - dst_y - h).min(0),
-        };
-        if span.is_empty() {
-            return 0;
+            x1: (x1 - dst_x).min(w),
+            y1: (y1 - dst_y).min(h),
         }
-        spans[0] = span;
-        1
     }
 
     /// An inverse clip: the four bands around the rectangle, each limited to
     /// the content area.
-    fn outside(
-        &self,
-        dst_x: i64,
-        dst_y: i64,
-        (w, h): (i64, i64),
-        frame: &ClipFrame,
-        spans: &mut [Span; 4],
-    ) -> usize {
+    fn outside(&self, dst_x: i64, dst_y: i64, (w, h): (i64, i64), frame: &ClipFrame) -> [Span; 4] {
         let cx0 = i64::from(self.rect.x_min) - dst_x;
         let cy0 = i64::from(self.rect.y_min) - dst_y;
         let cx1 = i64::from(self.rect.x_max) - dst_x;
@@ -203,33 +189,12 @@ impl Clip {
         let area = frame.content;
         let (zx, zy) = (i64::from(area.x_min), i64::from(area.y_min));
         let (sx, sy) = (i64::from(area.x_max), i64::from(area.y_max));
-        let mut count = 0;
-        for band in bands.into_iter().filter(|s| !s.is_empty()) {
-            spans[count] = Span {
-                x0: if band.x0 + dst_x < zx {
-                    zx - dst_x
-                } else {
-                    band.x0
-                },
-                y0: if band.y0 + dst_y < zy {
-                    zy - dst_y
-                } else {
-                    band.y0
-                },
-                x1: if band.x1 + dst_x > sx {
-                    sx - dst_x
-                } else {
-                    band.x1
-                },
-                y1: if band.y1 + dst_y > sy {
-                    sy - dst_y
-                } else {
-                    band.y1
-                },
-            };
-            count += 1;
-        }
-        count
+        bands.map(|band| Span {
+            x0: band.x0.max(zx - dst_x),
+            y0: band.y0.max(zy - dst_y),
+            x1: band.x1.min(sx - dst_x),
+            y1: band.y1.min(sy - dst_y),
+        })
     }
 }
 

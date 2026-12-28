@@ -11,10 +11,12 @@ mod side_info;
 mod stereo;
 
 use triergon_bitstream::CachedBitReader;
+use triergon_codec::Concealment;
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegVersion};
 
 use crate::DecodeError;
-use crate::synthesis::Synthesis;
+use crate::compat::ffmpeg::Policy;
+use crate::synthesis::{LeeFactors, Synthesis};
 use bands::Bands;
 use hybrid::Hybrid;
 use scalefactors::Scalefactors;
@@ -37,14 +39,7 @@ struct Reservoir {
 }
 
 impl Reservoir {
-    fn new() -> Reservoir {
-        Reservoir {
-            bytes: [0; MAX_BACKSTEP + MAX_FRAME],
-            held: 0,
-        }
-    }
-
-    /// Append the current frame's main data, which starts `backstep` bytes before it.
+    /// Appends the current frame's main data, which starts `backstep` bytes before it.
     /// Returns where the main data lies in [`Reservoir::bytes`] and how many of its
     /// first bits the stream has not supplied: at its start, or after a reset, a frame
     /// may point back to bytes that were never received.
@@ -57,7 +52,7 @@ impl Reservoir {
         (range, 8 * (backstep - available))
     }
 
-    /// Keep the tail of the main data for the frames that follow.
+    /// Keeps the tail of the main data for the frames that follow.
     fn retire(&mut self) {
         let keep = self.held.min(MAX_BACKSTEP);
         self.bytes.copy_within(self.held - keep..self.held, 0);
@@ -94,29 +89,33 @@ impl Layer3 {
             lines: 0,
         };
         Layer3 {
-            reservoir: Reservoir::new(),
+            reservoir: Reservoir {
+                bytes: [0; MAX_BACKSTEP + MAX_FRAME],
+                held: 0,
+            },
             channels: [channel(), channel()],
             subbands: [[0.0; 18]; 32],
         }
     }
 
-    /// Drop the reservoir and the overlap. Scalefactors stay, as FFmpeg keeps them for
+    /// Drops the reservoir and the overlap. Scalefactors stay, as FFmpeg keeps them for
     /// a granule that reuses them (`scfsi`) after a flush.
     pub(crate) fn reset(&mut self) {
         self.reservoir.held = 0;
         for channel in &mut self.channels {
-            channel.hybrid.reset();
+            channel.hybrid = Hybrid::default();
         }
     }
 
-    /// Decode one whole frame into `planes` (one per channel, 576 samples per granule).
+    /// Decodes one whole frame into `planes` (one per channel, 576 samples per granule).
     pub(crate) fn decode(
         &mut self,
         header: &MpegAudioHeader,
         frame: &[u8],
         synthesis: &mut [Synthesis; 2],
         planes: &mut [Vec<f32>],
-    ) -> Result<(), DecodeError> {
+        policy: Policy,
+    ) -> Result<Concealment, DecodeError> {
         let lsf = header.version != MpegVersion::Mpeg1;
         let channels = usize::from(header.channels());
         let bands =
@@ -146,42 +145,21 @@ impl Layer3 {
             main: &self.reservoir.bytes[range],
             missing,
             position: 0,
+            spectrum_discarded: false,
             bands,
             lsf,
         };
         let joint = JointStereo::of_frame(header);
+        let lee = LeeFactors::shared();
         for (gr, plane_part) in (0..if lsf { 1 } else { 2 }).zip((0..).step_by(576)) {
             let reuse = if gr == 1 { side.scfsi } else { [[false; 4]; 2] };
-            let mut joint = joint;
-            // A granule that starts in bytes the stream never supplied decodes as silence.
-            let supplied = main.position >= main.missing;
-            for (ch, channel) in self.channels[..channels].iter_mut().enumerate() {
-                let g = &mut side.granules[gr][ch];
-                if !supplied {
-                    main.position += g.part2_3_length;
-                    channel.xr.fill(0.0);
-                    channel.lines = 0;
-                    continue;
-                }
-                let intensity_right = ch == 1 && joint.is_some_and(|j| j.intensity.is_some());
-                let scale = main.read_channel(channel, g, reuse[ch], intensity_right);
-                if let (Some(joint), Some(scale)) =
-                    (joint.as_mut(), scale.filter(|_| intensity_right))
-                {
-                    joint.intensity = Some(Intensity::Lsf { scale });
-                }
-            }
-            if let (Some(joint), [left, right]) = (joint, &mut self.channels[..channels]) {
-                joint.apply(
-                    &mut left.xr,
-                    &mut right.xr,
-                    &side.granules[gr][1],
-                    &right.scalefactors,
-                    bands,
-                );
-                let lines = left.lines.max(right.lines);
-                (left.lines, right.lines) = (lines, lines);
-            }
+            main.decode_granule(
+                &mut self.channels[..channels],
+                &mut side.granules[gr],
+                reuse,
+                joint,
+                policy,
+            );
             for (ch, (channel, plane)) in
                 self.channels.iter_mut().zip(planes.iter_mut()).enumerate()
             {
@@ -189,20 +167,26 @@ impl Layer3 {
                 channel.hybrid.run(
                     &mut channel.xr,
                     channel.lines,
-                    g.block_type,
-                    g.mixed,
+                    g.window,
                     bands,
                     &mut self.subbands,
                 );
                 let (slots, _) = plane[plane_part..plane_part + 576].as_chunks_mut::<32>();
                 for (t, pcm) in slots.iter_mut().enumerate() {
                     let slot = core::array::from_fn(|sb| self.subbands[sb][t]);
-                    synthesis[ch].run(&slot, pcm);
+                    synthesis[ch].run(&slot, pcm, lee);
                 }
             }
         }
+        let mut concealment = Concealment::default();
+        if missing != 0 || main.spectrum_discarded {
+            concealment.insert(Concealment::DATA_MISSING);
+        }
+        if main.position.saturating_sub(missing) > main.main.len() * 8 {
+            concealment.insert(Concealment::INPUT_TRUNCATED);
+        }
         self.reservoir.retire();
-        Ok(())
+        Ok(concealment)
     }
 }
 
@@ -214,12 +198,60 @@ struct MainData<'a> {
     /// Start of the next part (scalefactors and Huffman data) in the main data, in bits
     /// from its true start.
     position: usize,
+    /// A channel's coded spectrum was refused and replaced with zeros.
+    spectrum_discarded: bool,
     bands: &'static Bands,
     lsf: bool,
 }
 
 impl MainData<'_> {
-    /// Read the scalefactors and spectrum of one channel into `channel.xr`, from a part
+    #[inline]
+    fn decode_granule(
+        &mut self,
+        channels: &mut [Channel],
+        granule: &mut [GranuleChannel; 2],
+        reuse: [[bool; 4]; 2],
+        mut joint: Option<JointStereo>,
+        policy: Policy,
+    ) {
+        // A granule that starts in bytes the stream never supplied decodes as silence.
+        let supplied = self.position >= self.missing;
+        for (ch, channel) in channels.iter_mut().enumerate() {
+            let g = &mut granule[ch];
+            if !supplied {
+                self.position += g.part2_3_length;
+                channel.xr.fill(0.0);
+                channel.lines = 0;
+                continue;
+            }
+            let intensity_right = ch == 1 && joint.is_some_and(|j| j.intensity.is_some());
+            let scale = self.read_channel(
+                channel,
+                g,
+                reuse[ch],
+                intensity_right,
+                policy == Policy::Specification,
+            );
+            if let (Some(joint), Some(scale)) = (joint.as_mut(), scale.filter(|_| intensity_right))
+            {
+                joint.intensity = Some(Intensity::Lsf { scale });
+            }
+        }
+        if let (Some(joint), [left, right]) = (joint, channels) {
+            joint.apply(
+                &mut left.xr,
+                &mut right.xr,
+                &granule[1],
+                &right.scalefactors,
+                self.bands,
+                policy,
+            );
+            let lines = left.lines.max(right.lines);
+            (left.lines, right.lines) = (lines, lines);
+        }
+    }
+
+    /// Reads the scalefactors and spectrum of one channel into `channel.xr`, from a part
     /// that starts in supplied bytes. Returns `intensity_scale` for the low sampling
     /// frequencies.
     fn read_channel(
@@ -228,11 +260,13 @@ impl MainData<'_> {
         g: &mut GranuleChannel,
         reuse: [bool; 4],
         intensity_right: bool,
+        strict: bool,
     ) -> Option<bool> {
         let start = self.position - self.missing;
         self.position += g.part2_3_length;
         let end = self.position - self.missing;
         let mut reader = CachedBitReader::at(self.main, start);
+        let saved = channel.scalefactors;
         let scale = if self.lsf {
             Some(
                 channel
@@ -243,7 +277,15 @@ impl MainData<'_> {
             channel.scalefactors.read_mpeg1(&mut reader, g, reuse);
             None
         };
-        let lines = huffman::read_spectrum(&mut reader, end, g, self.bands, &mut channel.xr);
+        let Some(lines) =
+            huffman::read_spectrum(&mut reader, end, g, self.bands, &mut channel.xr, strict)
+        else {
+            channel.scalefactors = saved;
+            channel.xr.fill(0.0);
+            channel.lines = 0;
+            self.spectrum_discarded = true;
+            return None;
+        };
         channel.lines = lines;
         requantize::requantize(&mut channel.xr, lines, g, &channel.scalefactors, self.bands);
         scale

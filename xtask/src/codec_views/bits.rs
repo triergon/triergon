@@ -3,6 +3,8 @@
 use std::fs;
 use std::path::Path;
 
+use crate::corpus::Paths;
+use crate::fixtures::{Rows, Writer};
 use crate::json::{self, Value};
 use crate::pyrandom::PyRandom;
 use crate::sha256;
@@ -11,79 +13,42 @@ type R<T> = Result<T, String>;
 
 pub(super) const IDS: &[&str] = &["bit-readers", "rbsp-unescape", "dsp-windows", "dsp-divide"];
 
+pub(crate) fn directory(feature: &str) -> Option<String> {
+    IDS.contains(&feature)
+        .then(|| format!(".research/codec-view-inputs/{feature}"))
+}
+
 pub(super) struct Cases {
-    root: std::path::PathBuf,
+    writer: Writer,
     directory: String,
-    rows: Vec<Value>,
+    rows: Rows,
 }
 
 impl Cases {
     pub(super) fn new(root: &Path, feature: &str) -> R<Self> {
-        let directory = format!("harness/features/{feature}/inputs");
+        let directory =
+            directory(feature).unwrap_or_else(|| format!("harness/features/{feature}/inputs"));
         let root = root.join(&directory);
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(Self {
-            root,
+            writer: Writer::new(root, ""),
             directory,
-            rows: Vec::new(),
+            rows: Rows::default(),
         })
     }
 
     pub(super) fn add(&mut self, id: &str, profile: &str, data: &[u8], args: &[&str]) -> R<()> {
-        let file = format!("{id}.case");
-        let path = self.root.join(&file);
-        if fs::read(&path).is_ok_and(|current| current == data) {
-            // Leave the timestamps of existing inputs alone.
-        } else {
-            fs::write(path, data).map_err(|error| error.to_string())?;
-        }
-        self.rows.push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(file)),
-            ("sha256", Value::str(sha256::hex(data))),
-            ("rights", Value::str("authored-synthetic")),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
+        let input = self.writer.write(&format!("{id}.case"), data)?;
+        self.rows.case(&input, id, profile, args.iter().copied());
         Ok(())
     }
 
-    pub(super) fn manifest(self, write: bool) -> R<()> {
-        let path = self.root.with_file_name("corpus.json");
-        let next = Value::object([
-            ("schema", Value::int(1)),
-            ("directory", Value::str(self.directory)),
-            ("cases", Value::Array(self.rows)),
-        ]);
-        if write {
-            json::write(&path, &next)?;
-        } else {
-            let current = json::read(&path)?;
-            if current.get("directory") != next.get("directory") {
-                return Err(format!("{}: corpus directory changed", path.display()));
-            }
-            let entries = |value: &Value| {
-                let Some(Value::Array(cases)) = value.get("cases") else {
-                    return Vec::new();
-                };
-                cases
-                    .iter()
-                    .map(|case| {
-                        Value::object(
-                            ["id", "file", "profile", "sha256", "rights", "arguments"]
-                                .into_iter()
-                                .filter_map(|field| {
-                                    case.get(field).cloned().map(|value| (field, value))
-                                }),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            };
-            if entries(&current) != entries(&next) {
-                return Err(format!("{}: generated cases changed", path.display()));
-            }
-        }
-        Ok(())
+    pub(super) fn finish(self, root: &Path, id: &str, write: bool) -> R<()> {
+        super::finish(root, id, &self.directory, self.rows, write)
+    }
+
+    pub(super) fn manifest(self) -> Value {
+        self.rows.manifest(&self.directory)
     }
 }
 
@@ -191,8 +156,8 @@ fn annex_b(data: &[u8], header: usize) -> R<Vec<u8>> {
     Ok(out)
 }
 
-fn rbsp(root: &Path) -> R<Cases> {
-    let mut cases = Cases::new(root, "rbsp-unescape")?;
+fn rbsp(paths: &Paths) -> R<Cases> {
+    let mut cases = Cases::new(&paths.out, "rbsp-unescape")?;
     let mut placements = Vec::new();
     for byte in 0..=255 {
         for prefix in [&[][..], b"\xa5", b"\xa5\x00"] {
@@ -227,8 +192,13 @@ fn rbsp(root: &Path) -> R<Cases> {
         ("hevc-aud1.hevc", 2),
         ("hevc-eos.hevc", 2),
     ] {
-        let bytes = fs::read(root.join("crates/framing/fixtures/raw-annex-b").join(file))
-            .map_err(|error| format!("{file}: {error}"))?;
+        let bytes = fs::read(
+            paths
+                .root
+                .join("crates/framing/fixtures/raw-annex-b")
+                .join(file),
+        )
+        .map_err(|error| format!("{file}: {error}"))?;
         cases.add(
             file.split('.').next().unwrap_or(file),
             "annex-b",
@@ -301,15 +271,25 @@ fn divide(root: &Path) -> R<Cases> {
     Ok(cases)
 }
 
+pub(super) fn cases(paths: &Paths, feature: &str) -> R<Cases> {
+    match feature {
+        "bit-readers" => bit_readers(&paths.out),
+        "rbsp-unescape" => rbsp(paths),
+        "dsp-windows" => windows(&paths.out),
+        "dsp-divide" => divide(&paths.out),
+        _ => Err(format!("unknown authored corpus {feature}")),
+    }
+}
+
 pub(super) fn fixtures(root: &Path, id: &str, write: bool) -> R<()> {
-    match id {
-        "bit-readers" => bit_readers(root),
-        "rbsp-unescape" => rbsp(root),
-        "dsp-windows" => windows(root),
-        "dsp-divide" => divide(root),
-        _ => Err(format!("unknown authored corpus {id}")),
-    }?
-    .manifest(write)
+    cases(&Paths::at(root), id)?.finish(root, id, write)
+}
+
+pub(crate) fn generate(paths: &Paths) -> R<String> {
+    for &id in IDS {
+        cases(paths, id)?.finish(&paths.root, id, false)?;
+    }
+    Ok("Generated bit reader and arithmetic controls".into())
 }
 
 /// Prepare the pinned RFC bitstreams on a checkout without the gate image's inputs.
@@ -329,22 +309,19 @@ pub(crate) fn fetch_opus(root: &Path, net: &dyn crate::fetch::Transport) -> R<Ve
         return Ok(Vec::new());
     }
     let manifest = json::read(&manifest)?;
-    let rows = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing Opus testvectors")?;
+    let rows = manifest.list("cases")?;
     let directory = root.join(".research/opus-testvectors");
     let mut missing = Vec::new();
     let mut verified = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let name = format!("testvector{:02}.bit", index + 1);
-        if row.get("file").and_then(Value::as_str) != Some(name.as_str()) {
+        if json::string_field(row, "file") != Some(name.as_str()) {
             return Err(format!("unexpected Opus vector: {name}"));
         }
         let pin = crate::harness::validation::hash(row, "sha256")?;
         let destination = directory.join(&name);
         if destination.exists() {
-            if crate::harness::linux::file_sha(&destination)? != pin {
+            if crate::files::sha256(&destination)? != pin {
                 return Err(format!("{} differs from its pin", destination.display()));
             }
         } else {

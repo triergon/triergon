@@ -7,7 +7,7 @@
 use super::Generated;
 use super::pack::{Trie, width};
 
-const WIDTH: usize = 100;
+use crate::rust_tables;
 
 pub struct Writer {
     text: String,
@@ -27,20 +27,9 @@ impl Writer {
         self.text.push_str(text);
     }
 
-    /// `/// doc` lines, one per line of `doc`.
-    fn doc(&mut self, doc: &str) {
-        self.text.push('\n');
-        for line in doc.lines() {
-            self.text
-                .push_str(if line.is_empty() { "///" } else { "/// " });
-            self.text.push_str(line);
-            self.text.push('\n');
-        }
-    }
-
     /// A `Trie` static.
     pub fn trie(&mut self, doc: &str, name: &str, trie: &Trie) {
-        self.doc(doc);
+        rust_tables::docs(&mut self.text, doc);
         let types = [&trie.top, &trie.middle, &trie.leaves].map(|stage| type_name(stage));
         self.text.push_str(&format!(
             "pub(super) static {name}: Trie<{}, {}, {}> = Trie {{\n    \
@@ -59,7 +48,11 @@ impl Writer {
             ("leaves", &trie.leaves),
         ] {
             self.text.push_str(&format!("    {field}: &["));
-            self.items(8, stage.iter().map(u16::to_string));
+            if !stage.is_empty() {
+                self.text.push('\n');
+                rust_tables::rows(&mut self.text, stage.iter().map(u16::to_string), "        ");
+                self.text.push_str("    ");
+            }
             self.text.push_str("    ],\n");
         }
         self.text.push_str("};\n");
@@ -68,48 +61,8 @@ impl Writer {
 
     /// A static array `name: [ty; N]` of `items`, each `item_bytes` large.
     pub fn array(&mut self, doc: &str, name: &str, ty: &str, items: &[String], item_bytes: usize) {
-        self.doc(doc);
-        self.text.push_str(&format!(
-            "pub(super) static {name}: [{ty}; {}] = [",
-            items.len()
-        ));
-        self.items(4, items.iter().cloned());
-        self.text.push_str("];\n");
+        rust_tables::array(&mut self.text, "pub(super)", doc, name, ty, items.iter());
         self.data_bytes += items.len() * item_bytes;
-    }
-
-    /// Comma-terminated `items` in rows indented by `indent`, after an opening
-    /// bracket that ends the current line.
-    fn items(&mut self, indent: usize, items: impl Iterator<Item = String>) {
-        let mut row = String::new();
-        for item in items {
-            if !row.is_empty() && indent + row.len() + item.len() + 2 > WIDTH {
-                self.row(indent, &row);
-                row.clear();
-            }
-            if !row.is_empty() {
-                row.push(' ');
-            }
-            row.push_str(&item);
-            row.push(',');
-        }
-        if !row.is_empty() {
-            self.row(indent, &row);
-        }
-        if self.text.ends_with('[') {
-            // An empty array stays on one line.
-            return;
-        }
-        self.text.push_str(&" ".repeat(indent - 4));
-    }
-
-    fn row(&mut self, indent: usize, row: &str) {
-        if self.text.ends_with('[') {
-            self.text.push('\n');
-        }
-        self.text.push_str(&" ".repeat(indent));
-        self.text.push_str(row);
-        self.text.push('\n');
     }
 
     /// Count static data written by [`Writer::raw`] or referenced from an array.
@@ -152,7 +105,7 @@ mod tests {
             ["// header", "", "/// Doc.", "///", "/// More."]
         );
         assert_eq!(lines[5], "pub(super) static XS: [u16; 40] = [");
-        assert!(lines.iter().all(|line| line.len() <= WIDTH));
+        assert!(lines.iter().all(|line| line.len() <= rust_tables::WIDTH));
         assert!(lines.contains(&"];"));
         assert!(lines.contains(&"pub(super) static NONE: [u8; 0] = [];"));
     }

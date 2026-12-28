@@ -5,10 +5,10 @@
 //! or one fragment. A distance is what the file states, not a codec delay or proof of
 //! decoder recovery.
 //!
-//! Specification: Apple QuickTime File Format (signed 16-bit distance); MPEG m76694;
-//! ISO/IEC 14496-12 FDAM3 draft (fragment-local description indexes); MPEG 2026 draft
-//! (version 2 default indexes).
-use crate::{BuildStatus, boxes::BoxView, fields};
+//! Specification: ISO/IEC 14496-12:2015 §§8.9.2–8.9.4 and 10.1 cover group
+//! mapping, fragment-local description indexes and the signed recovery distance.
+//! The version-2 layout in ISO/IEC 14496-12:2012/Amd.3:2015 reads a default length before the default index.
+use crate::{BuildStatus, boxes::BoxView, fields, require_count};
 use std::{
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
@@ -25,6 +25,13 @@ pub enum RecoveryKind {
     Prol,
 }
 impl RecoveryKind {
+    pub(crate) const fn slot(self) -> usize {
+        match self {
+            Self::Roll => 0,
+            Self::Prol => 1,
+        }
+    }
+
     fn parse(value: [u8; 4]) -> Result<Self> {
         match &value {
             b"roll" => Ok(Self::Roll),
@@ -39,11 +46,11 @@ pub enum RecoverySyntax {
     /// Versions 0 and 1, which state no default index; version 2 fails with
     /// `Error::Unsupported`.
     Versions0And1,
-    /// Versions 0 to 2, reading version 2's default description index as the MPEG
-    /// 2026 draft text lays it out. The draft is treated as experimental.
-    Mpeg2026Draft,
+    /// Versions 0 to 2, reading the default entry length before the default
+    /// description index in version 2.
+    Versions0To2,
 }
-/// Bounds on recovery groups; exceeding one fails with `Error::Limit`.
+/// Bounds on recovery groups; exceeding one fails with `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct RecoveryLimits {
     /// Most entries in an `sgpd` box; 65,535 by default.
@@ -58,15 +65,6 @@ impl Default for RecoveryLimits {
             max_runs: 1_000_000,
         }
     }
-}
-fn limit(value: u32, maximum: u32) -> Result<()> {
-    if value > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
-    }
-    Ok(())
 }
 /// One recovery description entry: a signed distance.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,9 +98,18 @@ impl RecoveryDescriptions {
     /// Parses an `sgpd` box. Fails with `Error::Unsupported` for nonzero flags, a
     /// version `syntax` does not accept or a grouping type other than `roll` and
     /// `prol`, `Error::Invalid` for another box or trailing bytes, `Error::Truncated`
-    /// when the entries do not fit, and `Error::Limit` for more entries than
+    /// when the entries do not fit, and `Error::Policy` for more entries than
     /// `limits.max_descriptions`.
     pub fn parse(raw: BoxView, syntax: RecoverySyntax, limits: RecoveryLimits) -> Result<Self> {
+        Self::parse_with_kind(raw, syntax, limits, None)
+    }
+
+    pub(crate) fn parse_with_kind(
+        raw: BoxView,
+        syntax: RecoverySyntax,
+        limits: RecoveryLimits,
+        kind: Option<RecoveryKind>,
+    ) -> Result<Self> {
         if raw.header().kind != *b"sgpd" {
             return Err(Error::Invalid("not sgpd"));
         }
@@ -111,12 +118,15 @@ impl RecoveryDescriptions {
         if flags != 0 || version > 2 {
             return Err(Error::Unsupported("recovery description version/flags"));
         }
-        if version == 2 && syntax != RecoverySyntax::Mpeg2026Draft {
+        if version == 2 && syntax != RecoverySyntax::Versions0To2 {
             return Err(Error::Unsupported(
                 "sgpd version 2 needs the 2026 draft syntax",
             ));
         }
-        let kind = RecoveryKind::parse(fields::fourcc(body, 4)?)?;
+        let kind = match kind {
+            Some(kind) => kind,
+            None => RecoveryKind::parse(fields::fourcc(body, 4)?)?,
+        };
         let length = if version == 0 {
             2
         } else {
@@ -134,7 +144,11 @@ impl RecoveryDescriptions {
         };
         let count = fields::u32_at(body, count_at)?;
         let records = count_at.checked_add(4).ok_or(Error::Overflow)?;
-        limit(count, limits.max_descriptions)?;
+        require_count(
+            count.into(),
+            limits.max_descriptions.into(),
+            "recovery descriptions",
+        )?;
         if length != 0 {
             fields::exact_rows(
                 body,
@@ -253,10 +267,10 @@ pub struct RecoveryDescriptionLookup<'a> {
     failed: Option<Error>,
 }
 impl RecoveryDescriptionLookup<'_> {
-    /// Advances the lookup. Fails with `Error::Truncated` for an entry shorter than 2
-    /// bytes or cut off, `Error::Unsupported` when the entry sought is longer than 2
-    /// bytes, and `Error::Invalid` for bytes after the last entry. An error is kept and
-    /// returned by every later poll.
+    /// Advances the lookup. A complete entry shorter than two bytes or bytes after the
+    /// last entry are `Error::Invalid`. A cut-off entry is `Error::Truncated`, and an
+    /// extension to the requested entry is `Error::Unsupported`. Later polls return
+    /// the same error.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
         if let Some(error) = self.failed {
             return Err(error);
@@ -292,7 +306,9 @@ impl RecoveryDescriptionLookup<'_> {
             let end = at.checked_add(length).ok_or(Error::Overflow)?;
             let index = self.row.checked_add(1).ok_or(Error::Overflow)?;
             if length < 2 {
-                return Err(Error::Truncated);
+                return Err(Error::Invalid(
+                    "recovery description shorter than its distance",
+                ));
             }
             if index == self.target {
                 if length != 2 {
@@ -325,6 +341,9 @@ impl RecoveryDescriptionLookup<'_> {
     /// The entry, once [`poll`](Self::poll) has returned `Ready`; `Error::Invalid`
     /// before that, or the error a poll returned.
     pub fn finish(mut self) -> Result<RecoveryDescription> {
+        self.take_entry()
+    }
+    fn take_entry(&mut self) -> Result<RecoveryDescription> {
         if let Some(error) = self.failed {
             return Err(error);
         }
@@ -348,9 +367,17 @@ pub struct RecoveryMappings {
 impl RecoveryMappings {
     /// Parses an `sbgp` box. Fails with `Error::Unsupported` for a version above 1,
     /// nonzero flags or a grouping type other than `roll` and `prol`, `Error::Invalid`
-    /// for another box or runs that do not fill the box exactly, and `Error::Limit`
+    /// for another box or runs that do not fill the box exactly, and `Error::Policy`
     /// for more runs than `limits.max_runs`.
     pub fn parse(raw: BoxView, limits: RecoveryLimits) -> Result<Self> {
+        Self::parse_with_kind(raw, limits, None)
+    }
+
+    pub(crate) fn parse_with_kind(
+        raw: BoxView,
+        limits: RecoveryLimits,
+        kind: Option<RecoveryKind>,
+    ) -> Result<Self> {
         if raw.header().kind != *b"sbgp" {
             return Err(Error::Invalid("not sbgp"));
         }
@@ -359,7 +386,10 @@ impl RecoveryMappings {
         if version > 1 || flags != 0 {
             return Err(Error::Unsupported("recovery mapping version/flags"));
         }
-        let kind = RecoveryKind::parse(fields::fourcc(body, 4)?)?;
+        let kind = match kind {
+            Some(kind) => kind,
+            None => RecoveryKind::parse(fields::fourcc(body, 4)?)?,
+        };
         let parameter = if version == 1 {
             Some(fields::u32_at(body, 8)?)
         } else {
@@ -369,7 +399,11 @@ impl RecoveryMappings {
         let count = fields::u32_at(body, count_at)?;
         let records = count_at.checked_add(4).ok_or(Error::Overflow)?;
         fields::exact_rows(body, records, count, 8)?;
-        limit(count, limits.max_runs)?;
+        require_count(
+            count.into(),
+            limits.max_runs.into(),
+            "recovery mapping runs",
+        )?;
         Ok(Self {
             raw,
             kind,
@@ -480,7 +514,11 @@ impl RecoveryScope<'_> {
             if descriptions.kind != self.kind {
                 return Err(Error::Invalid("recovery grouping kind mismatch"));
             }
-            limit(descriptions.count, limits.max_descriptions)?;
+            require_count(
+                descriptions.count.into(),
+                limits.max_descriptions.into(),
+                "recovery descriptions",
+            )?;
         }
         if let Some(track) = self.track_descriptions {
             if track.count >= 0x10000 {
@@ -497,7 +535,11 @@ impl RecoveryScope<'_> {
             if mapping.kind != self.kind {
                 return Err(Error::Invalid("recovery grouping kind mismatch"));
             }
-            limit(mapping.count, limits.max_runs)?;
+            require_count(
+                mapping.count.into(),
+                limits.max_runs.into(),
+                "recovery mapping runs",
+            )?;
             if mapping.parameter.is_some_and(|value| value != 0) {
                 return Err(Error::Unsupported("recovery grouping parameter semantics"));
             }
@@ -577,47 +619,42 @@ fn definition(
     Ok((table, index, origin))
 }
 
-fn default_mapping(scope: RecoveryScope<'_>) -> Result<(RecoveryMappingOrigin, Option<u32>)> {
-    if scope.fragment_ordinal.is_some() {
-        if let Some(local) = scope.local_descriptions {
-            if let Some(index) = local.default {
-                return Ok((
-                    RecoveryMappingOrigin::FragmentDefault,
-                    (index != 0 && index != 0x10000).then_some(index),
-                ));
-            }
-            if scope
-                .track_descriptions
-                .and_then(|table| table.default)
-                .is_some_and(|value| value != 0)
-            {
-                return Err(Error::Unsupported(
-                    "local version1 recovery default inheritance remains unresolved",
-                ));
-            }
-            return Ok((RecoveryMappingOrigin::Absent, None));
-        }
-        if let Some(index) = scope.track_descriptions.and_then(|table| table.default) {
-            return Ok((
-                RecoveryMappingOrigin::InheritedTrackDefault,
-                (index != 0).then_some(index),
-            ));
-        }
-    } else if let Some(index) = scope.track_descriptions.and_then(|table| table.default) {
-        return Ok((
-            RecoveryMappingOrigin::TrackDefault,
-            (index != 0).then_some(index),
-        ));
+fn default_mapping(scope: RecoveryScope<'_>) -> (RecoveryMappingOrigin, Option<u32>) {
+    let fragmented = scope.fragment_ordinal.is_some();
+    if fragmented && let Some(index) = scope.local_descriptions.and_then(|table| table.default) {
+        return (
+            RecoveryMappingOrigin::FragmentDefault,
+            (index != 0 && index != 0x10000).then_some(index),
+        );
     }
-    Ok((RecoveryMappingOrigin::Absent, None))
+    let Some(index) = scope.track_descriptions.and_then(|table| table.default) else {
+        return (RecoveryMappingOrigin::Absent, None);
+    };
+    let origin = if fragmented {
+        RecoveryMappingOrigin::InheritedTrackDefault
+    } else {
+        RecoveryMappingOrigin::TrackDefault
+    };
+    (origin, (index != 0).then_some(index))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    Runs,
-    Select,
-    Description,
-    Ready,
+#[derive(Debug)]
+#[repr(u8)]
+enum Phase<'a> {
+    Runs {
+        mapping: &'a RecoveryMappings,
+        row: u32,
+        covered: u64,
+        index: Option<u32>,
+    },
+    Select(Option<u32>),
+    Description {
+        lookup: RecoveryDescriptionLookup<'a>,
+        index: Option<u32>,
+        origin: RecoveryMappingOrigin,
+        definition: RecoveryDefinitionOrigin,
+    },
+    Ready(Option<RecoverySelection>),
 }
 /// Finds the recovery group entry for one sample of a [`RecoveryScope`]: it reads the
 /// scope's `sbgp` runs, one per work unit, then the entry they or a default index name.
@@ -625,12 +662,7 @@ enum Phase {
 pub struct RecoveryLookup<'a> {
     scope: RecoveryScope<'a>,
     relative: u64,
-    row: u32,
-    total: u64,
-    raw_index: Option<u32>,
-    phase: Phase,
-    description: Option<RecoveryDescriptionLookup<'a>>,
-    selection: Option<RecoverySelection>,
+    phase: Phase<'a>,
     failed: Option<Error>,
 }
 impl<'a> RecoveryLookup<'a> {
@@ -638,7 +670,7 @@ impl<'a> RecoveryLookup<'a> {
     /// when the sample is outside the scope, the scope's first ordinal is zero, its
     /// boxes have another grouping type, fragment descriptions are given outside a
     /// fragment or the track's entries or default index are out of range; with
-    /// `Error::Unsupported` for a nonzero grouping parameter; and with `Error::Limit`
+    /// `Error::Unsupported` for a nonzero grouping parameter; and with `Error::Policy`
     /// past `limits`.
     pub fn new(scope: RecoveryScope<'a>, ordinal: u64, limits: RecoveryLimits) -> Result<Self> {
         scope.validate(limits)?;
@@ -650,16 +682,15 @@ impl<'a> RecoveryLookup<'a> {
             relative: ordinal
                 .checked_sub(scope.first_ordinal)
                 .ok_or(Error::Overflow)?,
-            row: 0,
-            total: 0,
-            raw_index: None,
-            phase: if scope.mappings.is_some() {
-                Phase::Runs
-            } else {
-                Phase::Select
+            phase: match scope.mappings {
+                Some(mapping) => Phase::Runs {
+                    mapping,
+                    row: 0,
+                    covered: 0,
+                    index: None,
+                },
+                None => Phase::Select(None),
             },
-            description: None,
-            selection: None,
             failed: None,
         })
     }
@@ -683,89 +714,79 @@ impl<'a> RecoveryLookup<'a> {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            match self.phase {
-                Phase::Runs => {
-                    let mappings = self
-                        .scope
-                        .mappings
-                        .ok_or(Error::Invalid("missing recovery mapping"))?;
-                    if self.row == mappings.count {
-                        self.phase = Phase::Select;
+            match &mut self.phase {
+                Phase::Runs {
+                    mapping,
+                    row,
+                    covered,
+                    index,
+                } => {
+                    if *row == mapping.count {
+                        self.phase = Phase::Select(*index);
                         continue;
                     }
                     if !work.try_charge(1) {
                         return Ok(BuildStatus::Yield);
                     }
-                    let (count, index) = mappings.run(self.row)?;
-                    let end = self
-                        .total
+                    let (count, raw) = mapping.run(*row)?;
+                    let end = covered
                         .checked_add(u64::from(count))
                         .ok_or(Error::Overflow)?;
                     if end > self.scope.sample_count {
                         return Err(Error::Invalid("recovery map exceeds scope"));
                     }
-                    if count != 0 && index != 0 {
-                        definition(self.scope, index)?;
+                    if count != 0 && raw != 0 {
+                        definition(self.scope, raw)?;
                     }
-                    if self.relative >= self.total && self.relative < end {
-                        self.raw_index = Some(index);
+                    if self.relative >= *covered && self.relative < end {
+                        *index = Some(raw);
                     }
-                    self.row = self.row.checked_add(1).ok_or(Error::Overflow)?;
-                    self.total = end;
+                    *row = row.checked_add(1).ok_or(Error::Overflow)?;
+                    *covered = end;
                 }
-                Phase::Select => {
+                Phase::Select(index) => {
                     if !work.try_charge(1) {
                         return Ok(BuildStatus::Yield);
                     }
-                    let (origin, selected) = if let Some(raw) = self.raw_index {
-                        if raw == 0 {
-                            if default_mapping(self.scope)?.1.is_some() {
-                                return Err(Error::Unsupported(
-                                    "explicit zero recovery index with default remains unresolved",
-                                ));
-                            }
-                            (RecoveryMappingOrigin::Explicit, None)
-                        } else {
-                            (RecoveryMappingOrigin::Explicit, Some(raw))
+                    let (origin, selected) = if let Some(raw) = *index {
+                        (RecoveryMappingOrigin::Explicit, (raw != 0).then_some(raw))
+                    } else {
+                        default_mapping(self.scope)
+                    };
+                    self.phase = if let Some(raw) = selected {
+                        let (table, ordinal, definition) = definition(self.scope, raw)?;
+                        Phase::Description {
+                            lookup: table.locate(ordinal)?,
+                            index: *index,
+                            origin,
+                            definition,
                         }
                     } else {
-                        default_mapping(self.scope)?
+                        Phase::Ready(Some(RecoverySelection {
+                            raw_mapping_index: *index,
+                            mapping_origin: origin,
+                            ..RecoverySelection::absent(self.scope.kind)
+                        }))
                     };
-                    let mut selection = RecoverySelection::absent(self.scope.kind);
-                    selection.raw_mapping_index = self.raw_index;
-                    selection.mapping_origin = origin;
-                    if let Some(raw) = selected {
-                        let (table, index, definition_origin) = definition(self.scope, raw)?;
-                        self.description = Some(table.locate(index)?);
-                        selection.definition_origin = Some(definition_origin);
-                        self.phase = Phase::Description;
-                    } else {
-                        self.phase = Phase::Ready;
-                    }
-                    self.selection = Some(selection);
                 }
-                Phase::Description => {
-                    if self
-                        .description
-                        .as_mut()
-                        .ok_or(Error::Invalid("missing recovery entry lookup"))?
-                        .poll(work, cancel)?
-                        == BuildStatus::Yield
-                    {
+                Phase::Description {
+                    lookup,
+                    index,
+                    origin,
+                    definition,
+                } => {
+                    if lookup.poll(work, cancel)? == BuildStatus::Yield {
                         return Ok(BuildStatus::Yield);
                     }
-                    let entry = self
-                        .description
-                        .take()
-                        .ok_or(Error::Invalid("missing recovery entry lookup"))?
-                        .finish()?;
-                    self.selection
-                        .as_mut()
-                        .ok_or(Error::Invalid("missing recovery selection"))?
-                        .description = Some(entry);
-                    self.phase = Phase::Ready;
+                    self.phase = Phase::Ready(Some(RecoverySelection {
+                        kind: self.scope.kind,
+                        raw_mapping_index: *index,
+                        mapping_origin: *origin,
+                        definition_origin: Some(*definition),
+                        description: Some(lookup.take_entry()?),
+                    }));
                 }
-                Phase::Ready => return Ok(BuildStatus::Ready),
+                Phase::Ready(_) => return Ok(BuildStatus::Ready),
             }
         }
     }
@@ -778,10 +799,10 @@ impl<'a> RecoveryLookup<'a> {
         if let Some(error) = self.failed {
             return Err(error);
         }
-        if self.phase != Phase::Ready {
+        let Phase::Ready(selection) = &mut self.phase else {
             return Err(Error::Invalid("recovery association not ready"));
-        }
-        self.selection
+        };
+        selection
             .take()
             .ok_or(Error::Invalid("missing recovery selection"))
     }

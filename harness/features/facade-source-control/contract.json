@@ -17,8 +17,8 @@
   "minimum_pairs": 30,
   "confidence": 0.95,
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["mkv", "mp4", "ts188", "m2ts192"], "cause": "The source lifecycle oracle has no native timing counterpart."},
-    {"bound": "heap", "cases": ["mkv", "mp4", "ts188", "m2ts192"], "cause": "The source lifecycle oracle has no native heap counterpart."},
-    {"bound": "total_rss", "cases": ["mkv", "mp4", "ts188", "m2ts192"], "cause": "The source lifecycle oracle has no native resident-memory counterpart."}
+    {"bound": "runtime", "cause": "The source lifecycle oracle has no native timing counterpart."},
+    {"bound": "heap", "cause": "The source lifecycle oracle has no native heap counterpart."},
+    {"bound": "total_rss", "cause": "The source lifecycle oracle has no native resident-memory counterpart."}
   ]
 }

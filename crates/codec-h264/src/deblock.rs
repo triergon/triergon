@@ -1,10 +1,11 @@
 //! Deblocking filter process (clause 8.7), applied to the whole decoded picture after all of
 //! its slices are reconstructed. Supports frames, field pictures and MBAFF frames.
 
-use crate::mbinfo::{Kind, MbInfo, MbWidth, SliceDbk};
-use crate::picture::{FrameBuf, Motion, Structure, array, array_mut, copied};
+use crate::mbinfo::{MbInfo, MbWidth, SliceDbk};
+use crate::picture::{FrameBuf, Motion, RefIdentity, Structure, array, array_mut, copied};
 use crate::slicedec::CurPic;
 use crate::tables::{ALPHA, BETA, TC0};
+use core::num::{NonZeroI32, NonZeroU16};
 use triergon_codec::{Budget, BudgetVec, Error};
 
 /// What the filter reads of the picture, borrowed beside its sample planes and the
@@ -44,19 +45,36 @@ fn mb_at_row(pic: &PicView<'_>, mbx: usize, r: usize) -> (usize, usize) {
     }
 }
 
-/// Luma origin row and line step (dy) of an MB in picture coordinates (6.4.1).
+/// Macroblock column, luma row and line step in picture coordinates (6.4.1).
+#[derive(Clone, Copy)]
+struct MbOrigin {
+    column: usize,
+    row: usize,
+    step: usize,
+    field: bool,
+}
+
 #[inline]
-fn mb_origin(pic: &PicView<'_>, addr: usize) -> (usize, usize, usize, bool) {
+fn mb_origin(pic: &PicView<'_>, addr: usize) -> MbOrigin {
     if pic.mbaff {
-        let (mbx, py) = pic.w.split(addr / 2);
-        if pic.mbs[addr].field {
-            (mbx, py * 32 + (addr & 1), 2, true)
-        } else {
-            (mbx, py * 32 + (addr & 1) * 16, 1, false)
+        let (column, pair_row) = pic.w.split(addr / 2);
+        let field = pic.mbs[addr].field;
+        let step = if field { 2 } else { 1 };
+        let second = if field { 1 } else { 16 };
+        MbOrigin {
+            column,
+            row: pair_row * 32 + (addr & 1) * second,
+            step,
+            field,
         }
     } else {
-        let (mbx, mby) = pic.w.split(addr);
-        (mbx, mby * 16, 1, pic.structure.is_field())
+        let (column, row) = pic.w.split(addr);
+        MbOrigin {
+            column,
+            row: row * 16,
+            step: 1,
+            field: pic.structure.is_field(),
+        }
     }
 }
 
@@ -64,45 +82,53 @@ struct BsCtx<'a> {
     mbs: &'a [MbInfo],
     motion: &'a Motion,
     /// Per-MB uniform motion summaries of the MBs deblocked so far.
-    uni: &'a [Uni],
+    uni: &'a [Option<Uni>],
     field_pic: bool,
     mbaff: bool,
 }
 
-/// Motion of an inter MB whose 16 blocks share one reference picture and motion vector per
-/// list (`rid[0] == i32::MIN`: not uniform, intra or not yet known).
+/// Uniform reference pictures and vectors across the 16 blocks of one inter macroblock.
 #[derive(Debug, Clone, Copy)]
 struct Uni {
-    rid: [i32; 2],
+    /// The first reference identifier with its sign bit flipped, leaving zero for no summary.
+    first: NonZeroI32,
+    second: RefIdentity,
     mv: [[i16; 2]; 2],
 }
 
-const NOT_UNI: Uni = Uni {
-    rid: [i32::MIN; 2],
-    mv: [[0; 2]; 2],
-};
+impl Uni {
+    #[inline(always)]
+    fn ids(self) -> [RefIdentity; 2] {
+        [
+            RefIdentity::from_signed(self.first.get() ^ i32::MIN),
+            self.second,
+        ]
+    }
+}
 
 #[inline]
-fn uniform_motion(m: &Motion, q: usize) -> Uni {
-    let mut u = Uni {
-        rid: [-1; 2],
-        mv: [[0; 2]; 2],
-    };
+fn uniform_motion(m: &Motion, q: usize) -> Option<Uni> {
+    let mut rid = [RefIdentity::default(); 2];
+    let mut motion = [[0; 2]; 2];
     for l in 0..2 {
-        let r: &[i32; 4] = array(&m.ref_id[l], q * 4);
+        let r: &[RefIdentity; 4] = array(&m.ref_id[l], q * 4);
         if r[1] != r[0] || r[2] != r[0] || r[3] != r[0] {
-            return NOT_UNI;
+            return None;
         }
-        u.rid[l] = r[0];
-        if r[0] >= 0 {
+        rid[l] = r[0];
+        if r[0].is_used() {
             let mv: &[[i16; 2]; 16] = array(&m.mv[l], q * 16);
             if mv.iter().any(|v| *v != mv[0]) {
-                return NOT_UNI;
+                return None;
             }
-            u.mv[l] = mv[0];
+            motion[l] = mv[0];
         }
     }
-    u
+    Some(Uni {
+        first: NonZeroI32::new(rid[0].signed() ^ i32::MIN)?,
+        second: rid[1],
+        mv: motion,
+    })
 }
 
 impl BsCtx<'_> {
@@ -129,11 +155,10 @@ impl BsCtx<'_> {
         }
         let m = self.motion;
         let limy = if mq.field || self.field_pic { 2 } else { 4 };
-        let (np, nq) = (mp.nzmask as u32, mq.nzmask as u32);
-        let (up, uq) = (self.uni[p], self.uni[q]);
-        if up.rid[0] != i32::MIN && uq.rid[0] != i32::MIN {
+        let (np, nq) = (u32::from(mp.nzmask.0), u32::from(mq.nzmask.0));
+        if let (Some(up), Some(uq)) = (self.uni[p], self.uni[q]) {
             // Both MBs have uniform motion: one motion comparison serves the whole edge.
-            let b = motion_bs(up.rid, up.mv, uq.rid, uq.mv, limy);
+            let b = motion_bs(up.ids(), up.mv, uq.ids(), uq.mv, limy);
             let mut out = [b; 4];
             for k in 0..4 {
                 if (np >> (pb[k] & 15)) & 1 != 0 || (nq >> (qb[k] & 15)) & 1 != 0 {
@@ -146,10 +171,10 @@ impl BsCtx<'_> {
         let mvp1: &[[i16; 2]; 16] = array(&m.mv[1], p * 16);
         let mvq0: &[[i16; 2]; 16] = array(&m.mv[0], q * 16);
         let mvq1: &[[i16; 2]; 16] = array(&m.mv[1], q * 16);
-        let rp0: &[i32; 4] = array(&m.ref_id[0], p * 4);
-        let rp1: &[i32; 4] = array(&m.ref_id[1], p * 4);
-        let rq0: &[i32; 4] = array(&m.ref_id[0], q * 4);
-        let rq1: &[i32; 4] = array(&m.ref_id[1], q * 4);
+        let rp0: &[RefIdentity; 4] = array(&m.ref_id[0], p * 4);
+        let rp1: &[RefIdentity; 4] = array(&m.ref_id[1], p * 4);
+        let rq0: &[RefIdentity; 4] = array(&m.ref_id[0], q * 4);
+        let rq1: &[RefIdentity; 4] = array(&m.ref_id[1], q * 4);
         let mut out = [0u8; 4];
         for k in 0..4 {
             let (a, b) = (pb[k] & 15, qb[k] & 15);
@@ -200,7 +225,7 @@ impl BsCtx<'_> {
             }
             return 3;
         }
-        if (mp.nzmask >> pb) & 1 != 0 || (mq.nzmask >> qb) & 1 != 0 {
+        if mp.nzmask.contains(pb) || mq.nzmask.contains(qb) {
             return 2;
         }
         if mixed {
@@ -214,47 +239,7 @@ impl BsCtx<'_> {
         let mvp = [m.mv[0][p * 16 + pb], m.mv[1][p * 16 + pb]];
         let mvq = [m.mv[0][q * 16 + qb], m.mv[1][q * 16 + qb]];
         let limy = if mq.field || self.field_pic { 2 } else { 4 };
-        let diff = |a: [i16; 2], b: [i16; 2]| -> bool {
-            (a[0] as i32 - b[0] as i32).abs() >= 4 || (a[1] as i32 - b[1] as i32).abs() >= limy
-        };
-        let np = (rp[0] >= 0) as u8 + (rp[1] >= 0) as u8;
-        let nq = (rq[0] >= 0) as u8 + (rq[1] >= 0) as u8;
-        if np != nq {
-            return 1;
-        }
-        if np == 1 {
-            let (r1, m1) = if rp[0] >= 0 {
-                (rp[0], mvp[0])
-            } else {
-                (rp[1], mvp[1])
-            };
-            let (r2, m2) = if rq[0] >= 0 {
-                (rq[0], mvq[0])
-            } else {
-                (rq[1], mvq[1])
-            };
-            if r1 != r2 {
-                return 1;
-            }
-            return diff(m1, m2) as u8;
-        }
-        if np == 0 {
-            return 0;
-        }
-        // Two motion vectors each.
-        if !((rp[0] == rq[0] && rp[1] == rq[1]) || (rp[0] == rq[1] && rp[1] == rq[0])) {
-            return 1;
-        }
-        if rp[0] != rp[1] {
-            if rp[0] == rq[0] {
-                (diff(mvp[0], mvq[0]) || diff(mvp[1], mvq[1])) as u8
-            } else {
-                (diff(mvp[0], mvq[1]) || diff(mvp[1], mvq[0])) as u8
-            }
-        } else {
-            ((diff(mvp[0], mvq[0]) || diff(mvp[1], mvq[1]))
-                && (diff(mvp[0], mvq[1]) || diff(mvp[1], mvq[0]))) as u8
-        }
+        motion_bs(rp, mvp, rq, mvq, limy)
     }
 }
 
@@ -394,7 +379,6 @@ fn transpose8(r: &mut [u64; 8]) {
 /// column (k - 4).
 #[cfg(target_pointer_width = "64")]
 #[inline(always)]
-// indexed form over parallel fixed-size arrays (mirrors the spec loops, keeps the hot loop vectorisable)
 #[expect(
     clippy::unwrap_used,
     reason = "lengths fixed by the ranges; this form transposes fastest"
@@ -417,7 +401,6 @@ fn load_v<const N: usize>(s: &[u8], q0: usize, line_step: usize, l: &mut Lanes, 
 /// are unchanged).
 #[cfg(target_pointer_width = "64")]
 #[inline(always)]
-// indexed form over parallel fixed-size arrays (mirrors the spec loops, keeps the hot loop vectorisable)
 #[expect(
     clippy::unwrap_used,
     reason = "lengths fixed by the ranges; this form transposes fastest"
@@ -713,7 +696,7 @@ pub(crate) struct Progress {
     /// Next row to filter.
     next: usize,
     /// Uniform motion summaries of the macroblocks filtered so far.
-    uni: BudgetVec<Uni>,
+    uni: BudgetVec<Option<Uni>>,
 }
 
 impl Progress {
@@ -732,7 +715,7 @@ impl Progress {
         self.left.clear();
         self.left.try_resize(rows, unit as u32)?;
         self.uni.clear();
-        self.uni.try_resize(w * h, NOT_UNI)?;
+        self.uni.try_resize(w * h, None)?;
         self.unit = unit;
         self.next = 0;
         Ok(())
@@ -775,33 +758,20 @@ fn advance(pic: &mut CurPic, all: bool) {
         return;
     }
     pic.dbk.next = end;
-    let field_pic = pic.structure.is_field();
-    let (vy, vc) = if field_pic {
-        let par = pic.structure.index();
-        (
-            View {
-                base: par * pic.buf.width,
-                stride: pic.buf.width * 2,
-            },
-            View {
-                base: par * pic.buf.cwidth,
-                stride: pic.buf.cwidth * 2,
-            },
-        )
-    } else {
-        (
-            View {
-                base: 0,
-                stride: pic.buf.width,
-            },
-            View {
-                base: 0,
-                stride: pic.buf.cwidth,
-            },
-        )
+    // A field picture filters every second line of the frame buffer.
+    let (first, step) = pic.structure.field().map_or((0, 1), |f| (f.index(), 2));
+    let view = |stride: usize| View {
+        base: first * stride,
+        stride: stride * step,
     };
+    let (vy, vc) = (
+        view(pic.buf.planes[0].stride),
+        view(pic.buf.planes[1].stride),
+    );
     let CurPic {
-        buf: FrameBuf { y, cb, cr, .. },
+        buf: FrameBuf {
+            planes: [y, cb, cr],
+        },
         dbk,
         ..
     } = pic;
@@ -817,10 +787,19 @@ fn advance(pic: &mut CurPic, all: bool) {
     let unit = dbk.unit;
     while start < end {
         for addr in start * unit..(start + 1) * unit {
-            if pic.mbs[addr].slice == 0 {
-                continue;
+            if let Some(slice) = pic.mbs[addr].slice {
+                deblock_mb(
+                    &pic,
+                    &dbk.uni,
+                    addr,
+                    slice,
+                    &vy,
+                    &vc,
+                    &mut y.data,
+                    &mut cb.data,
+                    &mut cr.data,
+                );
             }
-            deblock_mb(&pic, &dbk.uni, addr, &vy, &vc, y, cb, cr);
         }
         start += 1;
     }
@@ -829,24 +808,30 @@ fn advance(pic: &mut CurPic, all: bool) {
 /// bS = 1 / 0 decision from motion data (8.7.2.1, the "different reference pictures or motion
 /// vectors" conditions) for two blocks that are not intra and have no coefficients.
 #[inline(always)]
-fn motion_bs(rp: [i32; 2], mp: [[i16; 2]; 2], rq: [i32; 2], mq: [[i16; 2]; 2], limy: i32) -> u8 {
+fn motion_bs(
+    rp: [RefIdentity; 2],
+    mp: [[i16; 2]; 2],
+    rq: [RefIdentity; 2],
+    mq: [[i16; 2]; 2],
+    limy: i32,
+) -> u8 {
     let diff = |a: [i16; 2], b: [i16; 2]| -> bool {
         (a[0] as i32 - b[0] as i32).abs() >= 4 || (a[1] as i32 - b[1] as i32).abs() >= limy
     };
-    let np = (rp[0] >= 0) as u8 + (rp[1] >= 0) as u8;
-    let nq = (rq[0] >= 0) as u8 + (rq[1] >= 0) as u8;
+    let np = (rp[0].is_used()) as u8 + (rp[1].is_used()) as u8;
+    let nq = (rq[0].is_used()) as u8 + (rq[1].is_used()) as u8;
     if np != nq {
         return 1;
     }
     match np {
         0 => 0,
         1 => {
-            let (r1, m1) = if rp[0] >= 0 {
+            let (r1, m1) = if rp[0].is_used() {
                 (rp[0], mp[0])
             } else {
                 (rp[1], mp[1])
             };
-            let (r2, m2) = if rq[0] >= 0 {
+            let (r2, m2) = if rq[0].is_used() {
                 (rq[0], mq[0])
             } else {
                 (rq[1], mq[1])
@@ -876,10 +861,10 @@ fn motion_bs(rp: [i32; 2], mp: [[i16; 2]; 2], rq: [i32; 2], mq: [[i16; 2]; 2], l
 #[inline(never)]
 fn internal_bs(ctx: &BsCtx<'_>, q: usize, t8: bool) -> ([[u8; 4]; 4], [[u8; 4]; 4]) {
     let mq = &ctx.mbs[q];
-    let nz = mq.nzmask as u32;
+    let nz = u32::from(mq.nzmask.0);
     let m = ctx.motion;
-    let r0: [i32; 4] = copied(&m.ref_id[0], q * 4);
-    let r1: [i32; 4] = copied(&m.ref_id[1], q * 4);
+    let r0: [RefIdentity; 4] = copied(&m.ref_id[0], q * 4);
+    let r1: [RefIdentity; 4] = copied(&m.ref_id[1], q * 4);
     let mv0: [[i16; 2]; 16] = copied(&m.mv[0], q * 16);
     let mv1: [[i16; 2]; 16] = copied(&m.mv[1], q * 16);
     let limy = if mq.field || ctx.field_pic { 2 } else { 4 };
@@ -909,10 +894,12 @@ fn internal_bs(ctx: &BsCtx<'_>, q: usize, t8: bool) -> ([[u8; 4]; 4], [[u8; 4]; 
 }
 
 // Factoring the vertical load and store ranges through an array helper added 2.7 KiB here on AArch64.
+// Outlining both external edges adds 0.810157% instructions on progressive AVC.
 fn deblock_mb(
     pic: &PicView<'_>,
-    uni: &[Uni],
+    uni: &[Option<Uni>],
     addr: usize,
+    slice: NonZeroU16,
     vy: &View,
     vc: &View,
     ys: &mut [u8],
@@ -920,7 +907,7 @@ fn deblock_mb(
     crs: &mut [u8],
 ) {
     let q = &pic.mbs[addr];
-    let sp = pic.slices[q.slice as usize - 1];
+    let sp = pic.slices[usize::from(slice.get()) - 1];
     if sp.disable_idc == 1 {
         return;
     }
@@ -933,7 +920,13 @@ fn deblock_mb(
         field_pic,
         mbaff: pic.mbaff,
     };
-    let (mbx, yi, dy, qfield) = mb_origin(pic, addr);
+    let origin = mb_origin(pic, addr);
+    let MbOrigin {
+        column: mbx,
+        row: yi,
+        step: dy,
+        field: qfield,
+    } = origin;
     let chroma = pic.chroma;
     let a_off = sp.alpha_off;
     let b_off = sp.beta_off;
@@ -950,7 +943,7 @@ fn deblock_mb(
     let qpc_q = [q.qpc[0] as i32, q.qpc[1] as i32];
     let t8 = q.t8x8;
     // Uniform motion and no coefficients: all internal edges have bS = 0.
-    let int_zero = !q_intra && q.nzmask == 0 && uni[addr].rid[0] != i32::MIN;
+    let int_zero = !q_intra && q.nzmask.is_empty() && uni[addr].is_some();
     let (ibs_v, ibs_h) = if q_intra || int_zero {
         ([[3u8; 4]; 4], [[3u8; 4]; 4])
     } else {
@@ -975,90 +968,29 @@ fn deblock_mb(
         };
         if sp.disable_idc != 2 || same_slice(p) {
             let bs4 = ctx.edge_bs(p, [3, 7, 11, 15], addr, [0, 4, 8, 12], true);
-            if bs4 != [0; 4] {
-                let mp = &pic.mbs[p];
-                let pr =
-                    LineParams::uniform::<4>(bs4, (mp.qp as i32 + qp_q + 1) >> 1, a_off, b_off);
-                luma_edge_v(ys, ybase_q, lstride, &pr, &mut lanes);
-                if chroma {
-                    let qpav = qp_avg(mp.qpc, qpc_q);
-                    let pr = LineParams::chroma(bs4, qpav, a_off, b_off);
-                    chroma_edge_v([cbs, crs], cbase_q, cstride, &pr, &mut lanes);
-                }
-            }
+            filter_external::<true>(
+                pic,
+                sp,
+                p,
+                addr,
+                bs4,
+                [ybase_q, cbase_q],
+                [lstride, cstride],
+                [ys, cbs, crs],
+                &mut lanes,
+            );
         }
     } else if left_exists {
-        // Mixed MBAFF left edge: per-line p MB and bS (8.7.2.1, mixedModeEdgeFlag).
-        let mut filter_left = true;
-        let mut bs_left = [0u8; 16];
-        let mut pmb_left = [0usize; 16];
-        for k in 0..16 {
-            let r = yi + dy * k;
-            let (p, prow) = mb_at_row(pic, mbx - 1, r);
-            pmb_left[k] = p;
-            if sp.disable_idc == 2 && !same_slice(p) {
-                filter_left = false;
-                break;
-            }
-            let mixed = pic.mbs[p].field != qfield;
-            bs_left[k] = ctx.bs(p, (prow / 4) * 4 + 3, addr, (k / 4) * 4, true, true, mixed);
-        }
-        if filter_left && bs_left.iter().any(|&b| b != 0) {
-            let mut pr = LineParams::new();
-            for k in 0..16 {
-                if bs_left[k] != 0 {
-                    pr.set(
-                        k,
-                        bs_left[k],
-                        (pic.mbs[pmb_left[k]].qp as i32 + qp_q + 1) >> 1,
-                        a_off,
-                        b_off,
-                    );
-                }
-            }
-            luma_edge_v(ys, ybase_q, lstride, &pr, &mut lanes);
-            if chroma {
-                // Cb's lines in lanes 0..8, Cr's in 8..16.
-                let mut pr = LineParams::new();
-                for comp in 0..2 {
-                    for k in 0..8 {
-                        // Luma line in the same field (8.7.2: luma sample (2x, 2y) of that field).
-                        let lk = if !qfield {
-                            4 * (k >> 1) + (k & 1)
-                        } else {
-                            2 * k
-                        };
-                        if bs_left[lk] != 0 {
-                            let qpav =
-                                (pic.mbs[pmb_left[lk]].qpc[comp] as i32 + qpc_q[comp] + 1) >> 1;
-                            pr.set(8 * comp + k, bs_left[lk], qpav, a_off, b_off);
-                        }
-                    }
-                }
-                chroma_edge_v([cbs, crs], cbase_q, cstride, &pr, &mut lanes);
-            }
-        }
+        mixed_left_edge(
+            pic, &ctx, addr, sp, origin, ybase_q, lstride, cbase_q, cstride, ys, cbs, crs,
+            &mut lanes,
+        );
     }
-    // Internal vertical edges.
-    let mut bs_int_v = [[0u8; 4]; 4];
     if !int_zero {
-        for e in 1..4 {
-            if t8 && e != 2 {
-                continue;
-            }
-            for blk in 0..4 {
-                bs_int_v[e][blk] = ibs_v[e][blk];
-            }
-            if bs_int_v[e] == [0; 4] {
-                continue;
-            }
-            let pr = LineParams::uniform::<4>(bs_int_v[e], qp_q, a_off, b_off);
-            luma_edge_v(ys, ybase_q + e * 4, lstride, &pr, &mut lanes);
-        }
-        if chroma && bs_int_v[2] != [0; 4] {
-            let pr = LineParams::chroma(bs_int_v[2], qpc_q, a_off, b_off);
-            chroma_edge_v([cbs, crs], cbase_q + 4, cstride, &pr, &mut lanes);
-        }
+        internal_edges::<true>(
+            ibs_v, t8, chroma, qp_q, qpc_q, a_off, b_off, ybase_q, lstride, cbase_q, cstride, ys,
+            cbs, crs, &mut lanes,
+        );
     }
 
     // ---------------------------------------------------------------- horizontal edges
@@ -1074,24 +1006,18 @@ fn deblock_mb(
                 if sp.disable_idc == 2 && !same_slice(p) {
                     continue;
                 }
-                let mut bs = [0u8; 4];
-                for bx in 0..4 {
-                    bs[bx] = ctx.bs(p, 12 + bx, addr, bx, true, false, true);
-                }
-                if bs == [0; 4] {
-                    continue;
-                }
-                let qpav = (pic.mbs[p].qp as i32 + qp_q + 1) >> 1;
-                let pr = LineParams::uniform::<4>(bs, qpav, a_off, b_off);
-                let q0 = vy.base + (yi + ye) * vy.stride + mbx * 16;
-                luma_edge_h(ys, q0, 2 * vy.stride, &pr, &mut lanes);
-                if chroma {
-                    let mp = &pic.mbs[p];
-                    let qpav = qp_avg(mp.qpc, qpc_q);
-                    let pr = LineParams::chroma(bs, qpav, a_off, b_off);
-                    let q0 = vc.base + (cyi + ye) * vc.stride + mbx * 8;
-                    chroma_edge_h([cbs, crs], q0, 2 * vc.stride, &pr, &mut lanes);
-                }
+                let bs = std::array::from_fn(|bx| ctx.bs(p, 12 + bx, addr, bx, true, false, true));
+                filter_external::<false>(
+                    pic,
+                    sp,
+                    p,
+                    addr,
+                    bs,
+                    [ybase_q + ye * vy.stride, cbase_q + ye * vc.stride],
+                    [2 * vy.stride, 2 * vc.stride],
+                    [ys, cbs, crs],
+                    &mut lanes,
+                );
             }
         } else {
             let prow_pic = yi - dy;
@@ -1114,42 +1040,182 @@ fn deblock_mb(
                         false,
                     )
                 };
-                if bs != [0; 4] {
-                    let qpav = (pic.mbs[p].qp as i32 + qp_q + 1) >> 1;
-                    let pr = LineParams::uniform::<4>(bs, qpav, a_off, b_off);
-                    luma_edge_h(ys, ybase_q, lstride, &pr, &mut lanes);
-                    if chroma {
-                        let mp = &pic.mbs[p];
-                        let qpav = qp_avg(mp.qpc, qpc_q);
-                        let pr = LineParams::chroma(bs, qpav, a_off, b_off);
-                        chroma_edge_h([cbs, crs], cbase_q, cstride, &pr, &mut lanes);
+                filter_external::<false>(
+                    pic,
+                    sp,
+                    p,
+                    addr,
+                    bs,
+                    [ybase_q, cbase_q],
+                    [lstride, cstride],
+                    [ys, cbs, crs],
+                    &mut lanes,
+                );
+            }
+        }
+    }
+    if !int_zero {
+        internal_edges::<false>(
+            ibs_h, t8, chroma, qp_q, qpc_q, a_off, b_off, ybase_q, lstride, cbase_q, cstride, ys,
+            cbs, crs, &mut lanes,
+        );
+    }
+}
+
+/// Filter an external edge with one boundary strength per four luma samples.
+#[inline(always)]
+fn filter_external<const VERTICAL: bool>(
+    pic: &PicView<'_>,
+    sp: SliceDbk,
+    p: usize,
+    q: usize,
+    bs: [u8; 4],
+    [y, c]: [usize; 2],
+    [dy, dc]: [usize; 2],
+    [ys, cbs, crs]: [&mut [u8]; 3],
+    lanes: &mut Lanes,
+) {
+    if bs == [0; 4] {
+        return;
+    }
+    let (mp, mq) = (&pic.mbs[p], &pic.mbs[q]);
+    let qp = (i32::from(mp.qp) + i32::from(mq.qp) + 1) >> 1;
+    let pr = LineParams::uniform::<4>(bs, qp, sp.alpha_off, sp.beta_off);
+    if VERTICAL {
+        luma_edge_v(ys, y, dy, &pr, lanes);
+    } else {
+        luma_edge_h(ys, y, dy, &pr, lanes);
+    }
+    if pic.chroma {
+        let qp = qp_avg(mp.qpc, mq.qpc.map(i32::from));
+        let pr = LineParams::chroma(bs, qp, sp.alpha_off, sp.beta_off);
+        if VERTICAL {
+            chroma_edge_v([cbs, crs], c, dc, &pr, lanes);
+        } else {
+            chroma_edge_h([cbs, crs], c, dc, &pr, lanes);
+        }
+    }
+}
+
+/// The left edge of MBAFF macroblocks with different frame and field coding.
+#[inline(never)]
+fn mixed_left_edge(
+    pic: &PicView<'_>,
+    ctx: &BsCtx<'_>,
+    addr: usize,
+    sp: SliceDbk,
+    origin: MbOrigin,
+    ybase_q: usize,
+    lstride: usize,
+    cbase_q: usize,
+    cstride: usize,
+    ys: &mut [u8],
+    cbs: &mut [u8],
+    crs: &mut [u8],
+    lanes: &mut Lanes,
+) {
+    let MbOrigin {
+        column: mbx,
+        row: yi,
+        step: dy,
+        field: qfield,
+    } = origin;
+    let q = &pic.mbs[addr];
+    let qp_q = i32::from(q.qp);
+    let qpc_q = q.qpc.map(i32::from);
+    let a_off = sp.alpha_off;
+    let b_off = sp.beta_off;
+    let same_slice = |p: usize| pic.mbs[p].slice == q.slice;
+    let chroma = pic.chroma;
+    // Mixed MBAFF left edge: per-line p MB and bS (8.7.2.1, mixedModeEdgeFlag).
+    let mut filter_left = true;
+    let mut bs_left = [0u8; 16];
+    let mut pmb_left = [0usize; 16];
+    for k in 0..16 {
+        let r = yi + dy * k;
+        let (p, prow) = mb_at_row(pic, mbx - 1, r);
+        pmb_left[k] = p;
+        if sp.disable_idc == 2 && !same_slice(p) {
+            filter_left = false;
+            break;
+        }
+        let mixed = pic.mbs[p].field != qfield;
+        bs_left[k] = ctx.bs(p, (prow / 4) * 4 + 3, addr, (k / 4) * 4, true, true, mixed);
+    }
+    if filter_left && bs_left.iter().any(|&b| b != 0) {
+        let mut pr = LineParams::new();
+        for k in 0..16 {
+            if bs_left[k] != 0 {
+                pr.set(
+                    k,
+                    bs_left[k],
+                    (pic.mbs[pmb_left[k]].qp as i32 + qp_q + 1) >> 1,
+                    a_off,
+                    b_off,
+                );
+            }
+        }
+        luma_edge_v(ys, ybase_q, lstride, &pr, lanes);
+        if chroma {
+            // Cb's lines in lanes 0..8, Cr's in 8..16.
+            let mut pr = LineParams::new();
+            for comp in 0..2 {
+                for k in 0..8 {
+                    // Luma line in the same field (8.7.2: luma sample (2x, 2y) of that field).
+                    let lk = if !qfield {
+                        4 * (k >> 1) + (k & 1)
+                    } else {
+                        2 * k
+                    };
+                    if bs_left[lk] != 0 {
+                        let qpav = (pic.mbs[pmb_left[lk]].qpc[comp] as i32 + qpc_q[comp] + 1) >> 1;
+                        pr.set(8 * comp + k, bs_left[lk], qpav, a_off, b_off);
                     }
                 }
             }
+            chroma_edge_v([cbs, crs], cbase_q, cstride, &pr, lanes);
         }
     }
-    // Internal horizontal edges.
-    if !int_zero {
-        let mut bs_int_h = [[0u8; 4]; 4];
-        for e in 1..4 {
-            if t8 && e != 2 {
-                continue;
-            }
-            for bx in 0..4 {
-                bs_int_h[e][bx] = ibs_h[e][bx];
-            }
-            if bs_int_h[e] == [0; 4] {
-                continue;
-            }
-            let pr = LineParams::uniform::<4>(bs_int_h[e], qp_q, a_off, b_off);
-            luma_edge_h(ys, ybase_q + e * 4 * lstride, lstride, &pr, &mut lanes);
+}
+
+/// Filter a macroblock's three internal edges in one direction (8.7.2).
+#[inline(always)]
+fn internal_edges<const VERTICAL: bool>(
+    strengths: [[u8; 4]; 4],
+    t8: bool,
+    chroma: bool,
+    qp: i32,
+    qpc: [i32; 2],
+    alpha: i32,
+    beta: i32,
+    ybase: usize,
+    ystride: usize,
+    cbase: usize,
+    cstride: usize,
+    y: &mut [u8],
+    cb: &mut [u8],
+    cr: &mut [u8],
+    lanes: &mut Lanes,
+) {
+    for (edge, strength) in strengths.into_iter().enumerate().skip(1) {
+        if (t8 && edge != 2) || strength == [0; 4] {
+            continue;
         }
-        if chroma && bs_int_h[2] != [0; 4] {
-            let pr = LineParams::chroma(bs_int_h[2], qpc_q, a_off, b_off);
-            chroma_edge_h([cbs, crs], cbase_q + 4 * cstride, cstride, &pr, &mut lanes);
+        let params = LineParams::uniform::<4>(strength, qp, alpha, beta);
+        if VERTICAL {
+            luma_edge_v(y, ybase + edge * 4, ystride, &params, lanes);
+        } else {
+            luma_edge_h(y, ybase + edge * 4 * ystride, ystride, &params, lanes);
         }
     }
-    let _ = Kind::None;
+    if chroma && strengths[2] != [0; 4] {
+        let params = LineParams::chroma(strengths[2], qpc, alpha, beta);
+        if VERTICAL {
+            chroma_edge_v([cb, cr], cbase + 4, cstride, &params, lanes);
+        } else {
+            chroma_edge_h([cb, cr], cbase + 4 * cstride, cstride, &params, lanes);
+        }
+    }
 }
 
 #[cfg(test)]

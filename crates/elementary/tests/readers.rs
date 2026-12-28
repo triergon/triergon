@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{
     CodecId, ContainerReader, Event, PacketInfo, SeekMethod, SeekPolicy, SeekRequest, TrackInfo,
 };
-use triergon_core::{Budget, Error, Step, Time, WorkBudget};
+use triergon_core::{Budget, Error, Step, Time, TimeBase, WorkBudget};
 use triergon_elementary::{
     Ac3, Adts, BlockingReader, Flac, FlacBlockKind, Format, Kind, Limits, MpegAudio, Reader,
-    SeekBasis, TagKind, probe,
+    ReaderEvent, SeekBasis, TagKind, probe,
 };
 
 /// The same packets whatever the window size and step work, for a known and for an
@@ -116,7 +116,7 @@ fn a_tag_entry_is_retried_after_backpressure() {
         drop(held);
         assert!(matches!(
             reader.step(&mut WorkBudget::new(4096), &cancel).unwrap(),
-            Step::Ready(Event::Other(triergon_elementary::ReaderEvent::Opened))
+            Step::Ready(Event::Other(ReaderEvent::Opened))
         ));
         let [entry] = reader.tags() else {
             panic!("expected one tag")
@@ -148,6 +148,41 @@ fn mpeg_audio_junk_joins_the_next_packet_and_a_short_tail_is_incomplete() {
     assert_eq!(lens, expected);
     assert!(!reading.packets[12].complete);
     assert_eq!(reading.packets[12].pts, 12 * 1152);
+}
+
+#[test]
+fn opening_sync_cannot_start_beyond_its_byte_limit() {
+    let mut file = vec![0; 32];
+    file.extend(mp3_stream(3));
+    for window in [4096, 13, 1] {
+        for limit in [31, 32] {
+            let pool = Budget::new(1 << 20).unwrap();
+            let limits = Limits {
+                sync_scan_bytes: limit,
+                ..Limits::default()
+            };
+            let mut reader = Reader::<MpegAudio>::new(
+                &pool,
+                triergon_core::SourceId(1),
+                capabilities(&file, true),
+                limits,
+                window,
+            )
+            .unwrap();
+            let result = read(&mut reader, &pool, &file, 4096, window);
+            if limit == 31 {
+                assert!(
+                    matches!(
+                        result,
+                        Err(Error::Policy("no frame sync within the scan limit"))
+                    ),
+                    "window {window}: {result:?}"
+                );
+            } else {
+                assert_eq!(result.unwrap().packets[0].offset, 32);
+            }
+        }
+    }
 }
 
 #[test]
@@ -188,6 +223,38 @@ fn a_lame_info_frame_is_not_audio_and_trims_like_ffmpeg() {
     let reading = read_file::<MpegAudio>(&longer, 1 << 30, 4096, true).unwrap();
     assert_eq!(reading.packets[0].start_trim, Some(1105));
     assert!(reading.packets.iter().all(|p| p.end_trim.is_none()));
+}
+
+#[test]
+fn a_flac_metadata_block_is_retried_after_backpressure() {
+    let mut file = flac_head(3 * 4096, &[(0, 0)]);
+    file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
+    let pool = Budget::new(4096).unwrap();
+    let mut reader = open::<Flac>(&pool, &file, true);
+    let request = reader.request();
+    supply(&mut reader, &pool, &file, &request, 4096);
+    let held = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        reader
+            .step(&mut WorkBudget::new(4096), &AtomicBool::new(false))
+            .unwrap(),
+        Step::Backpressure(_)
+    ));
+    assert!(reader.format().metadata().is_empty());
+    assert!(reader.format().stream_info().is_none());
+    drop(held);
+    assert_eq!(
+        read(&mut reader, &pool, &file, 4096, 4096)
+            .unwrap()
+            .packets
+            .len(),
+        3
+    );
+    assert_eq!(
+        reader.format().metadata()[0].kind,
+        FlacBlockKind::StreamInfo
+    );
+    assert_eq!(reader.format().seek_points().len(), 1);
 }
 
 #[test]
@@ -254,6 +321,37 @@ fn a_damaged_flac_frame_ends_at_the_header_that_numbers_on() {
 }
 
 #[test]
+fn flac_resumes_after_a_damaged_footer_and_a_missing_successor_header() {
+    let frames: Vec<Vec<u8>> = (0..7).map(|i| flac_frame(i, 500)).collect();
+    let mut file = flac_head(7 * 4096, &[]);
+    let start = file.len();
+    for (i, frame) in frames.iter().enumerate() {
+        let mut frame = frame.clone();
+        if i == 2 {
+            // An unrelated header with a valid CRC-8 in the damaged payload.
+            let false_sync = flac_header(30, 12);
+            frame[200..200 + false_sync.len()].copy_from_slice(&false_sync);
+        }
+        if i == 3 {
+            frame[5] ^= 1; // Break the header CRC-8.
+        }
+        file.extend(frame);
+    }
+    let reading = invariant::<Flac>(&file);
+    let positions: Vec<_> = reading
+        .packets
+        .iter()
+        .map(|p| (p.offset, p.len, p.pts))
+        .collect();
+    let size = frames[0].len();
+    let expected: Vec<_> = [0, 1, 4, 5, 6]
+        .into_iter()
+        .map(|i| ((start + i * size) as u64, size, i as i64 * 4096))
+        .collect();
+    assert_eq!(positions, expected);
+}
+
+#[test]
 fn frames_of_a_stream_written_before_the_blocking_bit_are_timed_by_sample_number() {
     // STREAMINFO declares block sizes 256 to 4096 while every frame leaves the blocking
     // strategy bit clear: the coded numbers are sample numbers (RFC 9639 Appendix B.1).
@@ -295,7 +393,32 @@ fn adts_frames_drop_junk_and_keep_a_truncated_tail() {
 }
 
 #[test]
-fn an_adts_stream_that_changes_its_sampling_frequency_is_refused_there() {
+fn protected_adts_needs_room_for_crc_and_positions_before_its_blocks() {
+    for length in [10, 12] {
+        let mut file = adts_frame(99, length);
+        file[1] &= !1; // Protected header.
+        file[6] |= 1; // Two raw blocks require 11 header bytes.
+        file.extend((0..3).flat_map(|index| adts_frame(index, 32)));
+        for window in [1, 13, 4096] {
+            let reading = read_file::<Adts>(&file, 32, window, true).unwrap();
+            let first = &reading.packets[0];
+            if length == 10 {
+                assert_eq!(
+                    (reading.packets.len(), first.offset, first.duration),
+                    (3, 10, 1024)
+                );
+            } else {
+                assert_eq!(
+                    (reading.packets.len(), first.offset, first.duration),
+                    (4, 0, 2048)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn adts_announces_a_new_sequence_before_its_first_packet() {
     let mut file = Vec::new();
     for i in 0..4 {
         file.extend(adts_frame(i, 200));
@@ -311,20 +434,34 @@ fn an_adts_stream_that_changes_its_sampling_frequency_is_refused_there() {
         let mut reader = open::<Adts>(&pool, &file, true);
         let cancel = AtomicBool::new(false);
         let mut lens = Vec::new();
-        let error = loop {
-            match reader.step(&mut WorkBudget::new(work), &cancel) {
-                Ok(Step::Ready(Event::Packet(packet))) => lens.push(Seen::of(&packet).len),
-                Ok(Step::Ready(_) | Step::Yield) => {}
-                Ok(Step::NeedInput(request)) => supply(&mut reader, &pool, &file, &request, most),
-                Ok(Step::End(_)) => panic!("the frames after the change were dropped"),
-                Ok(Step::Backpressure(pressure)) => panic!("{pressure:?}"),
-                Err(error) => break error,
+        let mut rates = Vec::new();
+        let mut next_start = Time::from_ticks(0, TimeBase::new(1, 44100).unwrap()).unwrap();
+        loop {
+            match reader.step(&mut WorkBudget::new(work), &cancel).unwrap() {
+                Step::Ready(Event::Packet(packet)) => {
+                    assert_eq!(packet.pts_time(), Some(next_start));
+                    let duration = Time::from_ticks(
+                        i128::from(packet.duration().unwrap()),
+                        packet.time_base(),
+                    )
+                    .unwrap();
+                    next_start = next_start.checked_add(duration).unwrap();
+                    lens.push(packet.payload().len());
+                }
+                Step::Ready(Event::Other(_)) => {
+                    rates.push((lens.len(), reader.stream().unwrap().sample_rate()));
+                }
+                Step::Ready(Event::Seek(_)) | Step::Yield => {}
+                Step::NeedInput(request) => supply(&mut reader, &pool, &file, &request, most),
+                Step::End(_) => break,
+                Step::Backpressure(pressure) => panic!("{pressure:?}"),
             }
-        };
-        assert_eq!(lens, [200; 4]);
+        }
+        assert_eq!(lens, [200, 200, 200, 200, 180, 180, 180, 180]);
+        assert_eq!(rates, [(0, 44100), (4, 22050)]);
         assert_eq!(
-            error,
-            Error::Unsupported("ADTS sequence with another sampling frequency or ID")
+            next_start,
+            Time::from_ticks(12 * 1024, TimeBase::new(1, 44100).unwrap()).unwrap()
         );
     }
 }
@@ -382,6 +519,15 @@ fn seek<F: Format>(
 }
 
 #[test]
+fn a_flac_seek_ignores_a_point_whose_offset_overflows() {
+    let mut file = flac_head(3 * 4096, &[(0, u64::MAX)]);
+    file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
+    let (reading, detail) = seek::<Flac>(&file, (0, 1), SeekPolicy::PreviousRandomAccess);
+    assert_eq!(detail.receipt.method, SeekMethod::BoundedScan);
+    assert_eq!(reading.packets[0].pts, 0);
+}
+
+#[test]
 fn a_flac_seek_lands_on_the_frame_holding_the_target() {
     let frames: Vec<Vec<u8>> = (0..400)
         .map(|i| flac_frame(i, 900 + (i as usize * 7) % 300))
@@ -421,6 +567,67 @@ fn a_flac_seek_lands_on_the_frame_holding_the_target() {
         assert_eq!(detail.receipt.method, method);
         assert_eq!(reading.packets.len(), 400 - 107);
     }
+}
+
+#[test]
+fn a_flac_seek_reads_from_earlier_when_a_point_misstates_its_sample() {
+    let frames: Vec<Vec<u8>> = (0..400).map(|i| flac_frame(i, 1000)).collect();
+    let offset = |frame: usize| frames[..frame].iter().map(Vec::len).sum::<usize>() as u64;
+    let audio = offset(400);
+    // Sample 441000 lies in frame 107. The last point at or before it names a frame
+    // after it, or bytes that hold no whole frame.
+    for (lying, method) in [
+        (vec![(100 * 4096, offset(200))], SeekMethod::BoundedScan),
+        (
+            vec![
+                (50 * 4096, offset(50)),
+                (90 * 4096, offset(250)),
+                (100 * 4096, offset(200)),
+            ],
+            SeekMethod::Index,
+        ),
+        (vec![(100 * 4096, audio - 20)], SeekMethod::BoundedScan),
+    ] {
+        let mut file = flac_head(400 * 4096, &lying);
+        file.extend(frames.concat());
+        let (reading, detail) = seek::<Flac>(&file, (10, 1), SeekPolicy::PreviousRandomAccess);
+        assert_eq!(reading.packets[0].pts, 107 * 4096, "{lying:?}");
+        assert_eq!(reading.packets.len(), 400 - 107);
+        assert_eq!(detail.basis, SeekBasis::Exact);
+        assert_eq!(detail.receipt.method, method, "{lying:?}");
+        assert_eq!(
+            detail.receipt.landing,
+            Time::new(107 * 4096, 44100).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_flac_tail_without_room_for_a_frame_is_incomplete() {
+    let whole: Vec<u8> = (0..3).flat_map(|i| flac_frame(i, 300)).collect();
+    let header = flac_header(3, 12);
+    // A frame needs a subframe byte and its CRC-16 after the header.
+    for (extra, complete) in [(0, false), (2, false), (3, true)] {
+        let mut file = flac_head(4 * 4096, &[]);
+        file.extend_from_slice(&whole);
+        file.extend_from_slice(&header);
+        file.extend(vec![0; extra]);
+        let reading = invariant::<Flac>(&file);
+        assert_eq!(reading.packets.len(), 4);
+        assert_eq!(reading.packets[3].complete, complete, "{extra} bytes");
+    }
+}
+
+#[test]
+fn an_mpeg_audio_seek_ignores_an_information_frame_the_length_contradicts() {
+    // The information frame describes the first 20 of 200 frames.
+    let audio = mp3_stream(200);
+    let mut file = mp3_info(20, 21 * 417, 576, 1260);
+    file.extend(&audio);
+    let (reading, detail) = seek::<MpegAudio>(&file, (2, 1), SeekPolicy::PreviousRandomAccess);
+    // The bit rate leads into a frame, so the reader counts frames to the target.
+    assert_eq!(detail.basis, SeekBasis::Exact);
+    assert_eq!(reading.packets[0].pts, 88200 / 1152 * 1152);
 }
 
 #[test]
@@ -665,6 +872,123 @@ fn sequential_open_reads_packets_and_refuses_seeking() {
 }
 
 #[test]
+fn cancellation_before_a_blocking_seek_leaves_the_source_unopened() {
+    let mut reader = BlockingReader::<MpegAudio, _>::open_seekable(
+        std::io::Cursor::new(mp3_stream(4)),
+        Limits::default(),
+    )
+    .unwrap();
+    let request = SeekRequest {
+        track: triergon_elementary::TRACK,
+        target: Time::new(0, 1).unwrap(),
+        policy: SeekPolicy::PreviousRandomAccess,
+    };
+    assert_eq!(
+        reader.seek(request, &AtomicBool::new(true)).unwrap_err(),
+        Error::Cancelled
+    );
+    assert!(reader.tracks().is_empty());
+    assert!(
+        reader
+            .next_packet(&AtomicBool::new(false))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_blocking_seek_keeps_the_opened_event_for_the_next_event_call() {
+    let file = mp3_stream(4);
+    let mut reader = BlockingReader::<MpegAudio, _>::open_seekable(
+        std::io::Cursor::new(file),
+        Limits::default(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    assert!(reader.tracks().is_empty());
+    let receipt = reader
+        .seek(
+            SeekRequest {
+                track: triergon_elementary::TRACK,
+                target: Time::new(0, 1).unwrap(),
+                policy: SeekPolicy::PreviousRandomAccess,
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert!(receipt.replays_from_start);
+    assert_eq!(reader.tracks().len(), 1);
+    assert!(matches!(
+        reader.next_event(&cancel).unwrap(),
+        Some(Event::Other(ReaderEvent::Opened))
+    ));
+    assert!(matches!(
+        reader.next_event(&cancel).unwrap(),
+        Some(Event::Packet(_))
+    ));
+}
+
+#[test]
+fn an_unretained_trailing_tag_with_unknown_length_is_skipped_to_the_end() {
+    let mut file = mp3_stream(4);
+    let offset = file.len() as u64;
+    file.extend_from_slice(b"APETAGEX");
+    file.extend([0; 256]);
+    let pool = Budget::new(4096).unwrap();
+    let limits = Limits {
+        retained_metadata_bytes: 0,
+        ..Limits::default()
+    };
+    let mut reader = Reader::<MpegAudio>::new(
+        &pool,
+        triergon_core::SourceId(1),
+        capabilities(&file, false),
+        limits,
+        64,
+    )
+    .unwrap();
+    assert_eq!(
+        read(&mut reader, &pool, &file, 4096, 64)
+            .unwrap()
+            .packets
+            .len(),
+        4
+    );
+    assert_eq!(reader.tags()[0].kind, TagKind::Ape);
+    assert_eq!(reader.tags()[0].offset, offset);
+    assert_eq!(reader.tags()[0].len, file.len() as u64 - offset);
+    assert!(reader.tags()[0].bytes.is_none());
+}
+
+#[test]
+fn an_end_without_a_seek_receipt_is_truncated() {
+    let mut file = mp3_stream(4);
+    file.extend_from_slice(b"TAG");
+    file.extend([0; 125]);
+    let mut reader = BlockingReader::<MpegAudio, _>::open_seekable(
+        std::io::Cursor::new(file),
+        Limits::default(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let error = reader
+        .seek(
+            SeekRequest {
+                track: triergon_elementary::TRACK,
+                target: Time::new(60, 1).unwrap(),
+                policy: SeekPolicy::PreviousRandomAccess,
+            },
+            &cancel,
+        )
+        .unwrap_err();
+    assert_eq!(error, Error::Truncated);
+    assert!(matches!(
+        reader.next_event(&cancel).unwrap(),
+        Some(Event::Other(ReaderEvent::Opened))
+    ));
+}
+
+#[test]
 fn the_blocking_reader_reads_and_seeks() {
     let file: Vec<u8> = (0..60).flat_map(ac3_frame).collect();
     let mut reader =
@@ -754,6 +1078,68 @@ fn an_eac3_access_unit_holds_its_dependent_substream() {
         (track.codec(), track.codec_tag()),
         (CodecId::Eac3, b"ec-3".as_slice())
     );
+}
+
+#[test]
+fn native_flac_refuses_a_forbidden_block_and_a_second_streaminfo() {
+    for (header, body, expected) in [
+        (
+            [0xff, 0, 0, 0],
+            &[][..],
+            "forbidden FLAC metadata block type",
+        ),
+        (
+            [0x80, 0, 0, 34],
+            &streaminfo(4096)[..],
+            "duplicate FLAC STREAMINFO",
+        ),
+    ] {
+        let mut file = b"fLaC\0\0\0\x22".to_vec();
+        file.extend(streaminfo(4096));
+        file.extend(header);
+        file.extend_from_slice(body);
+        file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
+        assert_eq!(
+            read_file::<Flac>(&file, 100, 1, false).unwrap_err(),
+            Error::Invalid(expected),
+        );
+    }
+}
+
+#[test]
+fn flac_opening_accepts_the_maximum_frame_limit() {
+    let file: Vec<_> = (0..3).flat_map(|i| flac_frame(i, 300)).collect();
+    let pool = Budget::new(1 << 20).unwrap();
+    let limits = Limits {
+        frame_bytes: usize::MAX,
+        ..Limits::default()
+    };
+    let mut reader = Reader::<Flac>::new(
+        &pool,
+        triergon_core::SourceId(1),
+        capabilities(&file, false),
+        limits,
+        4096,
+    )
+    .unwrap();
+    let reading = read(&mut reader, &pool, &file, 4096, 100).unwrap();
+    assert_eq!(reading.packets.len(), 3);
+}
+
+#[test]
+fn a_native_flac_stream_needs_exact_streaminfo_length() {
+    let mut extended = streaminfo(4096).to_vec();
+    extended.push(0);
+    for body in [&[][..], &extended[..]] {
+        let mut file = b"fLaC\x80\0\0".to_vec();
+        file.push(body.len() as u8);
+        file.extend_from_slice(body);
+        file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
+        assert_eq!(
+            read_file::<Flac>(&file, 100, 1, false).unwrap_err(),
+            Error::Invalid("FLAC STREAMINFO block length")
+        );
+    }
 }
 
 #[test]

@@ -22,20 +22,19 @@
     reason = "decoder refusals and the memory-mode digest are reported on stderr"
 )]
 
-// The elementary-stream splitting follows the harness parser so both decode the
-// same units. Consumers frame access units with triergon-framing.
 mod aac_access_units;
 mod isobmff_packets;
 pub mod packets;
 
 use std::io::Write;
-use triergon::{Budget, ContainerReader, MediaKind, PacketInfo, open_sequential};
-use triergon_codec::{AudioDecoder, AudioFrame, DownmixLevels, VideoDecoder};
+use triergon::framing::compat::nal::AccessUnitSplitter;
+use triergon::{Budget, ContainerReader, MediaKind, PacketInfo, open};
+use triergon_codec::{AudioDecoder, AudioFrame, Decoded, VideoDecoder};
 use triergon_harness_protocol::interleaved::InterleavedDigest;
 use triergon_harness_runner::{BenchLine, Boundary, Timer};
 use triergon_pixel::letterbox::{Canvas, Scaler};
 use triergon_session::mix::Downmix;
-use triergon_session::{AudioCodec, TrackDecoder, VideoCodec};
+use triergon_session::{TrackDecoder, VideoCodec};
 
 /// A refused access unit as a `decode error` line prints it: the `Debug` form of the
 /// decoder's own error. It has no `Debug` of its own, which lets every such error
@@ -48,9 +47,9 @@ impl<E: std::fmt::Debug> From<E> for Refusal {
     }
 }
 
-/// A refused H.264 or HEVC access unit as a `decode error` line prints it. The video
-/// lanes' recorded diagnostics name the invalid-data and limit classes `InvalidData` and
-/// `ResourceLimit`; every other error, like every audio refusal, prints its `Debug` form.
+/// A refused H.264 or HEVC access unit in a decode trace. The trace names
+/// `Invalid` and `Policy` as `InvalidData` and `ResourceLimit` to keep its bytes
+/// stable. Other errors use their `Debug` form.
 struct VideoRefusal(String);
 
 impl From<triergon_codec::DecodeError> for VideoRefusal {
@@ -65,13 +64,19 @@ impl From<triergon_codec::DecodeError> for VideoRefusal {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AacSpeakers {
+    channels: usize,
+    ids: [u8; 8],
+}
+
 #[derive(Default)]
 struct Output {
     frames: u64,
     bytes: u64,
     digest: InterleavedDigest,
     raw: Option<std::io::BufWriter<std::fs::File>>,
-    aac_speakers: Option<([u8; 8], usize)>,
+    aac_speakers: Option<AacSpeakers>,
 }
 impl Output {
     fn emit(&mut self, bytes: &[u8]) {
@@ -84,59 +89,6 @@ impl Output {
     }
 }
 
-/// Annex-B access units, streamed to `each` without an index: a new unit starts
-/// at an AUD/SPS/PPS/SEI (H.264) or VPS/SPS/PPS/AUD/prefix SEI (HEVC) after a coded
-/// slice, or at a slice that begins a new picture (first_mb_in_slice == 0 /
-/// first_slice_segment flag).
-fn access_units<'a>(data: &'a [u8], hevc: bool, mut each: impl FnMut(&'a [u8])) {
-    let mut unit_start = None;
-    let mut has_slice = false;
-    let mut i = 0;
-    while i + 3 <= data.len() {
-        if !(data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
-            i += 1;
-            continue;
-        }
-        let begin = if i > 0 && data[i - 1] == 0 { i - 1 } else { i };
-        let payload = i + 3;
-        i = payload;
-        let Some(&header) = data.get(payload) else {
-            break;
-        };
-        let (starts_unit, is_slice) = if hevc {
-            let kind = header >> 1 & 0x3f;
-            let first_slice = data.get(payload + 2).is_some_and(|b| b & 0x80 != 0);
-            match kind {
-                0..=31 => (first_slice, true),
-                32..=35 | 39 => (true, false),
-                _ => (false, false),
-            }
-        } else {
-            let kind = header & 0x1f;
-            let first_mb = data.get(payload + 1).is_some_and(|b| b & 0x80 != 0);
-            match kind {
-                1 | 5 => (first_mb, true),
-                6..=9 => (true, false),
-                _ => (false, false),
-            }
-        };
-        if starts_unit && has_slice {
-            if let Some(start) = unit_start {
-                each(&data[start..begin]);
-            }
-            unit_start = Some(begin);
-            has_slice = false;
-        }
-        if unit_start.is_none() {
-            unit_start = Some(begin);
-        }
-        has_slice |= is_slice;
-    }
-    if let Some(start) = unit_start {
-        each(&data[start..]);
-    }
-}
-
 fn video(codec: VideoCodec, data: &[u8], out: &mut Output) {
     let mut decoder: Box<dyn VideoDecoder<Error = VideoRefusal>> = match codec {
         VideoCodec::H264 => triergon_codec_h264::Decoder::new().boxed(),
@@ -144,20 +96,18 @@ fn video(codec: VideoCodec, data: &[u8], out: &mut Output) {
     };
     let mut scaler = Scaler::default();
     let mut rgba = vec![0_u8; Canvas::default().bytes()];
-    let mut n = 0;
-    access_units(data, codec == VideoCodec::Hevc, |unit| {
-        if let Err(error) = decoder.send(unit, Some(n)) {
+    for (ordinal, unit) in AccessUnitSplitter::new(codec, data).enumerate() {
+        if let Err(error) = decoder.send(unit, Some(ordinal as i64)) {
             eprintln!("decode error: {}", error.0);
         }
-        n += 1;
         while let Some(view) = decoder.receive() {
-            scaler.letterbox(&view, &mut rgba);
+            scaler.letterbox(&view, &mut rgba).expect("canvas extent");
             out.emit(&rgba);
         }
-    });
+    }
     decoder.flush();
     while let Some(view) = decoder.receive() {
-        scaler.letterbox(&view, &mut rgba);
+        scaler.letterbox(&view, &mut rgba).expect("canvas extent");
         out.emit(&rgba);
     }
 }
@@ -172,20 +122,27 @@ fn dts_frame_len(data: &[u8]) -> Option<usize> {
     Some(((v >> 4) & 0x3fff) as usize + 1)
 }
 
+#[derive(Clone, Copy)]
+enum ElementaryAudio {
+    Ac3,
+    Eac3,
+    Aac,
+    Dts,
+}
+
 /// Elementary-stream frames, streamed to `each` without an index.
-fn audio_units<'a>(codec: AudioCodec, data: &'a [u8], mut each: impl FnMut(&'a [u8])) {
+fn audio_units<'a>(codec: ElementaryAudio, data: &'a [u8], mut each: impl FnMut(&'a [u8])) {
     let mut at = 0;
     while at < data.len() {
         let rest = &data[at..];
         let len = match codec {
-            AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::access_unit_len(rest).ok(),
-            AudioCodec::Aac => triergon_codec_aac::AdtsHeader::parse(rest)
+            ElementaryAudio::Ac3 | ElementaryAudio::Eac3 => {
+                triergon_codec_ac3::access_unit_len(rest).ok()
+            }
+            ElementaryAudio::Aac => triergon_codec_aac::AdtsHeader::parse(rest)
                 .ok()
                 .map(|h| h.frame_length),
-            AudioCodec::Dts => dts_frame_len(rest),
-            AudioCodec::Flac | AudioCodec::Opus | AudioCodec::Vorbis | AudioCodec::MpegAudio => {
-                unreachable!("file-format lanes read through their container")
-            }
+            ElementaryAudio::Dts => dts_frame_len(rest),
         };
         match len {
             Some(len) if len > 0 && len <= rest.len() => {
@@ -203,21 +160,20 @@ fn audio_units<'a>(codec: AudioCodec, data: &'a [u8], mut each: impl FnMut(&'a [
     }
 }
 
-fn audio(codec: AudioCodec, data: &[u8], out: &mut Output) {
+fn audio(codec: ElementaryAudio, data: &[u8], out: &mut Output) {
     let decoder: Box<dyn AudioDecoder<Error = Refusal>> = match codec {
-        AudioCodec::Ac3 | AudioCodec::Eac3 => triergon_codec_ac3::Decoder::new().boxed(),
-        AudioCodec::Aac => triergon_codec_aac::Decoder::new().boxed(),
-        AudioCodec::Dts => triergon_codec_dca::Decoder::new().boxed(),
-        AudioCodec::Flac | AudioCodec::Opus | AudioCodec::Vorbis | AudioCodec::MpegAudio => {
-            unreachable!("file-format lanes read through their container")
-        }
+        ElementaryAudio::Ac3 | ElementaryAudio::Eac3 => triergon_codec_ac3::Decoder::new()
+            .with_policy(triergon_codec_ac3::compat::ffmpeg::Policy::Reference)
+            .boxed(),
+        ElementaryAudio::Aac => triergon_codec_aac::Decoder::new().boxed(),
+        ElementaryAudio::Dts => triergon_codec_dca::Decoder::new().boxed(),
     };
     decode_audio_units(codec, data, out, decoder);
 }
 
 #[inline(always)]
 fn decode_audio_units(
-    codec: AudioCodec,
+    codec: ElementaryAudio,
     data: &[u8],
     out: &mut Output,
     mut decoder: Box<dyn AudioDecoder<Error = Refusal>>,
@@ -226,13 +182,12 @@ fn decode_audio_units(
     let mut downmix = Downmix::default();
     let mut pcm = Vec::new();
     let mut bytes = Vec::new();
-    // The mix is written out here rather than through `emit_mixed`: the call cost 30%
-    // more instructions on a DTS core with an XLL extension.
+    // Sharing the mix adds 30% instructions out of line on DTS XLL and 0.043818% inlined on AAC-LC stereo.
     audio_units(codec, data, |unit| match decoder.decode(unit, &mut frame) {
         Ok(_) if frame.samples_per_channel == 0 => {}
-        Ok(levels) => {
+        Ok(decoded) => {
             pcm.clear();
-            downmix.mix(&frame, levels.unwrap_or_default(), &mut pcm);
+            downmix.mix(&frame, decoded.downmix.unwrap_or_default(), &mut pcm);
             bytes.clear();
             bytes.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
             out.emit(&bytes);
@@ -246,7 +201,7 @@ fn decode_audio_units(
 /// reference reads its piped input.
 fn file_audio(data: &[u8], out: &mut Output) {
     let pool = Budget::new(256 << 20).expect("pool");
-    let mut source = open_sequential(data, &pool).expect("open");
+    let mut source = open(data, &pool).expect("open");
     let mut decoder: Option<(triergon::TrackId, TrackDecoder)> = None;
     let mut frame = AudioFrame::default();
     let mut downmix = Downmix::default();
@@ -267,7 +222,7 @@ fn file_audio(data: &[u8], out: &mut Output) {
         emit_mixed(decoded, &frame, &mut downmix, &mut pcm, &mut bytes, out);
     }
     if let Some((_, decoder)) = decoder.as_mut() {
-        let flushed = decoder.flush(&mut frame).map(|()| None);
+        let flushed = decoder.flush(&mut frame).map(|()| Decoded::default());
         emit_mixed(
             flushed.map_err(Refusal::from),
             &frame,
@@ -281,7 +236,7 @@ fn file_audio(data: &[u8], out: &mut Output) {
 
 /// Mix one decode result to stereo s16 and emit it.
 fn emit_mixed(
-    decoded: Result<Option<DownmixLevels>, Refusal>,
+    decoded: Result<Decoded, Refusal>,
     frame: &AudioFrame,
     downmix: &mut Downmix,
     pcm: &mut Vec<i16>,
@@ -290,9 +245,9 @@ fn emit_mixed(
 ) {
     match decoded {
         Ok(_) if frame.samples_per_channel == 0 => {}
-        Ok(levels) => {
+        Ok(decoded) => {
             pcm.clear();
-            downmix.mix(frame, levels.unwrap_or_default(), pcm);
+            downmix.mix(frame, decoded.downmix.unwrap_or_default(), pcm);
             bytes.clear();
             bytes.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
             out.emit(bytes);
@@ -308,15 +263,20 @@ pub enum Operations {
     All,
     /// The AAC decode operations: `audio-aac` and the access-unit operations.
     Aac,
+    /// The HEVC decode operation.
+    Hevc,
 }
 
 impl Operations {
     fn serve(self, op: &str) -> bool {
-        self == Operations::All
-            || matches!(
+        match self {
+            Operations::All => true,
+            Operations::Aac => matches!(
                 op,
                 "audio-aac" | aac_access_units::OPERATION | aac_access_units::COMPAT_OPERATION
-            )
+            ),
+            Operations::Hevc => op == "video-hevc",
+        }
     }
 }
 
@@ -324,9 +284,9 @@ fn run(op: &str, data: &[u8], out: &mut Output) {
     match op {
         "video-h264" => video(VideoCodec::H264, data, out),
         "video-hevc" => video(VideoCodec::Hevc, data, out),
-        "audio-ac3" => audio(AudioCodec::Ac3, data, out),
-        "audio-eac3" => audio(AudioCodec::Eac3, data, out),
-        "audio-aac" => audio(AudioCodec::Aac, data, out),
+        "audio-ac3" => audio(ElementaryAudio::Ac3, data, out),
+        "audio-eac3" => audio(ElementaryAudio::Eac3, data, out),
+        "audio-aac" => audio(ElementaryAudio::Aac, data, out),
         aac_access_units::OPERATION | aac_access_units::COMPAT_OPERATION => {
             use triergon_session::compat::aac::Policy;
             let layout = if op == aac_access_units::OPERATION {
@@ -339,7 +299,7 @@ fn run(op: &str, data: &[u8], out: &mut Output) {
                 std::process::exit(2);
             }
         }
-        "audio-dts" => audio(AudioCodec::Dts, data, out),
+        "audio-dts" => audio(ElementaryAudio::Dts, data, out),
         "audio-flac" | "audio-mp3" | "audio-vorbis" | "audio-opus" => file_audio(data, out),
         _ => {
             eprintln!("unknown operation {op}");
@@ -482,7 +442,15 @@ fn raw(op: &str, data: &[u8], path: Option<&String>, options: &[String]) {
             let decoder = triergon_codec_aac::Decoder::new()
                 .with_extension_policy(Policy::Reference)
                 .boxed();
-            decode_audio_units(AudioCodec::Aac, data, &mut out, decoder);
+            decode_audio_units(ElementaryAudio::Aac, data, &mut out, decoder);
+        }
+        [flag, policy] if op == "audio-aac" && flag == "--policy" && policy == "reference" => {
+            use triergon_codec_aac::compat::ffmpeg::{Policy, extensions};
+            let decoder = triergon_codec_aac::Decoder::new()
+                .with_policy(Policy::Reference)
+                .with_extension_policy(extensions::Policy::Conceal)
+                .boxed();
+            decode_audio_units(ElementaryAudio::Aac, data, &mut out, decoder);
         }
         _ => {
             eprintln!("unknown raw output options");
@@ -496,8 +464,8 @@ fn raw(op: &str, data: &[u8], path: Option<&String>, options: &[String]) {
         out.bytes,
         out.digest.finish()
     );
-    if let Some((speakers, channels)) = out.aac_speakers {
-        print!(",\"speakers\":{:?}", &speakers[..channels]);
+    if let Some(AacSpeakers { channels, ids }) = out.aac_speakers {
+        print!(",\"speakers\":{:?}", &ids[..channels]);
     }
     println!("}}");
 }
@@ -524,26 +492,25 @@ impl DecodeMode {
 #[cfg(test)]
 mod tests {
     use super::VideoRefusal;
-    use triergon_codec_h264::DecodeError as H264;
-    use triergon_codec_hevc::DecodeError as Hevc;
+    use triergon_codec::DecodeError;
 
     #[test]
     fn video_refusals_use_the_trace_error_names() {
         for (error, expected) in [
             (
-                VideoRefusal::from(H264::Invalid("ref_idx beyond reference list")),
+                VideoRefusal::from(DecodeError::Invalid("ref_idx beyond reference list")),
                 r#"InvalidData("ref_idx beyond reference list")"#,
             ),
             (
-                VideoRefusal::from(Hevc::Invalid("bitstream overrun")),
+                VideoRefusal::from(DecodeError::Invalid("bitstream overrun")),
                 r#"InvalidData("bitstream overrun")"#,
             ),
             (
-                VideoRefusal::from(H264::Policy("too many slices")),
+                VideoRefusal::from(DecodeError::Policy("too many slices")),
                 r#"ResourceLimit("too many slices")"#,
             ),
             (
-                VideoRefusal::from(Hevc::Policy("picture size")),
+                VideoRefusal::from(DecodeError::Policy("picture size")),
                 r#"ResourceLimit("picture size")"#,
             ),
         ] {

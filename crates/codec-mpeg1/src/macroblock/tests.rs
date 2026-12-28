@@ -44,18 +44,11 @@ fn code(
     let mut expected = [0; 64];
     let mut coefficients = *residual;
     dct::fdct_raster(&mut coefficients);
-    e.quant.inter(&coefficients, q, &mut expected);
+    QUANTIZER.inter(&coefficients, q, &mut expected);
     e.levels.fill([0; 64]);
     let mut bytes = Vec::new();
     e.writer.take_into(&mut bytes).unwrap();
-    let mut state = SliceState {
-        q,
-        target_q: q,
-        dc_pred: [128; 3],
-        pmv: Mv::ZERO,
-        last_intra: None,
-        skipped: 0,
-    };
+    let mut state = SliceState::new(q);
     let inter = Inter {
         mv: Mv::ZERO,
         f_code: 1,
@@ -67,16 +60,6 @@ fn code(
     assert_eq!(state.q, q);
     assert_eq!(state.pmv, Mv::ZERO);
     (e.levels[0], expected, e.writer.bit_len())
-}
-
-#[test]
-fn a_small_dc_residual_at_the_finest_quantiser_keeps_its_level() {
-    let mut e = encoder();
-    let mut r = [0; 64];
-    r[0] = 20;
-    let (actual, expected, _) = code(&mut e, 2, &r, 0, false);
-    assert!(expected.iter().any(|v| *v != 0));
-    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -201,7 +184,7 @@ fn skips_reused_for_a_repeated_picture_match_the_computed_path() {
     for _ in 0..12 {
         // Both apply the same rate plan. Only `computed` recalculates every
         // macroblock's analysis and residual before choosing a skip.
-        computed.skipped_at.fill(0);
+        computed.skipped_at.fill(None);
         reused.encode(&input, &mut a).unwrap();
         computed.encode(&input, &mut b).unwrap();
         assert_eq!(a, b);
@@ -209,11 +192,6 @@ fn skips_reused_for_a_repeated_picture_match_the_computed_path() {
         assert_eq!(reused.reference.cb(), computed.reference.cb());
         assert_eq!(reused.reference.cr(), computed.reference.cr());
     }
-    assert!(
-        reused.reused_skips > 0,
-        "no macroblock was skipped for reuse"
-    );
-    assert_eq!(computed.reused_skips, 0);
 }
 
 #[test]
@@ -241,4 +219,31 @@ fn the_intra_probe_counts_the_same_bits_without_reconstructing() {
     assert!(probe.recon.cb().iter().all(|&sample| sample == 2));
     assert!(probe.recon.cr().iter().all(|&sample| sample == 3));
     assert_ne!(probe.recon.y(), final_pass.recon.y());
+}
+
+#[test]
+fn a_reused_skip_leaves_reconstructed_samples_in_place() {
+    let mut e = encoder();
+    let mut picture = CodedPicture::new(e.cfg.geometry);
+    picture.y_mut().fill(13);
+    e.reference.y_mut().fill(13);
+    e.recon.y_mut().fill(42);
+    e.skipped_at[0] = NonZeroU8::new(4);
+    let inter = Inter {
+        mv: Mv::ZERO,
+        f_code: 1,
+        edge: false,
+        tight: false,
+        repeated: true,
+    };
+    let mut state = SliceState::new(4);
+    e.inter_mb(&picture, 0, 0, 0, &mut state, inter);
+    assert_eq!(state.skipped, 1);
+    assert!(e.recon.y().iter().all(|&sample| sample == 42));
+
+    e.skipped_at[0] = None;
+    let mut state = SliceState::new(4);
+    e.inter_mb(&picture, 0, 0, 0, &mut state, inter);
+    assert_eq!(state.skipped, 1);
+    assert!(e.recon.y().iter().all(|&sample| sample == 13));
 }

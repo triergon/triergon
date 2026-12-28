@@ -26,18 +26,18 @@ pub(crate) struct Qmf<const TAPS: usize> {
 }
 
 /// Per-channel synthesis history: 16 slots of `[U | W]` half vectors (`n` floats each,
-/// `LEN = 16 n`). `U` is antisymmetric and `W` symmetric about the middle, so their lower
+/// `TAPS = 16 n`). `U` is antisymmetric and `W` symmetric about the middle, so their lower
 /// halves determine them.
 #[derive(Clone, Debug)]
-pub(crate) struct QmfState<const LEN: usize> {
-    ring: [f32; LEN],
+pub(crate) struct QmfState<const TAPS: usize> {
+    ring: [f32; TAPS],
     pos: usize,
 }
 
-impl<const LEN: usize> QmfState<LEN> {
+impl<const TAPS: usize> QmfState<TAPS> {
     pub(crate) const fn new() -> Self {
         Self {
-            ring: [0.0; LEN],
+            ring: [0.0; TAPS],
             pos: 0,
         }
     }
@@ -49,15 +49,15 @@ impl<const LEN: usize> QmfState<LEN> {
 }
 
 impl<const TAPS: usize> Qmf<TAPS> {
-    pub(crate) fn new(proto: &[f64; TAPS], scale: f64) -> Self {
-        let n = TAPS / 16;
+    pub(crate) fn new<const N: usize>(proto: &[f64; TAPS], scale: f64) -> Self {
+        const { assert!(TAPS == 16 * N) };
         let mut coef = [0.0; TAPS];
         let mut k = 0;
-        for i0 in (0..n / 2).step_by(GROUP) {
+        for i0 in (0..N / 2).step_by(GROUP) {
             for m in 0..16 {
                 for i in i0..i0 + GROUP {
-                    coef[k] = (proto[n * m + i] * scale) as f32;
-                    coef[k + GROUP] = (proto[n * m + n - 1 - i] * scale) as f32;
+                    coef[k] = (proto[N * m + i] * scale) as f32;
+                    coef[k + GROUP] = (proto[N * m + N - 1 - i] * scale) as f32;
                     k += 1;
                 }
                 k += GROUP;
@@ -65,43 +65,26 @@ impl<const TAPS: usize> Qmf<TAPS> {
         }
         Self {
             coef,
-            dct: Dct4::new(n),
+            dct: Dct4::new::<N>(),
         }
     }
 
-    /// Synthesize one block: `input` holds `n` subband samples, `out` receives `n` PCM
+    /// Synthesizes one block: `input` holds `n` subband samples, `out` receives `n` PCM
     /// samples.
     #[inline]
-    pub(crate) fn synth<const LEN: usize>(
+    pub(crate) fn synth<const N: usize, const HALF: usize>(
         &self,
-        st: &mut QmfState<LEN>,
-        input: &[f32],
-        out: &mut [f32],
+        st: &mut QmfState<TAPS>,
+        input: &[f32; N],
+        out: &mut [f32; N],
     ) {
-        match TAPS / 16 {
-            32 => self.synth_n::<32, 16, LEN>(st, input, out),
-            _ => self.synth_n::<64, 32, LEN>(st, input, out),
-        }
-    }
-
-    #[inline]
-    fn synth_n<const N: usize, const HALF: usize, const LEN: usize>(
-        &self,
-        st: &mut QmfState<LEN>,
-        input: &[f32],
-        out: &mut [f32],
-    ) {
-        debug_assert_eq!(LEN, 16 * N);
-        let Some(out) = out.first_chunk_mut::<N>() else {
-            return;
-        };
+        const { assert!(TAPS == 16 * N && N == 2 * HALF) };
         // The new slot (time s) replaces the oldest one; slot (pos + m) & 15 holds s - m.
         st.pos = (st.pos + 15) & 15;
         let base = st.pos * N;
-        let (u, w) = st.ring[base..base + N].split_at_mut(HALF);
-        let (Some(u), Some(w)) = (u.first_chunk_mut::<HALF>(), w.first_chunk_mut::<HALF>()) else {
-            return;
-        };
+        let (halves, _) = st.ring[base..base + N].as_chunks_mut::<HALF>();
+        let (u, w) = halves.split_at_mut(1);
+        let (u, w) = (&mut u[0], &mut w[0]);
         // V = DCT-IV(X), the 0.25 factor of C.3.6 folded into the prototype;
         // U[i] = V[i] - V[N-1-i] and W[i] = -(V[i] + V[N-1-i]) for i < N/2.
         self.dct.transform::<N, HALF>(input, |k, a, b| {
@@ -119,10 +102,9 @@ impl<const TAPS: usize> Qmf<TAPS> {
         let (ring, _) = st.ring.as_chunks::<HALF>();
         let taps: [&[f32; HALF]; 16] =
             std::array::from_fn(|m| &ring[2 * ((st.pos + m) & 15) + (m & 1)]);
-        let coef = &self.coef[..16 * N];
         // Each group's accumulators are held over all 16 taps: on targets where f32
         // arithmetic stays scalar, they then live in registers.
-        for (j, c) in coef.chunks_exact(32 * GROUP).enumerate() {
+        for (j, c) in self.coef.chunks_exact(32 * GROUP).enumerate() {
             let i0 = j * GROUP;
             let mut lo = [0f32; GROUP];
             let mut hi = [0f32; GROUP];
@@ -144,40 +126,5 @@ impl<const TAPS: usize> Qmf<TAPS> {
                 out[N - 1 - i0 - i] = hi[i];
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Qmf, QmfState};
-
-    /// Timing probe (development only): `cargo test --release -- --ignored qmf_speed --nocapture`.
-    #[test]
-    #[ignore = "timing probe; run on demand with --release"]
-    fn qmf_speed() {
-        fn probe<const TAPS: usize, const LEN: usize>(proto: &[f64; TAPS]) {
-            let n = TAPS / 16;
-            let q = Qmf::new(proto, 1.0);
-            let mut st = QmfState::<LEN>::new();
-            let mut x = vec![0.0f32; n];
-            let mut out = vec![0.0f32; n];
-            let iters = 2_000_000;
-            let t = std::time::Instant::now();
-            let mut acc = 0.0f32;
-            for i in 0..iters {
-                x.iter_mut()
-                    .enumerate()
-                    .for_each(|(k, v)| *v = ((i + k) % 7) as f32 - 3.0);
-                q.synth(&mut st, &x, &mut out);
-                acc += out[3];
-            }
-            let ns = t.elapsed().as_nanos() as f64 / iters as f64;
-            eprintln!(
-                "n={n}: {ns:.1} ns per block ({:.2} ns/sample) acc={acc}",
-                ns / n as f64
-            );
-        }
-        probe::<512, 512>(&crate::tables::QMF_NONPERFECT);
-        probe::<1024, 1024>(&crate::tables::X96_FIR);
     }
 }

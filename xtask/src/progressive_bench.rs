@@ -1,7 +1,6 @@
 //! Progressive AVC/AAC TS188 sessions through the standard comparison harness.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::harness::report::{self, Options};
@@ -77,13 +76,6 @@ fn rows(manifest: &Value) -> Result<&[Value], String> {
         .ok_or_else(|| "missing cases".into())
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing {key}"))
-}
-
 fn validate(root: &Path, options: &Options) -> Result<(), String> {
     let contract = json::read(&options.contract)?;
     let manifest = json::read(&options.manifest)?;
@@ -93,22 +85,22 @@ fn validate(root: &Path, options: &Options) -> Result<(), String> {
     if timed.len() != TIMED.len()
         || controls.len() != CONTROLS.len()
         || contract.get("required_profiles") != Some(&Value::strings(TIMED))
-        || text(&contract, "functional_controls")? != "controls.json"
+        || contract.text("functional_controls")? != "controls.json"
     {
         return Err("three comparable cases and all five functional controls are required".into());
     }
     for (case, id) in controls.iter().zip(CONTROLS) {
         let file = format!("{id}.ts");
-        if case.get("id").and_then(Value::as_str) != Some(id)
-            || case.get("profile").and_then(Value::as_str) != Some(id)
-            || case.get("file").and_then(Value::as_str) != Some(file.as_str())
+        if json::string_field(case, "id") != Some(id)
+            || json::string_field(case, "profile") != Some(id)
+            || json::string_field(case, "file") != Some(file.as_str())
             || case.get("required") != Some(&Value::Bool(true))
         {
             return Err(format!("progressive membership changed at {id}"));
         }
         let path = root.join(FEATURE).join("inputs").join(file);
-        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if text(case, "sha256")? != sha256::hex(&bytes)
+        let bytes = crate::files::read(&path)?;
+        if case.text("sha256")? != sha256::hex(&bytes)
             || case.get("size") != Some(&Value::int(bytes.len() as u64))
         {
             return Err(format!("progressive input changed: {id}"));
@@ -120,7 +112,7 @@ fn validate(root: &Path, options: &Options) -> Result<(), String> {
                 .ok_or("missing outcome")?;
             let exit = i64::from(id == "legal-duplicate-44100" && role == "reference");
             if outcome.get("exit") != Some(&Value::int(exit))
-                || text(outcome, "stdout_sha256")?.len() != 64
+                || outcome.text("stdout_sha256")?.len() != 64
                 || (exit == 1
                     && outcome.get("stderr_contains")
                         != Some(&Value::strings([
@@ -153,7 +145,7 @@ fn validate(root: &Path, options: &Options) -> Result<(), String> {
         ("controls_sha256", "controls.json"),
         ("timing_corpus_sha256", "corpus.json"),
     ] {
-        if text(&provenance, field)? != crate::files::sha256(&root.join(FEATURE).join(file))? {
+        if provenance.text(field)? != crate::files::sha256(&root.join(FEATURE).join(file))? {
             return Err(format!("progressive provenance differs: {file}"));
         }
     }
@@ -238,14 +230,14 @@ fn bound_workers(root: &Path, identity: &Value) -> Result<(PathBuf, PathBuf, Val
     let candidate = build::candidate_worker(root, identity, "playback-worker")?;
     let reference_record = comparison::reference_named(identity, "ffmpeg-formats-native")?;
     let reference = root
-        .join(text(&reference_record, "path")?)
+        .join(reference_record.text("path")?)
         .canonicalize()
         .map_err(|e| e.to_string())?;
     if !reference.starts_with(
         root.join("target/harness")
             .canonicalize()
             .map_err(|e| e.to_string())?,
-    ) || text(&reference_record, "sha256")? != crate::files::sha256(&reference)?
+    ) || reference_record.text("sha256")? != crate::files::sha256(&reference)?
     {
         return Err("progressive reference changed; rebuild".into());
     }
@@ -265,7 +257,7 @@ fn proof_binding(root: &Path, identity: &Value, reference: &Value) -> Result<Val
             )),
         ),
         ("identity", identity.clone()),
-        ("candidate_sha256", Value::str(text(candidate, "sha256")?)),
+        ("candidate_sha256", Value::str(candidate.text("sha256")?)),
         ("reference", reference.clone()),
         (
             "contract_sha256",
@@ -384,9 +376,9 @@ fn check_artifacts(
                 .and_then(|value| value.get(role))
                 .ok_or("missing outcome")?;
             let read = |field| -> Result<Vec<u8>, String> {
-                let path = artifact_path(root, proof_path, text(outcome, field)?);
-                let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                if text(outcome, &format!("{field}_sha256"))? != sha256::hex(&bytes) {
+                let path = artifact_path(root, proof_path, outcome.text(field)?);
+                let bytes = crate::files::read(&path)?;
+                if outcome.text(&format!("{field}_sha256"))? != sha256::hex(&bytes) {
                     return Err(format!(
                         "{}: functional control {field} hash mismatch",
                         path.display()
@@ -427,7 +419,7 @@ pub(crate) fn validate_report_controls(
     manifest: &Value,
 ) -> Result<(), String> {
     if contract.get("functional_controls").is_none()
-        && contract.get("id").and_then(Value::as_str) != Some("progressive-ts188")
+        && json::string_field(contract, "id") != Some("progressive-ts188")
     {
         return Ok(());
     }
@@ -451,9 +443,9 @@ pub(crate) fn validate_report_controls(
         &Value::Bool(true),
         "attachment status",
     )?;
-    let path = artifact_path(root, report_path, text(attachment, "path")?);
-    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if text(attachment, "sha256")? != sha256::hex(&bytes) {
+    let path = artifact_path(root, report_path, attachment.text("path")?);
+    let bytes = crate::files::read(&path)?;
+    if attachment.text("sha256")? != sha256::hex(&bytes) {
         return Err("functional control proof hash mismatch".into());
     }
     let proof = json::parse_strict(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
@@ -479,7 +471,7 @@ fn check_trace(case: &Value, expected: &Value, finished: &worker::Finished) -> R
     if expected.get("exit") != Some(&Value::int(finished.code)) {
         return Err("exit differs from recorded outcome".into());
     }
-    if text(expected, "stdout_sha256")? != sha256::hex(&finished.stdout) {
+    if expected.text("stdout_sha256")? != sha256::hex(&finished.stdout) {
         return Err("literal stdout differs from recorded outcome".into());
     }
     if finished.code == 0 {
@@ -508,10 +500,7 @@ fn check_trace(case: &Value, expected: &Value, finished: &worker::Finished) -> R
         }
     } else {
         let stderr = std::str::from_utf8(&finished.stderr).map_err(|e| e.to_string())?;
-        let diagnostics = expected
-            .get("stderr_contains")
-            .and_then(Value::as_array)
-            .ok_or("missing refusal diagnostics")?;
+        let diagnostics = expected.list("stderr_contains")?;
         for diagnostic in diagnostics {
             if !stderr.contains(diagnostic.as_str().ok_or("invalid refusal diagnostic")?) {
                 return Err("reference refusal diagnostics differ".into());
@@ -536,7 +525,7 @@ fn trace_outcome(
         Ok(Some(finished)) => {
             for (suffix, bytes) in [("stdout", &finished.stdout), ("stderr", &finished.stderr)] {
                 let path = output.with_extension(suffix);
-                fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                crate::files::write(&path, bytes)?;
                 fields.push((suffix, Value::str(path.to_string_lossy())));
             }
             fields.extend([
@@ -562,8 +551,8 @@ fn check_controls(root: &Path, selected: &Options) -> Result<Option<Value>, Stri
     let mut results = Vec::new();
     let mut passed = true;
     for case in rows(&manifest)? {
-        let id = text(case, "id")?;
-        let input = selected.corpus.join(text(case, "file")?);
+        let id = case.text("id")?;
+        let input = selected.corpus.join(case.text("file")?);
         let mut outcomes = Vec::new();
         for (role, binary) in [
             ("candidate", &before.candidate),
@@ -574,11 +563,7 @@ fn check_controls(root: &Path, selected: &Options) -> Result<Option<Value>, Stri
                 OsString::from("progressive-trace"),
                 input.as_os_str().to_owned(),
             ];
-            for argument in case
-                .get("arguments")
-                .and_then(Value::as_array)
-                .ok_or("missing arguments")?
-            {
+            for argument in case.list("arguments")? {
                 argv.push(OsString::from(argument.as_str().ok_or("invalid argument")?));
             }
             let result = trace_outcome(case, role, &argv, &output.join(format!("{id}-{role}")))?;

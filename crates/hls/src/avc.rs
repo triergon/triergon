@@ -2,28 +2,24 @@
 //! H.222.0 §2.14.1 supplies the delimiter contract. Annex B and the RBSP
 //! prefixes used for active SPS/PPS resolution follow H.264 §7.3 and Annex B.
 
-use crate::pes::{PES_CORRUPT, clock_describes, lane_track};
+use crate::Life;
+use crate::compat::StartupSei;
+use crate::feed::AdmittedCarriage;
+use crate::pes::{PesRule, admit, clock_describes, take_payload};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
-    avc,
+    avc::{self, AUD, END_OF_SEQUENCE, END_OF_STREAM, FILLER_DATA, SEI},
     nal::{Codec, NalHeader},
 };
-use triergon_mpegts::compat::pes::{
-    CompactDemuxPacket, DemuxPacket, DemuxPayloadKind, DemuxTimeView, PayloadCursor,
-    RegisteredCarriage,
-};
-use triergon_mpegts::{pes::stream_id, transport::pid};
-use triergon_playback::{
-    TrackKey,
-    pes_feed::{PesInput, SpentLists},
-};
-use triergon_playback::{compat::pes::AdmittedCarriage, compat::pes::Carriage};
+use triergon_mpegts::AssemblyStep;
+use triergon_mpegts::compat::pes::Carriage;
+use triergon_mpegts::compat::pes::{DemuxTimeView, PayloadCursor, RegisteredCarriage};
+use triergon_mpegts::compat::pes::{PesInput, SpentLists};
+use triergon_mpegts::transport::pid;
 
 pub use triergon_framing::avc::AvcRaster;
 
-const SEI: u8 = 6;
-const AUD: u8 = 9;
 const PREFIX: &[u8] = &[0, 0, 0, 1];
 const LOOKAHEAD: usize = PREFIX.len() + 1;
 
@@ -139,19 +135,6 @@ impl AvcTsAccessUnit {
     }
 }
 
-/// One step of an [`AvcTsReader`].
-#[derive(Debug)]
-pub enum AvcTsStep {
-    /// Push the next PES, or `finish` after the last one.
-    NeedInput,
-    /// The work budget ran out: step again with more work.
-    Yield,
-    /// A complete access unit.
-    Ready(AvcTsAccessUnit),
-    /// After `finish`, every access unit has been returned.
-    End,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct Anchor {
     serial: u64,
@@ -168,6 +151,29 @@ struct PendingPes {
     may_reserve: bool,
     /// Bytes of the cursor's current span already read.
     offset: usize,
+}
+
+impl PendingPes {
+    // Keep span admission out of the byte-copy loop.
+    #[inline(never)]
+    fn admit_span(&mut self, pool: &Budget, work: &mut WorkBudget) -> Result<bool> {
+        if !work.try_charge(1) {
+            return Ok(false);
+        }
+        let bytes = self
+            .spans
+            .next_bytes()
+            .ok_or(Error::Invalid("AVC TS missing PES span"))?;
+        if !bytes.belongs_to(pool) {
+            return Err(Error::ForeignPool);
+        }
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len())
+            .ok_or(Error::Invalid("AVC TS PES payload extent"))?;
+        self.offset = 0;
+        Ok(true)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -267,9 +273,8 @@ pub struct AvcTsReader {
     bytes: BudgetVec<u8>,
     sps: BudgetVec<ParameterSet<AvcRaster>>,
     pps: BudgetVec<ParameterSet<u8>>,
-    allow_startup_sei: bool,
-    ended: bool,
-    failure: Option<Error>,
+    startup_sei: StartupSei,
+    life: Life,
     spent: SpentLists,
 }
 
@@ -280,7 +285,8 @@ impl AvcTsReader {
         if config.carriage != Carriage::Registered(RegisteredCarriage::Avc) {
             return Err(Error::Unsupported("HLS AVC needs selected AVC carriage"));
         }
-        if !matches!(config.track, TrackKey::Ts { program, pid: selected } if program != 0 && (1..pid::NULL).contains(&selected))
+        if config.track.program == 0
+            || !(1..pid::NULL).contains(&config.track.pid)
             || limits.maximum_access_unit_bytes == 0
             || limits.maximum_parameter_set_bytes == 0
         {
@@ -313,75 +319,38 @@ impl AvcTsReader {
             bytes: BudgetVec::new(pool),
             sps: BudgetVec::new(pool),
             pps: BudgetVec::new(pool),
-            allow_startup_sei: false,
-            ended: false,
-            failure: None,
+            startup_sei: StartupSei::RequireDelimiter,
+            life: Life::Open,
             spent: SpentLists::default(),
         })
     }
 
-    pub(crate) fn new_progressive(
+    pub(crate) fn with_startup(
         pool: &Budget,
         config: AdmittedCarriage,
         limits: AvcTsLimits,
+        startup_sei: StartupSei,
     ) -> Result<Self> {
         let mut reader = Self::new(pool, config, limits)?;
-        reader.allow_startup_sei = true;
+        reader.startup_sei = startup_sei;
         Ok(reader)
     }
 
-    /// Moves a PES only on acceptance. Drain to NeedInput before offering another.
-    pub fn push(
-        &mut self,
-        mailbox: &mut Option<DemuxPacket>,
-        clock: DemuxTimeView,
-    ) -> Result<bool> {
-        self.push_packet(mailbox, &clock)
-    }
-
-    /// Accept the same PES facts through borrowed logical carrier ranges.
-    /// The mailbox is moved only after the ordinary admission checks succeed.
-    pub fn push_compact(
-        &mut self,
-        mailbox: &mut Option<CompactDemuxPacket>,
-        clock: &DemuxTimeView,
-    ) -> Result<bool> {
-        self.push_packet(mailbox, clock)
-    }
-
-    pub(crate) fn push_packet<P: PesInput>(
+    /// Takes the PES from the mailbox only on acceptance. Returns `false` for an
+    /// empty mailbox or while a previous PES is pending. Drain to `NeedPayload`
+    /// before retrying an occupied mailbox.
+    /// The mailbox may hold a PES with owned spans or a compact carrier payload.
+    pub fn push<P: PesInput>(
         &mut self,
         mailbox: &mut Option<P>,
         clock: &DemuxTimeView,
     ) -> Result<bool> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        if self.ended {
-            return Err(Error::Invalid("AVC TS input after EOF"));
-        }
-        if self.pending_pes.is_some() {
-            return Ok(false);
-        }
-        let Some(packet) = mailbox.as_ref() else {
+        self.life.require_open("AVC TS input after EOF")?;
+        let Some(packet) = mailbox.as_ref().filter(|_| self.pending_pes.is_none()) else {
             return Ok(false);
         };
         let packet = packet.facts();
-        if !lane_track(self.config.track, self.config.configuration_epoch, &packet)
-            || !stream_id::VIDEO.contains(&packet.source_header.stream_id)
-        {
-            return Err(Error::Invalid("AVC TS PES track or configuration"));
-        }
-        if packet.flags & PES_CORRUPT != 0
-            || packet.payload_kind == DemuxPayloadKind::DeclaredIncomplete
-            || packet.empty
-            || packet.payload_len == 0
-        {
-            return Err(Error::Invalid("AVC TS corrupt or empty PES"));
-        }
-        if !packet.payload_budget.same_pool(&self.pool) {
-            return Err(Error::ForeignPool);
-        }
+        admit(&self.config, &packet, &self.pool, PesRule::Avc, true)?;
         let origin = (packet.source_origin.source, packet.source_epochs.clock);
         if self
             .source_clock_epoch
@@ -402,13 +371,10 @@ impl AvcTsReader {
         }
         self.source_clock_epoch = Some(origin);
         let remaining = packet.payload_len;
-        if let Some(packet) = mailbox.take() {
-            let (payload, mut header) = packet.into_parts();
-            header.clear();
-            self.spent.header = Some(header);
+        if let Some(spans) = take_payload(mailbox, &mut self.spent) {
             self.pending_pes = Some(PendingPes {
                 remaining,
-                spans: payload.into_cursor(),
+                spans,
                 may_reserve: true,
                 offset: 0,
             });
@@ -456,14 +422,20 @@ impl AvcTsReader {
 
     /// Seal only after definitive segment EOF. Already provided bytes drain.
     pub fn finish(&mut self) {
-        self.ended = true;
+        if matches!(self.life, Life::Open) {
+            self.life = Life::Ending;
+        }
     }
 
     /// Assembles the pushed bytes within `work`. Fails with `Truncated` when the input
     /// ends inside a unit, and with `Limit` past a limit. A failure other than
     /// allocation or backpressure is final: later steps return it again.
-    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<AvcTsStep> {
-        if let Some(error) = self.failure {
+    pub fn step(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<AssemblyStep<AvcTsAccessUnit>> {
+        if let Life::Failed(error) = self.life {
             return Err(error);
         }
         let step = self.advance(work, cancel);
@@ -477,7 +449,7 @@ impl AvcTsReader {
     #[cold]
     fn fail(&mut self, error: Error) {
         if !matches!(error, Error::Allocation | Error::Backpressure { .. }) {
-            self.failure = Some(error);
+            self.life = Life::Failed(error);
             self.pending_pes = None;
             self.bytes = BudgetVec::new(&self.pool);
             self.sps = BudgetVec::new(&self.pool);
@@ -485,14 +457,18 @@ impl AvcTsReader {
         }
     }
 
-    fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<AvcTsStep> {
+    fn advance(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<AssemblyStep<AvcTsAccessUnit>> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             if let Some(next) = self.next_nal {
                 if !work.try_charge(1) {
-                    return Ok(AvcTsStep::Yield);
+                    return Ok(AssemblyStep::Yield);
                 }
                 if let Some(nal) = self.nal {
                     self.end_nal(nal)?;
@@ -510,12 +486,12 @@ impl AvcTsReader {
                             },
                             ..next
                         })?;
-                        return Ok(AvcTsStep::Ready(result));
+                        return Ok(AssemblyStep::Output(result));
                     }
                     self.begin(next)?;
                 } else {
                     if self.unit.is_none()
-                        && !(self.allow_startup_sei
+                        && !(self.startup_sei == StartupSei::AllowSamePes
                             && self.unit_serial == 0
                             && next.kind == SEI
                             && next.prefix.anchor.is_some())
@@ -528,13 +504,13 @@ impl AvcTsReader {
                 }
                 continue;
             }
-            if let Some(PendingPes {
-                spans,
-                remaining,
-                may_reserve,
-                offset,
-            }) = &mut self.pending_pes
-            {
+            if let Some(pending) = &mut self.pending_pes {
+                let PendingPes {
+                    spans,
+                    remaining,
+                    may_reserve,
+                    offset,
+                } = pending;
                 if let Some(span) = spans.current_bytes() {
                     let span_len = span.len();
                     if *offset == span_len {
@@ -544,7 +520,7 @@ impl AvcTsReader {
                     let available = &span.as_ref()[*offset..];
                     let count = available.len().min(work.remaining().min(4096) as usize);
                     if count == 0 {
-                        return Ok(AvcTsStep::Yield);
+                        return Ok(AssemblyStep::Yield);
                     }
                     let first = available[0];
                     // Within a NAL, isolated zeros followed by data cannot
@@ -562,7 +538,9 @@ impl AvcTsReader {
                     append(&mut self.bytes, &available[..copy], limit, |len, growth| {
                         // Once a slice has started, parameter set processing for
                         // this picture is complete.
-                        self.nal.as_ref().filter(|nal| matches!(nal.kind, 1 | 5))?;
+                        self.nal
+                            .as_ref()
+                            .filter(|nal| matches!(nal.kind, avc::SLICE | avc::IDR))?;
                         if !*may_reserve {
                             return None;
                         }
@@ -600,40 +578,30 @@ impl AvcTsReader {
                         .take()
                         .map(|pending| pending.spans.into_spans());
                 } else {
-                    if !work.try_charge(1) {
-                        return Ok(AvcTsStep::Yield);
+                    if !pending.admit_span(&self.pool, work)? {
+                        return Ok(AssemblyStep::Yield);
                     }
-                    let bytes = spans
-                        .next_bytes()
-                        .ok_or(Error::Invalid("AVC TS missing PES span"))?;
-                    if !bytes.belongs_to(&self.pool) {
-                        return Err(Error::ForeignPool);
-                    }
-                    *remaining = remaining
-                        .checked_sub(bytes.len())
-                        .ok_or(Error::Invalid("AVC TS PES payload extent"))?;
-                    *offset = 0;
                     continue;
                 }
             }
-            if !self.ended {
-                return Ok(AvcTsStep::NeedInput);
+            if !matches!(self.life, Life::Ending) {
+                return Ok(AssemblyStep::NeedPayload);
             }
             if self.prefix.is_some() || (self.unit.is_none() && !self.bytes.is_empty()) {
                 return Err(Error::Truncated);
             }
             if self.unit.is_none() {
-                return Ok(AvcTsStep::End);
+                return Ok(AssemblyStep::Finished);
             }
             if !work.try_charge(1) {
-                return Ok(AvcTsStep::Yield);
+                return Ok(AssemblyStep::Yield);
             }
             let end = self.bytes.len();
             if let Some(nal) = self.nal {
                 self.end_nal(nal)?;
                 self.nal = None;
             }
-            return self.emit(end).map(AvcTsStep::Ready);
+            return self.emit(end).map(AssemblyStep::Output);
         }
     }
 
@@ -714,9 +682,9 @@ impl AvcTsReader {
         match nal.kind {
             AUD if matches!(payload, [value] if value & 0x1f == 0x10) => {}
             AUD => return Err(Error::Invalid("AVC access unit delimiter RBSP")),
-            1 | 5 => {
+            avc::SLICE | avc::IDR => {
                 let (first_mb, _, pps) = avc::read_slice_prefix(payload)?;
-                let idr = nal.kind == 5;
+                let idr = nal.kind == avc::IDR;
                 if let Some(picture) = unit.picture {
                     if picture.pps != pps || picture.idr != idr || first_mb == 0 {
                         return Err(Error::Unsupported(
@@ -732,7 +700,7 @@ impl AvcTsReader {
                     unit.picture = Some(Picture { pps, idr });
                 }
             }
-            7 | 8 => {
+            avc::SPS | avc::PPS => {
                 if unit.picture.is_some() {
                     return Err(Error::Invalid("AVC parameter set after picture slices"));
                 }
@@ -743,13 +711,13 @@ impl AvcTsReader {
                         maximum: self.limits.maximum_parameter_set_bytes,
                     });
                 }
-                if nal.kind == 7 {
+                if nal.kind == avc::SPS {
                     remember(&mut self.sps, self.unit_serial, raw, avc::read_sps_raster)?;
                 } else {
                     remember(&mut self.pps, self.unit_serial, raw, avc::read_pps_ids)?;
                 }
             }
-            SEI | 10 | 11 | 12 => {}
+            SEI | END_OF_SEQUENCE | END_OF_STREAM | FILLER_DATA => {}
             _ => return Err(Error::Unsupported("AVC TS NAL type")),
         }
         Ok(())

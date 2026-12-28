@@ -3,6 +3,7 @@
 //! a general fix and fails closed when anything it was reviewed against changes.
 
 use crate::json::Value;
+use crate::json::string_field as s;
 
 pub(crate) const BASE_WORK_FIELDS: [&str; 3] = ["packets", "bytes", "digest"];
 
@@ -156,10 +157,6 @@ pub(crate) fn parity_work_valid(proof: &Value, fields: &[String]) -> bool {
     })
 }
 
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
 /// The rule that applies to `case`, if any.
 pub fn rule_for<'a>(
     case: &Value,
@@ -263,9 +260,7 @@ pub fn measurable(record: &Value) -> Result<(), String> {
 }
 
 pub fn reference_summary(record: &Value) -> Value {
-    Value::object(
-        ["id", "sha256", "kind"].map(|k| (k, record.get(k).cloned().unwrap_or(Value::Null))),
-    )
+    Value::object(["id", "sha256", "kind"].map(|k| (k, crate::json::or_null(record, k))))
 }
 
 /// The exact selected worker hashes of a recorded case, or why its evidence
@@ -314,7 +309,7 @@ pub fn validate_case_evidence(
         }
         let reviewed = Value::object([
             ("status", Value::str("reviewed")),
-            ("rule", rule.get("id").cloned().unwrap_or(Value::Null)),
+            ("rule", crate::json::or_null(rule, "id")),
         ]);
         if !parity
             .get("raw_native_disposition")
@@ -341,10 +336,7 @@ pub fn validate_case_evidence(
     };
     Ok(Value::object([
         ("candidate", candidate.cloned().unwrap_or(Value::Null)),
-        (
-            "reference",
-            measured.get("sha256").cloned().unwrap_or(Value::Null),
-        ),
+        ("reference", crate::json::or_null(&measured, "sha256")),
     ]))
 }
 

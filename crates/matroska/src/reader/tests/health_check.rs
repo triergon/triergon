@@ -4,6 +4,7 @@ use crate::ebml_kit::{element, mkv};
 use crate::reader::*;
 use crate::reader_kit::source_reader;
 use crate::storage::PayloadOwnership;
+use crate::test_kit::window;
 use triergon_core::Bytes;
 
 fn reader(pool: &Budget, length: u64) -> Reader {
@@ -20,6 +21,26 @@ fn no_cancel() -> AtomicBool {
 }
 
 #[test]
+fn a_failed_block_read_requires_seek_or_reset() {
+    use crate::ebml_kit::{cluster, simple, track};
+    let tracks = element(0x1654ae6b, &track(1, 1, &[]));
+    let cluster = cluster(0, simple(1, 0, 0x84, &[1, 1, 2, 3]));
+    let mut reader = BlockingReader::open(
+        BlockingSource::stream(std::io::Cursor::new(mkv(&[tracks, cluster].concat()))),
+        Limits::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        reader.next_typed_packet(&no_cancel()),
+        Err(Error::Invalid("fixed lace remainder"))
+    ));
+    assert!(matches!(
+        reader.next_typed_packet(&no_cancel()),
+        Err(Error::Closed)
+    ));
+}
+
+#[test]
 fn health_check_cancel_is_sticky_releases_input_but_preserves_alias() {
     let pool = Budget::new(4096).unwrap();
     let base = pool.used();
@@ -27,7 +48,7 @@ fn health_check_cancel_is_sticky_releases_input_but_preserves_alias() {
     let request = r.request();
     let parent = Bytes::copy_from_slice(&pool, &[23; 160]).unwrap();
     let alias = parent.slice(16..48).unwrap();
-    r.provide(&InputWindow::new(request.source, request.token.clone(), 0, alias.clone()).unwrap())
+    r.provide(&InputWindow::new(request.source, request.token, 0, alias.clone()).unwrap())
         .unwrap();
     let charged = pool.used();
     let mut work = WorkBudget::new(0);
@@ -110,7 +131,9 @@ fn health_check_entry_cancel_precedes_metadata_failure_and_survives_flag_clear()
     assert!(matches!(
         r.stream
             .step_demux_mode(&mut work, &no_cancel(), None, false),
-        Err(Error::Policy("metadata"))
+        Err(Error::Limit { requested, maximum })
+            if requested == r.stream.limits.metadata_bytes + 1
+                && maximum == r.stream.limits.metadata_bytes
     ));
 }
 
@@ -160,68 +183,26 @@ fn fixture() -> Vec<u8> {
     .concat())
 }
 
-fn event(step: &Step<Event, Backpressure>) -> String {
-    match step {
-        Step::NeedInput(req) => format!(
-            "need:{}/{}/{}",
-            req.offset,
-            req.maximum,
-            req.token.request()
-        ),
-        Step::Yield => "yield".into(),
-        Step::Backpressure(Backpressure {
-            requested,
-            available,
-        }) => format!("pressure:{requested}/{available}"),
-        Step::End(_) => "end".into(),
-        Step::Ready(Event::Envelope(ElementEvent::Start(h))) => {
-            format!("start:{}/{}/{}", h.id, h.start, h.data)
-        }
-        Step::Ready(Event::Envelope(ElementEvent::End { id, offset, .. })) => {
-            format!("close:{id}/{offset}")
-        }
-        Step::Ready(Event::Envelope(ElementEvent::Skipped(h))) => {
-            format!("skip:{}/{}", h.id, h.start)
-        }
-        Step::Ready(Event::Envelope(ElementEvent::Leaf { header, data })) => {
-            format!(
-                "leaf:{}/{}/{:?}",
-                header.id,
-                data.retained_capacity(),
-                data.as_ref()
-            )
-        }
-        Step::Ready(Event::Configuration(c)) => {
-            format!("configuration:{}/{}", c.tracks().len(), c.revision())
-        }
-        Step::Ready(Event::Document(_)) => "document".into(),
-        Step::Ready(Event::Packet(p)) => format!(
-            "packet:{:?}/{}/{:?}",
-            p.packet.pts_ns,
-            p.packet.data.retained_capacity(),
-            p.packet.data.as_ref()
-        ),
-        Step::Ready(Event::Seek(_)) => panic!("sequential fixture must not seek"),
-    }
-}
-fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
+fn check_source(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
     let raw = fixture();
     let pool = Budget::new(256 * 1024).unwrap();
     let base = pool.used();
-    let mut r = Reader::new_with_payload_ownership(
+    let mut r = Reader::with_options(
         &pool,
         SourceId(29001),
-        SourceCapabilities {
-            length: Some(raw.len() as u64),
-            random_access: true,
-        },
-        Limits::default(),
-        8192,
-        if shared {
+        ReaderOptions::new(
+            SourceCapabilities {
+                length: Some(raw.len() as u64),
+                random_access: true,
+            },
+            Limits::default(),
+            8192,
+        )
+        .with_payload_ownership(if shared {
             PayloadOwnership::SharedBounded
         } else {
             PayloadOwnership::OwnedExact
-        },
+        }),
     )
     .unwrap();
     let stop = if tail.is_some() {
@@ -230,7 +211,6 @@ fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
         raw.len()
     };
     let mut aliases = Vec::new();
-    let mut rows = Vec::new();
     let mut packets = Vec::new();
     let mut done = false;
     for index in 0..100_000 {
@@ -242,18 +222,6 @@ fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
         if allowance == 0 {
             assert_eq!(r.position(), before);
         }
-        let text = match &step {
-            Ok(step) => event(step),
-            Err(error) => format!("error:{error:?}"),
-        };
-        rows.push(format!(
-            "{}/{}/{}/{}/{}",
-            r.position(),
-            work.spent(),
-            r.stream.metadata_used,
-            pool.used(),
-            text
-        ));
         match step {
             Ok(Step::NeedInput(req)) => {
                 let at = req.offset as usize;
@@ -277,11 +245,11 @@ fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
                     let owner = Bytes::copy_from_slice(&pool, &hidden).unwrap();
                     let bytes = owner.slice(16..16 + end - at).unwrap();
                     aliases.push(owner);
-                    r.provide(&InputWindow::new(req.source, req.token, req.offset, bytes).unwrap())
-                        .unwrap();
+                    r.provide(&window(req, bytes)).unwrap();
                 }
             }
             Ok(Step::Ready(Event::Packet(packet))) => packets.push(packet),
+            Ok(Step::Ready(Event::Seek(_))) => panic!("sequential fixture must not seek"),
             Ok(Step::End(_)) => {
                 assert!(tail.is_none());
                 done = true;
@@ -302,35 +270,30 @@ fn trace(quantum: u64, chunk: usize, shared: bool, tail: Option<bool>) {
     }
     assert!(done, "bounded trace must finish");
     assert_eq!(packets.len(), if tail.is_none() { 3 } else { 2 });
-    if tail.is_none() {
-        for (index, p) in packets.iter().enumerate() {
-            assert_eq!(p.packet.data.as_ref(), &[b'a' + index as u8]);
-            assert_eq!(p.packet.pts_ns, Some(index as i64 * 1_000_000));
-        }
+    for (index, p) in packets.iter().enumerate() {
+        assert_eq!(p.packet.data.as_ref(), &[b'a' + index as u8]);
+        assert_eq!(p.packet.pts_ns, Some(index as i64 * 1_000_000));
     }
-    eprintln!(
-        "INNER_GUARD_TRACE quantum={quantum} chunk={chunk} shared={shared} tail={tail:?} rows={rows:?}"
-    );
     drop(r);
     assert!(pool.used() >= base);
     drop((packets, aliases));
     assert_eq!(pool.used(), base);
 }
 #[test]
-fn health_check_metadata_commits_zero_work_fragmented_hidden_owners_trace() {
+fn fragmented_metadata_and_packet_owners_obey_work_and_pool_bounds() {
     for shared in [false, true] {
         for quantum in [1, 7, 8192] {
             for chunk in [1, 7, 64, 8192] {
-                trace(quantum, chunk, shared, None);
+                check_source(quantum, chunk, shared, None);
             }
         }
     }
 }
 #[test]
-fn health_check_late_transport_and_eof_trace_remain_distinct() {
+fn transport_failure_and_truncation_keep_their_errors_after_packets() {
     for tail in [false, true] {
         for quantum in [1, 7, 8192] {
-            trace(quantum, 7, true, Some(tail));
+            check_source(quantum, 7, true, Some(tail));
         }
     }
 }

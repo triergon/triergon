@@ -48,11 +48,7 @@ fn parse(text: &str) -> Fixture {
         match fields[0] {
             "options" => fixture.forced_only = fields[1] == "forced_only=1",
             "packet" => fixture.packets.push((
-                Clock {
-                    pts: clock(fields[1]),
-                    dts: clock(fields[2]),
-                    timebase,
-                },
+                Clock::timestamps(clock(fields[1]), clock(fields[2]), timebase),
                 hex(fields[3]),
             )),
             _ => writeln!(fixture.expected, "{line}").unwrap(),

@@ -51,6 +51,9 @@ entry count and charged payload bytes after each access. The script starts with
 The budget fits `SLOTS` entry estimates plus the specified extra bytes. Holding a
 key looks it up and retains one caller handle until release.
 
+`store-fold`, `store-bench` and `store-memory` run the same script through
+the standard result protocol. Bench mode takes `ITERATIONS` after `FILE`.
+
 `store-overhead` prints the native zero-payload entry charge. Total used bytes
 include the pool's own charge, the charge for each retained entry and the charged
 payload bytes. The independent oracle takes the manifest's recorded estimate.

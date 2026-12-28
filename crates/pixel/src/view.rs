@@ -78,6 +78,33 @@ impl SampleAspectRatio {
         height: NonZeroU32::MIN,
     };
 
+    /// Table E.1 sample aspect ratio for an AVC or HEVC `aspect_ratio_idc`.
+    /// Returns `None` for the unspecified, reserved and extended codes.
+    #[inline]
+    pub fn from_avc_hevc_idc(idc: u8) -> Option<Self> {
+        const RATIOS: [(u32, u32); 16] = [
+            (1, 1),
+            (12, 11),
+            (10, 11),
+            (16, 11),
+            (40, 33),
+            (24, 11),
+            (20, 11),
+            (32, 11),
+            (80, 33),
+            (18, 11),
+            (15, 11),
+            (64, 33),
+            (160, 99),
+            (4, 3),
+            (3, 2),
+            (2, 1),
+        ];
+        let index = usize::from(idc.checked_sub(1)?);
+        let &(width, height) = RATIOS.get(index)?;
+        Self::new(width, height)
+    }
+
     /// `width:height`; `None` when either is zero, as a stream writes an unspecified ratio.
     #[inline]
     pub const fn new(width: u32, height: u32) -> Option<Self> {

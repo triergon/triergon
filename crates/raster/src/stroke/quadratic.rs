@@ -63,12 +63,8 @@ impl Spline for Quadratic {
 
     type Controls = [(Vector, DVector); 1];
 
-    fn start(&self) -> Vector {
-        self.points[0]
-    }
-
-    fn end(&self) -> Vector {
-        self.points[2]
+    fn endpoints(&self) -> [Vector; 2] {
+        [self.points[0], self.points[2]]
     }
 
     fn normals(&self) -> [Normal; 2] {

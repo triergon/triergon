@@ -45,7 +45,7 @@ fn packets<C: ContainerReader>(
 ) -> Vec<(TrackId, Vec<u8>, Option<i64>, RandomAccess)> {
     let cancel = AtomicBool::new(false);
     let mut out = Vec::new();
-    loop {
+    for _ in 0..1024 {
         match reader.step(&mut WorkBudget::new(4096), &cancel).unwrap() {
             Step::Ready(Event::Packet(p)) => {
                 out.push((p.track(), p.payload().to_vec(), p.pts(), p.random_access()));
@@ -71,6 +71,7 @@ fn packets<C: ContainerReader>(
             Step::End(_) => return out,
         }
     }
+    panic!("neutral reader did not reach end of stream");
 }
 
 #[test]

@@ -9,7 +9,6 @@
     clippy::unwrap_used,
     clippy::expect_used
 )]
-mod bits;
 mod books;
 pub mod compat;
 mod dct;
@@ -27,15 +26,14 @@ pub(crate) mod tables;
 pub(crate) mod vq;
 mod x96;
 
-#[cfg(test)]
-mod synthetic;
-
 pub use pack::Packing;
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
+pub use triergon_codec::{
+    AudioFrame, Budget, ChannelLayout, Concealment, DecodeError, Error, Speaker,
+};
 
 use compat::ffmpeg::Policy;
 use frame::FrameDecoder;
-use triergon_codec::{AudioDecoder, BudgetVec, DownmixLevels};
+use triergon_codec::{AudioDecoder, BudgetVec, Decoded};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,57 +89,70 @@ impl Decoder {
         Self::with_policy_in(Policy::default(), budget)
     }
 
-    /// A decoder with an explicit synthesis prototype, charging the caller's pool.
+    /// A decoder with explicit synthesis and history conventions, charging the caller's pool.
     pub fn with_policy_in(policy: Policy, budget: &Budget) -> Self {
         Self {
             scratch: BudgetVec::new(budget),
-            frames: FrameDecoder::new(budget, policy.prototype()),
+            frames: FrameDecoder::new(budget, policy),
         }
     }
 
-    /// Drop all history (filter bank, LFE and ADPCM) after a seek or discontinuity.
+    /// Selects synthesis and history conventions and clears history if they change.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.frames.set_policy(policy);
+        self
+    }
+
+    /// Drops all history (filter bank, LFE and ADPCM) after a seek or discontinuity.
     pub fn reset(&mut self) {
         self.frames.reset();
     }
 
     /// Decodes exactly one DTS core frame.
-    /// Replaces `out`; a refusal leaves `samples_per_channel == 0`.
+    /// Replaces `out`; a refusal leaves `samples_per_channel == 0`. The report names what
+    /// was missing, cut short or left unchecked.
     ///
     /// # Errors
     ///
     /// Refuses malformed core frames, unsupported extensions and frames that exceed
     /// the decoder's storage limit.
-    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        let result = self.decode_frame(au, out);
+    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
+        let result = self.decode_core(au, out);
         if result.is_err() {
             out.clear();
         }
         result
     }
 
-    fn decode_frame(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
+    fn decode_core(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
         // A failed frame is dropped without touching the synthesis, LFE or ADPCM history,
         // so the next frame continues as if the failed one were absent (FFmpeg's
         // behaviour; checked with the synthetic `bad_dsync5` stream).
-        let packing = Packing::detect(au).ok_or(DecodeError::Invalid("no DTS core sync"))?;
-        let frame = match packing {
-            Packing::Be16 => au,
-            _ => pack::normalize(au, packing, &mut self.scratch)?,
-        };
-        self.frames.decode_normalized(frame, out)
+        let packing = Packing::detect(au).ok_or_else(|| non_core_input(au))?;
+        let frame = pack::normalize(au, packing, &mut self.scratch)?;
+        self.frames.decode(frame, out)
+    }
+}
+
+#[cold]
+fn non_core_input(au: &[u8]) -> DecodeError {
+    // ETSI TS 102 114 §7.5.1 distinguishes the extension substream sync word.
+    if au.starts_with(&[0x64, 0x58, 0x20, 0x25]) {
+        DecodeError::Unsupported("DTS-HD extension substream")
+    } else {
+        DecodeError::Invalid("no DTS core sync")
     }
 }
 
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
-        Decoder::decode(self, au, out)?;
-        Ok(None)
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
+        Ok(Decoded {
+            downmix: None,
+            concealment: Decoder::decode(self, au, out)?,
+        })
     }
 
     fn reset(&mut self) {

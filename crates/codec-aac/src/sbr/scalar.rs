@@ -2,7 +2,7 @@
 //! generation computes from the covariances, and of the Parametric Stereo hybrid filters:
 //! the default code, and the arithmetic the `simd` forms reproduce lane by lane.
 
-use super::{Covariance, NUM_TIME_SLOTS, XL_LEN, predictor};
+use super::{Covariance, NUM_TIME_SLOTS, Prediction, XL_LEN, predictor};
 use crate::fft::Cpx;
 
 /// The analysis input step and window sums: writes the 32 new samples (oldest first)
@@ -89,7 +89,7 @@ pub(super) fn synthesis_window(v: &[f32; 1280], w: &[f32; 640], scale: f32, out:
 }
 
 /// The prediction coefficients of each band of `xl`, into `alpha`.
-pub(super) fn predictors(xl: &[[Cpx; XL_LEN]], alpha: &mut [(Cpx, Cpx)]) {
+pub(super) fn predictors(xl: &[[Cpx; XL_LEN]], alpha: &mut [Prediction]) {
     for (x, a) in xl.iter().zip(alpha) {
         *a = predictor(&covariance(x));
     }

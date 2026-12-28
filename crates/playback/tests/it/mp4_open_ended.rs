@@ -1,6 +1,6 @@
 use crate::support::golds::mp4 as regular_gold;
 use crate::support::golds::progressive as fragment_gold;
-use crate::support::{off, packets, read, run_open};
+use crate::support::{bounded, off, packets, read, run_open};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -60,7 +60,7 @@ impl Source for FiniteSource {
             assert!(w.try_charge(1));
             return Ok(SourceReply::Failed {
                 source: r.source,
-                token: r.token.clone(),
+                token: r.token,
                 failure: SourceFailure::Transport,
             });
         }
@@ -130,7 +130,7 @@ fn make(
     raw: &[u8],
     known: Option<u64>,
     allow_end: bool,
-) -> (Player<FiniteSource>, Budget, Arc<Signals>) {
+) -> (QueuedPlayer<FiniteSource>, Budget, Arc<Signals>) {
     let (opened, b, signals) = opened(raw, known, allow_end);
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
     for _ in 0..200_000 {
@@ -142,7 +142,7 @@ fn make(
     let engine =
         Engine::mp4_progressive(opened.input, plan, 1 << 20, ProgressiveLimits::default()).unwrap();
     (
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,
@@ -195,7 +195,12 @@ fn check_fragment(out: &[Output], name: &str) {
         assert!(p.occurrence.is_none());
     }
 }
-fn parked() -> (Player<FiniteSource>, Budget, Arc<Signals>, Vec<Output>) {
+fn parked() -> (
+    QueuedPlayer<FiniteSource>,
+    Budget,
+    Arc<Signals>,
+    Vec<Output>,
+) {
     let (mut p, b, signals) = make(REGULAR, None, false);
     let mut out = Vec::new();
     for _ in 0..200_000 {
@@ -281,7 +286,7 @@ fn open_ended_starvation_empty_data_pause_and_workzero_are_not_eof() {
     let empty = SourceReply::Data(
         InputWindow::new(
             ID,
-            request.token.clone(),
+            request.token,
             request.offset,
             Bytes::copy_from_slice(&b, &[]).unwrap(),
         )
@@ -342,7 +347,7 @@ fn open_ended_borrowed_end_requires_current_source_and_pool() {
     assert!(matches!(
         p.provide(&SourceReply::End {
             source: SourceId(999),
-            token: r.token.clone()
+            token: r.token
         }),
         Err(Error::SourceMismatch)
     ));
@@ -367,7 +372,7 @@ fn open_ended_borrowed_end_requires_current_source_and_pool() {
     assert!(p.pending_request().is_some());
     let end = SourceReply::End {
         source: ID,
-        token: r.token.clone(),
+        token: r.token,
     };
     assert!(p.provide(&end).unwrap());
     drop(end);
@@ -492,7 +497,7 @@ fn open_ended_empty_declared_samples_are_source_facts_before_end() {
     assert_eq!(packets(&out).len(), 9);
 }
 #[test]
-fn open_ended_unproven_native_and_unattached_completion_are_refused() {
+fn open_ended_unproven_demux_and_unattached_completion_are_refused() {
     let (opened, _, _) = opened(REGULAR, None, false);
     assert!(
         matches!(opened.movie.read_scope(), MetadataReadScope::FrontMetadataBeforeMdat(h) if h.size.is_none())
@@ -502,7 +507,7 @@ fn open_ended_unproven_native_and_unattached_completion_are_refused() {
         Err(Error::Unsupported(_))
     ));
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !index.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+    bounded("MP4 plan", || index.poll(&mut WorkBudget::new(1), &off())).unwrap();
     let plan = index.finish().unwrap();
     assert!(matches!(
         Engine::mp4(opened.input, plan, 1 << 20),

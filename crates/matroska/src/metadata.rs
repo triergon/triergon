@@ -2,26 +2,24 @@
 //!
 //! A document owns its input once. Compact nodes index that shared storage;
 //! neither binary attachment data nor strings are copied into each view.
-use crate::{
-    Error, Result, ebml,
-    storage::{SharedBytes, StorageVec},
+use crate::ids::{
+    ATTACHED_FILE, CHAP_COUNTRY, CHAP_LANGUAGE, CHAP_LANGUAGE_BCP_47, CHAP_PROCESS,
+    CHAP_PROCESS_CODEC_ID, CHAP_PROCESS_COMMAND, CHAP_PROCESS_TIME, CHAP_STRING, CHAPTER_ATOM,
+    CHAPTER_DISPLAY, CHAPTER_FLAG_ENABLED, CHAPTER_FLAG_HIDDEN, CHAPTER_PHYSICAL_EQUIV,
+    CHAPTER_SEGMENT_EDITION_UID, CHAPTER_STRING_UID, CHAPTER_TIME_END, CHAPTER_TIME_START,
+    CHAPTER_TRACK, CHAPTER_TRACK_UID, CHAPTER_UID, EDITION_ENTRY, EDITION_FLAG_DEFAULT,
+    EDITION_FLAG_HIDDEN, EDITION_FLAG_ORDERED, EDITION_UID, FILE_DATA, FILE_DESCRIPTION,
+    FILE_MEDIA_TYPE, FILE_NAME, FILE_UID, MUXING_APP, SIMPLE_TAG, TAG, TAG_DEFAULT, TAG_LANGUAGE,
+    TAG_LANGUAGE_BCP_47, TAG_NAME, TAG_STRING, TARGET_TYPE, TARGET_TYPE_VALUE, TARGETS,
+    TIMESTAMP_SCALE, TITLE, WRITING_APP,
 };
+use crate::{Error, Result, ebml, storage::SharedBytes};
 use std::{mem::size_of, ops::Range, sync::Arc};
-use triergon_core::{Budget, Reservation};
+use triergon_core::{Budget, BudgetVec, Reservation};
 
-/// EBML element ID of Info, the [`Document::kind`] of segment information.
-pub const INFO: u64 = 0x1549a966;
-/// EBML element ID of Attachments, the [`Document::kind`] of attached files.
-pub const ATTACHMENTS: u64 = 0x1941a469;
-/// EBML element ID of Chapters, the [`Document::kind`] of editions and chapters.
-pub const CHAPTERS: u64 = 0x1043a770;
-/// EBML element ID of Tags, the [`Document::kind`] of tags.
-pub const TAGS: u64 = 0x1254c367;
-pub(crate) const SEGMENT: u64 = 0x18538067;
-pub(crate) const CLUSTER: u64 = 0x1f43b675;
-pub(crate) const TRACKS: u64 = 0x1654ae6b;
-pub(crate) const CUES: u64 = 0x1c53bb6b;
-pub(crate) const SEEK_HEAD: u64 = 0x114d9b74;
+pub use crate::ids::{ATTACHMENTS, CHAPTERS, INFO, TAGS};
+pub(crate) use crate::ids::{CLUSTER, CUES, SEEK_HEAD, SEGMENT, TRACKS};
+use crate::ids::{TAG_ATTACHMENT_UID, TAG_CHAPTER_UID, TAG_EDITION_UID, TAG_TRACK_UID};
 
 /// The Segment children that carry metadata: every level-one element except Cluster.
 pub(crate) fn is_segment_metadata(id: u64) -> bool {
@@ -39,12 +37,15 @@ struct Node {
     parent: u16,
 }
 
+// EBML element IDs use at most 29 bits. The high bit excludes passed-over UIDs from validation.
+const REPEATED_UID: u32 = 1 << 31;
+
 /// One validated Info, Chapters, Tags or Attachments element: its payload and a
 /// preorder arena of its nodes. Readers hand it out as a [`SharedDocument`].
 #[derive(Debug)]
 pub struct Document {
     raw: SharedBytes,
-    nodes: StorageVec<Node>,
+    nodes: BudgetVec<Node>,
     attachment_bytes: usize,
     source_offset: Option<u64>,
     // Reserve the enclosing Arc/object before Arc::new; release children first.
@@ -113,7 +114,7 @@ impl<'a> Element<'a> {
     }
     /// The EBML element ID, marker bits included.
     pub fn id(self) -> u64 {
-        u64::from(self.doc.nodes[self.index as usize].id)
+        u64::from(self.doc.nodes[self.index as usize].id & !REPEATED_UID)
     }
     /// Byte range of the payload within [`Document::raw`]; all of it for the root.
     pub fn range(self) -> Range<usize> {
@@ -128,7 +129,7 @@ impl<'a> Element<'a> {
         // nodes at twelve bytes. During construction, LEN remains authoritative:
         // a completed prefix tail need not be the final raw-source child yet.
         let n = self.doc.nodes[self.index as usize];
-        let at = n.header as usize + ebml::id_len(n.id);
+        let at = n.header as usize + ebml::id_len(n.id & !REPEATED_UID);
         let width = ebml::vint_width(raw[at]);
         let start = at + width;
         if n.next > self.index && self.doc.nodes[0].next as usize == self.doc.nodes.len() {
@@ -176,30 +177,18 @@ impl<'a> Element<'a> {
     /// The payload as a big-endian IEEE 754 float of 4 or 8 bytes; empty reads as 0.
     /// Any other width is [`Error::Invalid`].
     pub fn float(self) -> Result<f64> {
-        let raw = self.raw();
-        match raw.len() {
-            0 => Ok(0.),
-            4 => Ok(f64::from(f32::from_be_bytes(
-                raw.try_into()
-                    .map_err(|_| Error::Invalid("metadata float width"))?,
-            ))),
-            8 => Ok(f64::from_be_bytes(
-                raw.try_into()
-                    .map_err(|_| Error::Invalid("metadata float width"))?,
-            )),
-            _ => Err(Error::Invalid("metadata float width")),
-        }
+        ebml::float(self.raw(), 0., "metadata float width")
     }
-    /// The payload as a string, without its zero padding. An empty ChapLanguage
+    /// The string before the first zero byte. An empty ChapLanguage
     /// reads as `eng` and an empty TagLanguage as `und`. Fails with
-    /// [`Error::Invalid`] for invalid UTF-8, nonzero bytes after the first zero, or a
-    /// byte outside printable ASCII in an ASCII field.
+    /// [`Error::Invalid`] for invalid UTF-8 in the value or a byte outside printable
+    /// ASCII in an ASCII value.
     pub fn text(self) -> Result<&'a str> {
         let raw = self.raw();
         if raw.is_empty() {
             match self.id() {
-                0x437c => return Ok("eng"),
-                0x447a => return Ok("und"),
+                CHAP_LANGUAGE => return Ok("eng"),
+                TAG_LANGUAGE => return Ok("und"),
                 _ => (),
             }
         }
@@ -248,31 +237,31 @@ impl Attachment {
     /// FileUID. Fails with [`Error::Invalid`] when absent.
     pub fn uid(&self) -> Result<u64> {
         self.element()
-            .number(0x46ae)?
+            .number(FILE_UID)?
             .ok_or(Error::Invalid("attachment UID"))
     }
     /// FileName. Fails with [`Error::Invalid`] when absent.
     pub fn filename(&self) -> Result<&str> {
         self.element()
-            .string(0x466e)?
+            .string(FILE_NAME)?
             .ok_or(Error::Invalid("attachment filename"))
     }
     /// FileMediaType, the attachment's media type. Fails with [`Error::Invalid`]
     /// when absent.
     pub fn media_type(&self) -> Result<&str> {
         self.element()
-            .string(0x4660)?
+            .string(FILE_MEDIA_TYPE)?
             .ok_or(Error::Invalid("attachment media type"))
     }
     /// FileDescription; `None` when absent.
     pub fn description(&self) -> Result<Option<&str>> {
-        self.element().string(0x467e)
+        self.element().string(FILE_DESCRIPTION)
     }
     /// The FileData payload, borrowed from the document. Fails with
     /// [`Error::Invalid`] when absent.
     pub fn data(&self) -> Result<&[u8]> {
         self.element()
-            .field(0x465c)
+            .field(FILE_DATA)
             .map(Element::raw)
             .ok_or(Error::Invalid("attachment data"))
     }
@@ -318,7 +307,7 @@ impl Document {
     fn attachments(self: &Arc<Self>) -> impl Iterator<Item = Attachment> + '_ {
         self.root()
             .children()
-            .filter(|e| self.kind() == ATTACHMENTS && e.id() == 0x61a7)
+            .filter(|e| self.kind() == ATTACHMENTS && e.id() == ATTACHED_FILE)
             .map(|e| Attachment {
                 document: Arc::clone(self),
                 index: e.index,
@@ -374,73 +363,92 @@ fn master(id: u64) -> bool {
         INFO | ATTACHMENTS
             | CHAPTERS
             | TAGS
-            | 0x61a7
-            | 0x45b9
-            | 0xb6
-            | 0x80
-            | 0x8f
-            | 0x6944
-            | 0x6911
-            | 0x7373
-            | 0x63c0
-            | 0x67c8
+            | ATTACHED_FILE
+            | EDITION_ENTRY
+            | CHAPTER_ATOM
+            | CHAPTER_DISPLAY
+            | CHAPTER_TRACK
+            | CHAP_PROCESS
+            | CHAP_PROCESS_COMMAND
+            | TAG
+            | TARGETS
+            | SIMPLE_TAG
     )
 }
 fn unsigned(id: u64) -> bool {
     matches!(
         id,
-        0x2ad7b1
-            | 0x46ae
-            | 0x73c4
-            | 0x45bc
-            | 0x45bd
-            | 0x45db
-            | 0x45dd
-            | 0x91
-            | 0x92
-            | 0x98
-            | 0x4598
-            | 0x6ebc
-            | 0x63c3
-            | 0x89
-            | 0x6955
-            | 0x6922
-            | 0x68ca
-            | 0x63c5
-            | 0x63c9
-            | 0x63c4
-            | 0x63c6
-            | 0x4484
+        TIMESTAMP_SCALE
+            | FILE_UID
+            | CHAPTER_UID
+            | EDITION_UID
+            | EDITION_FLAG_HIDDEN
+            | EDITION_FLAG_DEFAULT
+            | EDITION_FLAG_ORDERED
+            | CHAPTER_TIME_START
+            | CHAPTER_TIME_END
+            | CHAPTER_FLAG_HIDDEN
+            | CHAPTER_FLAG_ENABLED
+            | CHAPTER_SEGMENT_EDITION_UID
+            | CHAPTER_PHYSICAL_EQUIV
+            | CHAPTER_TRACK_UID
+            | CHAP_PROCESS_CODEC_ID
+            | CHAP_PROCESS_TIME
+            | TARGET_TYPE_VALUE
+            | TAG_TRACK_UID
+            | TAG_EDITION_UID
+            | TAG_CHAPTER_UID
+            | TAG_ATTACHMENT_UID
+            | TAG_DEFAULT
     )
 }
 fn boolean(id: u64) -> bool {
-    matches!(id, 0x45bd | 0x45db | 0x45dd | 0x98 | 0x4598 | 0x4484)
+    matches!(
+        id,
+        EDITION_FLAG_HIDDEN
+            | EDITION_FLAG_DEFAULT
+            | EDITION_FLAG_ORDERED
+            | CHAPTER_FLAG_HIDDEN
+            | CHAPTER_FLAG_ENABLED
+            | TAG_DEFAULT
+    )
 }
 fn default_uint(id: u64) -> u64 {
     match id {
-        0x2ad7b1 => 1_000_000,
-        0x4598 | 0x4484 => 1,
-        0x68ca => 50,
+        TIMESTAMP_SCALE => 1_000_000,
+        CHAPTER_FLAG_ENABLED | TAG_DEFAULT => 1,
+        TARGET_TYPE_VALUE => 50,
         _ => 0,
     }
 }
 fn utf8(id: u64) -> bool {
     matches!(
         id,
-        0x7ba9 | 0x4d80 | 0x5741 | 0x467e | 0x466e | 0x5654 | 0x85 | 0x45a3 | 0x4487
+        TITLE
+            | MUXING_APP
+            | WRITING_APP
+            | FILE_DESCRIPTION
+            | FILE_NAME
+            | CHAPTER_STRING_UID
+            | CHAP_STRING
+            | TAG_NAME
+            | TAG_STRING
     )
 }
 fn ascii(id: u64) -> bool {
     matches!(
         id,
-        0x4660 | 0x437c | 0x437d | 0x437e | 0x63ca | 0x447a | 0x447b
+        FILE_MEDIA_TYPE
+            | CHAP_LANGUAGE
+            | CHAP_LANGUAGE_BCP_47
+            | CHAP_COUNTRY
+            | TARGET_TYPE
+            | TAG_LANGUAGE
+            | TAG_LANGUAGE_BCP_47
     )
 }
 fn text(data: &[u8], ascii_only: bool) -> Result<&str> {
     let end = data.iter().position(|v| *v == 0).unwrap_or(data.len());
-    if data[end..].iter().any(|v| *v != 0) {
-        return Err(Error::Invalid("metadata string terminator"));
-    }
     let text = std::str::from_utf8(&data[..end]).map_err(|_| Error::Invalid("UTF-8 metadata"))?;
     if ascii_only && !text.bytes().all(|v| (0x20..=0x7e).contains(&v)) {
         return Err(Error::Invalid("ASCII metadata"));
@@ -452,7 +460,7 @@ fn text(data: &[u8], ascii_only: bool) -> Result<&str> {
 #[derive(Debug)]
 pub(crate) struct Catalogue {
     pool: Budget,
-    documents: StorageVec<SharedDocument>,
+    documents: BudgetVec<SharedDocument>,
     retained: usize,
     nodes: usize,
     attachments: usize,
@@ -461,7 +469,7 @@ impl Catalogue {
     pub(crate) fn new(pool: &Budget) -> Self {
         Self {
             pool: pool.clone(),
-            documents: StorageVec::new(pool),
+            documents: BudgetVec::new(pool),
             retained: 0,
             nodes: 0,
             attachments: 0,
@@ -503,7 +511,9 @@ impl Catalogue {
 }
 
 mod views;
-pub use views::{Chapter, ChapterDisplay, Edition, SegmentInfo, SimpleTag, Tag, Targets};
+pub use views::{
+    Chapter, ChapterDisplay, Edition, SegmentInfo, SimpleTag, Tag, TagTarget, Targets,
+};
 
 #[cfg(test)]
 mod tests;

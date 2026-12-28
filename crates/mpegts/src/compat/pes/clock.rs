@@ -3,8 +3,9 @@
 //! uses its own fixed interval and never replaces a source timestamp.
 use crate::SourceEpochs;
 use crate::clock::{PERIOD90, check_raw33};
+use crate::compat::check_cancel;
 use crate::pes::{Pes, PesHeader};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, WorkBudget};
 
 /// Whether a demux timestamp comes from an encoded field, a PTS-only fallback or absence.
@@ -56,21 +57,6 @@ pub struct DemuxTimeView {
     pub origin: Option<ClockOrigin>,
 }
 
-/// Demux encoded-header time, without validated source timestamp fields.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EncodedTimeView {
-    /// The PTS as encoded in the faulted header, 33 bits.
-    pub encoded_pts_raw33: u64,
-    /// Always `None`: an encoded DTS is not placed.
-    pub encoded_dts_raw33: Option<u64>,
-    /// The encoded PTS placed in the demuxer's interval, in 90 kHz ticks.
-    pub pts90: i128,
-    /// Equal to `pts90`, as for a PTS-only header.
-    pub dts90: i128,
-    /// The interval the PTS was placed in.
-    pub origin: ClockOrigin,
-}
-
 /// The window of 2³³ ticks the demuxer places every timestamp of a program in,
 /// opened by the program's first 33-bit timestamp `reference`.
 ///
@@ -105,12 +91,13 @@ fn initial_interval(reference: u64) -> ClockOrigin {
     }
 }
 
+// Requiring a concrete timestamp interval exceeds main by 11,475 instructions on the first H.264 subtitle source scan.
 fn representative(raw: Option<u64>, origin: Option<ClockOrigin>) -> Result<Option<i128>> {
     let Some(raw) = raw else {
         return Ok(None);
     };
     let start = origin
-        .ok_or(Error::Invalid("demux clock origin missing"))?
+        .ok_or(Error::Internal("demux clock origin missing"))?
         .interval_origin90;
     // start is produced only by initial_interval and is bounded by two
     // periods. This is the unique congruent value in [start, start + PERIOD90).
@@ -128,6 +115,10 @@ pub struct DemuxClock {
     origin: Option<ClockOrigin>,
 }
 impl DemuxClock {
+    pub(super) fn program(&self) -> u16 {
+        self.program
+    }
+
     /// Place any encoded PTS from a recovered finite PES in the 90 kHz demux interval.
     /// `Ok(None)` is a work yield. Cancellation, a mismatched program or an invalid
     /// PID or timestamp fail without committing a new interval.
@@ -137,9 +128,7 @@ impl DemuxClock {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<DiagnosticTimeView>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if work.remaining() == 0 {
             return Ok(None);
         }
@@ -152,74 +141,6 @@ impl DemuxClock {
             work,
             cancel,
         )
-    }
-    /// Place encoded PTS from a faulted transport packet in this demux interval.
-    /// Raw DTS stays absent; `dts90` is only the compatibility PTS-only result.
-    /// `Ok(None)` is a work yield. Cancellation, a mismatched program or an invalid
-    /// PID or timestamp fail without committing a new interval.
-    pub fn project_transport_fault(
-        &mut self,
-        packet: &crate::compat::pes::fault::TransportFaultPacket,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<EncodedTimeView>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        if work.remaining() == 0 {
-            return Ok(None);
-        }
-        if packet.program != self.program {
-            return Err(Error::Invalid("transport fault clock program mismatch"));
-        }
-        self.project_encoded_pts(
-            packet.pid,
-            packet.encoded_header.encoded_pts_raw33(),
-            work,
-            cancel,
-        )
-    }
-    /// Explicit compatibility input from checked encoding in a rejected carrier.
-    /// Shares the demux interval context, never creates a source PesHeader/time.
-    #[cfg(feature = "reference-trace")]
-    pub fn project_encoded_header(
-        &mut self,
-        pid: u16,
-        header: &crate::reference_trace::recovery::EncodedHeader,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<EncodedTimeView>> {
-        self.project_encoded_pts(pid, header.encoded_pts_raw33(), work, cancel)
-    }
-    fn project_encoded_pts(
-        &mut self,
-        pid: u16,
-        raw: u64,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<EncodedTimeView>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        if !work.try_charge(1) {
-            return Ok(None);
-        }
-        crate::checked_pid(pid)?;
-        check_raw33(raw)?;
-        let origin = self.origin.unwrap_or_else(|| initial_interval(raw));
-        let ticks = representative(Some(raw), Some(origin))?
-            .ok_or(Error::Invalid("encoded demux timestamp missing"))?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        self.origin = Some(origin);
-        Ok(Some(EncodedTimeView {
-            encoded_pts_raw33: raw,
-            encoded_dts_raw33: None,
-            pts90: ticks,
-            dts90: ticks,
-            origin,
-        }))
     }
     /// A clock for `program` with no interval opened yet.
     ///
@@ -238,8 +159,28 @@ impl DemuxClock {
     /// The nonzero 16-bit program number configured when this clock was created.
     #[cfg(feature = "reference-trace")]
     pub fn selected_program(&self) -> u16 {
-        self.program
+        self.program()
     }
+    /// Place the timestamps of an owned or compact feed packet in the same interval.
+    /// A short work grant leaves both the packet and clock available for retry.
+    #[inline]
+    pub fn project_feed(
+        &mut self,
+        packet: &super::FeedPacket,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<DemuxTimeView>> {
+        let (pid, epochs, header) = match packet {
+            super::FeedPacket::Owned(packet) => {
+                (packet.pid, packet.source_epochs, packet.time_header())
+            }
+            super::FeedPacket::Compact(packet) => {
+                (packet.pid, packet.source_epochs, packet.time_header())
+            }
+        };
+        self.project_header(pid, epochs, header, work, cancel)
+    }
+
     /// Place the header’s raw PTS and DTS in the demuxer’s 90 kHz interval. A missing header
     /// has no timestamp fields, and a PTS-only header uses PTS as compatibility DTS.
     /// A short work grant yields `Ok(None)`. Invalid PIDs, out-of-width timestamps and
@@ -253,9 +194,7 @@ impl DemuxClock {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<DemuxTimeView>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if !work.try_charge(1) {
             return Ok(None);
         }
@@ -295,9 +234,7 @@ impl DemuxClock {
             dts_origin,
             origin: next_origin,
         };
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         self.origin = next_origin;
         Ok(Some(result))
     }
@@ -385,9 +322,7 @@ impl DemuxClock {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<DiagnosticTimeView>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if !work.try_charge(1) {
             return Ok(None);
         }
@@ -397,9 +332,7 @@ impl DemuxClock {
         }
         let next = self.origin.or_else(|| raw.map(initial_interval));
         let ticks = representative(raw, next)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         self.origin = next;
         Ok(Some(DiagnosticTimeView {
             encoded_pts_raw33: raw,

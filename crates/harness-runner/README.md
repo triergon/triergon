@@ -20,8 +20,15 @@ A refusal identifies the input event with a [`RefusalCause`] JSON object.
   reads the input, lets the entry prepare an [`Operation`] from it and runs that
   through the same loop, handing it the trace writer in trace mode. [`smoke`] is
   the pipeline check every table worker carries.
+- [`read_input`] loads a whole file for a direct worker command under the
+  same 256 MiB bound as the table dispatcher.
+- [`Totals::record_fields`] writes signed and unsigned decimal fields.
+  [`Totals::record_custom`] folds the numeric record and delegates its trace
+  row to the operation's renderer.
 - [`records`] is the record vocabulary of the render workers: a [`records::Kind`]
   and its values, folded by `Totals` or printed by [`records::Dump`].
+- [`Totals::record_trace`] folds a numeric record and optionally writes the
+  same fields and hexadecimal payload to the operation's trace.
 - Workers that time a span inside each operation keep their own loop and use
   [`Timer`], [`Boundary`] and [`write_summary`] or [`BenchLine`]. [`command`]
   reports a worker's diagnostic and exit status.

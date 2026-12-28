@@ -4,69 +4,38 @@
 //! application audio clock, materialize each contiguous video feed, and fold
 //! video units first and audio units second, followed by their presentation tails.
 
-use crate::runner::{Invocation, MAX_INPUT, Result, Totals, measure};
+use crate::packet_fold::Work;
+use crate::runner::{Invocation, MAX_INPUT, Result, measure};
 use std::sync::atomic::AtomicBool;
+use triergon_core::source::ByteSource;
 use triergon_core::{Budget, Bytes, InputCursor, SourceCapabilities, SourceId, WorkBudget};
-use triergon_hls::{
-    clock::HlsAudioClockNs,
-    segment::{
-        HlsAudioCodec, HlsFeedUnit, HlsMediaProfile, HlsMediaSegment, HlsMediaSegmentReader,
-        HlsSegment, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader, HlsSegmentTracks,
-        HlsVideoCodec,
-    },
+use triergon_harness_protocol::digest::{fold, fold_bytes};
+use triergon_hls::segment::{
+    HlsAudioCodec, HlsFeedUnit, HlsMediaProfile, HlsSegment, HlsSegmentLimits, HlsSegmentProgress,
+    HlsSegmentReader, HlsSegmentTracks, HlsVideoCodec,
 };
-use triergon_playback::ByteSource;
 
 pub const PREFIX: &str = "hls-";
 const OPERATION: &str = "hls-segment-feed";
 
-// One reader lives on the stack per operation; boxing the larger variant would add a
-// measured heap allocation to every operation.
-#[allow(clippy::large_enum_variant)]
-enum Reader {
-    AvcAac(HlsSegmentReader<ByteSource>),
-    Family(HlsMediaSegmentReader<ByteSource>),
+fn avc_aac(profile: HlsMediaProfile) -> bool {
+    profile.video == HlsVideoCodec::Avc && profile.audio == Some(HlsAudioCodec::Aac)
 }
 
-enum Segment {
-    AvcAac(HlsSegment<HlsAudioClockNs>),
-    Family(HlsMediaSegment),
-}
-
-#[derive(Default)]
-struct Work {
-    digest: u64,
-    packets: usize,
-    bytes: usize,
-}
-
-impl Work {
-    fn mix(&mut self, word: u64) {
-        self.digest = self.digest.wrapping_mul(31).wrapping_add(word);
-    }
-
+impl Work<()> {
     fn fields(&mut self, fields: &[u64]) {
         for &field in fields {
-            self.mix(field);
+            fold(&mut self.digest, field);
         }
     }
 
-    fn payload(&mut self, data: &[u8]) -> Result<()> {
-        for &byte in data {
-            self.mix(u64::from(byte));
-        }
-        self.bytes += data.len();
-        Ok(())
+    fn end_packet(&mut self, data: &[u8]) {
+        fold_bytes(&mut self.digest, data);
+        self.bytes += data.len() as u64;
+        self.packets += 1;
     }
 
-    fn video(
-        &mut self,
-        pts: i64,
-        dts: i64,
-        rap: bool,
-        raster: (u32, u32),
-        bytes: &[u8],
-    ) -> Result<()> {
+    fn video(&mut self, pts: i64, dts: i64, rap: bool, raster: (u32, u32), bytes: &[u8]) {
         let (width, height) = raster;
         let rap = u8::from(rap);
         self.fields(&[
@@ -78,32 +47,16 @@ impl Work {
             height.into(),
             bytes.len() as u64,
         ]);
-        self.payload(bytes)?;
-        self.end_packet()
+        self.end_packet(bytes);
     }
 
-    fn audio(&mut self, pts: i64, duration: i64, bytes: &[u8]) -> Result<()> {
+    fn audio(&mut self, pts: i64, duration: i64, bytes: &[u8]) {
         self.fields(&[2, pts as u64, duration as u64, bytes.len() as u64]);
-        self.payload(bytes)?;
-        self.end_packet()
-    }
-
-    fn end_packet(&mut self) -> Result<()> {
-        self.packets += 1;
-        Ok(())
-    }
-
-    fn totals(&self) -> Totals {
-        Totals {
-            packets: self.packets as u64,
-            bytes: self.bytes as u64,
-            digest: self.digest,
-            refusal: None,
-        }
+        self.end_packet(bytes);
     }
 }
 
-fn open_segment(pool: &Budget, raw: &Bytes, profile: HlsMediaProfile) -> Result<Segment> {
+fn open_segment(pool: &Budget, raw: &Bytes, profile: HlsMediaProfile) -> Result<HlsSegment> {
     let id = SourceId(1);
     let input = InputCursor::new(
         pool,
@@ -116,115 +69,87 @@ fn open_segment(pool: &Budget, raw: &Bytes, profile: HlsMediaProfile) -> Result<
     )?;
     let source = ByteSource::new(id, raw.clone(), 32768)?;
     let limits = HlsSegmentLimits::default();
-    let mut reader =
-        if profile.video == HlsVideoCodec::Avc && profile.audio == Some(HlsAudioCodec::Aac) {
-            Reader::AvcAac(
-                HlsSegmentReader::new(input, source, HlsSegmentTracks::default(), limits)
-                    .map_err(|error| format!("open AVC/AAC segment: {error:?}"))?,
-            )
-        } else {
-            Reader::Family(
-                HlsMediaSegmentReader::new(input, source, profile, limits)
-                    .map_err(|error| format!("open family segment: {error:?}"))?,
-            )
-        };
+    let mut reader = if avc_aac(profile) {
+        HlsSegmentReader::new(input, source, HlsSegmentTracks::default(), limits)
+            .map_err(|error| format!("open AVC/AAC segment: {error:?}"))?
+    } else {
+        HlsSegmentReader::new_media(input, source, profile, limits)
+            .map_err(|error| format!("open family segment: {error:?}"))?
+    };
     let cancel = AtomicBool::new(false);
     for _ in 0..2_000_000 {
-        let mut budget = WorkBudget::new(1 << 20);
-        let progress = match &mut reader {
-            Reader::AvcAac(reader) => reader.advance(&mut budget, &cancel),
-            Reader::Family(reader) => reader.advance(&mut budget, &cancel),
-        }
-        .map_err(|error| format!("read segment: {error:?}"))?;
+        let progress = reader
+            .advance(&mut WorkBudget::new(1 << 20), &cancel)
+            .map_err(|error| format!("read segment: {error:?}"))?;
         match progress {
-            HlsSegmentProgress::Ready => {
-                let segment = match &mut reader {
-                    Reader::AvcAac(reader) => reader
-                        .take_with_ns_clocks(&cancel)
-                        .map(|s| s.map(Segment::AvcAac)),
-                    Reader::Family(reader) => reader.take(&cancel).map(|s| s.map(Segment::Family)),
-                }
-                .map_err(|error| format!("take sealed segment: {error:?}"))?;
+            HlsSegmentProgress::Ready(()) => {
+                let segment = reader
+                    .take_with_ns_clocks(&cancel)
+                    .map_err(|error| format!("take sealed segment: {error:?}"))?;
                 return segment.ok_or_else(|| "missing sealed segment".into());
             }
             HlsSegmentProgress::Yield | HlsSegmentProgress::NeedInput(_) => {}
-            other @ HlsSegmentProgress::Backpressure { .. } => {
-                return Err(format!("unexpected preloaded source state: {other:?}").into());
+            HlsSegmentProgress::Backpressure(pressure) => {
+                return Err(format!(
+                    "unexpected preloaded source state: Backpressure {{ requested: {}, available: {} }}",
+                    pressure.requested, pressure.available,
+                ).into());
             }
         }
     }
     Err("segment never reached logical EOF".into())
 }
 
-fn fold_segment(pool: &Budget, segment: Segment) -> Result<Work> {
+fn fold_segment(pool: &Budget, segment: HlsSegment, profile: HlsMediaProfile) -> Result<Work<()>> {
     let mut work = Work::default();
-    let (video_tail, audio_tail, feed_bytes, count) = match segment {
-        Segment::AvcAac(segment) => {
-            for video_pass in [true, false] {
-                for unit in segment.access_units() {
-                    match unit {
-                        HlsFeedUnit::Video(unit) if video_pass => {
-                            let clock = unit.clock.ok_or("missing AVC PES clock")?;
-                            let bytes = unit.contiguous_feed(pool)?;
-                            work.video(
-                                clock.pts90.ok_or("missing AVC PTS")?,
-                                clock.dts90.ok_or("missing AVC DTS")?,
-                                unit.idr,
-                                (unit.raster.width, unit.raster.height),
-                                bytes.as_ref(),
-                            )?;
-                        }
-                        HlsFeedUnit::Audio(unit, clock) if !video_pass => {
-                            work.audio(clock.pts_ns, clock.duration_ns, unit.bytes.as_ref())?;
-                        }
-                        _ => {}
-                    }
+    let per_picture_raster = avc_aac(profile);
+    for video_pass in [true, false] {
+        for unit in segment.access_units() {
+            match unit {
+                HlsFeedUnit::Video(unit) if video_pass => {
+                    let (missing_clock, missing_pts, missing_dts, raster) = if per_picture_raster {
+                        (
+                            "missing AVC PES clock",
+                            "missing AVC PTS",
+                            "missing AVC DTS",
+                            unit.raster(),
+                        )
+                    } else {
+                        (
+                            "missing video PES clock",
+                            "missing video PTS",
+                            "missing video DTS",
+                            segment.initial_raster(),
+                        )
+                    };
+                    let clock = unit.clock().ok_or(missing_clock)?;
+                    let bytes = unit.contiguous_feed(pool)?;
+                    work.video(
+                        clock.pts90.ok_or(missing_pts)?,
+                        clock.dts90.ok_or(missing_dts)?,
+                        unit.random_access(),
+                        (raster.width, raster.height),
+                        bytes.as_ref(),
+                    );
                 }
-            }
-            (
-                segment.video_tail90(),
-                segment.audio_tail_ns(),
-                segment.feed_bytes(),
-                segment.access_units().len(),
-            )
-        }
-        Segment::Family(segment) => {
-            let raster = segment.initial_raster();
-            for video_pass in [true, false] {
-                for unit in segment.access_units() {
-                    match unit {
-                        HlsFeedUnit::Video(unit) if video_pass => {
-                            let clock = unit.clock().ok_or("missing video PES clock")?;
-                            let bytes = unit.contiguous_feed(pool)?;
-                            work.video(
-                                clock.pts90.ok_or("missing video PTS")?,
-                                clock.dts90.ok_or("missing video DTS")?,
-                                unit.random_access(),
-                                (raster.width, raster.height),
-                                bytes.as_ref(),
-                            )?;
-                        }
-                        HlsFeedUnit::Audio(unit, clock) if !video_pass => {
-                            work.audio(clock.pts_ns, clock.duration_ns, unit.bytes.as_ref())?;
-                        }
-                        _ => {}
-                    }
+                HlsFeedUnit::Audio(unit, clock) if !video_pass => {
+                    let (pts, duration) = clock
+                        .nanoseconds()
+                        .ok_or("missing audio nanosecond clock")?;
+                    work.audio(pts, duration, unit.bytes());
                 }
+                _ => {}
             }
-            (
-                segment.video_tail90(),
-                segment.audio_tail_ns(),
-                segment.feed_bytes(),
-                segment.access_units().len(),
-            )
         }
-    };
-    if work.bytes != feed_bytes || work.packets != count {
+    }
+    if work.bytes != segment.feed_bytes() as u64
+        || work.packets != segment.access_units().len() as u64
+    {
         return Err("fold did not account for all sealed feed bytes and units".into());
     }
     work.fields(&[
-        video_tail as u64,
-        audio_tail.ok_or("no selected audio")? as u64,
+        segment.video_tail90() as u64,
+        segment.audio_tail_ns().ok_or("no selected audio")? as u64,
     ]);
     Ok(work)
 }
@@ -257,7 +182,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let raw = Bytes::try_from_vec(&pool, raw).map_err(|error| error.error)?;
     measure(&invocation, OPERATION, Some(&pool), || {
         let segment = open_segment(&pool, std::hint::black_box(&raw), profile)?;
-        Ok(fold_segment(&pool, segment)?.totals())
+        Ok(fold_segment(&pool, segment, profile)?.totals())
     })
 }
 
@@ -296,7 +221,7 @@ mod tests {
             };
             let segment = open_segment(&pool, &raw, profile).unwrap();
             let foreign_pool = Budget::new(256 * 1024 * 1024).unwrap();
-            let Err(error) = fold_segment(&foreign_pool, segment) else {
+            let Err(error) = fold_segment(&foreign_pool, segment, profile) else {
                 panic!("video measurement skipped contiguous_feed for {fixture}");
             };
             assert_eq!(error.downcast_ref::<Error>(), Some(&Error::ForeignPool));

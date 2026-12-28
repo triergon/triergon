@@ -4,7 +4,7 @@ use super::{
     Cue, Encoding, Format, Input, Limits, Modifier,
     emit::{Emitter, Fields, Plan, TextSpan, Times},
     sample,
-    unicode::{Cursor, Poll, Probe},
+    unicode::{Cursor, Poll, Probe, Resolved, Selector},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -31,8 +31,8 @@ enum Phase {
     Init,
     /// tx3g: the text length.
     Length(sample::Length),
-    /// The encoding selector at the start of the text.
-    Probe(Probe, Next),
+    /// tx3g: the encoding selector at the start of the text.
+    Probe(Probe),
     /// The text, checked and its UTF-8 length counted.
     Validate(Cursor, Next),
     /// tx3g: the modifier boxes.
@@ -51,7 +51,7 @@ pub(crate) struct Session {
     iso_tx3g: bool,
     text_range: Range<usize>,
     decode_range: Range<usize>,
-    encoding: Encoding,
+    encoding: Option<Resolved>,
     decoded_len: usize,
 }
 
@@ -62,7 +62,7 @@ impl Session {
             iso_tx3g,
             text_range: 0..input.payload.len(),
             decode_range: 0..input.payload.len(),
-            encoding: Encoding::Opaque,
+            encoding: None,
             decoded_len: 0,
         }
     }
@@ -109,7 +109,6 @@ impl Session {
                     }
                     self.phase = match input.format {
                         Format::OpaqueAss => {
-                            self.encoding = Encoding::Opaque;
                             self.emit(input, pool, Fields::default(), BudgetVec::new(pool))?
                         }
                         Format::Tx3g => Phase::Length(sample::Length::default()),
@@ -126,7 +125,11 @@ impl Session {
                                 }
                                 _ => Next::Cue,
                             };
-                            Phase::Probe(Probe::new(self.text_range.clone(), Encoding::Utf8), next)
+                            self.encoding = Some(Resolved::UTF8);
+                            Phase::Validate(
+                                Cursor::new(self.decode_range.clone(), Resolved::UTF8),
+                                next,
+                            )
                         }
                     };
                 }
@@ -135,15 +138,15 @@ impl Session {
                         return Ok(None);
                     };
                     self.text_range = range.clone();
-                    self.phase = Phase::Probe(Probe::new(range, Encoding::Tx3gInBand), Next::Boxes);
+                    self.phase = Phase::Probe(Probe::new(range, Selector::Tx3g));
                 }
-                Phase::Probe(probe, next) => {
+                Phase::Probe(probe) => {
                     let Some((encoding, range)) = probe.poll(payload, work, cancel)? else {
                         return Ok(None);
                     };
-                    self.encoding = encoding;
+                    self.encoding = Some(encoding);
                     self.decode_range = range.clone();
-                    self.phase = Phase::Validate(Cursor::new(range, encoding), *next);
+                    self.phase = Phase::Validate(Cursor::new(range, encoding), Next::Boxes);
                 }
                 Phase::Validate(validator, next) => match validator.poll(payload, work, cancel)? {
                     Poll::Yield => return Ok(None),

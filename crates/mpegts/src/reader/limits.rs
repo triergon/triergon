@@ -4,6 +4,7 @@ use crate::compat::adts::{self, PacketPolicy};
 use crate::compat::latm;
 use crate::psi::DescriptorNamespace;
 use crate::{PacketFormat, ParseLimits};
+use std::num::{NonZeroU64, NonZeroUsize};
 use triergon_framing::nal::RawAnnexBLimits;
 
 /// Reporting of unfinished audio bytes at logical source EOF.
@@ -11,9 +12,9 @@ use triergon_framing::nal::RawAnnexBLimits;
 pub enum AudioEofPolicy {
     /// Keep the audio framer's truncation error.
     #[default]
-    RejectIncomplete,
+    Refuse,
     /// Report validated PES bytes as a source fragment, never as a complete AU.
-    ReportIncomplete,
+    Report,
 }
 
 /// Reporting of an overlong final DVB subtitle segment in a validated finite PES.
@@ -21,19 +22,19 @@ pub enum AudioEofPolicy {
 pub enum DvbSubtitleTailPolicy {
     /// Fail with `Truncated`.
     #[default]
-    RejectTruncated,
+    Refuse,
     /// Report complete preceding segments as a source event with the original PES.
-    ReportCompletePrefix,
+    Report,
 }
 
 /// Reporting of an unframed AVC or HEVC byte run when the source ends it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum UnframedVideo {
+pub enum UnframedVideoPolicy {
     /// Keep the video framer's leading-byte error.
     #[default]
     Refuse,
     /// Report a nonempty validated PES run with invalid leading bytes and no Annex B start code
-    /// as [`crate::ReaderEvent::IncompleteVideo`] when EOF, a fault, a signalled discontinuity,
+    /// as [`crate::ReaderEvent::UnframedVideo`] when EOF, a fault, a signalled discontinuity,
     /// a clock epoch change or a table change ends it. A caller-declared discontinuity
     /// discards the run and emits [`crate::ReaderEvent::Interrupted`].
     Report,
@@ -55,7 +56,7 @@ pub enum UnframedAudioPolicy {
 /// Bounds and source interpretation for the AU reader, independent of its live storage budget.
 /// Multiprogram transports require explicit selection.
 #[derive(Clone, Copy, Debug)]
-pub struct ReaderLimits {
+pub struct ReaderConfig {
     /// The packet format of the source: 188-byte TS or 192-byte M2TS.
     pub format: PacketFormat,
     /// The program number to read; `None` selects the sole media program of the PAT. Must not be 0.
@@ -80,7 +81,7 @@ pub struct ReaderLimits {
     /// Disabled by default. See [DTS admission](crate::compat::dts).
     pub probe_unlabelled_dts_core: bool,
     /// Compatibility policy for the reserved bits in a program clock reference.
-    pub pcr_policy: crate::compat::pes::PcrPolicy,
+    pub pcr_policy: crate::transport::PcrPolicy,
     /// Framing policy for ADTS. The compatibility policy handles ADTS EOF itself.
     pub adts_packet_policy: PacketPolicy,
     /// Wire policy for ADTS PES with a zero packet-length field.
@@ -91,24 +92,24 @@ pub struct ReaderLimits {
     /// Reporting of an overlong final DVB subtitle segment.
     pub dvb_subtitle_tail_policy: DvbSubtitleTailPolicy,
     /// Reporting of an unframed AVC or HEVC byte run when the source ends it.
-    pub unframed_video_policy: UnframedVideo,
-    /// Nonzero cap on units a track can publish before its lane is reset. An additional
-    /// unit returns `Limit`. Codec-specific framing limits also apply.
-    pub maximum_access_units: usize,
-    /// Nonzero cap on retained PES packets contributing to one unit. A larger extent
-    /// returns `Limit`.
+    pub unframed_video_policy: UnframedVideoPolicy,
+    /// Optional cap on units a track can publish before its lane is reset. A unit
+    /// beyond the cap returns `Policy`. Codec-specific framing limits also apply.
+    pub maximum_access_units: Option<NonZeroUsize>,
+    /// Nonzero cap on retained PES packets contributing to one unit. A larger count
+    /// returns `Policy`.
     pub maximum_pes_per_access_unit: usize,
     /// Input window, in bytes, of the elementary-stream framers; must be nonzero.
     pub elementary_input_window: usize,
-    /// Largest physical byte extent examined by a seek. Zero disables seeking.
-    pub maximum_seek_scan_bytes: u64,
+    /// Largest physical byte extent examined by a seek. `None` disables seeking.
+    pub maximum_seek_scan_bytes: Option<NonZeroU64>,
     /// How packet timestamps are lifted to exact time; [`SourceTimePolicy::RelativeEpochZero`]
     /// by default. Each carries its [`SourceTimeStatus`](crate::clock::SourceTimeStatus); a
     /// missing DTS or a per-frame timestamp is never made up.
     pub time_policy: SourceTimePolicy,
 }
 
-impl Default for ReaderLimits {
+impl Default for ReaderConfig {
     fn default() -> Self {
         Self {
             format: PacketFormat::Ts188,
@@ -118,21 +119,27 @@ impl Default for ReaderLimits {
             video: RawAnnexBLimits::default(),
             maximum_audio_frame_bytes: 8192,
             maximum_dts_hd_pes_bytes: 65_535,
-            audio_eof_policy: AudioEofPolicy::RejectIncomplete,
+            audio_eof_policy: AudioEofPolicy::Refuse,
             unframed_audio_policy: UnframedAudioPolicy::Refuse,
             unlabelled_dts_core: None,
             probe_unlabelled_dts_core: false,
-            pcr_policy: crate::compat::pes::PcrPolicy::Strict,
+            pcr_policy: crate::transport::PcrPolicy::Strict,
             adts_packet_policy: PacketPolicy::Strict,
             adts_pes_policy: adts::PesPolicy::Strict,
             latm_packet_policy: latm::PacketPolicy::Strict,
-            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::RejectTruncated,
-            unframed_video_policy: UnframedVideo::Refuse,
-            maximum_access_units: 32_000_000,
+            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Refuse,
+            unframed_video_policy: UnframedVideoPolicy::Refuse,
+            maximum_access_units: None,
             maximum_pes_per_access_unit: 4096,
             elementary_input_window: 64 * 1024,
-            maximum_seek_scan_bytes: 64 * 1024 * 1024,
+            maximum_seek_scan_bytes: NonZeroU64::new(64 * 1024 * 1024),
             time_policy: SourceTimePolicy::RelativeEpochZero,
         }
+    }
+}
+
+impl ReaderConfig {
+    pub(super) fn framer_output_limit(self) -> usize {
+        self.maximum_access_units.unwrap_or(NonZeroUsize::MAX).get()
     }
 }

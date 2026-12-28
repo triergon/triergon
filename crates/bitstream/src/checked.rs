@@ -124,10 +124,13 @@ impl<'a> BitCursor<'a> {
         self.position
     }
 
-    /// Bits left in the slice.
+    /// Bits left in the slice up to the largest representable position.
     #[must_use]
     pub fn remaining(&self) -> usize {
-        (self.data.len() * 8).saturating_sub(self.position)
+        self.data
+            .len()
+            .saturating_mul(8)
+            .saturating_sub(self.position)
     }
 
     /// Passes over `count` bits, which must lie inside the slice.
@@ -139,9 +142,13 @@ impl<'a> BitCursor<'a> {
         Ok(())
     }
 
-    /// Moves to the next byte boundary, if not on one.
+    /// Moves to the next byte boundary, stopping at the largest representable
+    /// position when the boundary is beyond it.
     pub fn align(&mut self) {
-        self.position = self.position.next_multiple_of(8);
+        self.position = self
+            .position
+            .checked_next_multiple_of(8)
+            .unwrap_or(usize::MAX);
     }
 }
 
@@ -188,6 +195,16 @@ mod tests {
         assert_eq!(bits.read(4), Ok(15));
         assert_eq!(bits.remaining(), 0);
         assert_eq!(bits.bit(), Err(BitError::End));
+    }
+
+    #[test]
+    fn alignment_at_the_offset_limit_does_not_wrap() {
+        let mut bits = BitCursor::at(&[], usize::MAX - 1);
+        bits.align();
+        assert_eq!(bits.position(), usize::MAX);
+        assert_eq!(bits.remaining(), 0);
+        assert_eq!(bits.bit(), Err(BitError::End));
+        assert_eq!(bits.skip(1), Err(BitError::End));
     }
 
     #[test]

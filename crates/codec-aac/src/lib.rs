@@ -10,9 +10,22 @@
     clippy::unwrap_used,
     clippy::expect_used
 )]
+#[cfg(test)]
+macro_rules! assert_state_fields {
+    ($actual:ident, $expected:ident; [$($plain:ident),*], [$($charged:ident),*]) => {
+        $(assert_eq!($actual.$plain, $expected.$plain, stringify!($plain));)*
+        $(
+            assert_eq!(&$actual.$charged[..], &$expected.$charged[..], stringify!($charged));
+            assert_eq!($actual.$charged.capacity(), $expected.$charged.capacity());
+        )*
+    };
+}
+
 pub mod adts;
+mod adts_header;
 mod cce;
 pub mod compat;
+mod configuration;
 mod decoder;
 mod error;
 mod fft;
@@ -30,12 +43,14 @@ pub mod reference_trace;
 mod sbr;
 mod tables;
 
-pub use adts::AdtsHeader;
+pub use adts_header::AdtsHeader;
 pub use error::{DecodeError, Feature};
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
+pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Concealment, Error, Speaker};
 
 use triergon_bitstream::CachedBitReader;
-use triergon_codec::{AudioDecoder, DownmixLevels};
+use triergon_codec::{AudioDecoder, Decoded};
+
+use compat::ffmpeg::Policy;
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +84,7 @@ impl Default for Decoder {
 }
 
 impl Decoder {
-    /// A decoder with a pool of the default limit.
+    /// Creates a decoder with a pool of the default limit.
     pub fn new() -> Self {
         #[expect(
             clippy::expect_used,
@@ -78,41 +93,53 @@ impl Decoder {
         Self::with_limits(Limits::default()).expect("default storage budget")
     }
 
-    /// A decoder with its own pool of `limits.live_storage_bytes`. Fails only for a
-    /// limit below a pool's own charge.
+    /// Creates a decoder with its own pool of `limits.live_storage_bytes`.
+    ///
+    /// # Errors
+    /// Refuses a limit below the pool's own charge.
     pub fn with_limits(limits: Limits) -> Result<Self, DecodeError> {
         Ok(Self::new_in(&Budget::new(limits.live_storage_bytes)?))
     }
 
-    /// A decoder charging the caller's pool.
+    /// Creates a decoder charging the caller's pool.
     pub fn new_in(budget: &Budget) -> Self {
         Decoder {
             core: decoder::Core::new(budget),
         }
     }
 
-    /// Configure how this ADTS decoder handles an encoder delay signature.
+    /// Selects layout, priming and extension policies before decoding an ADTS stream.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        use compat::ffmpeg::{extensions, priming};
+        self.core.set_policy(policy);
+        let (priming, extensions) = match policy {
+            Policy::Specification => (priming::Policy::Container, extensions::Policy::Conceal),
+            Policy::Reference => (
+                priming::Policy::EncoderSignature,
+                extensions::Policy::Reference,
+            ),
+        };
+        self.with_priming_policy(priming)
+            .with_extension_policy(extensions)
+    }
+
+    /// Configures how this ADTS decoder handles an encoder delay signature.
     /// The policy persists across discontinuities.
     #[must_use]
     pub fn with_priming_policy(mut self, policy: compat::ffmpeg::priming::Policy) -> Self {
-        self.core.priming_policy = policy;
-        self.core.skip_samples = 0;
+        self.core.set_priming_policy(policy);
         self
     }
 
     /// Selects recovery for damaged SBR and Parametric Stereo extensions.
     #[must_use]
     pub fn with_extension_policy(mut self, policy: compat::ffmpeg::extensions::Policy) -> Self {
-        self.core.extension_policy = policy;
-        for element in &mut self.core.elements {
-            if let Some(sbr) = &mut element.sbr {
-                sbr.ps.policy = policy;
-            }
-        }
+        self.core.set_extension_policy(policy);
         self
     }
 
-    /// Decodes one ADTS frame including its header, yielding 1024 samples per raw data
+    /// Decode one ADTS frame including its header, yielding 1024 samples per raw data
     /// block or 2048 with spectral band replication.
     /// Replaces `out`, leaving `samples_per_channel == 0` on refusal.
     ///
@@ -121,34 +148,35 @@ impl Decoder {
     /// Refuses malformed, truncated or unsupported input and storage charges the pool
     /// cannot cover. The decoder stays usable for the next frame.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        decode_with::<false>(&mut self.core, out, |core, out| decode_adts(core, au, out))
+        self.core.decode_adts(au, out)
     }
 
-    /// Reset overlap, prediction, PNS and SBR/PS signal history after a discontinuity.
+    /// Conditions from the last successful ADTS access unit. A refusal or reset
+    /// clears the report. It combines the conditions across all raw data blocks.
+    pub fn decode_info(&self) -> Concealment {
+        self.core.decode_info()
+    }
+
+    /// Resets overlap, prediction, PNS and SBR/PS signal history after a discontinuity.
     pub fn reset(&mut self) {
         self.core.reset_history();
     }
 
-    /// Current output sample rate (0 before the first frame).
-    pub fn sample_rate(&self) -> u32 {
-        if self.core.is_configured() {
-            self.core.output_rate()
-        } else {
-            0
-        }
+    /// Output sample rate in Hz once the decoder has an ADTS configuration.
+    pub fn sample_rate(&self) -> Option<u32> {
+        self.core.is_configured().then(|| self.core.output_rate())
     }
 }
 
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         Decoder::decode(self, au, out)?;
-        Ok(None)
+        Ok(Decoded {
+            downmix: None,
+            concealment: self.decode_info(),
+        })
     }
 
     fn reset(&mut self) {
@@ -166,8 +194,8 @@ pub struct RawLcConfig {
 }
 
 /// Decoder for one raw AAC-LC access unit per packet.
-/// Supply the indexed core rate and layout from a checked AudioSpecificConfig
-/// with 1024 core samples and no core dependency.
+/// Takes an AudioSpecificConfig through [`Self::from_audio_specific_config_in`],
+/// or indexed rate and channel fields through [`RawLcConfig`].
 #[derive(Debug)]
 pub struct RawLcDecoder {
     core: decoder::Core,
@@ -187,32 +215,34 @@ impl RawLcDecoder {
     }
 
     /// Creates a decoder with a pool of `limits.live_storage_bytes`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the configuration is invalid or storage is refused.
+    /// Refuses what [`Self::new`] refuses.
     pub fn with_limits(config: RawLcConfig, limits: Limits) -> Result<Self, DecodeError> {
         Self::new_in(config, &Budget::new(limits.live_storage_bytes)?)
     }
 
     /// Creates a decoder with the fixed layout, charging its state to `budget`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the configuration is invalid or storage is refused.
+    /// Refuses what [`Self::new`] refuses.
     pub fn new_in(config: RawLcConfig, budget: &Budget) -> Result<Self, DecodeError> {
-        Self::with_layout_in(
-            config,
-            compat::ffmpeg::layout::Policy::Specification,
-            budget,
-        )
+        Self::with_policy_in(config, Policy::Specification, budget)
+    }
+
+    /// Creates a decoder with the selected AAC channel mapping, charging `budget`.
+    /// Refuses what [`Self::new`] refuses.
+    pub fn with_policy_in(
+        config: RawLcConfig,
+        policy: Policy,
+        budget: &Budget,
+    ) -> Result<Self, DecodeError> {
+        use compat::ffmpeg::layout;
+        let mapping = match policy {
+            Policy::Specification => layout::Policy::Specification,
+            Policy::Reference => layout::Policy::ConventionalSurround,
+        };
+        Self::with_layout_in(config, mapping, budget)
     }
 
     /// Creates a decoder with an explicit speaker mapping.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the configuration is invalid or storage is refused.
+    /// Refuses what [`Self::new`] refuses.
     pub fn with_layout_in(
         config: RawLcConfig,
         layout: compat::ffmpeg::layout::Policy,
@@ -231,9 +261,14 @@ impl RawLcDecoder {
         Ok(Self { core })
     }
 
-    /// Set up an explicit program layout from the byte-aligned PCE in an
-    /// AudioSpecificConfig with channel configuration zero. Pass the complete
-    /// `program_config_element()` field through its comment, starting at its tag.
+    /// Creates a decoder with an explicit program layout from the byte-aligned PCE
+    /// of an AudioSpecificConfig with channel configuration zero. The input is the
+    /// complete `program_config_element()`, from its tag through its comment.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an incomplete PCE, trailing bytes, an unsupported sample rate or
+    /// program layout, or a storage charge the pool cannot cover.
     pub fn with_program_config_in(
         frequency_index: u8,
         program_config: &[u8],
@@ -256,12 +291,7 @@ impl RawLcDecoder {
     /// Refuses malformed or unsupported raw blocks and blocks exceeding the byte or
     /// storage limits.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        decode_with::<true>(&mut self.core, out, |core, out| {
-            if au.len() > Self::MAX_ACCESS_UNIT_BYTES {
-                return Err(DecodeError::Policy("raw AAC access unit"));
-            }
-            decode_blocks::<true>(core, au, 1, false, out)
-        })
+        self.core.decode_raw(au, out)
     }
 
     /// Reset overlap, prediction and PNS signal history after a discontinuity.
@@ -273,108 +303,12 @@ impl RawLcDecoder {
 impl AudioDecoder for RawLcDecoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         RawLcDecoder::decode(self, au, out)?;
-        Ok(None)
+        Ok(Decoded::default())
     }
 
     fn reset(&mut self) {
         RawLcDecoder::reset(self);
     }
-}
-
-fn decode_with<const RAW: bool>(
-    core: &mut decoder::Core,
-    out: &mut AudioFrame,
-    decode: impl FnOnce(&mut decoder::Core, &mut AudioFrame) -> Result<(), DecodeError>,
-) -> Result<(), DecodeError> {
-    if RAW {
-        // The raw decoder overwrites the entire reserved frame on success.
-        out.samples_per_channel = 0;
-    } else {
-        out.clear();
-    }
-    // Restore delay and random state on a refused access unit.
-    let (random, skip_samples) = (core.random, core.skip_samples);
-    let coupling_elements = core.cce.len();
-    let result = decode(core, out);
-    if result.is_err() {
-        core.random = random;
-        core.skip_samples = skip_samples;
-        if RAW {
-            core.cce.truncate(coupling_elements);
-        }
-        out.clear();
-    }
-    result
-}
-
-fn decode_adts(
-    core: &mut decoder::Core,
-    au: &[u8],
-    out: &mut AudioFrame,
-) -> Result<(), DecodeError> {
-    let h = AdtsHeader::parse(au)?;
-    if au.len() < h.frame_length {
-        return Err(DecodeError::Truncated);
-    }
-    core.configure(
-        ics::ObjectType::from_code(h.profile + 1)?,
-        h.sf_index,
-        h.channel_config,
-        decoder::FixedLayout::Adts,
-    )?;
-    let mut header_bytes = 7;
-    if !h.protection_absent {
-        // raw_data_block_position[1..N] (16 bits each) and crc_check (16 bits).
-        header_bytes += 2 * (usize::from(h.raw_data_blocks) - 1) + 2;
-    }
-    if h.frame_length < header_bytes {
-        return Err(DecodeError::Invalid("ADTS frame length"));
-    }
-    decode_blocks::<false>(
-        core,
-        &au[header_bytes..h.frame_length],
-        h.raw_data_blocks,
-        !h.protection_absent && h.raw_data_blocks > 1,
-        out,
-    )
-}
-
-fn decode_blocks<const RAW: bool>(
-    core: &mut decoder::Core,
-    payload: &[u8],
-    blocks: u8,
-    per_block_crc: bool,
-    out: &mut AudioFrame,
-) -> Result<(), DecodeError> {
-    let mut br = CachedBitReader::new(payload);
-    core.reserve_output::<RAW>(out, usize::from(blocks))?;
-    for block in 0..blocks {
-        let start = br.position();
-        core.decode_block::<RAW>(&mut br, start, out, usize::from(blocks - block))?;
-        if !RAW {
-            core.emit_planes(out)?;
-        }
-        if per_block_crc {
-            br.skip(16);
-        }
-    }
-    if core.skip_samples > 0 {
-        let samples = out.planes.first().map_or(0, Vec::len);
-        let skip = core.skip_samples.min(samples);
-        for plane in &mut out.planes {
-            plane.drain(..skip);
-        }
-        core.skip_samples -= skip;
-    }
-    core.frames_out += 1;
-    out.sample_rate = core.output_rate();
-    out.layout = core.layout;
-    out.samples_per_channel = out.planes.first().map_or(0, Vec::len);
-    Ok(())
 }

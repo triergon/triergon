@@ -3,13 +3,14 @@
 use std::fs;
 use std::path::Path;
 
+use crate::fixtures::{Row, Rows, Writer};
 use crate::json::{self, Value};
-use crate::{pyrandom::PyRandom, sha256};
+use crate::pyrandom::PyRandom;
 
 pub(super) struct Cases<'a> {
     root: &'a Path,
     id: &'a str,
-    rows: Vec<Value>,
+    rows: Rows,
 }
 
 impl<'a> Cases<'a> {
@@ -17,7 +18,7 @@ impl<'a> Cases<'a> {
         Self {
             root,
             id,
-            rows: Vec::new(),
+            rows: Rows::default(),
         }
     }
 
@@ -30,14 +31,17 @@ impl<'a> Cases<'a> {
         rights: &str,
         args: &[&str],
     ) {
-        self.rows.push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(path)),
-            ("sha256", Value::str(pin)),
-            ("rights", Value::str(rights)),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
+        self.rows.push(
+            Row {
+                id,
+                profile,
+                file: path,
+                sha256: pin,
+                rights,
+                required: None,
+            },
+            args.iter().copied(),
+        );
     }
 
     pub(super) fn authored(
@@ -50,59 +54,26 @@ impl<'a> Cases<'a> {
             "time-rescale" => "inputs",
             _ => "authored",
         };
-        let file = format!("harness/features/{}/{directory}/{name}", self.id);
-        let path = self.root.join(&file);
-        if fs::read(&path).as_deref().ok() != Some(data) {
-            if !write {
-                return Err(format!("{file}: fixture differs from its recipe"));
-            }
-            let directory = path.parent().ok_or("fixture needs a parent")?;
-            fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-            fs::write(path, data).map_err(|error| error.to_string())?;
-        }
-        Ok((file, sha256::hex(data)))
+        let prefix = format!("harness/features/{}/{directory}", self.id);
+        let path = self.root.join(&prefix);
+        let writer = Writer::new(path.clone(), prefix);
+        let writer = if write {
+            crate::files::make_directory(&path)?;
+            writer
+        } else {
+            writer.checking()
+        };
+        let input = writer.write(name, data)?;
+        Ok((input.file, input.sha256))
     }
 
     pub(super) fn finish(self, write: bool) -> Result<(), String> {
-        let path = self
-            .root
-            .join(format!("harness/features/{}/corpus.json", self.id));
-        if write {
-            return json::write(
-                &path,
-                &Value::object([
-                    ("schema", Value::int(1)),
-                    ("directory", Value::str(".")),
-                    ("cases", Value::Array(self.rows)),
-                ]),
-            );
-        }
-
-        let actual = json::read(&path)?;
-        let rows = actual
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("missing cases")?;
-        if rows.len() != self.rows.len()
-            || rows.iter().zip(&self.rows).any(|(actual, expected)| {
-                ["id", "profile", "file", "sha256", "rights", "arguments"]
-                    .into_iter()
-                    .any(|key| actual.get(key) != expected.get(key))
-            })
-        {
-            return Err(format!(
-                "{}: fixture cases differ from their recipe",
-                self.id
-            ));
-        }
-        Ok(())
+        super::finish(self.root, self.id, ".", self.rows, write)
     }
-}
 
-pub(super) fn string<'a>(row: &'a Value, field: &str) -> Result<&'a str, String> {
-    row.get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing {field}"))
+    pub(super) fn manifest(self) -> Value {
+        self.rows.manifest(".")
+    }
 }
 
 const FUNCTIONS: &[&str] = &[
@@ -139,6 +110,14 @@ fn registers(
 }
 
 pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
+    cases(root, write)?.finish(write)
+}
+
+pub(crate) fn manifest(root: &Path) -> Result<Value, String> {
+    Ok(cases(root, false)?.manifest())
+}
+
+fn cases(root: &Path, write: bool) -> Result<Cases<'_>, String> {
     let mut cases = Cases::new(root, "crc-values");
     let mut random = PyRandom::new(19);
     let bytes: Vec<_> = (0..64).map(|_| random.below(256) as u8).collect();
@@ -171,31 +150,25 @@ pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
         "authored-synthetic",
         12,
     );
+    let sizes = json::read(&root.join("harness/view-corpora/crc-sizes.json"))?;
     let samples = json::read(&root.join("harness/fate/samples.json"))?;
-    let sample_rows = samples
-        .get("samples")
-        .and_then(Value::as_array)
-        .ok_or("missing FATE samples")?;
+    let sample_rows = samples.list("samples")?;
     for (set, profile) in [
         ("codec-derived-streams", "codec"),
         ("ogg-reader-inputs", "ogg"),
     ] {
         let index = json::read(&root.join(format!("harness/evidence/sets/{set}.json")))?;
-        let files = index
-            .get("files")
-            .and_then(Value::as_array)
-            .ok_or("missing evidence files")?;
+        let files = index.list("files")?;
         for (index, row) in files.iter().enumerate() {
-            let path = string(row, "path")?;
-            let hash = string(row, "sha256")?;
+            let path = row.text("path")?;
+            let hash = row.text("sha256")?;
             let rights = sample_rows
                 .iter()
                 .find(|row| {
-                    string(row, "path").ok()
-                        == Some(path.strip_prefix(".research/").unwrap_or(path))
-                        && string(row, "sha256").ok() == Some(hash)
+                    row.text("path").ok() == Some(path.strip_prefix(".research/").unwrap_or(path))
+                        && row.text("sha256").ok() == Some(hash)
                 })
-                .and_then(|row| string(row, "rights").ok())
+                .and_then(|row| row.text("rights").ok())
                 .unwrap_or_else(|| {
                     if path.starts_with(".research/ogg-generated/")
                         || path.starts_with(".research/speex-generated/")
@@ -205,11 +178,22 @@ pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
                         "fetched-not-redistributed"
                     }
                 });
+            let size = sizes
+                .get(path)
+                .and_then(|value| match value {
+                    Value::Number(number) => number.as_i128(),
+                    _ => None,
+                })
+                .and_then(|size| u32::try_from(size).ok())
+                .filter(|&size| size < u32::MAX)
+                .ok_or_else(|| format!("{path}: missing checksum input size"))?;
             let input = root.join(path);
-            let size = fs::metadata(&input)
-                .map_err(|error| format!("{path}: {error}"))?
-                .len();
-            let size = u32::try_from(size).map_err(|error| error.to_string())?;
+            match fs::metadata(&input) {
+                Ok(meta) if meta.len() == u64::from(size) => {}
+                Ok(_) => return Err(format!("{path}: checksum input size changed")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{path}: {error}")),
+            }
             let name = input
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -225,5 +209,5 @@ pub(super) fn fixtures(root: &Path, write: bool) -> Result<(), String> {
             );
         }
     }
-    cases.finish(write)
+    Ok(cases)
 }

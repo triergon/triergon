@@ -3,6 +3,45 @@ use crate::ebml_kit::{ABC, content_encoding, element, track, track_entry, uint, 
 use crate::packet::batch::PacketBatchJob;
 
 #[test]
+fn empty_channels_takes_the_schema_default() {
+    let pool = Budget::new(64 * 1024).unwrap();
+    let audio = element(0xe1, &element(0x9f, &[]));
+    let configuration = crate::test_kit::seed_configuration(&pool, &audio);
+    assert_eq!(configuration.tracks()[0].channels, 1);
+}
+
+#[test]
+fn empty_sampling_frequency_takes_the_schema_default() {
+    let pool = Budget::new(64 * 1024).unwrap();
+    let audio = element(0xe1, &element(0xb5, &[]));
+    let configuration = crate::test_kit::seed_configuration(&pool, &audio);
+    assert_eq!(
+        configuration.tracks()[0].sample_rate.to_bits(),
+        8000_f64.to_bits()
+    );
+}
+
+#[test]
+fn empty_track_timestamp_scale_keeps_the_block_clock() {
+    use crate::BlockingReader;
+    use crate::ebml_kit::{cluster, mkv, simple};
+    use crate::ids::{TRACK_TIMESTAMP_SCALE, TRACKS};
+    use std::io::Cursor;
+
+    let raw = mkv(&[
+        element(TRACKS, &track(1, 1, &element(TRACK_TIMESTAMP_SCALE, &[]))),
+        cluster(4, simple(1, 1, 0x80, b"frame")),
+    ]
+    .concat());
+    let mut reader = BlockingReader::open(Cursor::new(raw).into(), Limits::default()).unwrap();
+    let packet = reader
+        .next_packet(&AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(packet.pts_ns, Some(5_000_000));
+}
+
+#[test]
 fn raw_tracks_job_builds_configuration_with_bounded_work_and_original_source_views() {
     let pool = Budget::new(64 * 1024).unwrap();
     let baseline = pool.used();
@@ -26,7 +65,7 @@ fn raw_tracks_job_builds_configuration_with_bounded_work_and_original_source_vie
         match job.step(&mut work, &AtomicBool::new(false)).unwrap() {
             ParseStep::Yield => (),
             ParseStep::Event(value) => {
-                result = Some(value);
+                result = value;
                 break;
             }
             other => panic!("raw Tracks: {other:?}"),
@@ -52,21 +91,35 @@ fn raw_tracks_job_builds_configuration_with_bounded_work_and_original_source_vie
 #[test]
 fn raw_tracks_job_keeps_late_duplicate_and_decoded_private_limits_atomic() {
     let extra = [zlib_encoding(2), element(0x63a2, &ABC)].concat();
-    for (raw, metadata_left, message) in [
+    let restore = track(1, 1, &extra);
+    let restored_limit = restore.len() + 2;
+    let structural = track(1, 1, &[]);
+    let structural_size = structural.len();
+    for (raw, left, expected) in [
         (
             [track(1, 1, &[]), track(1, 1, &[])].concat(),
             4096,
-            "duplicate track number",
+            Error::Invalid("duplicate track number"),
         ),
-        (track(1, 1, &extra), 0, "decoded private metadata"),
+        (
+            restore,
+            restored_limit,
+            Error::Limit {
+                requested: 3,
+                maximum: 2,
+            },
+        ),
+        (
+            structural,
+            1,
+            Error::Limit {
+                requested: structural_size,
+                maximum: 1,
+            },
+        ),
     ] {
         let pool = Budget::new(64 * 1024).unwrap();
         let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-        let left = if metadata_left == 0 {
-            raw.len() + 2
-        } else {
-            metadata_left
-        };
         let mut job = TracksJob::new(source, None, Limits::default(), left, &pool, 1, 1).unwrap();
         let mut error = None;
         for _ in 0..10_000 {
@@ -79,14 +132,25 @@ fn raw_tracks_job_keeps_late_duplicate_and_decoded_private_limits_atomic() {
                 other => panic!("invalid Tracks published: {other:?}"),
             }
         }
-        // The private decoder may reject its output cap before the final
-        // retained-capacity check; both are explicit permanent policy failures.
-        if message == "decoded private metadata" {
-            assert!(matches!(error, Some(Error::Policy(_))));
-        } else {
-            assert!(matches!(error,Some(Error::Invalid(value)) if value==message));
+        assert_eq!(error, Some(expected));
+    }
+}
+
+fn read_tracks(raw: &[u8], pool: &Budget, quantum: u64) -> Configuration {
+    let source = SharedBytes::copy_from_slice(pool, raw).unwrap();
+    let mut job = TracksJob::new(source, None, Limits::default(), 4096, pool, 1, 1).unwrap();
+    let cancel = AtomicBool::new(false);
+    for _ in 0..10_000 {
+        let mut work = WorkBudget::new(quantum);
+        let step = job.step(&mut work, &cancel).unwrap();
+        assert!(work.spent() <= quantum);
+        match step {
+            ParseStep::Yield => (),
+            ParseStep::Event(config) => return config.unwrap(),
+            other => panic!("authored tracks did not build a configuration: {other:?}"),
         }
     }
+    panic!("the tracks job did not finish");
 }
 
 #[test]
@@ -126,23 +190,7 @@ fn raw_tracks_job_preserves_mixed_encoding_order_and_all_hdr_source_floats() {
     .concat();
     let raw = track(1, 1, &extra);
     let pool = Budget::new(64 * 1024).unwrap();
-    let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = TracksJob::new(source, None, Limits::default(), 4096, &pool, 1, 1).unwrap();
-    let mut config = None;
-    for _ in 0..10_000 {
-        match job
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::Event(value) => {
-                config = Some(value);
-                break;
-            }
-            other => panic!("mixed typed configuration: {other:?}"),
-        }
-    }
-    let config = config.unwrap();
+    let config = read_tracks(&raw, &pool, 1);
     let track = &config.tracks()[0];
     assert_eq!(track.codec_private.as_ref(), b"Pabc");
     assert_eq!((track.width, track.height), (3840, 2160));
@@ -161,7 +209,7 @@ fn raw_tracks_job_preserves_mixed_encoding_order_and_all_hdr_source_floats() {
         true,
         None,
         0,
-        1_000_000,
+        std::num::NonZeroU64::new(1_000_000).unwrap(),
         config,
         Limits::default(),
         &pool,
@@ -189,18 +237,7 @@ fn a_repeated_colour_keeps_the_first() {
     let colour = |range: u64| element(0x55b0, &uint(0x55b9, range));
     let raw = track(1, 1, &element(0xe0, &[colour(1), colour(2)].concat()));
     let pool = Budget::new(64 * 1024).unwrap();
-    let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = TracksJob::new(source, None, Limits::default(), 4096, &pool, 1, 1).unwrap();
-    let config = loop {
-        match job
-            .step(&mut WorkBudget::new(1 << 20), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::Event(value) => break value,
-            other => panic!("repeated Colour: {other:?}"),
-        }
-    };
+    let config = read_tracks(&raw, &pool, 1 << 20);
     assert_eq!(config.tracks()[0].colour.unwrap().range, 1);
 }
 
@@ -225,18 +262,7 @@ fn a_repeated_track_field_keeps_the_first() {
         .concat(),
     );
     let pool = Budget::new(64 * 1024).unwrap();
-    let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = TracksJob::new(source, None, Limits::default(), 4096, &pool, 1, 1).unwrap();
-    let config = loop {
-        match job
-            .step(&mut WorkBudget::new(1 << 20), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::Event(value) => break value,
-            other => panic!("repeated fields: {other:?}"),
-        }
-    };
+    let config = read_tracks(&raw, &pool, 1 << 20);
     let track = &config.tracks()[0];
     assert_eq!(track.codec_delay_ns, 5);
     assert!(!track.lacing);

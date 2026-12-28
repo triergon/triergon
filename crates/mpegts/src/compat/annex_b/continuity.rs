@@ -1,14 +1,16 @@
+use crate::compat::carrier::ObservedCarrier;
+use crate::compat::check_cancel;
 use crate::compat::pes::{
     DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DemuxTimeView, PesFaultPolicy,
     RecoveredPes, RegisteredCarriage, SourceContext, TransportFaultRecovery,
 };
+use crate::compat::unframed::{SpanScan, UnframedRun};
 use crate::pes::stream_id;
-use crate::psi::stream_type;
 use crate::reader::SourceEvent;
 use crate::stream::{FaultKind, TraceEvent, TransportStream};
 use crate::transport::{ContinuityOutcome, TransportPacket};
-use crate::{AssemblyStep, Reader, ReaderEvent, ReaderLimits};
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::{AssemblyStep, Reader, ReaderConfig, ReaderEvent};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
     BudgetVec, Charged, Error, InputCursor, InputToken, Result, SourceLocation, WorkBudget,
 };
@@ -77,13 +79,8 @@ impl ContinuityResidue {
     }
 }
 
-struct Carrier {
-    packet: TransportPacket,
-    context: SourceContext,
-}
-
 struct LastCarrier {
-    carrier: Carrier,
+    carrier: ObservedCarrier,
     diagnostic: Option<Error>,
     confirmed: bool,
 }
@@ -93,7 +90,7 @@ struct Route {
     pcr_pid: u16,
     carriage: RegisteredCarriage,
     token: InputToken,
-    history: [Option<Carrier>; HISTORY],
+    history: [Option<ObservedCarrier>; HISTORY],
     used: usize,
     replay: usize,
     last: Option<LastCarrier>,
@@ -162,7 +159,20 @@ impl Proof {
         self.route = None;
     }
 
-    pub(super) fn matches(&self, event: &TraceEvent) -> bool {
+    /// Give up the proof when the source is outside it or its storage is refused; the
+    /// reader goes on alone. Cancellation and a broken internal state are the caller's.
+    pub(super) fn retire(&mut self, error: Error) -> Result<()> {
+        if matches!(error, Error::Cancelled | Error::Internal(_)) {
+            return Err(error);
+        }
+        self.disable();
+        Ok(())
+    }
+
+    pub(super) fn matches(&self, event: crate::reader::SourceEventView<'_>) -> bool {
+        let crate::reader::SourceEventView::Other(event) = event else {
+            return false;
+        };
         self.route
             .as_ref()
             .is_some_and(|route| route.matches(event))
@@ -172,7 +182,7 @@ impl Proof {
         &mut self,
         reader: &Reader,
         job: &mut SourceJob,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<bool>> {
@@ -204,7 +214,9 @@ impl Proof {
         let ReaderEvent::Source(source) = &job.event else {
             return Err(UNOBSERVED);
         };
-        let event = source.event();
+        let crate::reader::SourceEventView::Other(event) = source.event() else {
+            return Err(UNOBSERVED);
+        };
         let run = route.run.as_mut().ok_or(UNOBSERVED)?;
         if matches!(event, TraceEvent::Timeline { .. }) {
             run.observer.confirm_source_timeline(event, context)?;
@@ -228,7 +240,7 @@ impl Proof {
         &mut self,
         reader: &Reader,
         event: &ReaderEvent,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
     ) -> Result<Effect> {
         let ordinal = self.ordinal;
         self.ordinal = ordinal.checked_add(1).ok_or(Error::Overflow)?;
@@ -239,8 +251,9 @@ impl Proof {
         let ReaderEvent::Source(source_event) = event else {
             return Ok(Effect::Forward);
         };
+        use crate::reader::SourceEventView::{Other, Pat, ProgramMap};
         match source_event.event() {
-            TraceEvent::Pat(pat) => {
+            Pat(pat) => {
                 let program = match pat.programs.as_slice() {
                     [one] if !one.is_network_pid() => Some(one.program_number),
                     [one, other] if one.is_network_pid() != other.is_network_pid() => {
@@ -255,17 +268,15 @@ impl Proof {
                 self.program =
                     program.filter(|p| limits.program.is_none_or(|selected| selected == *p));
             }
-            TraceEvent::ProgramMap {
+            ProgramMap {
                 map, active: true, ..
             } => {
                 let [stream] = map.streams.as_slice() else {
                     return Err(UNOBSERVED);
                 };
-                let carriage = match stream.stream_type {
-                    stream_type::H264 => RegisteredCarriage::Avc,
-                    stream_type::HEVC => RegisteredCarriage::Hevc,
-                    _ => return Err(UNOBSERVED),
-                };
+                let carriage = RegisteredCarriage::from_stream_type(stream.stream_type)
+                    .filter(|carriage| carriage.stream_id() == stream_id::VIDEO_FIRST)
+                    .ok_or(UNOBSERVED)?;
                 let source = source.ok_or(UNOBSERVED)?;
                 if self.program != Some(map.header.extension) || source.clock_is_quarantined() {
                     return Err(UNOBSERVED);
@@ -291,7 +302,7 @@ impl Proof {
                     ending: false,
                 });
             }
-            TraceEvent::Diagnostic(_) => self.disable(),
+            Other(TraceEvent::Diagnostic(_)) => self.disable(),
             _ => (),
         }
         Ok(Effect::Forward)
@@ -331,7 +342,7 @@ impl Proof {
             Progress::Idle => return Err(UNOBSERVED),
             Progress::Finished => (),
         }
-        if !run.nonzero {
+        if !run.run.nonzero {
             return Err(UNOBSERVED);
         }
         let first = run.chunks.as_slice().first().ok_or(UNOBSERVED)?;
@@ -400,13 +411,14 @@ impl Route {
         source: Option<&TransportStream>,
         ordinal: u64,
         event: &ReaderEvent,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
     ) -> Result<Effect> {
         if self.token != input.token() || input.source() != self.scope.entity {
             return Err(UNOBSERVED);
         }
+        use crate::reader::SourceEventView::{Other, Pat, ProgramMap};
         if let ReaderEvent::Source(event) = event
-            && matches!(event.event(), TraceEvent::Finished)
+            && matches!(event.event(), Other(TraceEvent::Finished))
         {
             if self.unresolved_diagnostic() {
                 return Err(UNOBSERVED);
@@ -437,6 +449,13 @@ impl Route {
             }
             _ => return Err(UNOBSERVED),
         };
+        let Other(event) = event else {
+            return if matches!(event, Pat(_) | ProgramMap { active: true, .. }) {
+                Err(UNOBSERVED)
+            } else {
+                Ok(Effect::Forward)
+            };
+        };
         match event {
             TraceEvent::Continuity { pid, outcome } if *pid == self.scope.pid => {
                 let diagnostic = match outcome {
@@ -461,9 +480,7 @@ impl Route {
                 self.activate(input, limits)?;
                 return Ok(Effect::Evidence(context));
             }
-            TraceEvent::Pat(_)
-            | TraceEvent::ProgramMap { active: true, .. }
-            | TraceEvent::Diagnostic(_)
+            TraceEvent::Diagnostic(_)
             | TraceEvent::Timeline { .. }
             | TraceEvent::Discontinuity { .. } => return Err(UNOBSERVED),
             _ => (),
@@ -488,18 +505,15 @@ impl Route {
         {
             return Err(UNOBSERVED);
         }
-        self.last = Some(LastCarrier {
-            carrier: Carrier {
-                packet: packet.clone(),
-                context,
-            },
-            diagnostic: None,
-            confirmed: false,
-        });
-        let carrier = Carrier {
+        let carrier = ObservedCarrier {
             packet: packet.clone(),
             context,
         };
+        self.last = Some(LastCarrier {
+            carrier: carrier.clone(),
+            diagnostic: None,
+            confirmed: false,
+        });
         if let Some(run) = &mut self.run {
             return run.push(carrier);
         }
@@ -508,7 +522,7 @@ impl Route {
         Ok(())
     }
 
-    fn activate(&mut self, input: &InputCursor, limits: ReaderLimits) -> Result<()> {
+    fn activate(&mut self, input: &InputCursor, limits: ReaderConfig) -> Result<()> {
         if self.run.is_some() {
             return Ok(());
         }
@@ -536,9 +550,7 @@ impl Route {
             chunks: BudgetVec::new(pool),
             evidence: BudgetVec::new(pool),
             bytes: 0,
-            zeroes: 0,
-            leading_zeroes: 0,
-            nonzero: false,
+            run: UnframedRun::default(),
             maximum_bytes: limits.video.maximum_access_unit_bytes,
             maximum_chunks: limits.maximum_pes_per_access_unit,
             maximum_padding: limits.video.nal.maximum_padding_bytes.saturating_add(3),
@@ -572,11 +584,11 @@ enum Progress {
     Finished,
 }
 
+/// A packet being read into the run before it is retained.
 struct Scan {
     packet: DemuxPacket,
-    span: usize,
-    offset: usize,
-    seen: usize,
+    spans: SpanScan,
+    /// Payload bytes of the run with this packet.
     end: usize,
 }
 
@@ -588,16 +600,14 @@ struct Run {
     chunks: BudgetVec<DemuxPacket>,
     evidence: BudgetVec<ContinuityEvidence>,
     bytes: usize,
-    zeroes: u8,
-    leading_zeroes: usize,
-    nonzero: bool,
+    run: UnframedRun,
     maximum_bytes: usize,
     maximum_chunks: usize,
     maximum_padding: usize,
 }
 
 impl Run {
-    fn push(&mut self, carrier: Carrier) -> Result<()> {
+    fn push(&mut self, carrier: ObservedCarrier) -> Result<()> {
         self.observer
             .push(carrier.packet, carrier.context)
             .map_err(|error| error.error)?;
@@ -607,9 +617,7 @@ impl Run {
 
     fn drive(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Progress> {
         while self.busy {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if work.remaining() == 0 {
                 return Ok(Progress::Yield);
             }
@@ -630,9 +638,7 @@ impl Run {
                     }
                     self.scan = Some(Scan {
                         packet,
-                        span: 0,
-                        offset: 0,
-                        seen: 0,
+                        spans: SpanScan::default(),
                         end,
                     });
                 }
@@ -652,49 +658,18 @@ impl Run {
         })
     }
 
+    /// Reads the packet being scanned into the run and retains it, or returns `false` when the
+    /// grant is spent.
     fn scan(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
         let scan = self.scan.as_mut().ok_or(UNOBSERVED)?;
-        while let Some(span) = scan.packet.spans.as_slice().get(scan.span) {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let bytes = span.as_ref();
-            if scan.offset == bytes.len() {
-                if !work.try_charge(1) {
-                    return Ok(false);
-                }
-                scan.span += 1;
-                scan.offset = 0;
-                continue;
-            }
-            let count = work.take((bytes.len() - scan.offset).min(4096) as u64) as usize;
-            if count == 0 {
-                return Ok(false);
-            }
-            for &byte in &bytes[scan.offset..scan.offset + count] {
-                if byte == 0 {
-                    self.zeroes = (self.zeroes + 1).min(2);
-                    if !self.nonzero {
-                        self.leading_zeroes += 1;
-                        if self.leading_zeroes > self.maximum_padding {
-                            return Err(UNOBSERVED);
-                        }
-                    }
-                } else {
-                    if byte == 1 && self.zeroes == 2 {
-                        return Err(UNOBSERVED);
-                    }
-                    self.nonzero = true;
-                    self.zeroes = 0;
-                }
-            }
-            scan.offset += count;
-            scan.seen = scan.seen.checked_add(count).ok_or(Error::Overflow)?;
-            if scan.seen > scan.packet.payload_len {
-                return Err(UNOBSERVED);
-            }
-        }
-        if scan.seen != scan.packet.payload_len {
+        let spans = scan.packet.spans.as_slice();
+        let Some(seen) = scan
+            .spans
+            .poll(spans, &mut self.run, UNOBSERVED, work, cancel)?
+        else {
+            return Ok(false);
+        };
+        if seen != scan.packet.payload_len || self.run.leading_zeros > self.maximum_padding {
             return Err(UNOBSERVED);
         }
         if !work.try_charge(1) {

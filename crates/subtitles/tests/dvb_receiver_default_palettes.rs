@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, WorkBudget};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{Decoder, Options};
 
 struct Case {
@@ -30,7 +31,7 @@ fn check(at: usize) {
     let subtitle = decoder
         .decode(
             case.payload,
-            Some(case.pts_microseconds),
+            PacketClock::from_microseconds(Some(case.pts_microseconds)),
             &mut work,
             &cancel,
         )

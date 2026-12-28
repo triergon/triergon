@@ -1,6 +1,8 @@
 //! Source-presence clarification, independent of native validity.
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, SourceId, Step, WorkBudget};
+use triergon_framing::BuildStep;
+use triergon_framing::dts::DtsWordOrder;
 use triergon_framing::dts::{
     self, DtsCoreField as F, DtsHeaderInspector, DtsInspection, DtsInspectionIssues as I,
     DtsPackedLimits, DtsPackedPayloadJob, DtsPacking, DtsSourceIdentity, FieldObservation,
@@ -43,7 +45,7 @@ fn assert_observed_ranges(value: &DtsInspection, logical_bits: usize) {
             width,
             observed_bits,
             prefix,
-        } = value.field(field)
+        } = value.header().field(field)
         {
             assert!(usize::from(offset) + usize::from(observed_bits) <= logical_bits);
             assert!(observed_bits <= width);
@@ -51,7 +53,7 @@ fn assert_observed_ranges(value: &DtsInspection, logical_bits: usize) {
                 assert!(prefix < (1u32 << observed_bits));
             }
             if observed_bits < width {
-                assert_eq!(value.field(field).value(), None);
+                assert_eq!(value.header().field(field).value(), None);
             }
         }
     }
@@ -73,13 +75,13 @@ fn all_fourteen_original_prefix_findings_publish_known_absence() {
         for quantum in [1, 7, 31] {
             let value = inspect(&raw, quantum);
             assert_eq!(value.source_bytes().as_ref(), raw);
-            assert_eq!(value.field(F::CrcPresent).value(), Some(0));
-            assert_eq!(value.required_header_bits(), Some(104));
-            assert!(value.issues().contains(I::TRUNCATED));
-            assert!(!value.syntax_complete());
+            assert_eq!(value.header().field(F::CrcPresent).value(), Some(0));
+            assert_eq!(value.header().required_header_bits(), Some(104));
+            assert!(value.header().issues().contains(I::TRUNCATED));
+            assert!(!value.header().syntax_complete());
             assert_observed_ranges(&value, raw.len() * 8);
-            if value.field(F::Hcrc) != FieldObservation::NotInSyntax {
-                differences.push((columns[0], quantum, value.field(F::Hcrc)));
+            if value.header().field(F::Hcrc) != FieldObservation::NotInSyntax {
+                differences.push((columns[0], quantum, value.header().field(F::Hcrc)));
             }
         }
         checked += 1;
@@ -143,7 +145,7 @@ fn packed_source(header: &[bool], packing: DtsPacking) -> Vec<u8> {
     let width = match packing {
         DtsPacking::CanonicalBe => return byte_storage(header),
         DtsPacking::Words16Le => 16,
-        DtsPacking::Words14Be | DtsPacking::Words14Le => 14,
+        DtsPacking::Words14(_) => 14,
     };
     let mut bits = header.to_vec();
     // Explicit carrier source bits, not decoder padding or presumed header bits.
@@ -157,7 +159,7 @@ fn packed_source(header: &[bool], packing: DtsPacking) -> Vec<u8> {
         if width == 14 {
             value |= ((ordinal % 4) as u16) << 14;
         }
-        let bytes = if packing == DtsPacking::Words14Be {
+        let bytes = if packing == DtsPacking::Words14(DtsWordOrder::BigEndian) {
             value.to_be_bytes()
         } else {
             value.to_le_bytes()
@@ -193,8 +195,8 @@ fn packed_swapped_and_bit_prefixes_never_invent_crc_presence_or_values() {
         for packing in [
             DtsPacking::CanonicalBe,
             DtsPacking::Words16Le,
-            DtsPacking::Words14Be,
-            DtsPacking::Words14Le,
+            DtsPacking::Words14(DtsWordOrder::BigEndian),
+            DtsPacking::Words14(DtsWordOrder::LittleEndian),
         ] {
             let source = packed_source(&primary, packing);
             let stride = if packing == DtsPacking::CanonicalBe {
@@ -227,9 +229,9 @@ fn packed_swapped_and_bit_prefixes_never_invent_crc_presence_or_values() {
                             .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
                             .unwrap()
                         {
-                            Step::Yield => {}
-                            Step::Ready(value) => break value,
-                            _ => panic!("owned payload publication missing"),
+                            BuildStep::Yield => {}
+                            BuildStep::Ready(value) => break value,
+                            BuildStep::Complete => panic!("owned payload publication missing"),
                         }
                     };
                     assert_eq!(payload.source_bytes().as_ref(), &source[..bytes]);
@@ -248,8 +250,8 @@ fn packed_swapped_and_bit_prefixes_never_invent_crc_presence_or_values() {
                     let whole = valid / 8;
                     let inspected = inspect(&payload.storage_bytes().as_ref()[..whole], 1);
                     assert_observed_ranges(&inspected, whole * 8);
-                    if inspected.field(F::Hcrc) != expected_hcrc(cpf, whole * 8) {
-                        differences.push((cpf, packing, bytes, inspected.field(F::Hcrc)));
+                    if inspected.header().field(F::Hcrc) != expected_hcrc(cpf, whole * 8) {
+                        differences.push((cpf, packing, bytes, inspected.header().field(F::Hcrc)));
                     }
                     for visible in 0..=valid {
                         let partial =
@@ -257,7 +259,7 @@ fn packed_swapped_and_bit_prefixes_never_invent_crc_presence_or_values() {
                                 .unwrap();
                         assert_eq!(partial.field(F::Hcrc), expected_hcrc(cpf, visible));
                         if visible < primary.len() {
-                            assert!(partial.issues() & I::TRUNCATED != 0);
+                            assert!(partial.issues().contains(I::TRUNCATED));
                         }
                     }
                 }
@@ -288,7 +290,10 @@ fn presence_publication_obeys_work_cancel_source_bounds_and_owner_release() {
             ));
             assert_eq!(pool.used(), used);
             let value = finish(&mut job, 1);
-            assert_eq!(value.field(F::Hcrc), expected_hcrc(false, length * 8));
+            assert_eq!(
+                value.header().field(F::Hcrc),
+                expected_hcrc(false, length * 8)
+            );
             assert_observed_ranges(&value, length * 8);
         }
         assert_eq!(pool.used(), baseline);

@@ -7,8 +7,8 @@ use triergon_core::container::CodecId;
 use triergon_core::{Budget, Error, SourceLocation, Step, WorkBudget};
 use triergon_mpegts::compat::pes::SourceContext;
 use triergon_mpegts::psi::{
-    DescriptorNamespace, DvbNamespaceEvidence, ElementaryStream, PatCollector, PatReader, PatTable,
-    PmtReader, ProgramMap, Section, SectionAssembler, SectionHeader, TableStep,
+    DescriptorNamespace, ElementaryStream, PatCollector, PatReader, PatTable, PmtReader,
+    ProgramMap, Section, SectionAssembler, SectionHeader, TableStep,
 };
 use triergon_mpegts::reference_trace::catalogue::{
     Catalogue, PsiCompatibility, PsiCompatibilityPolicies, PsiCompatibilitySourceStatus,
@@ -17,7 +17,8 @@ use triergon_mpegts::stream::{FaultKind, TraceEvent, TransportStream};
 use triergon_mpegts::transport::{Continuity, ContinuityOutcome, PacketFormat, TransportPacket};
 use triergon_mpegts::{AssemblyStep, ParseLimits, SourceRange};
 
-use super::packets::{self, Carrier, GRANT, SOURCE, record};
+use super::input::{SOURCE, explain, packet_format};
+use super::packets::{self, Carrier, GRANT};
 use triergon_harness_runner::{Operation, Totals};
 
 #[derive(Clone, Copy)]
@@ -43,7 +44,7 @@ pub(super) fn operation<'a>(
         return Err("expected FORMAT PROGRAM NAMESPACE strict|compatible".into());
     };
     let case = Case {
-        format: packets::format(size)?,
+        format: packet_format(size.to_str())?,
         program: program
             .to_str()
             .and_then(|s| s.parse().ok())
@@ -51,9 +52,7 @@ pub(super) fn operation<'a>(
             .ok_or("invalid program number")?,
         namespace: match namespace.to_str() {
             Some("unspecified") => DescriptorNamespace::Unspecified,
-            Some("dvb") => {
-                DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile)
-            }
+            Some("dvb") => DescriptorNamespace::Dvb,
             Some("atsc") => DescriptorNamespace::Atsc,
             _ => return Err("expected unspecified, dvb or atsc namespace".into()),
         },
@@ -85,8 +84,7 @@ fn program_row(
     pcr: u16,
     version: Option<u8>,
 ) -> Result<(), String> {
-    record(
-        work,
+    work.record_trace(
         out,
         5,
         &[
@@ -106,7 +104,7 @@ fn block(
     kind: u64,
     bytes: &[u8],
 ) -> Result<(), String> {
-    record(work, out, 5, &[kind, bytes.len() as u64], bytes)
+    work.record_trace(out, 5, &[kind, bytes.len() as u64], bytes)
 }
 
 struct StreamRow<'a> {
@@ -126,8 +124,7 @@ impl StreamRow<'_> {
         work: &mut Totals,
         out: &mut Option<&mut dyn Write>,
     ) -> Result<(), String> {
-        record(
-            work,
+        work.record_trace(
             out,
             5,
             &[
@@ -165,14 +162,14 @@ fn projected(
         case.program,
         case.namespace,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(explain)?;
     let mut view = Catalogue::new_selected_carriage(budget, limits, case.program, case.format)
-        .map_err(|e| e.to_string())?;
+        .map_err(explain)?;
     let cancel = AtomicBool::new(false);
     let compatible = matches!(case.policy, Policy::Compatible);
     if compatible {
         view.enable_psi_compatibility(PsiCompatibilityPolicies::ALL)
-            .map_err(|e| e.to_string())?;
+            .map_err(explain)?;
     }
     let mut ordinal = 0;
     let mut observed = Vec::new();
@@ -238,8 +235,18 @@ fn projected(
     };
     if let Err(error) = result {
         eprintln!("catalogue projection: {error}");
-        return record(work, out, 8, &[], &[]);
+        return work.record_trace(out, 8, &[], &[]);
     }
+    check_evidence(data, &view, &observed, out.is_some())?;
+    write_programs(&view, case.program, work, out)
+}
+
+fn check_evidence(
+    data: &[u8],
+    view: &Catalogue,
+    observed: &[(SourceContext, SourceEvent)],
+    trace: bool,
+) -> Result<(), String> {
     for evidence in view.evidence() {
         check_ranges(
             data,
@@ -281,8 +288,7 @@ fn projected(
             let (carrier, context) = evidence
                 .carrier(carrier_index)
                 .ok_or("missing PSI evidence carrier")?;
-            let location =
-                usize::try_from(carrier.source_offset).map_err(|error| error.to_string())?;
+            let location = usize::try_from(carrier.source_offset).map_err(explain)?;
             if carrier.source_id != Some(SOURCE)
                 || data.get(location..location.saturating_add(carrier.source.len()))
                     != Some(carrier.source.as_ref())
@@ -298,9 +304,9 @@ fn projected(
             evidence.source_status(),
             evidence.descriptor_stop_offset(),
             bytes,
-            &observed,
+            observed,
         )?;
-        if out.is_some() {
+        if trace {
             eprintln!(
                 "{}: {:?}",
                 admitted.policy.label(),
@@ -308,15 +314,24 @@ fn projected(
             );
         }
     }
+    Ok(())
+}
+
+fn write_programs(
+    view: &Catalogue,
+    selected_program: u16,
+    work: &mut Totals,
+    out: &mut Option<&mut dyn Write>,
+) -> Result<(), String> {
     // An admitted PMT can be empty or can update a PID earlier in stream order.
     let version = view.evidence().iter().rev().find_map(|evidence| {
         let bytes = evidence.bytes.as_slice().first()?.as_ref();
         let header = bytes.get(..6)?;
-        (header[0] == 2 && u16::from_be_bytes([header[3], header[4]]) == case.program)
+        (header[0] == 2 && u16::from_be_bytes([header[3], header[4]]) == selected_program)
             .then(|| (header[5] >> 1) & 31)
     });
     for program in view.programs() {
-        let selected = program.program == case.program;
+        let selected = program.program == selected_program;
         program_row(
             work,
             out,
@@ -340,7 +355,7 @@ fn projected(
             }
         }
     }
-    record(work, out, 7, &[], &[])
+    work.record_trace(out, 7, &[], &[])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -386,7 +401,7 @@ fn check_ranges(
     mut expected: impl Iterator<Item = u8>,
 ) -> Result<(), String> {
     for range in ranges {
-        let start = usize::try_from(range.offset).map_err(|error| error.to_string())?;
+        let start = usize::try_from(range.offset).map_err(explain)?;
         let span = data
             .get(start..start.saturating_add(range.bytes))
             .ok_or("PSI range outside source")?;
@@ -663,7 +678,7 @@ impl<'a> Tables<'a> {
         let Some(pid) = self.pids.get_mut(&packet.pid) else {
             return Ok(());
         };
-        for section in pid.sections(packet, cancel).map_err(|e| e.to_string())? {
+        for section in pid.sections(packet, cancel).map_err(explain)? {
             let result = if section.pid() == 0 {
                 self.collect_pat(&section, cancel).map(|()| None)
             } else {
@@ -691,7 +706,7 @@ fn standalone(
 ) -> Result<(), String> {
     let budget = packets::budget()?;
     let cancel = AtomicBool::new(false);
-    let mut tables = Tables::new(&budget, case.namespace).map_err(|e| e.to_string())?;
+    let mut tables = Tables::new(&budget, case.namespace).map_err(explain)?;
     let clean = packets::walk(data, case.format, 4096, &budget, |carrier| {
         tables.push(carrier, &cancel, |_| Ok(()))
     })?;
@@ -719,7 +734,7 @@ fn standalone(
             }
         }
     }
-    record(work, out, if clean { 7 } else { 8 }, &[], &[])
+    work.record_trace(out, if clean { 7 } else { 8 }, &[], &[])
 }
 
 fn source_stream(
@@ -748,18 +763,14 @@ fn source_stream(
     let mut visual_impaired = false;
     for descriptor in stream.descriptors().map_while(Result::ok) {
         if descriptor.tag == 10 && language.is_empty() {
-            for entry in descriptor.languages().map_err(|e| e.to_string())? {
+            for entry in descriptor.languages().map_err(explain)? {
                 append_language(&mut language, &entry.language_code);
                 hearing_impaired |= entry.audio_type == 2;
                 visual_impaired |= entry.audio_type == 3;
             }
         }
         if codec == "dvb_subtitle" && descriptor.tag == 0x59 {
-            for service in descriptor
-                .dvb_subtitling()
-                .map_err(|e| e.to_string())?
-                .services()
-            {
+            for service in descriptor.dvb_subtitling().map_err(explain)?.services() {
                 append_language(&mut language, &service.language_code);
                 pages.extend(service.composition_page_id.to_be_bytes());
                 pages.extend(service.ancillary_page_id.to_be_bytes());
@@ -785,7 +796,7 @@ pub(super) fn published_codec_tag(stream: &ElementaryStream) -> Result<u32, Stri
     let mut tag = u32::from(stream.stream_type);
     for descriptor in stream.descriptors().map_while(Result::ok) {
         if descriptor.tag == 5 {
-            let registration = descriptor.registration().map_err(|e| e.to_string())?;
+            let registration = descriptor.registration().map_err(explain)?;
             if matches!(
                 (&registration.format_identifier, stream.codec()),
                 (b"HEVC", Some(CodecId::Hevc)) | (b"EAC3", Some(CodecId::Eac3))
@@ -812,12 +823,12 @@ fn descriptors(
 ) -> Result<(), String> {
     let budget = packets::budget()?;
     let cancel = AtomicBool::new(false);
-    let mut tables = Tables::new(&budget, case.namespace).map_err(|e| e.to_string())?;
+    let mut tables = Tables::new(&budget, case.namespace).map_err(explain)?;
     let clean = packets::walk(data, case.format, 4096, &budget, |carrier| {
         tables.push(carrier, &cancel, |map| {
             for stream in map.streams.as_slice() {
                 for descriptor in stream.descriptors() {
-                    let descriptor = descriptor.map_err(|e| e.to_string())?;
+                    let descriptor = descriptor.map_err(explain)?;
                     let mut words = vec![
                         map.header.extension.into(),
                         map.header.version.into(),
@@ -826,7 +837,7 @@ fn descriptors(
                     ];
                     match descriptor.tag {
                         0x28 => {
-                            let avc = descriptor.avc_video().map_err(|e| e.to_string())?;
+                            let avc = descriptor.avc_video().map_err(explain)?;
                             words.push(avc.profile_idc.into());
                             words.extend(avc.constraint_set_flags.map(u64::from));
                             words.extend::<[u64; 5]>([
@@ -838,7 +849,7 @@ fn descriptors(
                             ]);
                         }
                         0x38 => {
-                            let hevc = descriptor.hevc_video().map_err(|e| e.to_string())?;
+                            let hevc = descriptor.hevc_video().map_err(explain)?;
                             words.extend([
                                 hevc.profile_space.into(),
                                 hevc.high_tier.into(),
@@ -862,11 +873,11 @@ fn descriptors(
                         }
                         _ => continue,
                     }
-                    record(work, out, 3, &words, &[])?;
+                    work.record_trace(out, 3, &words, &[])?;
                 }
             }
             Ok(())
         })
     })?;
-    record(work, out, if clean { 7 } else { 8 }, &[], &[])
+    work.record_trace(out, if clean { 7 } else { 8 }, &[], &[])
 }

@@ -1,19 +1,19 @@
 //! Ordered access-unit bytes for an Annex B source, without a container clock.
 
-use crate::check_limit;
 use crate::retryable;
 use crate::{
     avc::picture::AvcPictures,
     hevc,
     nal::{AnnexBPrefix, Codec, NalHeader, NalUnit, ReaderLimits, reader::AnnexBNalReader},
 };
+use crate::{check_count, check_limit};
 use std::{
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
 };
 use triergon_core::{
-    Budget, BudgetVec, Error, InputRequest, InputToken, InputWindow, Result, SourceCapabilities,
-    SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
+    Budget, BudgetVec, Bytes, Error, InputRequest, InputToken, InputWindow, Result,
+    SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
 };
 
 const ZEROS: [u8; 256] = [0; 256];
@@ -79,6 +79,12 @@ impl RawAccessUnit {
         self.nals.as_slice()
     }
 
+    /// Bytes charged for the NAL table, including its spare capacity. The
+    /// individual NALs' byte allocations are accounted for separately.
+    pub fn nal_table_bytes(&self) -> usize {
+        self.nals.capacity() * size_of::<NalUnit<AnnexBPrefix>>()
+    }
+
     /// The bytes of [`range`](Self::range) in order, as slices: all source
     /// bytes, including the original zero padding and prefix widths.
     pub fn segments(&self) -> impl Iterator<Item = &[u8]> {
@@ -112,21 +118,17 @@ struct Role {
 }
 
 fn hevc_role(nal: &NalUnit<AnnexBPrefix>, reader: &AnnexBNalReader) -> Result<Role> {
-    let NalHeader::Hevc {
-        nal_unit_type,
-        layer_id,
-        ..
-    } = nal.facts().header
-    else {
-        return Err(Error::Invalid("raw HEVC NAL header"));
-    };
+    let header = nal.facts().header;
+    debug_assert_eq!(header.codec(), Codec::Hevc);
+    let nal_unit_type = header.nal_unit_type();
+    let base_layer = matches!(header, NalHeader::Hevc { layer_id: 0, .. });
     // H.265 7.4.2.4.4. Only base-layer NALs choose the access-unit
     // boundary. Every other NAL retains its source bytes in order.
-    let vcl = layer_id == 0 && hevc::is_slice(nal_unit_type);
+    let vcl = base_layer && hevc::is_slice(nal_unit_type);
     let first_slice = vcl && nal.bytes().get(2).ok_or(Error::Truncated)? & 0x80 != 0;
     // FFmpeg's parser looks at a NAL unit once a byte after its two-byte
     // header is in, so a header-only unit that ends the stream begins nothing.
-    let leading = layer_id == 0
+    let leading = base_layer
         && hevc::begins_access_unit(nal_unit_type)
         && (nal.bytes().len() > 2 || nal.facts().trailing_zero_bytes > 0 || !reader.ended());
     Ok(Role {
@@ -134,6 +136,13 @@ fn hevc_role(nal: &NalUnit<AnnexBPrefix>, reader: &AnnexBNalReader) -> Result<Ro
         begins: first_slice || leading,
         random_access: first_slice && matches!(nal_unit_type, hevc::BLA_W_LP..=hevc::CRA),
     })
+}
+
+// Keep the internal diagnostic out of the access-unit assembly loop.
+#[cold]
+#[inline(never)]
+fn missing_pending_nal() -> Error {
+    Error::Internal("raw pending NAL")
 }
 
 fn avc_role(
@@ -161,6 +170,30 @@ struct PendingNal {
     role: Option<Role>,
 }
 
+/// Storage held by a [`RawAnnexBReader`] during an access-unit build.
+#[derive(Debug)]
+pub struct RawAnnexBStorage<'a> {
+    /// Bytes charged for the current NAL's mutable buffer and the access-unit table.
+    pub capacity_bytes: usize,
+    nals: &'a [NalUnit<AnnexBPrefix>],
+    lookahead: Option<&'a Bytes>,
+    input: Option<&'a Bytes>,
+}
+
+impl<'a> RawAnnexBStorage<'a> {
+    /// The charged byte views in contiguous index order: completed NALs in the
+    /// access-unit table, then the staged lookahead NAL and the input window
+    /// when present. Count shared allocations only once.
+    pub fn backing(&self, index: usize) -> Option<&'a Bytes> {
+        match index.checked_sub(self.nals.len()) {
+            None => self.nals.get(index).map(NalUnit::bytes),
+            Some(0) => self.lookahead.or(self.input),
+            Some(1) if self.lookahead.is_some() => self.input,
+            Some(_) => None,
+        }
+    }
+}
+
 /// Groups the NAL units of an Annex B elementary stream into access units. It
 /// adds no timestamps.
 ///
@@ -168,7 +201,7 @@ struct PendingNal {
 /// begins another one. For H.264 that is a unit of type 6 to 9 or 14 to 18
 /// (7.4.1.2.3) and the first slice of another primary coded picture (7.4.1.2.4),
 /// told apart with the parameter sets the stream carries. For H.265 it is a
-/// base-layer unit for which [`hevc::begins_access_unit`] holds and a
+/// base-layer unit of type 32 to 37, 39, 41 to 44 or 48 to 55 and a
 /// base-layer slice with `first_slice_segment_in_pic_flag` set (7.4.2.4.4); a
 /// unit of only its two header bytes that ends the stream begins nothing, as in
 /// FFmpeg's parser. Every byte of the source belongs to one access unit, zero
@@ -178,7 +211,7 @@ struct PendingNal {
 /// [`step`](Self::step) asks for input, and [`provide`](Self::provide),
 /// [`finish`](Self::finish) or [`fail`](Self::fail) answers.
 // `repr(C)`: the per-unit fields come before the picture tables, at small offsets.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct RawAnnexBReader {
     nal: AnnexBNalReader,
     end: Option<SourceLocation>,
@@ -265,7 +298,6 @@ impl RawAnnexBReader {
     /// original NAL-count limit. No parameter sets or picture history are restored:
     /// the resumed bytes must supply all setup needed for framing and decoding.
     /// Refuses a reader which has consumed input or a count at its limit.
-    #[doc(hidden)]
     pub fn resume_at(&mut self, offset: u64, preceding_nals: usize) -> Result<()> {
         self.healthy()?;
         if self.next_offset != 0 || self.pending.is_some() || !self.unit.is_empty() {
@@ -322,10 +354,7 @@ impl RawAnnexBReader {
     ) -> Result<()> {
         self.healthy()?;
         self.nal.fail(source, token, failure)?;
-        self.stop(match failure {
-            SourceFailure::Transport => Error::Transport,
-            SourceFailure::Cancelled => Error::Cancelled,
-        });
+        self.stop(failure.into());
         Ok(())
     }
 
@@ -341,7 +370,7 @@ impl RawAnnexBReader {
     /// [`read_slice_header`](crate::avc::read_slice_header) for an H.264 parameter set
     /// or slice header it refuses (emulation prevention is read strictly);
     /// [`Error::Truncated`] for an H.265 slice of only its header; [`Error::Limit`]
-    /// past an access-unit limit; the errors of
+    /// past an access-unit byte limit, or [`Error::Policy`] past its NAL count; the errors of
     /// [`NalReader::step`](crate::nal::NalReader::step) for the framing.
     /// [`Error::Backpressure`] and [`Error::Allocation`] are retryable: the reader
     /// keeps its progress. Every other error is final and returned again by each later
@@ -399,19 +428,14 @@ impl RawAnnexBReader {
                     Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                     Step::Yield => return Ok(Step::Yield),
                     Step::End(location) => {
-                        if self.next_offset != location.offset {
-                            return Err(Error::Invalid("raw Annex B final extent"));
-                        }
+                        debug_assert_eq!(self.next_offset, location.offset);
                         self.end = Some(location);
                         continue;
                     }
                 }
             }
-            // Holding the staged NAL locally with one writeback measured +1.33% on transport.
-            let pending = self
-                .pending
-                .as_mut()
-                .ok_or(Error::Invalid("raw pending NAL"))?;
+            // Matching the optional stage directly adds 5 instructions on a protected DVB subtitle case.
+            let pending = self.pending.as_mut().ok_or_else(missing_pending_nal)?;
             let role = if let Some(role) = pending.role {
                 role
             } else {
@@ -431,38 +455,34 @@ impl RawAnnexBReader {
             if !work.try_charge(1) {
                 return Ok(Step::Yield);
             }
-            self.append(role)?;
+            let facts = pending.nal.facts();
+            let start = facts
+                .framing
+                .offset
+                .checked_sub(facts.framing.leading_zero_bytes as u64)
+                .ok_or(Error::Overflow)?;
+            debug_assert_eq!(start, self.next_offset);
+            let end = facts
+                .payload_offset
+                .checked_add(facts.payload_length as u64)
+                .and_then(|end| end.checked_add(facts.trailing_zero_bytes as u64))
+                .ok_or(Error::Overflow)?;
+            let length = end.checked_sub(self.unit_start).ok_or(Error::Overflow)?;
+            let extent = usize::try_from(length).map_err(|_| Error::Overflow)?;
+            check_limit(extent, self.maximum_access_unit_bytes)?;
+            check_count(
+                self.unit.len() + 1,
+                self.maximum_access_unit_nals,
+                "raw Annex B access-unit NAL count",
+            )?;
+
+            self.append(role, end)?;
         }
     }
 
-    fn append(&mut self, role: Role) -> Result<()> {
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Invalid("raw pending NAL"))?;
-        let facts = pending.nal.facts();
-        let start = facts
-            .framing
-            .offset
-            .checked_sub(facts.framing.leading_zero_bytes as u64)
-            .ok_or(Error::Overflow)?;
-        if start != self.next_offset {
-            return Err(Error::Invalid("raw Annex B discontinuous extent"));
-        }
-        let end = facts
-            .payload_offset
-            .checked_add(facts.payload_length as u64)
-            .and_then(|end| end.checked_add(facts.trailing_zero_bytes as u64))
-            .ok_or(Error::Overflow)?;
-        let length = end.checked_sub(self.unit_start).ok_or(Error::Overflow)?;
-        let extent = usize::try_from(length).map_err(|_| Error::Overflow)?;
-        check_limit(extent, self.maximum_access_unit_bytes)?;
-        check_limit(self.unit.len() + 1, self.maximum_access_unit_nals)?;
-
-        let pending = self
-            .pending
-            .take()
-            .ok_or(Error::Invalid("raw pending NAL"))?;
+    fn append(&mut self, role: Role, end: u64) -> Result<()> {
+        // Holding the staged NAL locally with one writeback measured +1.33% on transport.
+        let pending = self.pending.take().ok_or_else(missing_pending_nal)?;
         if let Err(rejected) = self.unit.try_push(pending.nal) {
             self.pending = Some(PendingNal {
                 nal: rejected.value,
@@ -492,7 +512,6 @@ impl RawAnnexBReader {
 
     /// Mutable buffer capacity in bytes and completed NALs awaiting a picture
     /// boundary. Fails if input or an unprocessed NAL is buffered, or sizing overflows.
-    #[doc(hidden)]
     pub fn input_wait_storage(&self) -> Result<(usize, &[NalUnit<AnnexBPrefix>])> {
         if self.pending.is_some() {
             return Err(Error::Invalid("Annex B reader has an unprocessed NAL"));
@@ -505,6 +524,19 @@ impl RawAnnexBReader {
             .and_then(|bytes| bytes.checked_add(nal_capacity))
             .ok_or(Error::Overflow)?;
         Ok((capacity, self.unit.as_slice()))
+    }
+
+    /// Takes a read-only inventory of charged storage, including buffered input
+    /// and lookahead. Excludes the reader itself and any published access units.
+    pub fn live_storage(&self) -> RawAnnexBStorage<'_> {
+        let (nal_capacity, input) = self.nal.live_storage();
+        RawAnnexBStorage {
+            capacity_bytes: nal_capacity
+                + self.unit.capacity() * size_of::<NalUnit<AnnexBPrefix>>(),
+            nals: self.unit.as_slice(),
+            lookahead: self.pending.as_ref().map(|pending| pending.nal.bytes()),
+            input,
+        }
     }
 
     /// The request for the bytes the reader takes next, as
@@ -526,5 +558,19 @@ impl RawAnnexBReader {
     /// Source extent already handed to the consumer.
     pub const fn published_bytes(&self) -> u64 {
         self.unit_start
+    }
+}
+
+impl triergon_core::source::InputReceiver for RawAnnexBReader {
+    fn provide(&mut self, window: &InputWindow) -> Result<()> {
+        RawAnnexBReader::provide(self, window)
+    }
+
+    fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
+        RawAnnexBReader::finish(self, source, token)
+    }
+
+    fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
+        RawAnnexBReader::fail(self, source, token, failure)
     }
 }

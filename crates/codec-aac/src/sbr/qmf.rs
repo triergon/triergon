@@ -1,8 +1,6 @@
 //! SBR QMF banks: 32-band complex analysis and 64-band complex synthesis.
 //!
-//! Definitions (ISO/IEC 14496-3 4.6.18.4.1 / 4.6.18.4.2; the ISO text is not available here,
-//! the equations are the implementer's recollection, confirmed exactly against the FFmpeg
-//! 9.0.2 binary with muted SBR payloads and `harness/codecs/aac/tools/qmffit.py`):
+//! Analysis and synthesis use the following modulation equations.
 //!
 //! - analysis: x = 320 input samples, newest first; u\[n\] = sum_{j<5} x\[n + 64j\]
 //!   c\[2(n + 64j)\]; X(k) = sum_{n<64} 2 u\[n\] exp(i pi (k + 1/2)(2n - 1/2) / 64), k < 32;
@@ -22,17 +20,15 @@
 
 use super::kernels;
 use super::tables::QMF_WINDOW;
-use crate::fft::{Cpx, Dct4};
+use crate::fft::{Cpx, Dct4, DctLength};
 use std::sync::LazyLock;
 use triergon_codec::{Budget, BudgetVec, Error};
 
 /// Prototype window c[n], n < 640, of the analysis (c[2n]) and synthesis (c[n]) banks:
 /// ETSI TS 101 980 V1.1.1 Annex I Table I.1 read in reverse order, c[n] = c_DRM[639 - n]
-/// (so c[0] = 0). The DRM table lists the same 640 magnitudes as ISO/IEC 14496-3 Table
-/// 4.A.89 but in the opposite orientation; the two orientations differ in sign at the four
-/// segment boundaries n = 128, 256, 384, 512 and are not interchangeable. The reversed order
-/// reproduces the FFmpeg 9.0.2 binary's pure-QMF output to 9.5e-8; the forward order with
-/// c[0] = 0 is wrong at every odd output position.
+/// (so c[0] = 0). The DRM table lists the same 640 magnitudes as the ISO/IEC 14496-3
+/// QMF window but in the opposite orientation; the two orientations differ in sign at the four
+/// segment boundaries n = 128, 256, 384, 512 and are not interchangeable.
 fn window(n: usize) -> f64 {
     QMF_WINDOW[639 - n]
 }
@@ -120,17 +116,23 @@ pub(crate) struct Modulation {
 impl Modulation {
     pub(crate) fn new() -> Modulation {
         Modulation {
-            analysis: Dct4::new(32, 2.0),
-            synthesis: Dct4::new(64, 1.0 / 64.0),
+            analysis: Dct4::new(DctLength::QmfAnalysis, 2.0),
+            synthesis: Dct4::new(DctLength::QmfSynthesis, 1.0 / 64.0),
         }
     }
 }
 
 impl Analysis {
-    /// An analysis bank, or with `used` false an empty one that never runs.
-    pub(crate) fn new(budget: &Budget, used: bool) -> Result<Analysis, Error> {
+    #[cfg(test)]
+    pub(super) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [pos], [x]);
+        assert!(core::ptr::eq(self.t, fresh.t));
+    }
+
+    /// An analysis bank for one coded channel.
+    pub(crate) fn new(budget: &Budget) -> Result<Analysis, Error> {
         Ok(Analysis {
-            x: BudgetVec::try_filled(budget, 0.0, if used { 640 } else { 0 })?,
+            x: BudgetVec::try_filled(budget, 0.0, 640)?,
             pos: 320,
             t: tables(),
         })
@@ -182,6 +184,12 @@ impl Analysis {
 }
 
 impl Synthesis {
+    #[cfg(test)]
+    pub(super) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [pos, a, b, c, d], [v]);
+        assert!(core::ptr::eq(self.t, fresh.t));
+    }
+
     pub(crate) fn new(budget: &Budget) -> Result<Synthesis, Error> {
         Ok(Synthesis {
             v: BudgetVec::try_filled(budget, 0.0, 2560)?,
@@ -265,7 +273,7 @@ mod tests {
         let budget = Budget::new(1 << 20).unwrap();
         // analysis (32 bands) -> synthesis (64 bands, upper half zero) is a 2x interpolator
         // with a delay of 578 output samples; residual ripple / aliasing below -60 dB
-        let mut a = Analysis::new(&budget, true).unwrap();
+        let mut a = Analysis::new(&budget).unwrap();
         let mut sy = Synthesis::new(&budget).unwrap();
         let mut m = Modulation::new();
         let f = 0.1f64;
@@ -293,7 +301,7 @@ mod tests {
     #[test]
     fn analysis_matches_definition() {
         let budget = Budget::new(1 << 20).unwrap();
-        let mut a = Analysis::new(&budget, true).unwrap();
+        let mut a = Analysis::new(&budget).unwrap();
         let mut m = Modulation::new();
         let mut s = 7u32;
         let mut rnd = || {

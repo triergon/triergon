@@ -9,14 +9,13 @@
 use crate::{
     BuildStatus, CursorStatus,
     boxes::BoxView,
+    compat::mov::recovery::{
+        DescriptionEvent, DescriptionPacketCursor, DescriptionRead, DescriptionRecoveryTable,
+    },
     compat::mov::{cursor::PacketLimits, field_recovery::RecoveryTrackHeader},
     reference_trace::mov::{
-        raw_video_transport::ModeledOpenState,
-        root_walk_transport::{RootWalkTransportModel, RootWalkTransportProfile},
-    },
-    table::recovery::{
-        DescriptionEmission, DescriptionEvent, DescriptionPacketCursor, DescriptionRead,
-        DescriptionRecoveryTable,
+        modeled_open::ModeledOpenState, root_walk_transport::RootWalkTransportModel,
+        transport_window::DISCARD_BOUND,
     },
 };
 use std::{
@@ -24,10 +23,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use triergon_core::{Budget, Error, InputCursor, InputToken, Result, SourceId, WorkBudget};
-
-/// Selects FFmpeg's first-read failure; pass it to [`InitialOperationJob::new`].
-#[derive(Clone, Copy, Debug)]
-pub struct RejectedPacketSeekProfile;
 
 /// A first packet read that FFmpeg fails, with the source's own error kept beside it. No
 /// source sample, clock, configuration or range is repaired.
@@ -62,7 +57,7 @@ impl RejectedPacketSeek {
     /// FFmpeg's read return code, `-1094995529` (`AVERROR_INVALIDDATA`). It is neither the
     /// core error nor the read callback's return value.
     pub fn demux_read_result(&self) -> i32 {
-        -1_094_995_529
+        super::INVALID_DATA_RESULT
     }
     /// Packets FFmpeg delivers before the failure: always 0.
     pub fn demux_packets_delivered(&self) -> u64 {
@@ -88,11 +83,6 @@ impl InitialOperation {
     /// caller then runs another operation or keeps its own refusal.
     pub fn rejected_seek(&self) -> Option<&RejectedPacketSeek> {
         self.rejected.as_ref()
-    }
-    /// Takes the rejected first read, or `None` as for
-    /// [`rejected_seek`](Self::rejected_seek).
-    pub fn into_rejected_seek(self) -> Option<RejectedPacketSeek> {
-        self.rejected
     }
 }
 
@@ -135,7 +125,6 @@ impl<'a> InitialOperationJob<'a> {
     /// track's boxes are not in `input`'s pool, and with `Error::Unsupported` unless `input`
     /// is random-access with the model's physical length and `table` and `media` are those
     /// the model was built from.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         table: &'a DescriptionRecoveryTable,
         header: &RecoveryTrackHeader,
@@ -144,7 +133,6 @@ impl<'a> InitialOperationJob<'a> {
         input: &InputCursor,
         limits: PacketLimits,
         maximum_packet: usize,
-        _profile: RejectedPacketSeekProfile,
     ) -> Result<Self> {
         if !table.raw().bytes().belongs_to(input.budget())
             || !header.source().raw_mdhd.bytes().belongs_to(input.budget())
@@ -158,14 +146,7 @@ impl<'a> InitialOperationJob<'a> {
         {
             return Err(Error::Unsupported("rejected seek source capabilities"));
         }
-        let cursor = table.root_walk_packet_cursor(
-            input.budget(),
-            header,
-            media,
-            limits,
-            model,
-            RootWalkTransportProfile,
-        )?;
+        let cursor = table.root_walk_packet_cursor(input.budget(), header, media, limits, model)?;
         Ok(Self {
             cursor: Some(cursor),
             table,
@@ -191,30 +172,14 @@ impl<'a> InitialOperationJob<'a> {
         error
     }
     fn binding(&self, input: &InputCursor) -> Result<()> {
-        if !input.budget().same_pool(&self.pool) {
-            return Err(Error::ForeignPool);
-        }
-        if input.source() != self.source {
-            return Err(Error::SourceMismatch);
-        }
-        let token = input.token();
-        if token.generation() != self.token.generation() {
-            return Err(Error::StaleGeneration {
-                expected: self.token.generation(),
-                received: token.generation(),
-            });
-        }
-        if token != self.token {
-            return Err(Error::StaleRequest {
-                expected: self.token.request(),
-                received: token.request(),
-            });
-        }
-        if input.position() != self.position {
-            return Err(Error::Invalid(
-                "input moved during the rejected seek's initial operation",
-            ));
-        }
+        crate::require_bound_input(
+            input,
+            &self.pool,
+            self.source,
+            &self.token,
+            self.position,
+            "input moved during the rejected seek's initial operation",
+        )?;
         if input.capabilities().length != Some(self.model.physical_length())
             || !input.capabilities().random_access
         {
@@ -303,7 +268,6 @@ impl<'a> InitialOperationJob<'a> {
             }
             event.declaration.ordinal == 1
                 && packet.source_ordinal == 1
-                && event.emission == DescriptionEmission::Packet
                 && event.read == DescriptionRead::UnavailablePhysicalStart
                 && size != 0
                 && open.possible_windows != 0
@@ -314,7 +278,7 @@ impl<'a> InitialOperationJob<'a> {
                     .source_range
                     .start
                     .checked_sub(open.source_position_max)
-                    .is_some_and(|gap| gap > 32768)
+                    .is_some_and(|gap| gap > DISCARD_BOUND)
         } else {
             false
         };

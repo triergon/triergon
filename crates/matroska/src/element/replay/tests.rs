@@ -2,6 +2,7 @@
 use super::super::{Document, Master};
 use super::*;
 use crate::Limits;
+use crate::test_kit;
 use triergon_core::{Budget, SourceCapabilities, SourceFailure, SourceId};
 
 fn pending(length: Option<u64>, window: usize) -> (ElementReader, InputRequest) {
@@ -28,6 +29,33 @@ fn pending(length: Option<u64>, window: usize) -> (ElementReader, InputRequest) 
 }
 
 #[test]
+fn owned_prefix_charges_header_work_and_leaves_a_unit_for_replay_or_fallback() {
+    let mut root = crate::ebml_kit::element(CLUSTER, &[0xec, 0x80]);
+    let boundary = root.len() as u64;
+    root.extend(crate::ebml_kit::element(CLUSTER, &[]));
+    let (mut reader, _) = pending(Some(root.len() as u64), 4096);
+    let cancel = AtomicBool::new(false);
+    for allowance in 0..=4 {
+        let mut work = WorkBudget::new(allowance);
+        let found = reader.owned_plain_prefix(&root, 0..boundary, None, 64, &mut work, &cancel);
+        assert_eq!(work.spent(), allowance.saturating_sub(1));
+        assert_eq!(
+            found.map(|prefix| prefix.consumed),
+            (allowance == 4).then_some(root.len() as u64)
+        );
+        assert_eq!(reader.position(), 0);
+    }
+    reader.limits.elements = 3;
+    let mut work = WorkBudget::new(4);
+    assert!(
+        reader
+            .owned_plain_prefix(&root, 0..boundary, None, 64, &mut work, &cancel)
+            .is_none()
+    );
+    assert_eq!(work.spent(), 2);
+}
+
+#[test]
 fn header_refill_is_bounded_without_mutating_the_exact_leaf_engine() {
     let (reader, exact) = pending(Some(5000), 4096);
     assert_eq!(exact.maximum, 1);
@@ -46,16 +74,18 @@ fn header_refill_is_bounded_without_mutating_the_exact_leaf_engine() {
 #[test]
 fn header_refill_obeys_core_source_parent_and_scan_bounds() {
     let (mut reader, exact) = pending(Some(19), 13);
-    reader.document = Document::Segment(Master {
-        id: 0x18538067,
-        start: 0,
-        end: Some(11),
-    });
-    reader.cluster = Some(Master {
-        id: 0x1f43b675,
-        start: 0,
-        end: Some(9),
-    });
+    reader.document = Document::Segment {
+        segment: Master {
+            id: 0x18538067,
+            start: 0,
+            end: Some(11),
+        },
+        cluster: Some(Master {
+            id: 0x1f43b675,
+            start: 0,
+            end: Some(9),
+        }),
+    };
     reader.scan_left = 7;
     assert_eq!(
         reader
@@ -76,7 +106,6 @@ fn header_refill_obeys_core_source_parent_and_scan_bounds() {
             .maximum,
         9
     );
-    reader.cluster = None;
     reader.document = Document::Header;
     assert_eq!(
         reader
@@ -111,11 +140,14 @@ fn header_refill_does_not_invent_parent_scan_or_entity_eof() {
     );
     assert_eq!(exact.maximum, 1);
     reader.scan_left = 100;
-    reader.document = Document::Segment(Master {
-        id: 0x18538067,
-        start: 0,
-        end: Some(0),
-    });
+    reader.document = Document::Segment {
+        segment: Master {
+            id: 0x18538067,
+            start: 0,
+            end: Some(0),
+        },
+        cluster: None,
+    };
     assert!(
         reader
             .bounded_header_refill(&exact, 1024)
@@ -135,7 +167,7 @@ fn header_refill_rejects_changed_identity_before_any_io() {
     stale.offset += 1;
     assert!(matches!(
         reader.bounded_header_refill(&stale, 1024),
-        Err(Error::Invalid("header refill request identity changed"))
+        Err(Error::Internal("header refill request identity changed"))
     ));
     let mut widened = exact.clone();
     widened.maximum += 1;
@@ -144,27 +176,19 @@ fn header_refill_rejects_changed_identity_before_any_io() {
 }
 
 fn setup(pool: &Budget) -> ElementReader {
-    let mut reader = ElementReader::new(
-        pool,
-        SourceId(701),
-        SourceCapabilities {
-            length: Some(1000),
-            random_access: true,
+    let mut reader = test_kit::envelope(pool, SourceId(701), Some(1000), true, 64);
+    reader.document = Document::Segment {
+        segment: Master {
+            id: 0x18538067,
+            start: 16,
+            end: Some(1000),
         },
-        Limits::default(),
-        64,
-    )
-    .unwrap();
-    reader.document = Document::Segment(Master {
-        id: 0x18538067,
-        start: 16,
-        end: Some(1000),
-    });
-    reader.cluster = Some(Master {
-        id: 0x1f43b675,
-        start: 90,
-        end: Some(500),
-    });
+        cluster: Some(Master {
+            id: 0x1f43b675,
+            start: 90,
+            end: Some(500),
+        }),
+    };
     reader
 }
 
@@ -205,7 +229,10 @@ fn replay_refresh_keeps_prior_clone_independent_and_restorable() {
     reader
         .refresh_block_replay_location(&mut slot, header(&reader, 130), Some(6))
         .unwrap();
-    reader.cluster = Some(Master {
+    let Document::Segment { cluster, .. } = &mut reader.document else {
+        panic!("Segment expected");
+    };
+    *cluster = Some(Master {
         id: 0x1f43b675,
         start: 500,
         end: Some(900),
@@ -224,9 +251,9 @@ fn replay_refresh_keeps_prior_clone_independent_and_restorable() {
     assert_eq!(pool.used(), baseline);
     let last = slot.clone().unwrap();
     assert_eq!(reader.restore_internal_block(&prior).unwrap().offset, 100);
-    assert_eq!(reader.cluster.unwrap().start, 90);
+    assert_eq!(reader.document.cluster().unwrap().start, 90);
     assert_eq!(reader.restore_internal_block(&last).unwrap().offset, 550);
-    assert_eq!(reader.cluster.unwrap().start, 500);
+    assert_eq!(reader.document.cluster().unwrap().start, 500);
     drop((reader, slot, prior, last));
     assert_eq!(pool.used(), baseline);
 }
@@ -265,7 +292,7 @@ fn replay_refresh_rejection_preserves_prior_value_and_error_order() {
         );
         assert_eq!(record(slot.as_ref().unwrap()), expected);
     }
-    reader.cluster = None;
+    assert!(reader.document.take_cluster().is_some());
     assert!(matches!(
         reader.refresh_block_replay_location(
             &mut slot,
@@ -275,17 +302,12 @@ fn replay_refresh_rejection_preserves_prior_value_and_error_order() {
             },
             None
         ),
-        Err(Error::Invalid("invalid replay block identity"))
+        Err(Error::Internal("invalid replay block identity"))
     ));
-    reader.cluster = Some(Master {
-        id: 0x1f43b675,
-        start: 90,
-        end: Some(500),
-    });
     reader.document = Document::Header;
     assert!(matches!(
         reader.refresh_block_replay_location(&mut slot, good, None),
-        Err(Error::Invalid("missing replay Cluster context"))
+        Err(Error::Internal("replay block outside Cluster"))
     ));
     assert_eq!(record(slot.as_ref().unwrap()), expected);
 }
@@ -317,16 +339,18 @@ fn replay_refresh_foreign_slot_and_reset_keep_source_fences() {
     ));
     let old = slot.clone().unwrap();
     reader.reset().unwrap();
-    reader.document = Document::Segment(Master {
-        id: 0x18538067,
-        start: 16,
-        end: Some(1000),
-    });
-    reader.cluster = Some(Master {
-        id: 0x1f43b675,
-        start: 500,
-        end: None,
-    });
+    reader.document = Document::Segment {
+        segment: Master {
+            id: 0x18538067,
+            start: 16,
+            end: Some(1000),
+        },
+        cluster: Some(Master {
+            id: 0x1f43b675,
+            start: 500,
+            end: None,
+        }),
+    };
     reader
         .refresh_block_replay_location(&mut slot, header(&reader, 550), None)
         .unwrap();

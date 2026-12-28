@@ -2,7 +2,12 @@
 //! two-stage vector quantizer, reconstruction, stabilization and interpolation.
 
 use super::frame::FrameType;
-use super::tables::*;
+use super::tables::{
+    NLSF_EXTENSION, NLSF_MIN_SPACING_NB_MB, NLSF_MIN_SPACING_WB, NLSF_ORDERING_NB_MB,
+    NLSF_ORDERING_WB, NLSF_PREDICTION_NB_MB, NLSF_PREDICTION_WB, NLSF_SELECT_NB_MB, NLSF_SELECT_WB,
+    NLSF_STAGE1_NB_MB, NLSF_STAGE1_WB, NLSF_STAGE2_NB_MB, NLSF_STAGE2_WB, NLSF_VECTORS_NB_MB,
+    NLSF_VECTORS_WB,
+};
 use super::{Bandwidth, MAX_ORDER};
 use crate::range::RangeDecoder;
 
@@ -109,23 +114,18 @@ impl NlsfIndices {
         let vector = &codebook.vectors[stage1 * order..][..order];
         let prediction = &codebook.prediction[stage1 * (order - 1)..][..order - 1];
 
-        // Undo the backward prediction of the residual, last coefficient first.
-        let mut residual_q10 = [0i32; MAX_ORDER];
-        let mut next = 0;
+        // Each residual predicts the preceding coefficient, so reconstruct from the end.
+        let mut nlsf = [0; MAX_ORDER];
+        let mut residual = 0;
         for k in (0..order).rev() {
             let index = i32::from(self.stage2[k]);
             let predicted = if k + 1 < order {
-                (next * i32::from(prediction[k])) >> 8
+                (residual * i32::from(prediction[k])) >> 8
             } else {
                 0
             };
             let level = (index << 10) - index.signum() * 102;
-            next = predicted + ((level * codebook.step_q16) >> 16);
-            residual_q10[k] = next;
-        }
-
-        let mut nlsf = [0; MAX_ORDER];
-        for k in 0..order {
+            residual = predicted + ((level * codebook.step_q16) >> 16);
             let cb = i32::from(vector[k]);
             let below = if k == 0 { 0 } else { i32::from(vector[k - 1]) };
             let above = if k + 1 == order {
@@ -134,7 +134,7 @@ impl NlsfIndices {
                 i32::from(vector[k + 1])
             };
             let weight_q9 = inverse_weight(cb - below, above - cb);
-            let value = (cb << 7) + (residual_q10[k] << 14) / weight_q9;
+            let value = (cb << 7) + (residual << 14) / weight_q9;
             nlsf[k] = value.clamp(0, 32767) as i16;
         }
         stabilize(&mut nlsf[..order], codebook.min_spacing);

@@ -31,6 +31,56 @@ fn version_two_sound_description_uses_its_lpcm_layout() {
     ));
 }
 
+#[test]
+fn a_version_two_channel_count_is_checked_before_its_frame_size_is_formed() {
+    let mut raw =
+        include_bytes!("../../../harness/features/quicktime-pcm-samples/variants/sound-v2.mov")
+            .to_vec();
+    let entry = raw.windows(4).position(|kind| kind == b"lpcm").unwrap() + 4;
+    // 2^31 + 1 channels of 16 bits: a frame of 2^32 + 2 bytes against a packet of 2.
+    raw[entry + 40..entry + 44].copy_from_slice(&0x8000_0001_u32.to_be_bytes());
+    raw[entry + 56..entry + 60].copy_from_slice(&2_u32.to_be_bytes());
+    let parsed = Parsed::new(&raw);
+    assert_eq!(
+        PcmStream::new(&parsed.header, &parsed.table, Some(*b"qt  ")).unwrap_err(),
+        Error::Unsupported("QT version-2 LPCM packet layout")
+    );
+}
+
+#[test]
+fn a_version_two_entry_without_channels_is_refused() {
+    let mut raw =
+        include_bytes!("../../../harness/features/quicktime-pcm-samples/variants/sound-v2.mov")
+            .to_vec();
+    let entry = raw.windows(4).position(|kind| kind == b"lpcm").unwrap() + 4;
+    // No channels and an empty packet agree with each other.
+    raw[entry + 40..entry + 44].copy_from_slice(&0_u32.to_be_bytes());
+    raw[entry + 56..entry + 60].copy_from_slice(&0_u32.to_be_bytes());
+    let parsed = Parsed::new(&raw);
+    assert_eq!(
+        PcmStream::new(&parsed.header, &parsed.table, Some(*b"qt  ")).unwrap_err(),
+        Error::Invalid("QuickTime version-2 sound description")
+    );
+}
+
+#[test]
+fn a_packet_past_the_address_space_is_over_the_packet_limit() {
+    let mut raw =
+        include_bytes!("../../../harness/features/quicktime-pcm-samples/variants/sound-v2.mov")
+            .to_vec();
+    let entry = raw.windows(4).position(|kind| kind == b"lpcm").unwrap() + 4;
+    // 2^30 channels of 16 bits: frames of 2^31 bytes, so a chunk of frames passes 2^32.
+    raw[entry + 40..entry + 44].copy_from_slice(&0x4000_0000_u32.to_be_bytes());
+    raw[entry + 56..entry + 60].copy_from_slice(&0x8000_0000_u32.to_be_bytes());
+    let parsed = Parsed::new(&raw);
+    let mut input = parsed.input();
+    let mut cursor = parsed.cursor(&input);
+    assert!(matches!(
+        next(&mut cursor, &mut input, 1),
+        Err(Error::Limit { .. })
+    ));
+}
+
 fn assert_extended_pcm(raw: &[u8]) {
     let parsed = Parsed::new(raw);
     let stream = PcmStream::new(&parsed.header, &parsed.table, Some(*b"qt  ")).unwrap();
@@ -197,7 +247,8 @@ fn switched_source_description_never_replaces_initial_demux_layout() {
     assert_eq!(second.demux_range(), &(725..741));
     assert_eq!(third.demux_range().start, 733);
     assert_eq!(p.table.descriptions().len(), 3);
-    assert_eq!(second.source_samples(), 5..9);
+    // The fifth to the eighth sample of the track.
+    assert_eq!((second.dts(), second.duration()), (4, 4));
     assert_eq!(
         first.source_table().bytes().as_ref(),
         p.table.raw().bytes().as_ref()
@@ -225,8 +276,7 @@ fn whole_and_work_one_plans_are_identical() {
         let mut rows = Vec::new();
         while let Some(x) = next(&mut c, &mut input, quantum).unwrap() {
             rows.push((
-                x.demux_ordinal(),
-                x.source_samples(),
+                x.source_range().clone(),
                 x.demux_range().clone(),
                 x.dts(),
                 x.duration(),
@@ -422,10 +472,7 @@ fn source_sample_limit_is_checked_before_metadata_walk() {
     };
     assert!(matches!(
         PcmCursor::new(&p.header, &p.table, &input, p.media.clone(), limits),
-        Err(Error::Limit {
-            requested: 2049,
-            maximum: 2048
-        })
+        Err(Error::Policy("PCM source sample count"))
     ));
 }
 #[test]

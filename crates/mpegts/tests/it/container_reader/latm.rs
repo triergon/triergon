@@ -1,8 +1,9 @@
 use super::{
-    AccessUnit, CodecId, Drive, Error, Event, PID, PacketInfo, ReaderEvent, ReaderLimits,
-    TraceEvent, TrackInfo, Transport,
+    AccessUnit, CodecId, Drive, Error, Event, PID, PacketInfo, ReaderConfig, ReaderEvent,
+    TrackInfo, Transport,
 };
 use triergon_mpegts::compat::latm::PacketPolicy;
+use triergon_mpegts::reader::SourceEventView;
 
 fn envelope(payload: &[u8]) -> Vec<u8> {
     let [high, low] = (payload.len() as u16).to_be_bytes();
@@ -31,7 +32,7 @@ fn strict_loas_assembles_split_headers_and_preserves_pes_clocks() {
         Some(179_000),
     );
     for (window, work) in [(1, 1), (4096, 4096)] {
-        let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), window, work);
+        let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), window, work);
         let mut packets = Vec::new();
         while let Some(event) = reader.next().unwrap() {
             if let Event::Packet(packet) = event {
@@ -79,7 +80,7 @@ fn split_loas_retains_a_following_header_across_buffered_and_borrowed_input() {
     );
 
     for (window, work) in [(7, 1), (4096, 4096)] {
-        let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), window, work);
+        let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), window, work);
         let mut count = 0;
         while let Some(event) = reader.next().unwrap() {
             let Event::Packet(packet) = event else {
@@ -100,7 +101,7 @@ fn complete_buffered_loas_reuses_source_storage() {
     let frame = envelope(&[0x24; 23]);
     let mut ts = transport();
     ts.pes(PID, 0xc0, &frame.repeat(2), Some(90_000), None);
-    let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), 4096, 4096);
+    let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), 4096, 4096);
     let mut found = 0;
     while let Some(event) = reader.next().unwrap() {
         let Event::Packet(packet) = event else {
@@ -109,7 +110,7 @@ fn complete_buffered_loas_reuses_source_storage() {
         let AccessUnit::Loas(loas) = packet.access_unit() else {
             panic!("expected a LOAS envelope");
         };
-        let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+        let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
             panic!("expected original PES");
         };
         assert!(
@@ -144,9 +145,9 @@ fn strict_loas_rejects_bad_prefix_empty_body_and_truncation() {
     ] {
         let mut ts = transport();
         ts.pes(PID, 0xc0, body, Some(90_000), None);
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             maximum_audio_frame_bytes: 16,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let mut reader = Drive::new(&ts.bytes, limits, 1, 1);
         loop {
@@ -169,9 +170,9 @@ fn compatibility_observes_pes_boundaries_and_keeps_original_sources() {
     let mut ts = transport();
     ts.pes(PID, 0xc0, &payload, Some(90_000), None);
     ts.pes(PID, 0xc0, &frame, Some(180_000), Some(179_000));
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         latm_packet_policy: PacketPolicy::PreservePes,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let mut reader = Drive::new(&ts.bytes, limits, 1, 1);
     let mut sources = Vec::new();
@@ -179,7 +180,7 @@ fn compatibility_observes_pes_boundaries_and_keeps_original_sources() {
     while let Some(event) = reader.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::Pes(_)) =>
+                if matches!(source.event(), SourceEventView::Pes(_)) =>
             {
                 sources.push(source);
             }
@@ -192,7 +193,10 @@ fn compatibility_observes_pes_boundaries_and_keeps_original_sources() {
     assert_eq!(sources.len(), 2);
     reader.reader.close();
     for ((packet, source), expected) in packets.iter().zip(&sources).zip([&payload, &frame]) {
-        assert!(std::ptr::eq(packet.source().event(), source.event()));
+        assert!(crate::support::same_event(
+            packet.source().event(),
+            source.event()
+        ));
         assert_eq!(packet.clock_key().program, 7);
         assert!(!packet.clock_is_quarantined());
         assert_eq!(packet.track_info().codec(), CodecId::AacLatm);

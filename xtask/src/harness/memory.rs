@@ -5,7 +5,7 @@
 //! Linux additionally certifies its link closure and active-window guard (see
 //! [`super::linux`]). Unknown or invalid coverage is never a pass.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,8 +17,12 @@ use super::acceptance::active_cpu;
 use super::diff::equal;
 use super::linux::{self, py_int};
 pub use super::timing::Pairs;
-use super::timing::{EARLY_STOP_RULE, Operation, competing_builds, cpu_snapshot, lock};
+use super::timing::{
+    EARLY_STOP_RULE, Operation, competing_builds, cpu_snapshot, early_stop_record, interval_value,
+    lock,
+};
 use super::worker::{self, Finished};
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 use crate::pyrandom::PyRandom;
 use crate::stats;
@@ -234,10 +238,6 @@ fn selected_retries_valid(
                         .is_some_and(|row| foreign_update(row, observer_sha256, selection))
             })
     })
-}
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 fn obj(pairs: Vec<(&str, Value)>) -> Value {
@@ -687,14 +687,8 @@ fn darwin_qualification(host: &dyn Host, root: &Path, candidate: &Path, referenc
             .and_then(|listing| linux::allocator_symbols(&listing, false))
         {
             Ok(parsed) => {
-                symbols.push((
-                    name.to_owned(),
-                    parsed
-                        .get("allocator_imports")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                ));
-                let uncovered = parsed.get("uncovered").cloned().unwrap_or(Value::Null);
+                symbols.push((name.to_owned(), json::or_null(&parsed, "allocator_imports")));
+                let uncovered = json::or_null(&parsed, "uncovered");
                 if uncovered.truthy() {
                     errors.push(format!(
                         "{name}: uncovered allocator imports {}",
@@ -808,11 +802,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
             add(canonical(path), path.clone());
         }
         for (_, data) in &linked {
-            for row in data
-                .get("libraries")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-            {
+            for row in json::items(data, "libraries") {
                 let real = s(row, "realpath").unwrap_or_default().to_owned();
                 add(real.clone(), PathBuf::from(real));
             }
@@ -856,11 +846,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
                 .find(|(k, _)| k == role)
                 .map_or(Value::Null, |(_, v)| v.clone());
             let mut targets = vec![path.clone()];
-            for row in data
-                .get("libraries")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-            {
+            for row in json::items(&data, "libraries") {
                 let real = s(row, "realpath").unwrap_or_default().to_owned();
                 if !targets.contains(&real) {
                     targets.push(real);
@@ -881,10 +867,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
                     ),
                 ]);
                 if target == path {
-                    let imports = parsed
-                        .get("allocator_imports")
-                        .cloned()
-                        .unwrap_or(Value::Null);
+                    let imports = json::or_null(&parsed, "allocator_imports");
                     if !imports.truthy() {
                         errors.push(format!(
                             "{role}: selected worker allocator coverage empty/unproven"
@@ -972,10 +955,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
         );
         for (role, target, owner, parsed) in parsed_targets {
             let reviewed = linux::conditional_coverage(&parsed, &owner, admission.as_ref());
-            let remaining = reviewed
-                .get("remaining_uncovered")
-                .cloned()
-                .unwrap_or(Value::Null);
+            let remaining = json::or_null(&reviewed, "remaining_uncovered");
             let label = format!("{role}:{target}");
             details.retain(|(k, _)| *k != label);
             details.push((label, reviewed));
@@ -1015,13 +995,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
             let key = linux::digest(&Value::object([
                 ("profile", profile.clone()),
                 ("identities", Value::object(identities.clone())),
-                (
-                    "guard",
-                    guard
-                        .get("certificate_sha256")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                ),
+                ("guard", json::or_null(&guard, "certificate_sha256")),
             ]));
             kernel_certificate = if let Some(certificate) = cached(&KERNEL_CACHE, &key) {
                 certificate
@@ -1063,6 +1037,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
         }
     }
     let linked = Value::Object(linked);
+    let linked_hashes = linux::linked_hashes(&linked);
     let status = if errors.is_empty() {
         "qualified-selected-workers"
     } else {
@@ -1075,8 +1050,8 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
         ("probe_rss", rss),
         ("allocator_imports", Value::Object(symbols)),
         ("allocator_import_details", Value::Object(details)),
-        ("linked_library_hashes", linux::linked_hashes(&linked)),
         ("linked_libraries", linked),
+        ("linked_library_hashes", linked_hashes),
         ("observer_exports_raw", exports),
         ("binding_environment", binding),
         ("platform", Value::str("Linux")),
@@ -1089,11 +1064,6 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
         ("attempted_kernel_calibration", Value::Array(kernel_records)),
     ];
     fields.extend(identities);
-    // Keep the collector's field order: linked_libraries before its hashes.
-    let order = |k: &str| fields.iter().position(|(f, _)| *f == k);
-    if let (Some(a), Some(b)) = (order("linked_library_hashes"), order("linked_libraries")) {
-        fields.swap(a, b);
-    }
     obj(fields)
 }
 
@@ -1311,21 +1281,17 @@ fn evaluate_selected(
             rss.push(growth);
         }
     }
+    let as_f64 = |values: &[(i128, i128)]| -> Vec<(f64, f64)> {
+        values.iter().map(|&(a, b)| (a as f64, b as f64)).collect()
+    };
     let interval = |values: &[(i128, i128)], nonnegative: bool| -> R<Value> {
-        let pairs: Vec<(f64, f64)> = values.iter().map(|&(a, b)| (a as f64, b as f64)).collect();
+        let pairs = as_f64(values);
         let i = if nonnegative {
             stats::nonnegative_ratio_interval(&pairs, seed, 4000)?
         } else {
             stats::ratio_interval(&pairs, seed, 4000)?
         };
-        Ok(Value::object([
-            ("median", Value::float(i.median)),
-            ("lower_95", Value::float(i.lower_95)),
-            ("upper_95", Value::float(i.upper_95)),
-        ]))
-    };
-    let as_f64 = |values: &[(i128, i128)]| -> Vec<(f64, f64)> {
-        values.iter().map(|&(a, b)| (a as f64, b as f64)).collect()
+        Ok(interval_value(&i))
     };
     let (heap_ratios, total_ratios) = (as_f64(&heaps), as_f64(&totals));
     let first_stop = (1..=heap_ratios.len().min(total_ratios.len()))
@@ -1357,15 +1323,12 @@ fn evaluate_selected(
         ("status", Value::str("qualified")),
         (
             "total_rss_ratio_upper_95",
-            total.get("upper_95").cloned().unwrap_or(Value::Null),
+            json::or_null(&total, "upper_95"),
         ),
-        (
-            "heap_ratio_upper_95",
-            heap.get("upper_95").cloned().unwrap_or(Value::Null),
-        ),
+        ("heap_ratio_upper_95", json::or_null(&heap, "upper_95")),
         (
             "rss_growth_ratio_upper_95",
-            growth.get("upper_95").cloned().unwrap_or(Value::Null),
+            json::or_null(&growth, "upper_95"),
         ),
         ("total_rss_ratio", total),
         ("heap_ratio", heap),
@@ -1384,27 +1347,8 @@ fn evaluate_selected(
         ("certificate", certificate.clone()),
         ("seed", Value::int(seed as i64)),
     ];
-    if let Some(ceiling) = pairs.stop_below {
-        fields.push((
-            "early_stop",
-            obj(vec![
-                ("rule", Value::str(EARLY_STOP_RULE)),
-                ("planned_pairs", Value::int(pairs.planned as i64)),
-                ("ceiling", Value::float(ceiling)),
-                (
-                    "stopped_after",
-                    first_stop.map_or(Value::Null, |(n, _)| Value::int(n as i64)),
-                ),
-                (
-                    "interval",
-                    Value::str(if first_stop.is_some() {
-                        "order statistics of the look"
-                    } else {
-                        "bootstrap"
-                    }),
-                ),
-            ]),
-        ));
+    if let Some(stop) = early_stop_record(pairs, first_stop.map(|(index, _)| index)) {
+        fields.push(("early_stop", stop));
     }
     if linux {
         fields.extend([
@@ -1468,10 +1412,6 @@ fn settled(
         stats::order_interval(heaps, stats::EARLY_BOUND).ok()?,
         stats::order_interval(totals, stats::EARLY_BOUND).ok()?,
     ))
-}
-
-fn interval_value(interval: &stats::Interval) -> Value {
-    super::timing::interval_value(interval)
 }
 
 /// Every observation reports complete work; with `expected`, the same as it in
@@ -1907,7 +1847,7 @@ pub(crate) fn collect_one(job: Job<'_>) -> R<Value> {
 /// Job indices grouped so that jobs reading a common file share a group, each
 /// group in job order, groups in order of their first job.
 fn shared_file_groups(jobs: &[Job<'_>]) -> Vec<Vec<usize>> {
-    let mut owner: Vec<(PathBuf, usize)> = Vec::new();
+    let mut owner = BTreeMap::new();
     let mut parent: Vec<usize> = (0..jobs.len()).collect();
     fn root(parent: &mut [usize], mut index: usize) -> usize {
         while parent[index] != index {
@@ -1919,24 +1859,19 @@ fn shared_file_groups(jobs: &[Job<'_>]) -> Vec<Vec<usize>> {
     for (index, job) in jobs.iter().enumerate() {
         for file in &job.files {
             let file = fs::canonicalize(file).unwrap_or_else(|_| file.clone());
-            match owner.iter().find(|(path, _)| *path == file) {
-                Some(&(_, first)) => {
-                    let (a, b) = (root(&mut parent, first), root(&mut parent, index));
-                    parent[a.max(b)] = a.min(b);
-                }
-                None => owner.push((file, index)),
-            }
+            let first = *owner.entry(file).or_insert(index);
+            let (a, b) = (root(&mut parent, first), root(&mut parent, index));
+            parent[a.max(b)] = a.min(b);
         }
     }
-    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
     for index in 0..jobs.len() {
-        let first = root(&mut parent, index);
-        match groups.iter_mut().find(|(group, _)| *group == first) {
-            Some((_, members)) => members.push(index),
-            None => groups.push((first, vec![index])),
-        }
+        groups
+            .entry(root(&mut parent, index))
+            .or_default()
+            .push(index);
     }
-    groups.into_iter().map(|(_, members)| members).collect()
+    groups.into_values().collect()
 }
 
 #[derive(Clone, Copy)]
@@ -2212,7 +2147,7 @@ fn collect_invocation(
         Value::strings(contaminants.clone()),
     );
     if !contaminants.is_empty() {
-        let status = result.get("status").cloned().unwrap_or(Value::Null);
+        let status = json::or_null(&result, "status");
         push(&mut result, "measurement_status", status);
         push(&mut result, "status", Value::str("contaminated"));
     }

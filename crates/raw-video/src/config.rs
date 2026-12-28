@@ -19,39 +19,62 @@ pub struct RawVideoConfiguration {
     pub width: u32,
     /// Height in luma samples.
     pub height: u32,
-    /// Timing fields carried by the active AVC SPS, when present.
-    pub avc_timing: Option<AvcVuiTiming>,
+    avc_timing: Option<AvcVuiTiming>,
     vps: Option<Bytes>,
-    /// The SPS NAL, including its header and excluding the Annex B start code.
-    pub sps: Bytes,
+    sps: Bytes,
     pps: Bytes,
 }
 
+/// Timing carried by the active sequence parameter set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawVideoTiming {
+    /// AVC VUI timing.
+    Avc(AvcVuiTiming),
+    /// HEVC VUI timing.
+    Hevc(HevcVuiTiming),
+}
+
 impl RawVideoConfiguration {
+    /// The active VPS NAL for HEVC.
+    pub fn vps(&self) -> Option<&Bytes> {
+        self.vps.as_ref()
+    }
+
+    /// The active SPS NAL.
+    pub fn sps(&self) -> &Bytes {
+        &self.sps
+    }
+
+    /// The active PPS NAL.
+    pub fn pps(&self) -> &Bytes {
+        &self.pps
+    }
+
     /// Borrows the active VPS for HEVC, then the active SPS and PPS for either codec.
     pub fn parameter_sets(&self) -> impl Iterator<Item = &Bytes> {
         self.vps.iter().chain([&self.sps, &self.pps])
     }
 
-    /// Project physically present Annex E timing from the active base-layer
-    /// HEVC SPS. This is independent of raster-only configuration tracking.
-    /// Returns `None` for AVC or absent SPS timing. VPS inference and HRD
-    /// are outside the projection.
-    pub fn hevc_timing(&self) -> Result<Option<HevcVuiTiming>> {
-        if self.codec != Codec::Hevc {
-            return Ok(None);
+    /// Returns SPS timing when present. HEVC timing is read on demand, so a
+    /// truncated or malformed timing prefix can fail after raster detection.
+    pub fn timing(&self) -> Result<Option<RawVideoTiming>> {
+        if self.codec == Codec::Avc {
+            return Ok(self.avc_timing.map(RawVideoTiming::Avc));
         }
         if !matches!(
             NalHeader::parse(self.codec, &self.sps)?,
             NalHeader::Hevc {
-                nal_unit_type: 33,
+                nal_unit_type: hevc::SPS,
                 layer_id: 0,
                 ..
             }
         ) {
             return Err(Error::Invalid("expected base-layer HEVC SPS"));
         }
-        hevc::read_sps_timing(&self.sps[self.codec.minimum_header_bytes()..])
+        Ok(
+            hevc::read_sps_timing(&self.sps[self.codec.minimum_header_bytes()..])?
+                .map(RawVideoTiming::Hevc),
+        )
     }
 }
 
@@ -84,16 +107,6 @@ struct Set<T> {
     info: T,
 }
 
-/// The parameter-set NAL types a tracker records.
-#[derive(Clone, Copy)]
-enum ParameterSet {
-    HevcVps,
-    HevcSps,
-    HevcPps,
-    AvcSps,
-    AvcPps,
-}
-
 #[derive(Clone, Copy)]
 enum Update<'a> {
     Vps(u8, &'a Bytes),
@@ -109,7 +122,7 @@ pub struct RawVideoConfigTracker {
     pool: Budget,
     codec: Codec,
     source: Option<SourceId>,
-    max_parameter_set_bytes: usize,
+    maximum_parameter_set_bytes: usize,
     vps: [Option<Bytes>; 16],
     sps: [Option<Set<Sps>>; 32],
     pps: [Option<Set<u8>>; 256],
@@ -117,26 +130,26 @@ pub struct RawVideoConfigTracker {
 
 impl RawVideoConfigTracker {
     /// A tracker of `codec` parameter sets, retaining up to 16 VPS, 32 SPS and 256 PPS
-    /// charged to `pool`. A larger parameter set than `max_parameter_set_bytes` fails
+    /// charged to `pool`. A larger parameter set than `maximum_parameter_set_bytes` fails
     /// its observation with `Limit`. Fails with `Invalid` when that bound is zero.
-    pub fn new(pool: &Budget, codec: Codec, max_parameter_set_bytes: usize) -> Result<Self> {
-        if max_parameter_set_bytes == 0 {
+    pub fn new(pool: &Budget, codec: Codec, maximum_parameter_set_bytes: usize) -> Result<Self> {
+        if maximum_parameter_set_bytes == 0 {
             return Err(Error::Invalid("zero raw video parameter-set limit"));
         }
         Ok(Self {
             pool: pool.clone(),
             codec,
             source: None,
-            max_parameter_set_bytes,
+            maximum_parameter_set_bytes,
             vps: std::array::from_fn(|_| None),
             sps: std::array::from_fn(|_| None),
             pps: std::array::from_fn(|_| None),
         })
     }
 
-    /// Return the active chain for the first base VCL in this unit. Prefix-only
-    /// units update the tables and return None. A failed observation commits
-    /// neither its parameter sets nor its source binding.
+    /// The active chain for the first base-layer slice in this unit. Prefix-only
+    /// units update the tables and return `None`. A failed observation leaves
+    /// its parameter-set tables and source binding unchanged.
     pub fn observe(&mut self, unit: &RawAccessUnit) -> Result<Option<RawVideoConfiguration>> {
         if unit.codec != self.codec {
             return Err(Error::Invalid("raw video configuration codec mismatch"));
@@ -168,8 +181,10 @@ impl RawVideoConfigTracker {
             } else if active.is_none() {
                 let raw = &nal.bytes()[self.codec.minimum_header_bytes()..];
                 let pps_id = match (self.codec, nal_type) {
-                    (Codec::Avc, 1 | 5) => avc::read_slice_prefix(raw)?.2,
-                    (Codec::Hevc, 0..=9 | 16..=21) => hevc::read_slice_prefix(raw, nal_type)?.1,
+                    (Codec::Avc, avc::SLICE | avc::IDR) => avc::read_slice_prefix(raw)?.2,
+                    (Codec::Hevc, kind) if triergon_framing::hevc::is_slice(kind) => {
+                        hevc::read_slice_prefix(raw, nal_type)?.1
+                    }
                     _ => continue,
                 };
                 active = Some(self.resolve(pps_id, updates.as_slice())?);
@@ -186,33 +201,27 @@ impl RawVideoConfigTracker {
     }
 
     fn parameter<'a>(&self, nal_type: u8, bytes: &'a Bytes) -> Result<Option<Update<'a>>> {
-        let kind = match (self.codec, nal_type) {
-            (Codec::Hevc, 32) => ParameterSet::HevcVps,
-            (Codec::Hevc, 33) => ParameterSet::HevcSps,
-            (Codec::Hevc, 34) => ParameterSet::HevcPps,
-            (Codec::Avc, 7) => ParameterSet::AvcSps,
-            (Codec::Avc, 8) => ParameterSet::AvcPps,
-            _ => return Ok(None),
+        let payload = || {
+            if bytes.len() > self.maximum_parameter_set_bytes {
+                return Err(Error::Limit {
+                    requested: bytes.len(),
+                    maximum: self.maximum_parameter_set_bytes,
+                });
+            }
+            Ok(&bytes[self.codec.minimum_header_bytes()..])
         };
-        if bytes.len() > self.max_parameter_set_bytes {
-            return Err(Error::Limit {
-                requested: bytes.len(),
-                maximum: self.max_parameter_set_bytes,
-            });
-        }
-        let raw = &bytes[self.codec.minimum_header_bytes()..];
-        let update = match kind {
-            ParameterSet::HevcVps => Update::Vps(hevc::read_vps_id(raw)?, bytes),
-            ParameterSet::HevcSps => {
-                let (id, info) = hevc::sps(raw)?;
+        let update = match (self.codec, nal_type) {
+            (Codec::Hevc, hevc::VPS) => Update::Vps(hevc::read_vps_id(payload()?)?, bytes),
+            (Codec::Hevc, hevc::SPS) => {
+                let (id, info) = hevc::sps(payload()?)?;
                 Update::Sps(id, info, bytes)
             }
-            ParameterSet::HevcPps => {
-                let (id, sps) = hevc::read_pps_ids(raw)?;
+            (Codec::Hevc, hevc::PPS) => {
+                let (id, sps) = hevc::read_pps_ids(payload()?)?;
                 Update::Pps(id, sps, bytes)
             }
-            ParameterSet::AvcSps => {
-                let (id, raster, avc_timing) = avc::read_sps_timing(raw)?;
+            (Codec::Avc, avc::SPS) => {
+                let (id, raster, avc_timing) = avc::read_sps_timing(payload()?)?;
                 Update::Sps(
                     id,
                     Sps {
@@ -224,10 +233,11 @@ impl RawVideoConfigTracker {
                     bytes,
                 )
             }
-            ParameterSet::AvcPps => {
-                let (id, sps) = avc::read_pps_ids(raw)?;
+            (Codec::Avc, avc::PPS) => {
+                let (id, sps) = avc::read_pps_ids(payload()?)?;
                 Update::Pps(id, sps, bytes)
             }
+            _ => return Ok(None),
         };
         Ok(Some(update))
     }
@@ -306,48 +316,34 @@ impl RawVideoConfigTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture_source;
     use std::sync::atomic::AtomicBool;
-    use triergon_core::{InputWindow, SourceCapabilities, Step, WorkBudget};
-    use triergon_framing::nal::{RawAnnexBLimits, RawAnnexBReader};
+    use triergon_core::{Step, WorkBudget};
+    use triergon_harness_test_support::bits::BitWriter;
 
     const SOURCE: SourceId = SourceId(77);
     static NO: AtomicBool = AtomicBool::new(false);
 
     #[derive(Default)]
-    struct Bits(Vec<bool>);
+    struct Bits(BitWriter);
 
     impl Bits {
         fn fixed(&mut self, value: u32, width: u8) {
-            self.0
-                .extend((0..width).rev().map(|bit| value & (1 << bit) != 0));
+            self.0.put(u64::from(value), u32::from(width));
         }
 
         fn zeroes(&mut self, count: usize) {
-            self.0.extend(std::iter::repeat_n(false, count));
+            for _ in 0..count {
+                self.0.flag(false);
+            }
         }
 
         fn ue(&mut self, value: u32) {
-            let code = value + 1;
-            let zeros = code.ilog2();
-            self.zeroes(zeros as usize);
-            self.fixed(code, zeros as u8 + 1);
+            self.0.ue(value);
         }
 
-        fn nal(mut self, header: &[u8]) -> Vec<u8> {
-            self.0.push(true);
-            self.0.resize(self.0.len().next_multiple_of(8), false);
-            let mut n = header.to_vec();
-            let mut zeroes = 0;
-            for octet in self.0.chunks(8) {
-                let byte = octet.iter().fold(0, |n, &bit| n * 2 + u8::from(bit));
-                if zeroes == 2 && byte <= 3 {
-                    n.push(3);
-                    zeroes = 0;
-                }
-                n.push(byte);
-                zeroes = if byte == 0 { zeroes + 1 } else { 0 };
-            }
-            n
+        fn nal(self, header: &[u8]) -> Vec<u8> {
+            self.0.nal(header)
         }
     }
 
@@ -404,42 +400,12 @@ mod tests {
     }
 
     fn read_annex_b(pool: &Budget, codec: Codec, input: &[u8]) -> Vec<RawAccessUnit> {
-        let bytes = Bytes::copy_from_slice(pool, input).unwrap();
-        let mut reader = RawAnnexBReader::new(
-            pool,
-            codec,
-            SOURCE,
-            SourceCapabilities {
-                length: Some(input.len() as u64),
-                random_access: false,
-            },
-            RawAnnexBLimits::default(),
-        )
-        .unwrap();
+        let mut source = fixture_source(pool, codec, SOURCE, input, input.len().max(1));
         let mut out = Vec::new();
         for _ in 0..8192 {
-            match reader.step(&mut WorkBudget::new(128), &NO).unwrap() {
+            match source.poll(&mut WorkBudget::new(128), &NO).unwrap() {
                 Step::Ready(unit) => out.push(unit),
-                Step::NeedInput(request) => {
-                    let at = request.offset as usize;
-                    if at == input.len() {
-                        reader.finish(request.source, request.token).unwrap();
-                    } else {
-                        let end = (at + request.maximum).min(input.len());
-                        reader
-                            .provide(
-                                &InputWindow::new(
-                                    request.source,
-                                    request.token,
-                                    request.offset,
-                                    bytes.slice(at..end).unwrap(),
-                                )
-                                .unwrap(),
-                            )
-                            .unwrap();
-                    }
-                }
-                Step::Yield => {}
+                Step::NeedInput(_) | Step::Yield => {}
                 Step::End(_) => return out,
             }
         }
@@ -477,7 +443,7 @@ mod tests {
         let mut tracker = RawVideoConfigTracker::new(&pool, Codec::Hevc, 512).unwrap();
         let first = tracker.observe(&units[0]).unwrap().unwrap();
         assert_eq!((first.width, first.height), (74, 50));
-        assert_eq!(first.hevc_timing(), Err(Error::Truncated));
+        assert_eq!(first.timing(), Err(Error::Truncated));
         assert!(
             first
                 .parameter_sets()
@@ -591,13 +557,13 @@ mod tests {
         assert_eq!((config.width, config.height), (74, 50));
         assert_eq!(config.sps.as_ref(), sps);
         assert_eq!(
-            config.hevc_timing().unwrap(),
-            Some(HevcVuiTiming {
+            config.timing().unwrap(),
+            Some(RawVideoTiming::Hevc(HevcVuiTiming {
                 num_units_in_tick: 1001,
                 time_scale: 60_000,
                 poc_proportional_to_timing_flag: true,
                 num_ticks_poc_diff_one_minus1: Some(2),
-            })
+            }))
         );
     }
 
@@ -651,30 +617,6 @@ mod tests {
             hevc::read_sps_timing(&truncated[2..]),
             Err(Error::Truncated)
         );
-    }
-
-    #[test]
-    fn hevc_active_timing_matches_annex_b_fixture() {
-        let pool = Budget::new(256 * 1024).unwrap();
-        let input = include_bytes!("../../framing/fixtures/raw-annex-b/hevc-aud0.hevc");
-        let units = read_annex_b(&pool, Codec::Hevc, input);
-        let mut tracker = RawVideoConfigTracker::new(&pool, Codec::Hevc, 4096).unwrap();
-        let mut pictures = 0;
-        for unit in units {
-            if let Some(config) = tracker.observe(&unit).unwrap() {
-                assert_eq!(
-                    config.hevc_timing().unwrap(),
-                    Some(HevcVuiTiming {
-                        num_units_in_tick: 1,
-                        time_scale: 12,
-                        poc_proportional_to_timing_flag: false,
-                        num_ticks_poc_diff_one_minus1: None,
-                    })
-                );
-                pictures += 1;
-            }
-        }
-        assert!(pictures > 0);
     }
 
     fn avc_sps_prefix() -> Bits {
@@ -799,26 +741,44 @@ mod tests {
     }
 
     #[test]
-    fn avc_active_timing_matches_annex_b_fixture() {
-        let pool = Budget::new(256 * 1024).unwrap();
-        let input = include_bytes!("../../playback/tests/fixtures/raw-video/avc-80x48.h264");
-        let units = read_annex_b(&pool, Codec::Avc, input);
-        let mut tracker = RawVideoConfigTracker::new(&pool, Codec::Avc, 4096).unwrap();
-        let configurations: Vec<_> = units
-            .iter()
-            .filter_map(|unit| tracker.observe(unit).unwrap())
-            .collect();
-        assert!(!configurations.is_empty());
-        for config in configurations {
-            assert_eq!((config.width, config.height), (80, 48));
-            assert_eq!(
-                config.avc_timing,
-                Some(AvcVuiTiming {
+    fn active_timing_matches_annex_b_fixtures() {
+        let cases = [
+            (
+                Codec::Avc,
+                include_bytes!("../../playback/tests/fixtures/raw-video/avc-80x48.h264").as_slice(),
+                Some((80, 48)),
+                RawVideoTiming::Avc(AvcVuiTiming {
                     num_units_in_tick: 1,
                     time_scale: 16,
                     fixed_frame_rate_flag: false,
-                })
-            );
+                }),
+            ),
+            (
+                Codec::Hevc,
+                include_bytes!("../../framing/fixtures/raw-annex-b/hevc-aud0.hevc").as_slice(),
+                None,
+                RawVideoTiming::Hevc(HevcVuiTiming {
+                    num_units_in_tick: 1,
+                    time_scale: 12,
+                    poc_proportional_to_timing_flag: false,
+                    num_ticks_poc_diff_one_minus1: None,
+                }),
+            ),
+        ];
+        for (codec, bytes, raster, timing) in cases {
+            let pool = Budget::new(256 * 1024).unwrap();
+            let mut tracker = RawVideoConfigTracker::new(&pool, codec, 4096).unwrap();
+            let mut seen = false;
+            for unit in read_annex_b(&pool, codec, bytes) {
+                if let Some(config) = tracker.observe(&unit).unwrap() {
+                    seen = true;
+                    if let Some(raster) = raster {
+                        assert_eq!((config.width, config.height), raster);
+                    }
+                    assert_eq!(config.timing().unwrap(), Some(timing));
+                }
+            }
+            assert!(seen, "{codec:?} fixture did not produce a configuration");
         }
     }
 

@@ -14,7 +14,8 @@ use crate::subtitles::text::{AssIdentity, TextSource, receiver_timing};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, Rounding, SourceId, TimeBase, WorkBudget};
 use triergon_subtitles::compat::cc::{
-    CaptionExtractor, Clock, Decoder, Options, Subtitle, VideoCoding, VideoPacket,
+    CaptionExtractor, Clock, Decoder, InputProgress, Options, Status, Subtitle, VideoCoding,
+    VideoInput,
 };
 
 /// The video the captions come from.
@@ -28,20 +29,8 @@ pub struct CaptionVideo {
     pub max_packet_bytes: usize,
 }
 
-/// One video packet in decode order, its times in the video's time base: an
-/// H.264 or HEVC access unit, or a run of MPEG-2 video such as a PES payload.
-#[derive(Clone, Debug)]
-pub struct CaptionUnit {
-    /// The packet bytes, charged to the bridge's pool.
-    pub data: Bytes,
-    /// Presentation time in ticks of the bridge's video time base, if known.
-    pub pts: Option<i64>,
-    /// The decode time, where the container states one. A TS PES without a
-    /// DTS decodes at its PTS (H.222.0 §2.4.3.7); Matroska states none.
-    pub dts: Option<i64>,
-    /// The packet duration, where the container states one.
-    pub duration: Option<i64>,
-}
+/// One owned video packet in decode order, with times in the video's time base.
+pub type CaptionUnit = VideoInput<Bytes>;
 
 /// A refused unit, returned with the reason.
 #[derive(Debug)]
@@ -53,21 +42,7 @@ pub struct CaptionRejection {
 }
 
 /// What a poll did.
-#[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the cue moves its charged owners inline, as the text bridge's steps do"
-)]
-pub enum CaptionStep {
-    /// Provide the next packet.
-    NeedUnit,
-    /// The work budget ran out; poll again.
-    Yield,
-    /// One event line for the text bridge.
-    Cue(TextSource),
-    /// Input finished and every caption was delivered.
-    Finished,
-}
+pub type CaptionStep = super::ReceiverStep<TextSource>;
 
 /// The packet being read, and the work paid towards it (one unit per byte).
 #[derive(Debug)]
@@ -136,14 +111,11 @@ impl CaptionBridge {
         configuration: &[u8],
         options: Options,
     ) -> Result<Self> {
-        let part = |value: u64| u32::try_from(value).map_err(|_| Error::Overflow);
-        let time_base = (
-            part(video.time_base.numerator())?,
-            part(video.time_base.denominator())?,
-        );
-        let mut extractor = CaptionExtractor::new(pool, video.coding, time_base);
+        let mut extractor = CaptionExtractor::new(pool, video.coding, video.time_base)?;
         let work = u64::try_from(configuration.len()).map_err(|_| Error::Overflow)?;
-        extractor.configure(configuration, &mut WorkBudget::new(work))?;
+        if extractor.configure(configuration, &mut WorkBudget::new(work))? == InputProgress::Yield {
+            return Err(Error::Internal("caption configuration work"));
+        }
         let (numerator, denominator) = extractor.time_base();
         let decoder = Decoder::new(pool, options);
         Ok(Self {
@@ -175,13 +147,8 @@ impl CaptionBridge {
     pub fn provide(&mut self, unit: CaptionUnit) -> std::result::Result<(), CaptionRejection> {
         let error = if self.pending.is_some() || self.end != End::Open {
             Error::Invalid("caption unit pending or finished")
-        } else if !unit.data.belongs_to(&self.pool) {
-            Error::ForeignPool
-        } else if unit.data.len() > self.max_packet_bytes {
-            Error::Limit {
-                requested: unit.data.len(),
-                maximum: self.max_packet_bytes,
-            }
+        } else if let Err(error) = unit.check_storage(&self.pool, self.max_packet_bytes) {
+            error
         } else {
             self.pending = Some(Pending { unit, paid: 0 });
             return Ok(());
@@ -199,8 +166,9 @@ impl CaptionBridge {
     /// Read the provided packet and deliver what it settles. Reading charges
     /// one unit per byte and decoding a settled frame the receiver's
     /// [`Decoder::packet_work`] for its size, each paid over as many polls as
-    /// `work` needs.
-    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CaptionStep> {
+    /// `work` needs. If the extractor cannot allocate storage, the packet
+    /// and the work already charged stay ready to retry.
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CaptionStep> {
         if cancel.load(Ordering::Relaxed) {
             self.pending = None;
             self.end = End::Drained;
@@ -211,7 +179,7 @@ impl CaptionBridge {
                 return Ok(CaptionStep::Yield);
             }
             if let Some(cue) = self.next_line()? {
-                return Ok(CaptionStep::Cue(cue));
+                return Ok(CaptionStep::Output(cue));
             }
             if let Some(Pending { unit, paid }) = &mut self.pending {
                 let size = unit.data.len() as u64;
@@ -219,14 +187,15 @@ impl CaptionBridge {
                 if *paid < size {
                     return Ok(CaptionStep::Yield);
                 }
-                let packet = VideoPacket {
-                    data: &unit.data,
-                    pts: unit.pts,
-                    dts: unit.dts,
-                    duration: unit.duration,
-                };
-                let pushed = self.extractor.push(packet, &mut WorkBudget::new(size));
-                self.pending = None;
+                let pushed = self
+                    .extractor
+                    .push(unit.as_packet(), &mut WorkBudget::new(size));
+                if matches!(pushed, Ok(InputProgress::Yield)) {
+                    return Ok(CaptionStep::Yield);
+                }
+                if !matches!(pushed, Err(Error::Backpressure { .. } | Error::Allocation)) {
+                    self.pending = None;
+                }
                 pushed?;
                 continue;
             }
@@ -236,7 +205,7 @@ impl CaptionBridge {
                 Decoding::Idle => {}
             }
             match self.end {
-                End::Open => return Ok(CaptionStep::NeedUnit),
+                End::Open => return Ok(CaptionStep::NeedPacket),
                 End::Finishing => {
                     self.extractor.finish()?;
                     self.end = End::Extracted;
@@ -266,16 +235,17 @@ impl CaptionBridge {
         let Some(frame) = self.extractor.pop() else {
             return Ok(Decoding::Idle);
         };
-        let rescale = |ticks: i64, to: u64| {
-            self.frame_clock
-                .rescale(ticks, TimeBase::new(1, to)?, Rounding::NearestAway)
-        };
+        let rescale =
+            |ticks: i64, to: TimeBase| self.frame_clock.rescale(ticks, to, Rounding::NearestAway);
         let clock = Clock {
-            pts: frame.pts.map(|pts| rescale(pts, 1_000_000)).transpose()?,
+            pts: frame
+                .pts
+                .map(|pts| rescale(pts, TimeBase::MICROSECONDS))
+                .transpose()?,
             // Kept to 32 bits as FFmpeg's display time is; 0 when unknown.
             duration_ms: frame
                 .duration
-                .map(|d| rescale(d, 1_000))
+                .map(|d| rescale(d, TimeBase::MILLISECONDS))
                 .transpose()?
                 .and_then(|ms| u32::try_from(ms).ok())
                 .unwrap_or(0),
@@ -284,6 +254,7 @@ impl CaptionBridge {
         if self
             .decoder
             .decode(frame.data, clock, &mut self.subtitle, &mut paid)?
+            == Status::Ready
         {
             self.delivered = Some(0);
         }

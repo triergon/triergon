@@ -6,18 +6,7 @@ use std::process::ExitCode;
 
 #[cfg_attr(test, allow(dead_code))]
 fn worker_main() -> ExitCode {
-    if !std::env::args_os().nth(1).is_some_and(|mode| {
-        matches!(
-            mode.to_str(),
-            Some("video-hevc-fold" | "video-hevc-raw" | "video-hevc-bench" | "video-hevc-memory")
-        )
-    }) {
-        eprintln!(
-            "usage: codec-hevc-worker video-hevc-{{fold|raw|bench|memory}} FILE [OUT|ITERATIONS]"
-        );
-        return ExitCode::from(2);
-    }
-    codec_worker::main("codec-hevc-worker", codec_worker::Operations::All);
+    codec_worker::main("codec-hevc-worker", codec_worker::Operations::Hevc);
     ExitCode::SUCCESS
 }
 

@@ -7,10 +7,11 @@ use std::sync::LazyLock;
 
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegChannelMode, MpegVersion};
 
-use super::bands::Bands;
+use super::bands::{Bands, MIXED_LONG_LINES};
 use super::requantize::pow2_quarters;
 use super::scalefactors::Scalefactors;
-use super::side_info::{BlockType, GranuleChannel};
+use super::side_info::{GranuleChannel, Window};
+use crate::compat::ffmpeg::Policy;
 
 /// The intensity-stereo scheme of a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,8 +20,7 @@ pub(crate) enum Intensity {
     /// above, which a 4-bit scalefactor can code) is not intensity coded.
     Mpeg1,
     /// Low sampling frequencies: positions are steps of `2^(-1/4)`, or of `2^(-1/2)` with
-    /// `scale` (`intensity_scale`). Every position is intensity coded: FFmpeg does not
-    /// treat the largest value of a field as an illegal position.
+    /// `scale` (`intensity_scale`).
     Lsf { scale: bool },
 }
 
@@ -78,7 +78,7 @@ impl JointStereo {
         })
     }
 
-    /// Undo the joint coding of one granule. The right channel's block type, scalefactors
+    /// Undoes the joint coding of one granule. The right channel's block type, scalefactors
     /// and zero region place the intensity bands.
     pub(crate) fn apply(
         self,
@@ -87,6 +87,7 @@ impl JointStereo {
         right_info: &GranuleChannel,
         right_sf: &Scalefactors,
         bands: &Bands,
+        policy: Policy,
     ) {
         let Some(intensity) = self.intensity else {
             if self.mid_side {
@@ -94,17 +95,20 @@ impl JointStereo {
             }
             return;
         };
+        let limits = (matches!(intensity, Intensity::Lsf { .. })
+            && policy == Policy::Specification)
+            .then(|| Scalefactors::lsf_intensity_limits(right_info));
         let mut stereo = Stereo {
             left,
             right,
             mid_side: self.mid_side,
             intensity,
+            limits: limits.as_ref(),
         };
-        if right_info.block_type == BlockType::Short {
-            stereo.short(right_sf, bands, right_info.mixed);
+        if let Window::Short { mixed, .. } = right_info.window {
+            stereo.short(right_sf, bands, mixed);
         } else {
-            let bound = last_nonzero(stereo.right, 0..576);
-            stereo.long(right_sf, bands, 0..576, bound);
+            stereo.long(right_sf, bands, 576);
         }
     }
 }
@@ -114,67 +118,80 @@ struct Stereo<'a> {
     right: &'a mut [f32; 576],
     mid_side: bool,
     intensity: Intensity,
+    limits: Option<&'a Scalefactors>,
 }
 
 impl Stereo<'_> {
-    /// Lines `range` of long bands, intensity coded from the first band at or above line
-    /// `bound`. Bands beyond the last scalefactor take the position of band 20.
-    fn long(&mut self, sf: &Scalefactors, bands: &Bands, range: Range<usize>, bound: usize) {
-        let first = (0..22)
-            .find(|&b| usize::from(bands.long[b]) >= bound)
-            .unwrap_or(22);
-        let start = usize::from(bands.long[first]).max(range.start);
-        self.plain(range.start..start.min(range.end));
-        for b in first..22 {
-            let lines = bands.long_band(b);
-            if lines.start >= range.end {
-                break;
+    fn long(&mut self, sf: &Scalefactors, bands: &Bands, last_line: usize) {
+        let end = bands
+            .long
+            .partition_point(|&line| usize::from(line) < last_line);
+        let limits = self.limits;
+        self.apply_bands((0..end).map(|band| {
+            let position = band.min(20);
+            IntensityBand {
+                lines: bands.long_band(band),
+                position: sf.long[position],
+                reserved: limits.map_or(u8::MAX, |limits| limits.long[position]),
             }
-            self.band(lines, sf.long[b.min(20)]);
-        }
+        }));
     }
 
-    /// A short (or mixed) block: each window is intensity coded above its own last
-    /// nonzero band. A mixed block's long part is intensity coded only when the whole
-    /// short part of the right channel is zero.
+    /// A mixed block's long part is intensity coded only when all short windows are zero.
     fn short(&mut self, sf: &Scalefactors, bands: &Bands, mixed: bool) {
-        let long_lines = if mixed { 36 } else { 0 };
-        let first_short = (0..13)
-            .find(|&b| 3 * usize::from(bands.short[b]) >= long_lines)
-            .unwrap_or(13);
+        let first = if mixed {
+            bands.first_mixed_short_band()
+        } else {
+            0
+        };
+        let limits = self.limits;
         let mut short_part_zero = true;
-        for w in 0..3 {
-            let window_lines = |b: usize| {
-                let band = bands.short_band(b);
-                let start = 3 * band.start + w * band.len();
-                start..start + band.len()
-            };
-            let first = (first_short..13)
-                .rev()
-                .find(|&b| last_nonzero(self.right, window_lines(b)) > 0)
-                .map_or(first_short, |b| {
-                    short_part_zero = false;
-                    b + 1
-                });
-            for b in first_short..first {
-                self.plain(window_lines(b));
-            }
-            for b in first..13 {
-                self.band(window_lines(b), sf.short[b.min(11)][w]);
-            }
+        for window in 0..3 {
+            short_part_zero &= self.apply_bands((first..13).map(|band| {
+                let position = band.min(11);
+                IntensityBand {
+                    lines: bands.short_window(band, window),
+                    position: sf.short[position][window],
+                    reserved: limits.map_or(u8::MAX, |limits| limits.short[position][window]),
+                }
+            }));
         }
         if mixed {
             if short_part_zero {
-                let bound = last_nonzero(self.right, 0..long_lines);
-                self.long(sf, bands, 0..long_lines, bound);
+                self.long(sf, bands, MIXED_LONG_LINES);
             } else {
-                self.plain(0..long_lines);
+                self.plain(0..MIXED_LONG_LINES);
             }
         }
     }
 
+    /// Applies intensity above the last nonzero band of one window. The right channel's
+    /// lines alone bound the zero part, whatever position that band codes.
+    /// Returns true when there is no such nonzero band.
+    fn apply_bands(
+        &mut self,
+        bands: impl DoubleEndedIterator<Item = IntensityBand> + ExactSizeIterator + Clone,
+    ) -> bool {
+        let first = bands
+            .clone()
+            .rposition(|band| self.right[band.lines].iter().any(|&line| line != 0.0))
+            .map_or(0, |last| last + 1);
+        for (number, band) in bands.enumerate() {
+            if number < first {
+                self.plain(band.lines);
+            } else {
+                self.band(band.lines, band.position, band.reserved);
+            }
+        }
+        first == 0
+    }
+
     /// One band at intensity position `position`.
-    fn band(&mut self, lines: Range<usize>, position: u8) {
+    fn band(&mut self, lines: Range<usize>, position: u8, reserved: u8) {
+        if position == reserved {
+            self.plain(lines);
+            return;
+        }
         match self.intensity.gains(position) {
             Some((gain_left, gain_right)) => {
                 for (l, r) in self.left[lines.clone()]
@@ -206,11 +223,87 @@ fn mid_side(left: &mut [f32; 576], right: &mut [f32; 576], lines: Range<usize>) 
     }
 }
 
-/// One past the last nonzero line of `lines`, as a line number; 0 when all are zero.
-fn last_nonzero(values: &[f32; 576], lines: Range<usize>) -> usize {
-    let start = lines.start;
-    values[lines]
-        .iter()
-        .rposition(|&v| v != 0.0)
-        .map_or(0, |p| start + p + 1)
+struct IntensityBand {
+    lines: Range<usize>,
+    position: u8,
+    reserved: u8,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The right channel's zero part starts above its last nonzero line, even when that
+    /// line's band carries the reserved position.
+    #[test]
+    fn a_nonzero_band_at_the_reserved_position_still_bounds_the_zero_part() {
+        let info = GranuleChannel {
+            scalefac_compress: 72,
+            ..GranuleChannel::default()
+        };
+        let mut scalefactors = Scalefactors::default();
+        scalefactors.long[2] = 1; // the largest value of a one-bit position
+        let bands = Bands::for_rate(22_050).unwrap();
+        let stereo = JointStereo {
+            mid_side: false,
+            intensity: Some(Intensity::Lsf { scale: false }),
+        };
+        let mut left = [1.0; 576];
+        let mut right = [0.0; 576];
+        right[bands.long_band(0)].fill(0.5);
+        right[bands.long_band(2)].fill(0.5);
+        stereo.apply(
+            &mut left,
+            &mut right,
+            &info,
+            &scalefactors,
+            bands,
+            Policy::Specification,
+        );
+        assert!(right[bands.long_band(1)].iter().all(|&line| line == 0.0));
+        assert!(
+            right[bands.long_band(3)]
+                .iter()
+                .all(|line| line.to_bits() == 1.0_f32.to_bits())
+        );
+    }
+
+    #[test]
+    fn the_largest_coded_lsf_position_uses_plain_stereo() {
+        // The first group uses one bit. The second group has width zero.
+        let info = GranuleChannel {
+            scalefac_compress: 72,
+            ..GranuleChannel::default()
+        };
+        let mut scalefactors = Scalefactors::default();
+        scalefactors.long[0] = 1;
+        let bands = Bands::for_rate(22_050).unwrap();
+        let stereo = JointStereo {
+            mid_side: false,
+            intensity: Some(Intensity::Lsf { scale: false }),
+        };
+        let mut left = [1.0; 576];
+        let mut right = [0.0; 576];
+        stereo.apply(
+            &mut left,
+            &mut right,
+            &info,
+            &scalefactors,
+            bands,
+            Policy::Specification,
+        );
+        assert_eq!((left[0], right[0]), (1.0, 0.0));
+        assert_eq!(right[usize::from(bands.long[8])], 1.0);
+        let mut left = [1.0; 576];
+        let mut right = [0.0; 576];
+        stereo.apply(
+            &mut left,
+            &mut right,
+            &info,
+            &scalefactors,
+            bands,
+            Policy::Reference,
+        );
+        assert_eq!((left[0], right[0]), (pow2_quarters(-1), 1.0));
+    }
 }

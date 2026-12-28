@@ -6,10 +6,17 @@
 /// cubic subdivision (`8 · max + 4`) stays within 32 bits.
 pub const OUTLINE_MAX: i32 = (1 << 28) - 1;
 
+/// Rounds to the nearest `i32`, with ties going to the even integer.
+/// Out-of-range results saturate and NaN returns zero.
+#[inline]
+pub fn round_ties_even_i32(x: f64) -> i32 {
+    x.round_ties_even() as i32
+}
+
 /// Pixels to 26.6 fixed point, rounding half to even. Beyond the `i32` range
 /// it saturates and NaN is 0, as libass gives them on 32-bit ARM with GCC.
 pub fn pixels_26_6(pixels: f64) -> i32 {
-    triergon_core::round_ties_even_i32(pixels * 64.0)
+    round_ties_even_i32(pixels * 64.0)
 }
 
 /// A point or offset: in 26.6 fixed point for outlines, matrices and offsets of
@@ -193,7 +200,7 @@ pub(crate) fn split_cubic(pt: &[Vector; 4]) -> [Vector; 7] {
 
 #[cfg(test)]
 mod tests {
-    use super::pixels_26_6;
+    use super::{pixels_26_6, round_ties_even_i32};
 
     #[test]
     fn pixels_round_to_26_6_half_to_even() {
@@ -201,5 +208,16 @@ mod tests {
         assert_eq!(pixels_26_6(1.5 / 64.0), 2);
         assert_eq!(pixels_26_6(f64::INFINITY), i32::MAX);
         assert_eq!(pixels_26_6(f64::NAN), 0);
+    }
+
+    #[test]
+    fn ties_go_to_even_and_extremes_saturate() {
+        assert_eq!(
+            [2.5, -3.5, 0.5, 1.5].map(round_ties_even_i32),
+            [2, -4, 0, 2]
+        );
+        assert_eq!(round_ties_even_i32(1e300), i32::MAX);
+        assert_eq!(round_ties_even_i32(-1e300), i32::MIN);
+        assert_eq!(round_ties_even_i32(f64::NAN), 0);
     }
 }

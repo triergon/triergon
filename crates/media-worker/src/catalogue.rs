@@ -1,28 +1,20 @@
 //! The segment metadata as source facts (`catalogue-source`) and as the reference's
 //! catalogue of global, track, chapter and attachment dictionaries (`catalogue-`
 //! views). Only the folds of the catalogue run inside timed work.
-use crate::Error;
+use crate::{Error, JsonScalar, separate};
 use std::{borrow::Cow, fmt::Write as _, io::Read, sync::atomic::AtomicBool};
 use triergon_harness_protocol::{
     digest::{fold, fold_bytes},
     hex, quoted,
 };
 use triergon_matroska::BlockingReader as Demuxer;
-use triergon_matroska::metadata::{self, Chapter, Document, Element, SimpleTag};
-
-// Element IDs (RFC 9559) the catalogue reads.
-const DATE_UTC: u64 = 0x4461;
-const DURATION: u64 = 0x4489;
-const TAG_LANGUAGE: u64 = 0x447a;
-const ATTACHED_FILE: u64 = 0x61a7;
-const FILE_DATA: u64 = 0x465c;
-const FILE_NAME: u64 = 0x466e;
-const FILE_MEDIA_TYPE: u64 = 0x4660;
-const FILE_DESCRIPTION: u64 = 0x467e;
-const FILE_UID: u64 = 0x46ae;
-const TAG_TRACK_UID: u64 = 0x63c5;
-const TAG_CHAPTER_UID: u64 = 0x63c4;
-const TAG_ATTACHMENT_UID: u64 = 0x63c6;
+use triergon_matroska::ids::{
+    ATTACHED_FILE, DATE_UTC, DURATION, FILE_DATA, FILE_DESCRIPTION, FILE_MEDIA_TYPE, FILE_NAME,
+    FILE_UID, TAG_LANGUAGE,
+};
+use triergon_matroska::metadata::{
+    self, Chapter, Document, Element, SimpleTag, TagTarget, Targets,
+};
 
 // The reference's stream disposition bits.
 const DEFAULT: u32 = 1;
@@ -39,13 +31,11 @@ fn document(out: &mut String, d: &Document) -> Result<(), Error> {
         out,
         "{{\"kind\":{},\"source_offset\":{},\"raw\":{},\"nodes\":[",
         d.kind(),
-        d.source_offset().map_or("null".into(), |v| v.to_string()),
+        JsonScalar(d.source_offset()),
         quoted(&hex(d.raw()))
     )?;
     for (i, e) in d.elements().enumerate() {
-        if i != 0 {
-            out.push(',');
-        }
+        separate(out, i != 0);
         let range = e.range();
         write!(
             out,
@@ -53,26 +43,20 @@ fn document(out: &mut String, d: &Document) -> Result<(), Error> {
             e.id(),
             range.start,
             range.end,
-            e.parent()
-                .map_or("null".into(), |v| v.ordinal().to_string()),
+            JsonScalar(e.parent().map(Element::ordinal)),
             e.subtree_end(),
-            if e.is_unsigned() {
-                e.uint()?.to_string()
-            } else {
-                "null".into()
-            },
+            JsonScalar(e.is_unsigned().then(|| e.uint().ok()).flatten()),
             if e.is_text() {
-                quoted(e.text()?)
+                e.text().map_or_else(|_| "null".into(), quoted)
             } else {
                 "null".into()
             },
-            if e.id() == DATE_UTC {
-                e.sint()?.to_string()
-            } else {
-                "null".into()
-            },
+            JsonScalar((e.id() == DATE_UTC).then(|| e.sint().ok()).flatten()),
             if e.id() == DURATION {
-                quoted(&format!("{:016x}", e.float()?.to_bits()))
+                e.float().map_or_else(
+                    |_| "null".into(),
+                    |v| quoted(&format!("{:016x}", v.to_bits())),
+                )
             } else {
                 "null".into()
             }
@@ -89,17 +73,12 @@ pub fn source<R: Read>(mut d: Demuxer<R>) -> Result<(), Error> {
     let mut documents: Vec<_> = d.metadata_documents().iter().collect();
     documents.sort_by_key(|d| d.source_offset());
     for (i, d) in documents.into_iter().enumerate() {
-        if i != 0 {
-            out.push(',');
-        }
+        separate(&mut out, i != 0);
         document(&mut out, d)?;
     }
     out.push_str("],\"tracks\":[");
     for (i, t) in d.tracks().iter().enumerate() {
-        if i != 0 {
-            out.push(',');
-        }
-        let optional = |v: Option<bool>| v.map_or("null".into(), |v| v.to_string());
+        separate(&mut out, i != 0);
         write!(
             out,
             "{{\"raw_track\":{},\"number\":{},\"uid\":{},\"name\":{},\"legacy_language\":{},\"bcp47\":{},\"effective_language\":{},\"flags\":[{},{},{},{},{},{},{},{},{}]}}",
@@ -114,11 +93,11 @@ pub fn source<R: Read>(mut d: Demuxer<R>) -> Result<(), Error> {
             t.default,
             t.forced,
             t.lacing,
-            optional(t.hearing_impaired),
-            optional(t.visual_impaired),
-            optional(t.text_descriptions),
-            optional(t.original),
-            optional(t.commentary)
+            JsonScalar(t.hearing_impaired),
+            JsonScalar(t.visual_impaired),
+            JsonScalar(t.text_descriptions),
+            JsonScalar(t.original),
+            JsonScalar(t.commentary)
         )?;
     }
     out.push_str("]}");
@@ -183,44 +162,33 @@ impl<'a> Dictionary<'a> {
     }
     /// Folds the entries in key order into `digest` and, with `out`, writes them as
     /// JSON pairs.
-    fn output(&self, mut out: Option<&mut String>, digest: &mut u64) -> Result<(), Error> {
-        match self {
-            Self::Empty => {
-                fold(digest, 0);
-                if let Some(o) = out {
-                    o.push_str("[]");
-                }
-            }
+    fn output(&mut self, mut out: Option<&mut String>, digest: &mut u64) -> Result<(), Error> {
+        let inline;
+        let rows = match self {
+            Self::Empty => &[],
             Self::One(k, v) => {
-                fold(digest, 1);
-                fold_bytes(digest, k.as_bytes());
-                fold_bytes(digest, v.as_bytes());
-                if let Some(o) = out {
-                    write!(o, "[[{},{}]]", quoted(k), quoted(v))?;
-                }
+                inline = (Cow::Borrowed(*k), Cow::Borrowed(*v));
+                std::slice::from_ref(&inline)
             }
             Self::Rows(rows) => {
-                let mut order: Vec<_> = (0..rows.len()).collect();
-                order.sort_unstable_by(|a, b| rows[*a].0.cmp(&rows[*b].0));
-                fold(digest, rows.len() as u64);
-                if let Some(o) = out.as_deref_mut() {
-                    o.push('[');
-                }
-                for (i, n) in order.into_iter().enumerate() {
-                    let (k, v) = &rows[n];
-                    fold_bytes(digest, k.as_bytes());
-                    fold_bytes(digest, v.as_bytes());
-                    if let Some(o) = out.as_deref_mut() {
-                        if i != 0 {
-                            o.push(',');
-                        }
-                        write!(o, "[{},{}]", quoted(k), quoted(v))?;
-                    }
-                }
-                if let Some(o) = out {
-                    o.push(']');
-                }
+                rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                rows.as_slice()
             }
+        };
+        fold(digest, rows.len() as u64);
+        if let Some(o) = out.as_deref_mut() {
+            o.push('[');
+        }
+        for (i, (k, v)) in rows.iter().enumerate() {
+            fold_bytes(digest, k.as_bytes());
+            fold_bytes(digest, v.as_bytes());
+            if let Some(o) = out.as_deref_mut() {
+                separate(o, i != 0);
+                write!(o, "[{},{}]", quoted(k), quoted(v))?;
+            }
+        }
+        if let Some(o) = out {
+            o.push(']');
         }
         Ok(())
     }
@@ -295,7 +263,7 @@ fn flatten_tag<'a>(
         Cow::Owned(format!("{prefix}/{name}"))
     };
     if let Some(value) = tag.text()? {
-        let language = tag.0.string(TAG_LANGUAGE)?.unwrap_or("und");
+        let language = tag.element().string(TAG_LANGUAGE)?.unwrap_or("und");
         let output_key = if language != "und" && !language.is_empty() {
             Cow::Owned(format!("{key}-{language}"))
         } else {
@@ -314,16 +282,14 @@ fn tag_values<'a>(tag: metadata::Tag<'a>, out: &mut Dictionary<'a>) -> Result<()
     }
     Ok(())
 }
-/// The last nonzero UID of element `kind` among a tag's Targets.
-fn target_id(target: Option<Element<'_>>, kind: u64) -> Result<Option<u64>, Error> {
-    Ok(target
-        .and_then(|e| e.children().filter(|v| v.id() == kind).last())
-        .map(Element::uint)
+/// The last UID a tag's Targets names `target` by, unless it is zero.
+fn target_id(targets: Option<Targets<'_>>, target: TagTarget) -> Result<Option<u64>, Error> {
+    Ok(targets
+        .and_then(|targets| targets.uids(target).last())
         .transpose()?
         .filter(|v| *v != 0))
 }
 impl<'a> CatalogueView<'a> {
-    /// The catalogue of a reader that has read its segment metadata.
     pub fn new<R: Read>(d: &'a Demuxer<R>) -> Result<Self, Error> {
         let mut this = Self {
             global: Dictionary::default(),
@@ -348,9 +314,7 @@ impl<'a> CatalogueView<'a> {
                 disposition |= DUB;
             }
             let mut tags = Dictionary::default();
-            // The reference's track dictionary omits the language `und` in exactly
-            // that case. The source track keeps it, and later explicit tags can
-            // override it.
+            // Keep explicit language tags even when they override `und`.
             if t.language.as_ref() != "und" {
                 tags.set("language", t.language.as_ref())?;
             }
@@ -418,10 +382,10 @@ impl<'a> CatalogueView<'a> {
         }
         for doc in d.metadata_documents() {
             for tag in doc.tags() {
-                let target = tag.targets().map(|v| v.0);
-                let track = target_id(target, TAG_TRACK_UID)?;
-                let chapter = target_id(target, TAG_CHAPTER_UID)?;
-                let attachment = target_id(target, TAG_ATTACHMENT_UID)?;
+                let targets = tag.targets();
+                let track = target_id(targets, TagTarget::Track)?;
+                let chapter = target_id(targets, TagTarget::Chapter)?;
+                let attachment = target_id(targets, TagTarget::Attachment)?;
                 if let Some(uid) = attachment {
                     for a in &mut this.attachments {
                         if a.uid == uid {
@@ -449,7 +413,7 @@ impl<'a> CatalogueView<'a> {
     }
     /// Folds the catalogue into `digest` and, with `out`, appends it as the trace's
     /// `catalogue` member.
-    pub fn output(&self, mut out: Option<&mut String>, digest: &mut u64) -> Result<(), Error> {
+    pub fn output(&mut self, mut out: Option<&mut String>, digest: &mut u64) -> Result<(), Error> {
         if let Some(o) = out.as_deref_mut() {
             o.push_str(",\"catalogue\":{\"global\":");
         }
@@ -458,12 +422,10 @@ impl<'a> CatalogueView<'a> {
         if let Some(o) = out.as_deref_mut() {
             o.push_str(",\"tracks\":[");
         }
-        for (i, (_, disposition, tags)) in self.tracks.iter().enumerate() {
+        for (i, (_, disposition, tags)) in self.tracks.iter_mut().enumerate() {
             fold(digest, u64::from(*disposition));
             if let Some(o) = out.as_deref_mut() {
-                if i != 0 {
-                    o.push(',');
-                }
+                separate(o, i != 0);
                 write!(o, "{{\"disposition\":{disposition},\"tags\":")?;
             }
             tags.output(out.as_deref_mut(), digest)?;
@@ -475,7 +437,7 @@ impl<'a> CatalogueView<'a> {
         if let Some(o) = out.as_deref_mut() {
             o.push_str("],\"chapters\":[");
         }
-        for (i, c) in self.chapters.iter().enumerate() {
+        for (i, c) in self.chapters.iter_mut().enumerate() {
             let id = c.source.uid()?;
             let start = i64::try_from(c.source.start_ns()?)?;
             let end = c
@@ -488,9 +450,7 @@ impl<'a> CatalogueView<'a> {
                 fold(digest, v);
             }
             if let Some(o) = out.as_deref_mut() {
-                if i != 0 {
-                    o.push(',');
-                }
+                separate(o, i != 0);
                 write!(
                     o,
                     "{{\"id\":{},\"start_ns\":{start},\"end_ns\":{end},\"tags\":",
@@ -506,11 +466,9 @@ impl<'a> CatalogueView<'a> {
         if let Some(o) = out.as_deref_mut() {
             o.push_str("],\"attachments\":[");
         }
-        for (i, a) in self.attachments.iter().enumerate() {
+        for (i, a) in self.attachments.iter_mut().enumerate() {
             if let Some(o) = out.as_deref_mut() {
-                if i != 0 {
-                    o.push(',');
-                }
+                separate(o, i != 0);
                 o.push_str("{\"tags\":");
             }
             a.tags.output(out.as_deref_mut(), digest)?;
@@ -533,8 +491,8 @@ mod tests {
     use std::io::Cursor;
     use triergon_matroska::Limits;
 
-    fn check_language(input: &[u8], legacy: &str, bcp47: Option<&str>, expected: &str) {
-        let mut demux = Demuxer::open_seekable(Cursor::new(input), Limits::default()).unwrap();
+    fn check_language(input: &[u8], legacy: &str, bcp47: Option<&str>, language_tag: Option<&str>) {
+        let mut demux = Demuxer::open(Cursor::new(input).into(), Limits::default()).unwrap();
         while demux
             .next_packet(&AtomicBool::new(false))
             .unwrap()
@@ -544,94 +502,92 @@ mod tests {
         assert_eq!(track.language.as_ref(), legacy);
         assert_eq!(track.language_bcp47.as_deref(), bcp47);
         assert_eq!(track.effective_language(), bcp47.unwrap_or(legacy));
-        let view = CatalogueView::new(&demux).unwrap();
+        let mut view = CatalogueView::new(&demux).unwrap();
         let mut actual = String::new();
         view.tracks[0].2.output(Some(&mut actual), &mut 0).unwrap();
+        let expected = language_tag.map_or_else(
+            || r#"[["title","Language probe"]]"#.to_owned(),
+            |tag| {
+                format!(
+                    r#"[["language",{}],["title","Language probe"]]"#,
+                    quoted(tag)
+                )
+            },
+        );
         assert_eq!(actual, expected);
     }
 
-    macro_rules! fixture {
-        ($name:literal) => {
-            include_bytes!(concat!(
-                "../tests/fixtures/catalogue-language/",
-                $name,
-                ".mkv"
-            ))
-        };
-    }
-
     #[test]
-    fn native_undefined_language_omission_preserves_source_language_and_bcp47() {
-        for input in [
-            fixture!("und").as_slice(),
-            fixture!("nul-padded").as_slice(),
+    fn source_languages_and_catalogue_tags_preserve_their_distinct_values() {
+        macro_rules! fixture {
+            ($name:literal, $legacy:literal, $bcp47:expr, $dictionary:expr) => {
+                (
+                    include_bytes!(concat!(
+                        "../tests/fixtures/catalogue-language/",
+                        $name,
+                        ".mkv"
+                    ))
+                    .as_slice(),
+                    $legacy,
+                    $bcp47,
+                    $dictionary,
+                )
+            };
+        }
+        for (input, legacy, bcp47, dictionary) in [
+            fixture!("und", "und", None, None),
+            fixture!("nul-padded", "und", None, None),
+            fixture!("legacy-und-ietf", "und", Some("en-GB"), None),
+            fixture!("eng", "eng", None, Some("eng")),
+            fixture!("upper", "UND", None, Some("UND")),
+            fixture!("mixed", "Und", None, Some("Und")),
+            fixture!("unknown", "xyz", None, Some("xyz")),
+            fixture!("no-linguistic", "zxx", None, Some("zxx")),
+            fixture!("multi", "mul", None, Some("mul")),
+            fixture!("absent", "eng", None, Some("eng")),
+            fixture!("empty", "eng", None, Some("eng")),
+            fixture!("ietf-only", "eng", Some("en-GB"), Some("eng")),
+            fixture!("legacy-eng-ietf-und", "eng", Some("und"), Some("eng")),
+            fixture!("tag-overrides-und", "und", None, Some("French")),
+            fixture!("tag-und-overrides-eng", "eng", None, Some("und")),
         ] {
-            check_language(input, "und", None, r#"[["title","Language probe"]]"#);
+            check_language(input, legacy, bcp47, dictionary);
         }
-        check_language(
-            fixture!("legacy-und-ietf"),
-            "und",
-            Some("en-GB"),
-            r#"[["title","Language probe"]]"#,
-        );
     }
 
     #[test]
-    fn native_defined_language_tags_keep_exact_case_and_codes() {
-        for (input, language) in [
-            (fixture!("eng").as_slice(), "eng"),
-            (fixture!("upper").as_slice(), "UND"),
-            (fixture!("mixed").as_slice(), "Und"),
-            (fixture!("unknown").as_slice(), "xyz"),
-            (fixture!("no-linguistic").as_slice(), "zxx"),
-            (fixture!("multi").as_slice(), "mul"),
+    fn catalogue_source_preserves_malformed_repeated_fields() {
+        use crate::ebml_kit::{element, mkv, track};
+        use triergon_matroska::ids::INFO;
+
+        let scale = 0x2a_d7_b1;
+        let info = [
+            element(scale, &[42]),
+            element(scale, &[0xff; 9]),
+            element(0x7b_a9, b"title"),
+            element(0x7b_a9, &[0xff]),
+        ]
+        .concat();
+        let input = mkv(&[
+            element(INFO, &info),
+            element(0x1654_ae6b, &track(1, 1, &[])),
+        ]
+        .concat());
+        let reader = Demuxer::open(Cursor::new(input).into(), Limits::default()).unwrap();
+        let mut json = String::new();
+        document(&mut json, &reader.metadata_documents()[0]).unwrap();
+        for (id, first, repeated) in [
+            (scale, "\"uint\":42", "\"uint\":null"),
+            (0x7b_a9, "\"text\":\"title\"", "\"text\":null"),
         ] {
-            check_language(
-                input,
-                language,
-                None,
-                &format!(r#"[["language","{language}"],["title","Language probe"]]"#),
-            );
+            let prefix = format!("{id},");
+            let mut fields = json
+                .split("{\"id\":")
+                .filter(|node| node.starts_with(&prefix));
+            assert!(fields.next().unwrap().contains(first));
+            assert!(fields.next().unwrap().contains(repeated));
+            assert!(fields.next().is_none());
         }
-    }
-
-    #[test]
-    fn native_language_defaults_do_not_replace_source_bcp47() {
-        for input in [fixture!("absent").as_slice(), fixture!("empty").as_slice()] {
-            check_language(
-                input,
-                "eng",
-                None,
-                r#"[["language","eng"],["title","Language probe"]]"#,
-            );
-        }
-        for (input, ietf) in [
-            (fixture!("ietf-only").as_slice(), "en-GB"),
-            (fixture!("legacy-eng-ietf-und").as_slice(), "und"),
-        ] {
-            check_language(
-                input,
-                "eng",
-                Some(ietf),
-                r#"[["language","eng"],["title","Language probe"]]"#,
-            );
-        }
-    }
-
-    #[test]
-    fn explicit_language_tags_override_the_native_track_dictionary() {
-        check_language(
-            fixture!("tag-overrides-und"),
-            "und",
-            None,
-            r#"[["language","French"],["title","Language probe"]]"#,
-        );
-        check_language(
-            fixture!("tag-und-overrides-eng"),
-            "eng",
-            None,
-            r#"[["language","und"],["title","Language probe"]]"#,
-        );
     }
 
     #[test]

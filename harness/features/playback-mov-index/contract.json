@@ -1138,7 +1138,7 @@
         "terminal-two-nonempty-then-empty-pipe-unknown-4096-1",
         "terminal-two-nonempty-then-empty-pipe-unknown-4096-4096"
       ],
-      "cause": "Collector runs on isolated AArch64 and 32-bit ARMv7 gate hosts are due."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "runtime",
@@ -1707,7 +1707,7 @@
         "terminal-two-nonempty-then-empty-pipe-unknown-4096-1",
         "terminal-two-nonempty-then-empty-pipe-unknown-4096-4096"
       ],
-      "cause": "Collector runs on isolated AArch64 and 32-bit ARMv7 gate hosts are due."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
@@ -2276,7 +2276,7 @@
         "terminal-two-nonempty-then-empty-pipe-unknown-4096-1",
         "terminal-two-nonempty-then-empty-pipe-unknown-4096-4096"
       ],
-      "cause": "Collector runs on isolated AArch64 and 32-bit ARMv7 gate hosts are due."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",

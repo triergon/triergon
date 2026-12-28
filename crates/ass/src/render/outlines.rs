@@ -13,12 +13,12 @@ use triergon_font::{Font, GlyphId, Orientation};
 use triergon_raster::compat::libass::BorderStroke;
 use triergon_raster::{OUTLINE_MAX, Outline, Raster, Shape, Vector, pixels_26_6};
 
-use super::cache::{Cache, CacheKey, Found, Kept};
+use super::cache::{Cache, CacheKey, Found};
 use super::fonts::{FontId, RequestedFont};
+use super::kept::Kept;
 use super::text::{Decorations, DrawingText};
 use crate::{Bold, Drawing, Italic, Limits, charge};
 
-/// An outline and what layout needs of it.
 #[derive(Debug)]
 pub(super) struct OutlineValue {
     /// The glyph or drawing, 26.6, y down.
@@ -31,9 +31,7 @@ pub(super) struct OutlineValue {
     pub(super) desc: i32,
 }
 
-/// A built outline the cache keeps. It is identified as libass's caches
-/// identify an outline, by the value, which a key holds while it is kept,
-/// as libass's keys hold theirs: two are equal when they are the same.
+/// A cache key identifies an outline by its shared allocation.
 #[derive(Clone, Debug)]
 pub(super) struct KeptOutline(Kept<OutlineValue>);
 
@@ -59,13 +57,6 @@ impl Hash for KeptOutline {
     }
 }
 
-/// A border outline: a glyph's outline stroked.
-#[derive(Debug)]
-struct BorderKey {
-    glyph: KeptOutline,
-    stroke: BorderStroke,
-}
-
 impl OutlineValue {
     /// A shape that is not laid out: a border or the unit square.
     fn of_shape(shape: Shape) -> Self {
@@ -78,8 +69,6 @@ impl OutlineValue {
     }
 }
 
-/// A glyph outline: a glyph of a face of a requested font at a size, with
-/// the style its outline is drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct GlyphKey {
     pub(super) font: FontId,
@@ -96,19 +85,18 @@ pub(super) struct GlyphKey {
 /// the face and loading the glyph.
 const OUTLINE_UNITS: usize = 64;
 
-/// An outline's key in the cache.
 #[derive(Debug)]
 enum OutlineKey {
     Glyph(GlyphKey),
     /// A drawing by its text.
     Drawing(BudgetVec<u8>),
-    Border(BorderKey),
+    /// The stroked border of an outline.
+    Border(KeptOutline, BorderStroke),
     /// The unit square opaque boxes are drawn from.
     UnitBox,
 }
 
-/// An outline's key as it is looked up, a drawing's text borrowed from the
-/// script.
+/// A drawing lookup borrows its text from the script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum KeyRef<'a> {
     Glyph(&'a GlyphKey),
@@ -124,7 +112,7 @@ impl CacheKey for OutlineKey {
         match self {
             Self::Glyph(glyph) => KeyRef::Glyph(glyph),
             Self::Drawing(text) => KeyRef::Drawing(text),
-            Self::Border(border) => KeyRef::Border(&border.glyph, border.stroke),
+            Self::Border(glyph, stroke) => KeyRef::Border(glyph, *stroke),
             Self::UnitBox => KeyRef::UnitBox,
         }
     }
@@ -134,16 +122,10 @@ impl CacheKey for OutlineKey {
     }
 }
 
-/// Outlines built so far: glyphs, drawings, borders and the unit square of
-/// opaque boxes, each counted as 1 as libass counts its outline entries,
-/// and cut to the outline limit of the renderer's [`CacheLimits`](super::CacheLimits) as
-/// libass cuts its outline cache (see [`Cache`]). Their storage is charged
-/// to the renderer's budget.
+/// Outlines count one entry each, including the opaque box's unit square.
 #[derive(Debug)]
 pub(super) struct Outlines {
     budget: Budget,
-    /// A key whose outline cannot be built is kept without one, as libass
-    /// keeps it.
     cache: Cache<OutlineKey, OutlineValue>,
     scratch: triergon_font::Outline,
 }
@@ -157,19 +139,14 @@ impl Outlines {
         }
     }
 
-    /// Cuts the cache to `limit` outlines.
     pub(super) fn cut(&mut self, limit: usize) {
         self.cache.cut(limit);
     }
 
-    /// Cuts the cache to its limit again once the renderer has let go of
-    /// outlines (see [`Cache::cut`]).
     pub(super) fn settle(&mut self) {
         self.cache.settle();
     }
 
-    /// Keeps `value` for `key`, counted as 1; `None` for an outline that
-    /// cannot be built.
     fn keep(
         &mut self,
         key: OutlineKey,
@@ -221,15 +198,9 @@ impl Outlines {
         let value = stroke
             .stroke(raster, &glyph.shape, work)?
             .map(OutlineValue::of_shape);
-        let key = BorderKey {
-            glyph: glyph.clone(),
-            stroke,
-        };
-        self.keep(OutlineKey::Border(key), value)
+        self.keep(OutlineKey::Border(glyph.clone(), stroke), value)
     }
 
-    /// The unit square opaque boxes are drawn from, which libass keeps as
-    /// an outline.
     pub(super) fn unit_box(&mut self) -> Result<KeptOutline> {
         if let Some(Found::Value(found)) = self.cache.get(KeyRef::UnitBox) {
             return Ok(KeptOutline(found));
@@ -281,12 +252,13 @@ impl Outlines {
         charge(work, scratch.points().len())?;
         // An outline FreeType refuses to embolden is drawn as it is
         // (`decorations-orientation.ass`).
-        let synthesis = libass::synthesis(source, font.weight(), font.slant());
+        let desc = font.description();
+        let synthesis = libass::synthesis(source, desc.weight, desc.slant);
         libass::synthesize(&sized, scratch, synthesis)?;
         // A glyph an `@` font draws rotated advances by its linear vertical
         // advance, 16.16 rounded to 26.6 in `int`.
         let advance = if decorations.rotate {
-            (metrics.linear_vertical_advance as i32).wrapping_add(512) >> 10
+            metrics.linear_vertical_advance.wrapping_add(512) >> 10
         } else {
             metrics.advance
         };

@@ -398,7 +398,7 @@ impl Eac3BsiParser {
             stream_type, fscod, ..
         } = header.details
         else {
-            return Err(Error::Invalid("E-AC-3 frame/header family disagreement"));
+            return Err(Error::Internal("E-AC-3 frame/header family disagreement"));
         };
         if stream_type == 3 {
             return Err(Error::Unsupported("reserved E-AC-3 stream type BSI"));
@@ -431,10 +431,7 @@ impl Eac3BsiParser {
         }
         let prefix_bits = position.checked_sub(16).ok_or(Error::Overflow)?;
         if prefix_bits > limits.maximum_bsi_bits {
-            return Err(Error::Limit {
-                requested: prefix_bits,
-                maximum: limits.maximum_bsi_bits,
-            });
+            return Err(Error::Policy("E-AC-3 bitstream information bits"));
         }
         let facts = Eac3BsiFacts {
             end_bit: 0,
@@ -560,13 +557,13 @@ impl FieldReader {
     /// bit; `None` when the work runs out first.
     fn read(&mut self, input: &mut Input<'_>, width: u8) -> Result<Option<u16>> {
         if width == 0 || width > 16 {
-            return Err(Error::Invalid("E-AC-3 BSI field width"));
+            return Err(Error::Internal("E-AC-3 BSI field width"));
         }
         if self.partial_width == 0 {
             self.partial_width = width;
         }
         if self.partial_width != width {
-            return Err(Error::Invalid("E-AC-3 partial field state"));
+            return Err(Error::Internal("E-AC-3 partial field state"));
         }
         while self.partial_seen < width {
             if input.cancel.load(Ordering::Relaxed) {
@@ -584,10 +581,7 @@ impl FieldReader {
                 .and_then(|value| value.checked_add(1))
                 .ok_or(Error::Overflow)?;
             if used > self.maximum_bsi_bits {
-                return Err(Error::Limit {
-                    requested: used,
-                    maximum: self.maximum_bsi_bits,
-                });
+                return Err(Error::Policy("E-AC-3 bitstream information bits"));
             }
             let value = (input.bytes[self.position / 8] >> (7 - self.position % 8)) & 1;
             self.partial_value = (self.partial_value << 1) | u16::from(value);
@@ -700,8 +694,7 @@ impl Walk {
                 ProgrammeField::Definition
             }
             ProgrammeField::Definition => {
-                let definition =
-                    u8::try_from(field!(self, input, 2)).map_err(|_| Error::Overflow)?;
+                let definition = field!(self, input, 2) as u8;
                 self.facts.mixing_definition = Some(definition);
                 match definition {
                     0 => ProgrammeField::PanFlag,
@@ -788,8 +781,7 @@ impl Walk {
                 InfoField::Service
             }
             InfoField::Service => {
-                self.facts.bitstream_mode =
-                    Some(u8::try_from(field!(self, input, 3)).map_err(|_| Error::Overflow)?);
+                self.facts.bitstream_mode = Some(field!(self, input, 3) as u8);
                 InfoField::Copyright
             }
             InfoField::Copyright => {
@@ -802,22 +794,19 @@ impl Walk {
             }
             InfoField::Surround => {
                 if self.mode == 2 {
-                    self.facts.surround_mode =
-                        Some(u8::try_from(field!(self, input, 2)).map_err(|_| Error::Overflow)?);
+                    self.facts.surround_mode = Some(field!(self, input, 2) as u8);
                 }
                 InfoField::Headphone
             }
             InfoField::Headphone => {
                 if self.mode == 2 {
-                    self.facts.headphone_mode =
-                        Some(u8::try_from(field!(self, input, 2)).map_err(|_| Error::Overflow)?);
+                    self.facts.headphone_mode = Some(field!(self, input, 2) as u8);
                 }
                 InfoField::SurroundEx
             }
             InfoField::SurroundEx => {
                 if self.mode >= 6 {
-                    self.facts.surround_ex_mode =
-                        Some(u8::try_from(field!(self, input, 2)).map_err(|_| Error::Overflow)?);
+                    self.facts.surround_ex_mode = Some(field!(self, input, 2) as u8);
                 }
                 InfoField::ProductionFlag
             }
@@ -829,8 +818,7 @@ impl Walk {
                 }
             }
             InfoField::ProductionValue => {
-                self.facts.production =
-                    Some(u8::try_from(field!(self, input, 8)).map_err(|_| Error::Overflow)?);
+                self.facts.production = Some(field!(self, input, 8) as u8);
                 InfoField::Production2Flag
             }
             InfoField::Production2Flag => {
@@ -841,8 +829,7 @@ impl Walk {
                 }
             }
             InfoField::Production2Value => {
-                self.facts.second_production =
-                    Some(u8::try_from(field!(self, input, 8)).map_err(|_| Error::Overflow)?);
+                self.facts.second_production = Some(field!(self, input, 8) as u8);
                 InfoField::SourceRate
             }
             InfoField::SourceRate => {
@@ -893,8 +880,7 @@ impl Walk {
                 }
             }
             ConversionField::Size => {
-                self.facts.converted_frame_size_code =
-                    Some(u8::try_from(field!(self, input, 6)).map_err(|_| Error::Overflow)?);
+                self.facts.converted_frame_size_code = Some(field!(self, input, 6) as u8);
                 Phase::Additional(AdditionalField::Flag)
             }
         };
@@ -917,10 +903,7 @@ impl Walk {
                 }
             }
             AdditionalField::Length => {
-                self.additional_remaining = u8::try_from(field!(self, input, 6))
-                    .map_err(|_| Error::Overflow)?
-                    .checked_add(1)
-                    .ok_or(Error::Overflow)?;
+                self.additional_remaining = field!(self, input, 6) as u8 + 1;
                 self.facts.additional_bsi = Some(Eac3BitRange {
                     start: self.reader.position,
                     bits: usize::from(self.additional_remaining) * 8,

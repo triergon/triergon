@@ -15,19 +15,19 @@ use triergon_core::container::Trim;
 /// One media packet of a page while its times are worked out, in link-local ticks.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Slot {
-    pub durations: Durations,
-    pub pts: Option<i64>,
-    pub trim: Trim,
+    pub(crate) durations: Durations,
+    pub(crate) pts: Option<i64>,
+    pub(crate) trim: Trim,
     /// The time FFmpeg reports, from [`crate::compat`].
-    pub reference: Option<ReferenceTiming>,
+    pub(crate) reference: Option<ReferenceTiming>,
 }
 
 /// What a page says about the packets it completes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PageClock {
     /// The granule position in ticks.
-    pub granule: Option<i64>,
-    pub end_of_stream: bool,
+    pub(crate) granule: Option<i64>,
+    pub(crate) end_of_stream: bool,
 }
 
 /// The time where a stream's next packet starts.
@@ -61,36 +61,37 @@ impl Clock {
         page: PageClock,
         slots: &mut [S],
     ) {
-        let Some(last) = slots.len().checked_sub(1) else {
-            return;
-        };
         let duration = |slot: &Slot| slot.durations.exact.map(i64::from);
+        if slots.is_empty() {
+            return;
+        }
         // Packet ends, held in `pts` until the starts are known.
         let forwards = page.end_of_stream && self.next.is_some() || page.granule.is_none();
-        if let (false, Some(granule)) = (forwards, page.granule) {
-            let mut end = Some(granule);
-            for slot in slots.iter_mut().rev().map(AsMut::as_mut) {
-                slot.pts = end;
-                end = end
-                    .zip(duration(slot))
-                    .and_then(|(end, d)| end.checked_sub(d));
-            }
+        let mut end = page.granule.filter(|_| !forwards);
+        for slot in slots.iter_mut().map(AsMut::as_mut).rev() {
+            slot.pts = end;
+            end = end
+                .zip(duration(slot))
+                .and_then(|(end, d)| end.checked_sub(d));
         }
         let mut end = self.next;
+        let trims = timeline.trims();
         for slot in slots.iter_mut().map(AsMut::as_mut) {
-            let forward = end
-                .zip(duration(slot))
-                .and_then(|(end, d)| end.checked_add(d));
-            slot.pts = if forwards {
-                forward
-            } else {
-                slot.pts.or(forward)
-            };
-            end = slot.pts;
+            let duration = duration(slot);
+            end = slot
+                .pts
+                .or_else(|| end.zip(duration).and_then(|(end, d)| end.checked_add(d)));
+            slot.pts = end.zip(duration).and_then(|(end, d)| end.checked_sub(d));
+            if trims
+                && let (Some(pts), Some(d)) = (slot.pts, duration)
+                && pts < 0
+            {
+                slot.trim.start = Some(d.min(pts.saturating_neg()));
+            }
         }
-        if timeline.trims()
+        if trims
             && page.end_of_stream
-            && let (Some(granule), Some(end)) = (page.granule, slots[last].as_mut().pts)
+            && let (Some(granule), Some(end)) = (page.granule, end)
             && let Some(mut excess) = end.checked_sub(granule)
         {
             for slot in slots.iter_mut().rev().map(AsMut::as_mut) {
@@ -102,34 +103,22 @@ impl Clock {
                 excess -= trimmed;
             }
         }
-        self.next = match (slots[last].as_mut().pts, page.granule) {
+        self.next = match (end, page.granule) {
             (Some(end), Some(granule)) if page.end_of_stream => Some(end.min(granule)),
             (end, granule) => end.or(granule),
         };
-        for slot in slots.iter_mut().map(AsMut::as_mut) {
-            slot.pts = slot
-                .pts
-                .zip(duration(slot))
-                .and_then(|(end, d)| end.checked_sub(d));
-            if timeline.trims()
-                && let (Some(pts), Some(d)) = (slot.pts, duration(slot))
-                && pts < 0
-            {
-                slot.trim.start = Some(d.min(pts.saturating_neg()));
-            }
-        }
-    }
-}
-
-impl AsMut<Slot> for Slot {
-    fn as_mut(&mut self) -> &mut Slot {
-        self
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl AsMut<Slot> for Slot {
+        fn as_mut(&mut self) -> &mut Slot {
+            self
+        }
+    }
 
     fn slots(durations: &[u32]) -> Vec<Slot> {
         durations

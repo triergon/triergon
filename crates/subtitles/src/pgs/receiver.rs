@@ -6,52 +6,27 @@
 //! feeds changes, so a pressure error can be retried without repeating work.
 //! The output is what the reference presents, named as such: the receiver
 //! never publishes guessed pixels, colours or clocks.
+mod planes;
 mod rle;
 mod state;
-mod work;
 
 use super::CompositionObject;
+use super::segment::{COMPOSITION, END, OBJECT, PALETTE};
+use crate::work_credit::WorkCredit;
+use crate::{bound_bytes, cancelled};
+use planes::Planes;
 use state::{PaletteWords, Receiver, Reference};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{
-    Budget, BudgetVec, Bytes, BytesWriter, Error, Refused, Result, Rounding, Time, TimeBase,
-    WorkBudget,
-};
-use work::Work;
+use std::sync::atomic::AtomicBool;
+use triergon_core::{Budget, BudgetVec, Bytes, Error, Refused, Result, TimeBase, WorkBudget};
 
-/// The segment types the receiver acts on; it skips every other type.
-const PALETTE: u8 = 0x14;
-const OBJECT: u8 = 0x15;
-const COMPOSITION: u8 = 0x16;
-const END: u8 = 0x80;
-
-/// A packet's timestamps in its stream's time base.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Clock {
-    /// Presentation time in `timebase` ticks; `None`, or `i64::MIN`, when
-    /// unknown.
-    pub pts: Option<i64>,
-    /// Decoding time in `timebase` ticks; carried to the output, not read.
-    pub dts: Option<i64>,
-    /// The seconds per tick of `pts` and `dts`.
-    pub timebase: TimeBase,
-}
-
-impl Clock {
-    /// The PTS in microseconds, rounded to nearest with ties away from zero.
-    fn receiver_microseconds(self) -> Result<Option<i64>> {
-        self.pts
-            .map(|ticks| {
-                Time::from_ticks(i128::from(ticks), self.timebase)?
-                    .to_i64_ticks(TimeBase::new(1, 1_000_000)?, Rounding::NearestAway)
-            })
-            .transpose()
-    }
-}
+/// A packet's timestamps in its known stream time base. The receiver
+/// preserves DTS with the packet; display timing uses only PTS.
+pub type Clock = crate::PacketClock<i64, TimeBase, ()>;
 
 /// Bounds on what one decoder holds and does. Exceeding one fails the
-/// decoder with `Error::Limit` until [`Decoder::reset`], except where
+/// decoder with `Error::Limit` for bytes or `Error::Policy` for counts and
+/// work until [`Decoder::reset`], except where
 /// a field says otherwise.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -98,13 +73,13 @@ impl Default for Limits {
 impl Limits {
     /// The ceilings of the format's identifier spaces.
     fn validate(self) -> Result<()> {
-        for (requested, maximum) in [
-            (self.max_objects, 64),
-            (self.max_palettes, 8),
-            (self.max_references, 255),
+        for (requested, maximum, policy) in [
+            (self.max_objects, 64, "PGS object cache count"),
+            (self.max_palettes, 8, "PGS palette cache count"),
+            (self.max_references, 255, "PGS composition object count"),
         ] {
             if requested > maximum {
-                return Err(Error::Limit { requested, maximum });
+                return Err(Error::Policy(policy));
             }
         }
         Ok(())
@@ -162,7 +137,8 @@ pub enum Refusal {
     ObjectLength,
 }
 
-/// One presented rectangle.
+/// One presented rectangle. It may extend past the right and bottom edges of
+/// the canvas, so clip it when drawing.
 #[derive(Debug)]
 pub struct Rect {
     /// The composition object it presents.
@@ -275,8 +251,6 @@ pub enum Status {
 }
 
 /// What the decoder is doing.
-// The packet is stepped in place; boxing it would allocate outside the pool.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 enum State {
     /// No packet is active.
@@ -293,17 +267,12 @@ impl State {
     /// The decoded packet, leaving the decoder idle; `None`, changing
     /// nothing, unless a packet is decoded.
     fn take_ready(&mut self) -> Option<Packet> {
-        if !matches!(
-            self,
-            State::Packet(Packet {
-                step: Step::Ready,
-                ..
-            })
-        ) {
-            return None;
-        }
         match std::mem::replace(self, State::Idle) {
-            State::Packet(packet) => Some(packet),
+            State::Packet(
+                packet @ Packet {
+                    step: Step::Ready, ..
+                },
+            ) => Some(packet),
             state => {
                 *self = state;
                 None
@@ -373,13 +342,6 @@ impl Bitmap {
     }
 }
 
-/// Whether a rectangle's reference names an object the receiver has.
-#[derive(Clone, Copy)]
-enum Placement {
-    Object,
-    Missing,
-}
-
 /// What placing a display's rectangles needs besides the rectangles.
 #[derive(Debug)]
 struct Drawing {
@@ -400,22 +362,6 @@ struct Raster {
     object: usize,
 }
 
-/// Plane storage. A display writes the last display's buffer again in place
-/// once the caller has released its rectangles, so its pages stay resident:
-/// each decoded rectangle's pixels in turn, sliced into the rectangles when the
-/// display is stored. Otherwise each plane is its own allocation, and the
-/// largest becomes the next display's buffer.
-#[derive(Debug)]
-enum Planes {
-    None,
-    /// The last display's buffer.
-    Kept(Bytes),
-    /// The buffer a display writes, and where its next plane starts.
-    Writing(BytesWriter, usize),
-    /// A display's largest plane so far, each in its own allocation.
-    Fresh(Bytes),
-}
-
 /// What the decoder keeps from packet to packet: its bounds, the stream state
 /// its segments build and the work paid.
 #[derive(Debug)]
@@ -425,7 +371,7 @@ struct Core {
     options: Options,
     receiver: Receiver,
     /// Work paid towards the current step; cleared when a step is done.
-    credit: usize,
+    credit: WorkCredit<usize>,
     spent: usize,
     planes: Planes,
 }
@@ -446,26 +392,20 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// `Error::Limit` when `limits` allows more than 64 objects, 8 palettes
+    /// `Error::Policy` when `limits` allows more than 64 objects, 8 palettes
     /// or 255 composition objects.
     pub fn new(pool: &Budget, options: Options, limits: Limits) -> Result<Self> {
         limits.validate()?;
         Ok(Self {
-            core: Core {
-                budget: pool.clone(),
-                limits,
-                options,
-                receiver: Receiver::new(pool),
-                credit: 0,
-                spent: 0,
-                planes: Planes::None,
-            },
+            core: Core::new(pool, limits, options),
             state: State::Idle,
         })
     }
 
     /// Makes `packet` the active packet with its `clock`. Returns the bytes
     /// unchanged if the decoder cannot accept them.
+    /// The output retains the supplied clock. For display timing the receiver
+    /// treats an input or converted PTS of `i64::MIN` as unknown.
     ///
     /// # Errors
     ///
@@ -482,27 +422,15 @@ impl Decoder {
         clock: &Clock,
         cancel: &AtomicBool,
     ) -> std::result::Result<(), Refused<Bytes>> {
-        if let State::Failed(error) = self.state {
-            return Err(Refused {
-                error,
-                value: packet,
-            });
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Refused {
-                error: self.poison(Error::Cancelled),
-                value: packet,
-            });
-        }
-        if !matches!(self.state, State::Idle) {
-            return Err(Refused {
-                error: Error::Invalid(
+        let admitted = self.check(cancel).and_then(|()| {
+            if !matches!(self.state, State::Idle) {
+                return Err(Error::Invalid(
                     "PGS packet pushed while one is active or after the end of input",
-                ),
-                value: packet,
-            });
-        }
-        if let Err(error) = self.core.admit(&packet) {
+                ));
+            }
+            self.core.admit(&packet)
+        });
+        if let Err(error) = admitted {
             return Err(Refused {
                 error,
                 value: packet,
@@ -517,7 +445,7 @@ impl Decoder {
             step: Step::Segment,
             display: Display::Pending,
         });
-        self.core.credit = 0;
+        self.core.credit.clear();
         Ok(())
     }
 
@@ -526,9 +454,17 @@ impl Decoder {
         self.core.spent
     }
 
+    /// Refuses a call on a failed decoder, and fails one that is cancelled.
+    fn check(&mut self, cancel: &AtomicBool) -> Result<()> {
+        if let State::Failed(error) = self.state {
+            return Err(error);
+        }
+        cancelled(cancel).map_err(|error| self.poison(error))
+    }
+
     fn poison(&mut self, error: Error) -> Error {
         self.core.receiver = Receiver::new(&self.core.budget);
-        self.core.planes = Planes::None;
+        self.core.planes = Planes::default();
         self.state = State::Failed(error);
         error
     }
@@ -540,16 +476,11 @@ impl Decoder {
     ///
     /// `Error::Backpressure` when the pool refuses memory: the call can be
     /// repeated, and work already paid is not charged again. Any other error,
-    /// `Error::Cancelled` and the `Error::Limit` of [`Limits`]
+    /// `Error::Cancelled`, `Error::Limit` and `Error::Policy` of [`Limits`]
     /// included, fails the decoder: every call returns it until
     /// [`reset`](Self::reset).
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
-        if let State::Failed(error) = self.state {
-            return Err(error);
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(self.poison(Error::Cancelled));
-        }
+        self.check(cancel)?;
         match &self.state {
             State::Packet(Packet {
                 step: Step::Ready, ..
@@ -571,9 +502,7 @@ impl Decoder {
     fn run(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         let Self { core, state } = self;
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            cancelled(cancel)?;
             if work.remaining() == 0 {
                 return Ok(Status::Yield);
             }
@@ -605,7 +534,7 @@ impl Decoder {
             if !done {
                 return Ok(Status::Yield);
             }
-            core.credit = 0;
+            core.credit.clear();
         }
     }
 
@@ -618,16 +547,11 @@ impl Decoder {
     /// `cancel` is set, which fails the decoder; a failed decoder returns its
     /// failure.
     pub fn take_output(&mut self, cancel: &AtomicBool) -> Result<DecodedPacket> {
-        if let State::Failed(error) = self.state {
-            return Err(error);
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(self.poison(Error::Cancelled));
-        }
+        self.check(cancel)?;
         let Some(packet) = self.state.take_ready() else {
             return Err(Error::Invalid("PGS output not ready"));
         };
-        self.core.credit = 0;
+        self.core.credit.clear();
         Ok(DecodedPacket {
             raw: packet.raw,
             clock: packet.clock,
@@ -648,17 +572,12 @@ impl Decoder {
     /// once input has ended; `Error::Cancelled` when `cancel` is set, which
     /// fails the decoder; a failed decoder returns its failure.
     pub fn finish_input(&mut self, cancel: &AtomicBool) -> Result<()> {
-        if let State::Failed(error) = self.state {
-            return Err(error);
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(self.poison(Error::Cancelled));
-        }
+        self.check(cancel)?;
         if !matches!(self.state, State::Idle) {
             return Err(Error::Invalid("PGS input ended while a packet is active"));
         }
         self.state = State::End { polled: false };
-        self.core.credit = 0;
+        self.core.credit.clear();
         Ok(())
     }
 
@@ -672,26 +591,33 @@ impl Decoder {
     /// ended; `Error::Cancelled` when `cancel` is set, which fails the
     /// decoder.
     pub fn reset(&mut self, cancel: &AtomicBool) -> Result<()> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(self.poison(Error::Cancelled));
-        }
+        cancelled(cancel).map_err(|error| self.poison(error))?;
         if !matches!(
             self.state,
             State::Failed(_) | State::Idle | State::End { polled: true }
         ) {
             return Err(Error::Invalid("PGS decoder reset while a packet is active"));
         }
-        let core = &mut self.core;
-        core.planes = Planes::None;
-        core.receiver = Receiver::new(&core.budget);
-        core.spent = 0;
-        core.credit = 0;
+        let core = &self.core;
+        self.core = Core::new(&core.budget, core.limits, core.options);
         self.state = State::Idle;
         Ok(())
     }
 }
 
 impl Core {
+    fn new(budget: &Budget, limits: Limits, options: Options) -> Self {
+        Self {
+            budget: budget.clone(),
+            limits,
+            options,
+            receiver: Receiver::new(budget),
+            credit: WorkCredit::default(),
+            spent: 0,
+            planes: Planes::default(),
+        }
+    }
+
     /// Checks a packet before it is taken.
     fn admit(&self, packet: &Bytes) -> Result<()> {
         if !packet.belongs_to(&self.budget) {
@@ -700,23 +626,33 @@ impl Core {
         if packet.is_empty() {
             return Err(Error::Invalid("empty PGS packet"));
         }
-        if packet.len() > self.limits.max_packet_bytes {
-            return Err(Error::Limit {
-                requested: packet.len(),
-                maximum: self.limits.max_packet_bytes,
-            });
-        }
-        Ok(())
+        bound_bytes(packet.len(), self.limits.max_packet_bytes)
     }
 
+    /// Charges a step that costs `cost` to `work` and to the cumulative limit,
+    /// less what earlier calls paid towards it; `false` while `work` does not
+    /// cover it.
     fn pay(&mut self, work: &mut WorkBudget, cancel: &AtomicBool, cost: usize) -> Result<bool> {
-        Work {
-            caller: work,
-            spent: &mut self.spent,
-            maximum: self.limits.max_work,
-            cancel,
+        cancelled(cancel)?;
+        if self.credit.0 == cost {
+            return Ok(true);
         }
-        .pay(&mut self.credit, cost)
+        // An ordered credit comparison costs 0.57% more instructions and saturating subtraction costs 0.82% more.
+        let needed = cost
+            .checked_sub(self.credit.0)
+            .ok_or(Error::Invalid("PGS work credit"))?;
+        if work.remaining() == 0 {
+            return Ok(false);
+        }
+        let available = self.limits.max_work.saturating_sub(self.spent);
+        if available == 0 {
+            return Err(Error::Policy("PGS cumulative work"));
+        }
+        // At most `needed`, so the grant fits `usize`.
+        let amount = work.take(needed.min(available) as u64) as usize;
+        self.spent += amount;
+        self.credit.0 += amount;
+        Ok(self.credit.0 == cost)
     }
 
     /// The segment at `at`: its header (the length read past the packet end as
@@ -800,7 +736,7 @@ impl Core {
             if !self.pay(work, cancel, 1)? {
                 return Ok(false);
             }
-            self.store(subtitle)?;
+            self.planes.store(&mut subtitle.rectangles)?;
             *drawing = None;
             packet.step = Step::Segment;
             return Ok(true);
@@ -851,7 +787,7 @@ impl Core {
     }
 
     /// Places `reference`: a missing object is an empty rectangle at the
-    /// origin, an object without data an empty one at its position with no
+    /// origin without a forced flag, an object without data an empty one at its position with no
     /// row width; an object with data is decoded next, within the pixel
     /// limits for one object and for the display.
     fn rectangle(
@@ -866,37 +802,30 @@ impl Core {
         if !self.pay(work, cancel, self.receiver.objects.len() + 1)? {
             return Ok(false);
         }
-        let Some((object, found)) = self.receiver.object(reference.object.id) else {
-            let empty = raw.slice(0..0)?;
-            self.push_rect(
-                subtitle,
-                draw,
-                reference,
-                Placement::Missing,
-                Bitmap::empty(0, empty),
-            )?;
+        let object = self.receiver.object(reference.object.id);
+        let Some((object, found)) = object.filter(|(_, object)| object.has_data()) else {
+            let (reference, forced) = match object {
+                Some(_) => (reference, reference.object.forced()),
+                None => (
+                    Reference {
+                        x: 0,
+                        y: 0,
+                        ..reference
+                    },
+                    false,
+                ),
+            };
+            let empty = Bitmap::empty(0, raw.slice(0..0)?);
+            self.push_rect(subtitle, draw, reference, forced, empty)?;
             return Ok(true);
         };
-        if !found.has_data() {
-            let empty = raw.slice(0..0)?;
-            self.push_rect(
-                subtitle,
-                draw,
-                reference,
-                Placement::Object,
-                Bitmap::empty(0, empty),
-            )?;
-            return Ok(true);
-        }
         let area = usize::from(found.width) * usize::from(found.height);
         let total = draw.pixels.checked_add(area).ok_or(Error::Overflow)?;
-        for (requested, maximum) in [
-            (area, self.limits.max_object_pixels),
-            (total, self.limits.max_display_pixels),
-        ] {
-            if requested > maximum {
-                return Err(Error::Limit { requested, maximum });
-            }
+        if area > self.limits.max_object_pixels {
+            return Err(Error::Policy("PGS object pixel count"));
+        }
+        if total > self.limits.max_display_pixels {
+            return Err(Error::Policy("PGS display pixel count"));
         }
         draw.raster = Some(Raster { reference, object });
         Ok(true)
@@ -908,88 +837,47 @@ impl Core {
         raw: &Bytes,
         subtitle: &mut Subtitle,
         draw: &mut Drawing,
-        Raster { reference, object }: Raster,
+        Raster {
+            reference,
+            object: index,
+        }: Raster,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
         // No segment is read while a display is drawn: the object stays where
         // the rectangle found it.
-        let object = &self.receiver.objects[object];
+        let object = &self.receiver.objects[index];
         let (width, height) = (object.width, object.height);
         let area = usize::from(width) * usize::from(height);
-        let paid = Work {
-            caller: work,
-            spent: &mut self.spent,
-            maximum: self.limits.max_work,
-            cancel,
-        }
-        .pay(&mut self.credit, object.encoded.len() + area)?;
-        if !paid {
+        if !self.pay(work, cancel, object.encoded.len() + area)? {
             return Ok(false);
         }
-        // A rectangle without its own pixels views none of the packet.
-        let empty = || raw.slice(0..0);
-        if let Planes::Kept(_) = self.planes
-            && let Planes::Kept(kept) = std::mem::replace(&mut self.planes, Planes::None)
-            && let Ok(planes) = kept.try_into_writer()
-        {
-            self.planes = Planes::Writing(planes, 0);
-        }
-        let bitmap = if let Planes::Writing(planes, at) = &mut self.planes {
-            let filled =
-                planes.try_write_at(*at, area, |plane| Ok::<_, Error>(object.fill(plane)))?;
-            if filled {
-                *at += area;
-                // Its pixels are sliced from the buffer when the display is stored.
-                Bitmap {
-                    width,
-                    height,
-                    stride: width,
-                    pixels: empty()?,
-                }
-            } else {
-                Bitmap::empty(width, empty()?)
-            }
-        } else {
-            let mut plane = BudgetVec::new(&self.budget);
-            plane.try_resize(area, 0)?;
-            if object.fill(plane.as_mut_slice()) {
-                let pixels = plane.freeze().map_err(|failure| failure.error)?;
-                if !matches!(&self.planes, Planes::Fresh(largest) if largest.len() >= pixels.len())
-                {
-                    self.planes = Planes::Fresh(pixels.clone());
-                }
-                Bitmap {
-                    width,
-                    height,
-                    stride: width,
-                    pixels,
-                }
-            } else {
-                Bitmap::empty(width, empty()?)
-            }
+        let object = &self.receiver.objects[index];
+        let bitmap = match self.planes.decode(object, area, raw, &self.budget)? {
+            Some(pixels) => Bitmap {
+                width,
+                height,
+                stride: width,
+                pixels,
+            },
+            None => Bitmap::empty(width, raw.slice(0..0)?),
         };
         draw.pixels += area;
         draw.raster = None;
-        self.push_rect(subtitle, draw, reference, Placement::Object, bitmap)?;
+        self.push_rect(subtitle, draw, reference, reference.object.forced(), bitmap)?;
         Ok(true)
     }
 
-    /// Appends a rectangle. One for a missing object sits at the origin and
-    /// carries no forced flag; forced-only output still selects its palette
-    /// by the reference's flag.
+    /// Appends a rectangle. Forced-only output selects its palette by the
+    /// reference's flag, which `forced` differs from for a missing object.
     fn push_rect(
         &self,
         subtitle: &mut Subtitle,
         draw: &Drawing,
         reference: Reference,
-        placement: Placement,
+        forced: bool,
         bitmap: Bitmap,
     ) -> Result<()> {
-        let ((x, y), forced) = match placement {
-            Placement::Object => ((reference.x, reference.y), reference.object.forced()),
-            Placement::Missing => ((0, 0), false),
-        };
         let palette = if self.options.forced_only && !reference.object.forced() {
             ReceiverPalette::Hidden
         } else {
@@ -999,8 +887,8 @@ impl Core {
             .rectangles
             .try_push(Rect {
                 reference: reference.object,
-                x,
-                y,
+                x: reference.x,
+                y: reference.y,
                 width: bitmap.width,
                 height: bitmap.height,
                 stride: bitmap.stride,
@@ -1009,30 +897,6 @@ impl Core {
                 palette,
             })
             .map_err(|e| e.error)
-    }
-
-    /// Slices the decoded rectangles' pixels from the planes buffer they
-    /// were written to.
-    fn store(&mut self, subtitle: &mut Subtitle) -> Result<()> {
-        match std::mem::replace(&mut self.planes, Planes::None) {
-            Planes::Writing(planes, _) => {
-                // Each decoded rectangle takes the next width * height bytes of
-                // the buffer; the others have no pixels.
-                let planes = planes.finish();
-                let mut at = 0;
-                for rect in subtitle.rectangles.as_mut_slice() {
-                    let area = usize::from(rect.width) * usize::from(rect.height);
-                    if area != 0 {
-                        rect.pixels = planes.slice(at..at + area)?;
-                        at += area;
-                    }
-                }
-                self.planes = Planes::Kept(planes);
-            }
-            Planes::Kept(planes) | Planes::Fresh(planes) => self.planes = Planes::Kept(planes),
-            Planes::None => {}
-        }
-        Ok(())
     }
 }
 

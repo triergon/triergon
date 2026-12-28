@@ -3,8 +3,8 @@ mod audio;
 mod video;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{BudgetVec, Error, InputRequest, Result, WorkBudget};
-use triergon_matroska::{Configuration, Event as MkvEvent, TypedPacket as Packet};
+use triergon_core::{Budget, BudgetVec, Error, InputRequest, Result, WorkBudget};
+use triergon_matroska::{Configuration, Event as MkvEvent, Track, TypedPacket as Packet};
 use triergon_playback::{
     Engine, Event, Output, Player, PlayerPolicy, Progress, Selection, Source, SourceOwner,
     SourceReply, State, matroska::ReplayOutput,
@@ -106,6 +106,21 @@ impl<S: Source> Source for MatroskaStartupSource<S> {
     }
 }
 
+/// Readiness after a bounded inspection of the current packet.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Observed {
+    NotReady = 0,
+    Ready = 1,
+    Pending = 2,
+}
+
+impl Observed {
+    const fn decided(ready: bool) -> Self {
+        if ready { Self::Ready } else { Self::NotReady }
+    }
+}
+
 #[derive(Debug)]
 struct Readiness {
     configuration: Configuration,
@@ -118,24 +133,21 @@ struct Readiness {
 impl Readiness {
     fn new(configuration: &Configuration, probe_subtitles: bool) -> Result<Self> {
         let tracks = configuration.tracks();
-        if tracks.len() > 64 {
-            return Err(Error::Limit {
-                requested: tracks.len(),
-                maximum: 64,
-            });
+        if tracks.len() > u64::BITS as usize {
+            return Err(Error::Policy("Matroska discovery track count"));
         }
         let mut waiting = 0;
         let mut pgs = 0;
         for (index, track) in tracks.iter().enumerate() {
             let bit = 1_u64 << index;
             match (track.kind, track.codec.as_str()) {
-                (17, _) if !probe_subtitles => {}
-                (17, "S_HDMV/PGS") => {
+                (Track::SUBTITLE, _) if !probe_subtitles => {}
+                (Track::SUBTITLE, "S_HDMV/PGS") => {
                     pgs |= bit;
                     waiting |= bit;
                 }
                 (
-                    17,
+                    Track::SUBTITLE,
                     "S_VOBSUB" | "S_DVBSUB" | "S_TEXT/UTF8" | "S_TEXT/ASS" | "S_TEXT/SSA"
                     | "S_TEXT/WEBVTT",
                 ) => {}
@@ -159,9 +171,7 @@ impl Readiness {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if packet.configuration.generation() != self.configuration.generation()
-            || packet.configuration.revision() != self.configuration.revision()
-            || !std::ptr::eq(packet.configuration.tracks(), self.configuration.tracks())
+        if !super::same_configuration(&packet.configuration, &self.configuration)
             || packet.packet.track >= self.configuration.tracks().len()
         {
             return Err(Error::Invalid("Matroska discovery packet configuration"));
@@ -172,18 +182,19 @@ impl Readiness {
         }
         let track = &self.configuration.tracks()[packet.packet.track];
         let observed = match track.kind {
-            1 => Some(self.video.poll(output, packet, track, work, cancel)?),
-            2 => Some(self.audio.poll(output, packet, track, work, cancel)?),
+            Track::VIDEO => Some(self.video.poll(output, packet, track, work, cancel)?),
+            Track::AUDIO => Some(self.audio.poll(output, packet, track, work, cancel)?),
             _ => None,
         };
         if let Some(observed) = observed {
-            let Some(ready) = observed else {
-                return Ok(false);
-            };
-            if ready {
-                self.waiting &= !bit;
-            }
-            return Ok(true);
+            return Ok(match observed {
+                Observed::Pending => false,
+                Observed::Ready => {
+                    self.waiting &= !bit;
+                    true
+                }
+                Observed::NotReady => true,
+            });
         }
         if self.pgs & bit == 0 {
             return Ok(true);
@@ -213,10 +224,14 @@ impl Readiness {
 
 /// Retains outputs in source order until discovery completes.
 #[derive(Debug)]
-pub struct MatroskaDiscovery<S: Source> {
+pub struct MatroskaDiscovery<S: Source>(Discovery<S, BudgetVec<Output>>);
+
+/// Discovery over the player of a fresh Matroska reader, keeping what it reads in `R`.
+#[derive(Debug)]
+struct Discovery<S: Source, R> {
     player: Player<MatroskaStartupSource<S>>,
     limits: MatroskaDiscoveryLimits,
-    outputs: ReplayBuffer,
+    outputs: R,
     pending: Option<Output>,
     pending_segment: usize,
     pending_observed: bool,
@@ -226,26 +241,65 @@ pub struct MatroskaDiscovery<S: Source> {
     cutoff: Option<MatroskaDiscoveryCutoff>,
 }
 
-// Generic buffers raise bitmap discovery by 0.08–0.09%, and borrowed buffers raise discovery by up to 0.88%.
-#[derive(Debug)]
-enum ReplayBuffer {
-    Full(BudgetVec<Output>),
-    Matroska(BudgetVec<ReplayOutput>),
+/// Where discovery keeps the outputs it reads, in source order.
+trait Replay {
+    fn new(budget: &Budget) -> Self;
+    fn len(&self) -> usize;
+    fn clear(&mut self);
+    /// Keeps `output`; a refused one goes back to `pending`.
+    fn keep(&mut self, output: Output, pending: &mut Option<Output>) -> Result<()>;
 }
 
-impl ReplayBuffer {
-    fn len(&self) -> usize {
-        match self {
-            Self::Full(outputs) => outputs.len(),
-            Self::Matroska(outputs) => outputs.len(),
-        }
+impl Replay for BudgetVec<Output> {
+    #[inline]
+    fn new(budget: &Budget) -> Self {
+        BudgetVec::new(budget)
     }
 
+    #[inline]
+    fn len(&self) -> usize {
+        BudgetVec::len(self)
+    }
+
+    #[inline]
     fn clear(&mut self) {
-        match self {
-            Self::Full(outputs) => outputs.clear(),
-            Self::Matroska(outputs) => outputs.clear(),
-        }
+        BudgetVec::clear(self);
+    }
+
+    #[inline]
+    fn keep(&mut self, output: Output, pending: &mut Option<Output>) -> Result<()> {
+        self.try_push(output).map_err(|failure| {
+            *pending = Some(failure.value);
+            failure.error
+        })
+    }
+}
+
+impl Replay for BudgetVec<ReplayOutput> {
+    #[inline]
+    fn new(budget: &Budget) -> Self {
+        BudgetVec::new(budget)
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        BudgetVec::len(self)
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        BudgetVec::clear(self);
+    }
+
+    #[inline]
+    fn keep(&mut self, output: Output, pending: &mut Option<Output>) -> Result<()> {
+        let output = output.into_matroska_replay().ok_or(Error::Invalid(
+            "unexpected event in Matroska startup replay",
+        ))?;
+        self.try_push(output).map_err(|failure| {
+            *pending = Some(failure.value.into_output());
+            failure.error
+        })
     }
 }
 
@@ -287,7 +341,7 @@ impl MatroskaReplayPrefix {
 
 /// The same discovery operation with a format-specific replay buffer.
 #[derive(Debug)]
-pub struct MatroskaCompactDiscovery<S: Source>(MatroskaDiscovery<S>);
+pub struct MatroskaCompactDiscovery<S: Source>(Discovery<S, BudgetVec<ReplayOutput>>);
 
 /// The end of compact discovery.
 #[derive(Debug)]
@@ -309,13 +363,12 @@ impl<S: Source> MatroskaCompactDiscovery<S> {
         player_policy: PlayerPolicy,
         limits: MatroskaDiscoveryLimits,
     ) -> Result<Self> {
-        Ok(Self(MatroskaDiscovery::with_storage(
+        Ok(Self(Discovery::new(
             engine,
             source,
             selection,
             player_policy,
             limits,
-            |budget| ReplayBuffer::Matroska(BudgetVec::new(budget)),
         )?))
     }
 
@@ -336,10 +389,7 @@ impl<S: Source> MatroskaCompactDiscovery<S> {
 
     /// The buffered events, in source order.
     pub fn buffered_events(&self) -> impl ExactSizeIterator<Item = &MkvEvent> {
-        let ReplayBuffer::Matroska(outputs) = &self.0.outputs else {
-            unreachable!("compact discovery always has a Matroska replay buffer");
-        };
-        outputs.as_slice().iter().map(|output| &output.event)
+        self.0.outputs.as_slice().iter().map(|output| &output.event)
     }
 
     /// Confirms a track for a configuration revision. See [`MatroskaDiscovery::confirm_stream_ready`].
@@ -359,12 +409,9 @@ impl<S: Source> MatroskaCompactDiscovery<S> {
     /// Ends discovery. Fails with `Invalid` while it is still running.
     pub fn finish(mut self) -> Result<MatroskaCompactDiscovered<S>> {
         let cutoff = self.0.release_source()?;
-        let ReplayBuffer::Matroska(outputs) = self.0.outputs else {
-            unreachable!("compact discovery always has a Matroska replay buffer");
-        };
         Ok(MatroskaCompactDiscovered {
             player: self.0.player,
-            prefix: MatroskaReplayPrefix(outputs),
+            prefix: MatroskaReplayPrefix(self.0.outputs),
             cutoff,
         })
     }
@@ -390,18 +437,54 @@ impl<S: Source> MatroskaDiscovery<S> {
         player_policy: PlayerPolicy,
         limits: MatroskaDiscoveryLimits,
     ) -> Result<Self> {
-        Self::with_storage(engine, source, selection, player_policy, limits, |budget| {
-            ReplayBuffer::Full(BudgetVec::new(budget))
-        })
+        Ok(Self(Discovery::new(
+            engine,
+            source,
+            selection,
+            player_policy,
+            limits,
+        )?))
     }
 
-    fn with_storage(
+    /// The buffered outputs, in source order.
+    pub fn buffered(&self) -> &[Output] {
+        self.0.outputs.as_slice()
+    }
+
+    /// Report codec discovery performed by an audio/video or other stream
+    /// consumer. The revision is from the configuration that consumer used.
+    /// PGS readiness comes from its actual presentation segment.
+    pub fn confirm_stream_ready(&mut self, track: u64, revision: u64) -> Result<()> {
+        self.0.confirm_stream_ready(track, revision)
+    }
+
+    /// Reads within `work` until every selected stream is ready or a bound is reached.
+    pub fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<MatroskaDiscoveryStep> {
+        self.0.poll(work, cancel)
+    }
+
+    /// Ends discovery. Fails with `Invalid` while it is still running.
+    pub fn finish(mut self) -> Result<MatroskaDiscovered<S>> {
+        let cutoff = self.0.release_source()?;
+        Ok(MatroskaDiscovered {
+            player: self.0.player,
+            prefix: self.0.outputs,
+            cutoff,
+        })
+    }
+}
+
+impl<S: Source, R: Replay> Discovery<S, R> {
+    fn new(
         engine: Engine,
         source: SourceOwner<S>,
         selection: Selection,
         player_policy: PlayerPolicy,
         limits: MatroskaDiscoveryLimits,
-        buffer: impl FnOnce(&triergon_core::Budget) -> ReplayBuffer,
     ) -> Result<Self> {
         if engine
             .matroska_reader()
@@ -418,8 +501,8 @@ impl<S: Source> MatroskaDiscovery<S> {
             source,
             remaining: Some(limits.source_bytes),
         })?;
-        let player = Player::new_direct(engine, source, selection, player_policy)?;
-        let outputs = buffer(player.budget());
+        let player = Player::new(engine, source, selection, player_policy)?;
+        let outputs = R::new(player.budget());
         Ok(Self {
             player,
             limits,
@@ -434,18 +517,7 @@ impl<S: Source> MatroskaDiscovery<S> {
         })
     }
 
-    /// The buffered outputs, in source order.
-    pub fn buffered(&self) -> &[Output] {
-        let ReplayBuffer::Full(outputs) = &self.outputs else {
-            unreachable!("ordinary discovery always has a full replay buffer");
-        };
-        outputs.as_slice()
-    }
-
-    /// Report codec discovery performed by an audio/video or other stream
-    /// consumer. The revision is from the configuration that consumer used.
-    /// PGS readiness comes from its actual presentation segment.
-    pub fn confirm_stream_ready(&mut self, track: u64, revision: u64) -> Result<()> {
+    fn confirm_stream_ready(&mut self, track: u64, revision: u64) -> Result<()> {
         let state = self
             .readiness
             .as_mut()
@@ -469,8 +541,7 @@ impl<S: Source> MatroskaDiscovery<S> {
         Ok(())
     }
 
-    /// Reads within `work` until every selected stream is ready or a bound is reached.
-    pub fn poll(
+    fn poll(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -570,23 +641,7 @@ impl<S: Source> MatroskaDiscovery<S> {
             .pending
             .take()
             .ok_or(Error::Invalid("Matroska discovery lost output"))?;
-        match &mut self.outputs {
-            ReplayBuffer::Full(outputs) => {
-                if let Err(failure) = outputs.try_push(output) {
-                    self.pending = Some(failure.value);
-                    return Err(failure.error);
-                }
-            }
-            ReplayBuffer::Matroska(outputs) => {
-                let output = output.into_matroska_replay().ok_or(Error::Invalid(
-                    "unexpected event in Matroska startup replay",
-                ))?;
-                if let Err(failure) = outputs.try_push(output) {
-                    self.pending = Some(failure.value.into_output());
-                    return Err(failure.error);
-                }
-            }
-        }
+        self.outputs.keep(output, &mut self.pending)?;
         self.packet_bytes = total;
         self.pending_segment = 0;
         self.pending_observed = false;
@@ -604,18 +659,5 @@ impl<S: Source> MatroskaDiscovery<S> {
             .ok_or(Error::Invalid("Matroska discovery still running"))?;
         self.player.source_mut().ok_or(Error::Closed)?.remaining = None;
         Ok(cutoff)
-    }
-
-    /// Ends discovery. Fails with `Invalid` while it is still running.
-    pub fn finish(mut self) -> Result<MatroskaDiscovered<S>> {
-        let cutoff = self.release_source()?;
-        let ReplayBuffer::Full(outputs) = self.outputs else {
-            unreachable!("ordinary discovery always has a full replay buffer");
-        };
-        Ok(MatroskaDiscovered {
-            player: self.player,
-            prefix: outputs,
-            cutoff,
-        })
     }
 }

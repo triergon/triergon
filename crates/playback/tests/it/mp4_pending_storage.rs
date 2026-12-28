@@ -123,11 +123,14 @@ fn prepare(raw: &[u8]) -> Prepared {
     let plan = index.finish().unwrap();
     (opened, plan, b, signals)
 }
-fn player(raw: &[u8], limits: ProgressiveLimits) -> (Player<Transport>, Budget, Arc<Signals>) {
+fn player(
+    raw: &[u8],
+    limits: ProgressiveLimits,
+) -> (QueuedPlayer<Transport>, Budget, Arc<Signals>) {
     let (opened, plan, b, signals) = prepare(raw);
     let engine = Engine::mp4_progressive(opened.input, plan, 1 << 20, limits).unwrap();
     (
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,
@@ -249,7 +252,7 @@ fn pending_storage_growth_refusal_retries_without_ordinal_commit() {
     }
 }
 #[test]
-fn pending_storage_one_slot_recycles_across_ten_real_fragment_batches() {
+fn pending_storage_one_slot_recycles_across_ten_fragment_batches() {
     let raw = include_bytes!("../fixtures/progressive/ten-sequential-batches.mp4");
     let (mut p, b, _) = player(
         raw,
@@ -287,10 +290,7 @@ fn pending_storage_limit_keeps_prefix_and_caller_packet_owner() {
     let mut out = Vec::new();
     assert!(matches!(
         read(&mut p, &mut out),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("progressive MP4 pending fragment count"))
     ));
     assert_eq!(packets(&out).len(), 3);
     drop(p);
@@ -298,7 +298,7 @@ fn pending_storage_limit_keeps_prefix_and_caller_packet_owner() {
     drop(out);
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
-type Parked = (Player<Transport>, Budget, Arc<Signals>, Vec<Output>);
+type Parked = (QueuedPlayer<Transport>, Budget, Arc<Signals>, Vec<Output>);
 fn parked() -> Parked {
     let (mut p, b, signals) = player(gold::CASES[0].bytes, ProgressiveLimits::default());
     signals.gate.store(1095, Ordering::Relaxed);

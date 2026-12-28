@@ -116,11 +116,11 @@ fn failed_retry_preserves_rejected_samples() {
     })
     .unwrap();
     assert_eq!(
-        result.get("status").and_then(Value::as_str),
+        crate::json::string_field(&result, "status"),
         Some("timing-attempt-failed")
     );
     assert_eq!(
-        result.get("error").and_then(Value::as_str),
+        crate::json::string_field(&result, "error"),
         Some("input unreadable")
     );
     assert_eq!(
@@ -144,7 +144,13 @@ fn failed_timing_preserves_complete_warmups_and_module_observations() {
         "stage",
         Value::str("after-warmup:candidate"),
     )])];
-    let result = status_only("unequal-work", &[], &warmups, &observations, vec![]);
+    let result = failed_record(
+        "unequal-work",
+        Vec::new(),
+        warmups.clone(),
+        observations.clone(),
+        [],
+    );
     assert_eq!(result.get("warmups"), Some(&Value::Array(warmups)));
     assert_eq!(
         result.get("timing_module_observations"),
@@ -500,7 +506,7 @@ fn linux_ps_days_clock_does_not_replace_native_process_ticks() {
     let process = snapshot.get("123").unwrap();
     assert_eq!(process.get("cpu_ticks"), Some(&Value::int(12)));
     assert_eq!(
-        process.get("ps_clock_raw").and_then(Value::as_str),
+        crate::json::string_field(process, "ps_clock_raw"),
         Some("1-02:03:04")
     );
     assert_eq!(

@@ -91,18 +91,6 @@ fn fold(
         }
         RecoveredPes::Faulted(packet) => {
             let time = clock
-                .project_transport_fault(packet, &mut work, cancel)?
-                .ok_or("opaque fault clock yielded on its grant")?;
-            (
-                packet.pid,
-                Some(time.pts90),
-                Some(time.dts90),
-                packet.position,
-                packet.stream_id,
-            )
-        }
-        RecoveredPes::PesFault(packet) => {
-            let time = clock
                 .project_pes_fault(packet, &mut work, cancel)?
                 .ok_or("opaque PES clock yielded on its grant")?;
             (

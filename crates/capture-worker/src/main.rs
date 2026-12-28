@@ -1,26 +1,16 @@
-//! Harness worker for the capture pipeline. Same command line as
-//! the capture build of harness/reference.c:
-//!
-//! ```text
-//!   capture-worker convert  <w> <h> <flip> <frames> <in.rgba> <out.yuv>
-//!   capture-worker recon    <w> <h> <flip> <frames> <bitrate> <in.rgba> <out.yuv>
-//!   capture-worker pipeline <w> <h> <flip> <frames> <bitrate> <in.rgba> <out.ts>
-//!   capture-worker memory   <w> <h> <flip> <frames> <bitrate> <in.rgba>
-//!   capture-worker bench    <in.rgba> <iterations> <w> <h> <flip> <frames> <bitrate>
-//! ```
-//!
-//! `bench` takes the harness's timing command line (input and iterations
-//! first) and reports totals over its sessions, as every timed worker does.
-//! `bench` and `memory` feed every frame's bytes to a hashing sink that keeps
-//! nothing, exactly like the reference worker.
+#![doc = include_str!("../README.md")]
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), no_main)]
 
 use std::io::Write;
 use std::process::ExitCode;
 
-use triergon_capture::pixel::{Orientation, PictureView, Plane};
-use triergon_capture::{Session, SessionConfig, Sink};
+use triergon_capture::compat::ffmpeg::open as open_session;
+use triergon_capture::{
+    CaptureError, FrameRate, Orientation, PictureView, Plane, Session, SessionConfig, Sink,
+    SinkError,
+};
+use triergon_harness_runner::records::{FNV_OFFSET, fnv};
 use triergon_harness_runner::{BenchLine, Boundary, Timer, failed};
 
 struct HashSink {
@@ -31,82 +21,22 @@ struct HashSink {
 impl HashSink {
     fn new() -> HashSink {
         HashSink {
-            hash: 0xcbf2_9ce4_8422_2325,
+            hash: FNV_OFFSET,
             bytes: 0,
         }
     }
 }
 
 impl Sink for HashSink {
-    fn send(&mut self, bytes: &[u8]) -> bool {
-        for &b in bytes {
-            self.hash ^= b as u64;
-            self.hash = self.hash.wrapping_mul(0x0000_0100_0000_01B3);
-        }
+    fn send(&mut self, bytes: &[u8]) -> Result<(), SinkError> {
+        self.hash = fnv(self.hash, bytes);
         self.bytes += bytes.len() as u64;
-        true
+        Ok(())
     }
 }
 
 fn fail(what: &str) -> ExitCode {
     failed(Some("capture-worker"), 2, what)
-}
-
-fn open_session(cfg: &SessionConfig) -> triergon_capture::Result<Session> {
-    if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
-        Session::open_filtered(cfg)
-    } else {
-        Session::open(cfg)
-    }
-}
-
-/// Runs one session over the first `count` frames into `sink`; returns its VBV
-/// underflow, or the error's text. The timed `bench` loop runs this.
-fn session(
-    cfg: &SessionConfig,
-    orientation: Orientation,
-    frames: &[u8],
-    count: usize,
-    sink: &mut impl Sink,
-) -> Result<f64, String> {
-    let frame_bytes = cfg.width as usize * cfg.height as usize * 4;
-    let mut s = open_session(cfg).map_err(|e| e.to_string())?;
-    for i in 0..count {
-        s.encode(
-            &frames[i * frame_bytes..(i + 1) * frame_bytes],
-            orientation,
-            sink,
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    Ok(s.vbv_underflow_bits())
-}
-
-/// Runs one session over the first `count` frames into a hashing sink, appends
-/// `frame_output` of the session after each frame, and writes what it appended to
-/// `path`. A failure names the step: `open`, `encode` or `output`.
-fn write_per_frame(
-    cfg: &SessionConfig,
-    orientation: Orientation,
-    frames: &[u8],
-    count: usize,
-    path: &str,
-    mut frame_output: impl FnMut(&Session, &mut Vec<u8>),
-) -> Result<(), &'static str> {
-    let frame_bytes = cfg.width as usize * cfg.height as usize * 4;
-    let mut s = open_session(cfg).map_err(|_| "open")?;
-    let mut out = Vec::new();
-    let mut sink = HashSink::new();
-    for i in 0..count {
-        s.encode(
-            &frames[i * frame_bytes..(i + 1) * frame_bytes],
-            orientation,
-            &mut sink,
-        )
-        .map_err(|_| "encode")?;
-        frame_output(&s, &mut out);
-    }
-    std::fs::write(path, out).map_err(|_| "output")
 }
 
 #[derive(PartialEq, Eq)]
@@ -119,15 +49,22 @@ enum Operation {
 }
 
 impl Operation {
-    fn parse(name: &str, count: usize) -> Option<Self> {
-        Some(match (name, count) {
-            ("convert", 8) => Self::Convert,
-            ("recon", 9) => Self::Recon,
-            ("pipeline", 9) => Self::Pipeline,
-            ("bench", 9) => Self::Bench,
-            ("memory", 8) => Self::Memory,
+    /// The operation `name` and the number of arguments before its options, when
+    /// `count` arguments hold them. `convert` takes no options.
+    fn parse(name: &str, count: usize) -> Option<(Self, usize)> {
+        let (operation, positional) = match name {
+            "convert" => (Self::Convert, 8),
+            "recon" => (Self::Recon, 9),
+            "pipeline" => (Self::Pipeline, 9),
+            "bench" => (Self::Bench, 9),
+            "memory" => (Self::Memory, 8),
             _ => return None,
-        })
+        };
+        let fits = match operation {
+            Self::Convert => count == positional,
+            _ => count >= positional,
+        };
+        fits.then_some((operation, positional))
     }
 }
 
@@ -164,14 +101,11 @@ fn configure(cfg: &mut SessionConfig, options: &[String]) -> Result<(), &'static
 #[cfg_attr(test, allow(dead_code))]
 fn worker_main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
-    let positional = match args.get(1).map(String::as_str) {
-        Some("bench" | "pipeline" | "recon") => 9,
-        Some("memory") => 8,
-        _ => args.len(),
-    };
-    let operation = args
+    let parsed = args
         .get(1)
-        .and_then(|name| Operation::parse(name, args.len().min(positional)));
+        .and_then(|name| Operation::parse(name, args.len()));
+    let positional = parsed.as_ref().map_or(args.len(), |&(_, count)| count);
+    let operation = parsed.map(|(operation, _)| operation);
     if operation == Some(Operation::Bench) {
         // The timing command line, input and iterations first, in the order of
         // the other modes: <w> <h> <flip> <frames> <bitrate> <in.rgba> <iterations>.
@@ -191,147 +125,175 @@ fn worker_main() -> ExitCode {
         Orientation::TopDown
     };
     let count = count as usize;
-    let frame_bytes = w as usize * h as usize * 4;
-    let load = |path: &str| -> Option<Vec<u8>> {
-        let data = std::fs::read(path).ok()?;
-        (data.len() >= frame_bytes * count).then_some(data)
-    };
     let Some(operation) = operation else {
         return fail("usage");
     };
-    let options = &args[positional..];
-    let config = |bitrate| {
-        let mut cfg = SessionConfig::with_rate_rule(w, h, bitrate);
-        if !options.is_empty() {
-            configure(&mut cfg, options)?;
-        }
-        Ok(cfg)
+    let (bitrate, path) = if operation == Operation::Convert {
+        (Some(2_500_000), &args[6])
+    } else {
+        (parse(6), &args[7])
+    };
+    let Ok(rgba) = std::fs::read(path) else {
+        return fail("input");
+    };
+    let Some((bitrate, frame_bytes)) = bitrate.zip(frame_bytes(w, h, count, rgba.len())) else {
+        return fail("input");
+    };
+    let iterations = if operation == Operation::Bench {
+        let Some(iterations) = parse(8).filter(|&n| n > 0) else {
+            return fail("input");
+        };
+        iterations
+    } else {
+        1
+    };
+    let mut config = SessionConfig::new(w, h, bitrate, FrameRate::Fps30);
+    if !args[positional..].is_empty()
+        && let Err(error) = configure(&mut config, &args[positional..])
+    {
+        return fail(error);
+    }
+    let input = Frames {
+        config,
+        orientation,
+        rgba,
+        count,
+        frame_bytes,
     };
     match operation {
-        Operation::Convert => {
-            let Some(rgba) = load(&args[6]) else {
-                return fail("input");
-            };
-            let cfg = SessionConfig::with_rate_rule(w, h, 2_500_000);
-            let converted = |s: &Session, out: &mut Vec<u8>| {
-                out.extend_from_slice(&s.converted().visible_yuv420());
-            };
-            if let Err(step) = write_per_frame(&cfg, orientation, &rgba, count, &args[7], converted)
-            {
-                return fail(step);
-            }
+        Operation::Convert => input.per_frame(&args[7], |s, out| {
+            out.extend_from_slice(&s.converted().visible_yuv420());
+        }),
+        Operation::Recon => input.per_frame(&args[8], |s, out| {
+            visible_yuv420(&s.reconstruction(), out);
+        }),
+        Operation::Pipeline => input.pipeline(&args[8]),
+        Operation::Bench => input.bench(iterations),
+        Operation::Memory => input.memory(),
+    }
+}
+
+fn frame_bytes(width: u32, height: u32, count: usize, available: usize) -> Option<usize> {
+    let bytes = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    (bytes.checked_mul(count)? <= available).then_some(bytes)
+}
+
+struct Frames {
+    config: SessionConfig,
+    orientation: Orientation,
+    rgba: Vec<u8>,
+    count: usize,
+    frame_bytes: usize,
+}
+
+impl Frames {
+    fn encode_frames(
+        &self,
+        session: &mut Session,
+        sink: &mut impl Sink,
+        mut after_frame: impl FnMut(&Session),
+    ) -> Result<(), CaptureError> {
+        for frame in self.rgba.chunks_exact(self.frame_bytes).take(self.count) {
+            session.encode(frame, self.orientation, sink)?;
+            after_frame(session);
         }
-        Operation::Recon => {
-            // Encoder-side reconstruction of every frame, for drift checks
-            // against an independent decode of the same stream.
-            let (Some(bitrate), Some(rgba)) = (parse(6), load(&args[7])) else {
-                return fail("input");
-            };
-            let cfg = match config(bitrate) {
-                Ok(cfg) => cfg,
-                Err(error) => return fail(error),
-            };
-            let reconstructed =
-                |s: &Session, out: &mut Vec<u8>| visible_yuv420(&s.reconstruction(), out);
-            if let Err(step) =
-                write_per_frame(&cfg, orientation, &rgba, count, &args[8], reconstructed)
-            {
-                return fail(step);
-            }
+        Ok(())
+    }
+
+    fn encode(&self, sink: &mut impl Sink) -> Result<f64, CaptureError> {
+        let mut session = open_session(&self.config)?;
+        self.encode_frames(&mut session, sink, |_| {})?;
+        Ok(session.vbv_underflow_bits())
+    }
+
+    fn per_frame(&self, path: &str, mut output: impl FnMut(&Session, &mut Vec<u8>)) -> ExitCode {
+        let Ok(mut session) = open_session(&self.config) else {
+            return fail("open");
+        };
+        let mut out = Vec::new();
+        if self
+            .encode_frames(&mut session, &mut HashSink::new(), |s| output(s, &mut out))
+            .is_err()
+        {
+            return fail("encode");
         }
-        Operation::Pipeline => {
-            let (Some(bitrate), Some(rgba)) = (parse(6), load(&args[7])) else {
-                return fail("input");
-            };
-            let cfg = match config(bitrate) {
-                Ok(cfg) => cfg,
-                Err(error) => return fail(error),
-            };
-            let mut ts: Vec<u8> = Vec::new();
-            let underflow = match session(&cfg, orientation, &rgba, count, &mut ts) {
-                Ok(u) => u,
-                Err(e) => return fail(&e),
-            };
-            let mut hash = HashSink::new();
-            hash.send(&ts);
-            if std::fs::write(&args[8], &ts).is_err() {
-                return fail("output");
-            }
-            println!(
-                "{{\"bytes\":{},\"fnv1a64\":\"{:016x}\",\"vbv_underflow_bits\":{}}}",
-                ts.len(),
-                hash.hash,
-                underflow
-            );
+        if std::fs::write(path, out).is_err() {
+            return fail("output");
         }
-        Operation::Bench => {
-            // The result carries the checked digest of one stream, not a fold of repetition digests.
-            // Time `iterations` fresh sessions and require each to produce that stream.
-            // Report the total counts across the sessions.
-            let (Some(bitrate), Some(rgba), Some(iterations)) =
-                (parse(6), load(&args[7]), parse(8).filter(|&n| n > 0))
-            else {
-                return fail("input");
-            };
-            let cfg = match config(bitrate) {
-                Ok(cfg) => cfg,
-                Err(error) => return fail(error),
-            };
-            let mut stream = None;
-            let start = Timer::start(true);
-            for _ in 0..iterations {
-                let mut sink = HashSink::new();
-                if let Err(e) = session(&cfg, orientation, &rgba, count, &mut sink) {
-                    return fail(&e);
-                }
-                if *stream.get_or_insert((sink.bytes, sink.hash)) != (sink.bytes, sink.hash) {
-                    return fail("output differs between iterations");
-                }
-            }
-            let elapsed = start.elapsed().as_nanos();
-            let (bytes, digest) = stream.unwrap_or_default();
-            let iterations = u64::from(iterations);
-            println!(
-                "{}",
-                BenchLine {
-                    schema: false,
-                    iterations,
-                    elapsed_ns: elapsed,
-                    packets: count as u64 * iterations,
-                    bytes: bytes * iterations,
-                    digest,
-                }
-            );
+        ExitCode::SUCCESS
+    }
+
+    fn pipeline(&self, path: &str) -> ExitCode {
+        let mut ts = Vec::new();
+        let underflow = match self.encode(&mut ts) {
+            Ok(value) => value,
+            Err(error) => return fail(&error.to_string()),
+        };
+        if std::fs::write(path, &ts).is_err() {
+            return fail("output");
         }
-        Operation::Memory => {
-            let (Some(bitrate), Some(rgba)) = (parse(6), load(&args[7])) else {
-                return fail("input");
-            };
-            let cfg = match config(bitrate) {
-                Ok(cfg) => cfg,
-                Err(error) => return fail(error),
-            };
+        println!(
+            "{{\"bytes\":{},\"fnv1a64\":\"{:016x}\",\"vbv_underflow_bits\":{}}}",
+            ts.len(),
+            fnv(FNV_OFFSET, &ts),
+            underflow
+        );
+        ExitCode::SUCCESS
+    }
+
+    fn bench(&self, iterations: u32) -> ExitCode {
+        // Report the checked digest of one stream and the counts of all sessions.
+        let mut stream = None;
+        let start = Timer::start(true);
+        for _ in 0..iterations {
             let mut sink = HashSink::new();
-            let mut stdout = std::io::stdout();
-            if Boundary::Begin.mark(&mut stdout).is_err() {
-                return fail("marker");
+            if let Err(error) = self.encode(&mut sink) {
+                return fail(&error.to_string());
             }
-            if let Err(e) = session(&cfg, orientation, &rgba, count, &mut sink) {
-                return fail(&e);
+            if *stream.get_or_insert((sink.bytes, sink.hash)) != (sink.bytes, sink.hash) {
+                return fail("output differs between iterations");
             }
-            if Boundary::End.mark(&mut stdout).is_err() {
-                return fail("marker");
+        }
+        let elapsed = start.elapsed().as_nanos();
+        let (bytes, digest) = stream.unwrap_or_default();
+        let iterations = u64::from(iterations);
+        println!(
+            "{}",
+            BenchLine {
+                schema: false, // The capture comparison uses an unversioned benchmark record.
+                iterations,
+                elapsed_ns: elapsed,
+                packets: self.count as u64 * iterations,
+                bytes: bytes * iterations,
+                digest,
             }
-            let line = format!(
-                "{{\"bytes\":{},\"fnv1a64\":\"{:016x}\"}}\n",
-                sink.bytes, sink.hash
-            );
-            if stdout.write_all(line.as_bytes()).is_err() {
-                return fail("result");
-            }
+        );
+        ExitCode::SUCCESS
+    }
+
+    fn memory(&self) -> ExitCode {
+        let mut sink = HashSink::new();
+        let mut stdout = std::io::stdout();
+        if Boundary::Begin.mark(&mut stdout).is_err() {
+            return fail("marker");
+        }
+        if let Err(error) = self.encode(&mut sink) {
+            return fail(&error.to_string());
+        }
+        if Boundary::End.mark(&mut stdout).is_err() {
+            return fail("marker");
+        }
+        let line = format!(
+            "{{\"bytes\":{},\"fnv1a64\":\"{:016x}\"}}\n",
+            sink.bytes, sink.hash
+        );
+        match stdout.write_all(line.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => fail("result"),
         }
     }
-    ExitCode::SUCCESS
 }
 
 /// C's entry point, the one exception to the worker's `deny(unsafe_code)`
@@ -347,7 +309,7 @@ extern "C" fn main(
 }
 
 /// The visible planes of an 8-bit 4:2:0 view, tightly packed (Y, then Cb, then Cr), as
-/// `Picture::visible_yuv420` lays them out.
+/// `CodedPicture::visible_yuv420` lays them out.
 fn visible_yuv420(view: &PictureView<'_>, out: &mut Vec<u8>) {
     for (i, plane) in view.planes.iter().enumerate() {
         let (width, height) = match i {
@@ -364,5 +326,18 @@ fn visible_yuv420(view: &PictureView<'_>, out: &mut Vec<u8>) {
                 out.extend_from_slice(&row[..width]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_bytes;
+
+    #[test]
+    fn frame_extent_must_fit_the_loaded_input() {
+        assert_eq!(frame_bytes(16, 16, 2, 2048), Some(1024));
+        assert_eq!(frame_bytes(16, 16, 2, 2047), None);
+        assert_eq!(frame_bytes(u32::MAX, u32::MAX, 1, usize::MAX), None);
+        assert_eq!(frame_bytes(16, 16, usize::MAX, usize::MAX), None);
     }
 }

@@ -5,14 +5,77 @@
 mod ebml_kit;
 #[path = "support/reader.rs"]
 mod reader_kit;
-use ebml_kit::{abc_laces, cluster, element, mkv, simple, track, uint, zlib_encoding};
+use ebml_kit::{
+    abc_laces, cluster, element, mkv, protected_metadata, simple, track, uint, zlib_encoding,
+};
 use std::io::Cursor;
 use std::sync::atomic::AtomicBool;
 use triergon_core::Step;
+use triergon_core::container::{PacketInfo, Trim};
 use triergon_core::{
     Budget, Bytes, InputWindow, SourceCapabilities, SourceFailure, SourceId, WorkBudget,
 };
-use triergon_matroska::{BlockingReader, Error, Event, Limits, PayloadOwnership, Reader};
+use triergon_matroska::{
+    BlockingReader, Error, Event, Limits, PayloadOwnership, Reader, ReaderOptions,
+};
+
+#[test]
+fn neutral_packet_trim_reports_the_padded_edge() {
+    let cases: [(i64, Trim); 4] = [
+        (
+            -42,
+            Trim {
+                start: Some(42),
+                end: None,
+            },
+        ),
+        (0, Trim::default()),
+        (
+            42,
+            Trim {
+                start: None,
+                end: Some(42),
+            },
+        ),
+        (
+            i64::MIN,
+            Trim {
+                start: Some(i64::MAX),
+                end: None,
+            },
+        ),
+    ];
+    let groups: Vec<_> = cases
+        .iter()
+        .flat_map(|(padding, _)| {
+            element(
+                0xa0,
+                &[
+                    element(0xa1, &[0x81, 0, 0, 0, b'x']),
+                    element(0x75a2, &padding.to_be_bytes()),
+                ]
+                .concat(),
+            )
+        })
+        .collect();
+    let raw = mkv(&[
+        element(0x1654ae6b, &track(1, 1, &[])),
+        element(0x1f43b675, &[uint(0xe7, 0), groups].concat()),
+    ]
+    .concat());
+    let mut reader = BlockingReader::open(
+        triergon_matroska::BlockingSource::stream(Cursor::new(raw)),
+        Limits::default(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    for (padding, trim) in cases {
+        let packet = reader.next_typed_packet(&cancel).unwrap().unwrap();
+        assert_eq!(packet.packet.discard_padding_ns, padding);
+        assert_eq!(packet.trim(), trim);
+    }
+    assert!(reader.next_typed_packet(&cancel).unwrap().is_none());
+}
 
 fn stored_laced_source(bad: bool) -> Vec<u8> {
     let block = abc_laces(bad);
@@ -69,6 +132,63 @@ fn drive(
         }
     }
     panic!("typed operation did not complete under work-one scheduling")
+}
+
+#[test]
+fn checksum_selection_publishes_one_configuration_under_work_one() {
+    let damaged = protected_metadata(0x1654_ae6b, &track(2, 1, &[]), false);
+    let verified = protected_metadata(0x1654_ae6b, &track(1, 1, &[]), true);
+    let media = cluster(0, simple(1, 0, 0x80, b"packet"));
+    let raw = mkv(&[damaged, verified, media].concat());
+    let pool = Budget::new(128 * 1024).unwrap();
+    let mut reader = reader_kit::source_reader(
+        &pool,
+        Some(raw.len() as u64),
+        Limits::default(),
+        1,
+        PayloadOwnership::OwnedExact,
+    );
+    let mut tracks = Vec::new();
+    let mut packets = 0;
+    drive(&mut reader, &raw, |event| match event {
+        Event::Configuration(value) => tracks.extend(value.tracks().iter().map(|t| t.number)),
+        Event::Packet(value) => {
+            assert_eq!(tracks, [1]);
+            assert_eq!(value.packet.data.as_ref(), b"packet");
+            packets += 1;
+        }
+        _ => (),
+    })
+    .unwrap();
+    assert_eq!(tracks, [1]);
+    assert_eq!(packets, 1);
+}
+
+#[test]
+fn zero_timestamp_scale_does_not_publish_an_info_document() {
+    let valid = element(0x1549_a966, &uint(0x2a_d7b1, 2_000_000));
+    let invalid = element(0x1549_a966, &uint(0x2a_d7b1, 0));
+    for (prefix, documents, scale) in [(&[][..], 0, 1_000_000), (valid.as_slice(), 1, 2_000_000)] {
+        let raw = mkv(&[prefix, &invalid].concat());
+        let pool = Budget::new(128 * 1024).unwrap();
+        let mut reader = reader_kit::source_reader(
+            &pool,
+            Some(raw.len() as u64),
+            Limits::default(),
+            1,
+            PayloadOwnership::OwnedExact,
+        );
+        let mut published = 0;
+        let result = drive(&mut reader, &raw, |event| {
+            if matches!(event, Event::Document(_)) {
+                published += 1;
+            }
+        });
+        assert_eq!(result, Err(Error::Invalid("zero TimestampScale")));
+        assert_eq!(published, documents);
+        assert_eq!(reader.catalogue().len(), documents);
+        assert_eq!(reader.timestamp_scale_ns(), scale);
+    }
 }
 
 #[test]
@@ -136,7 +256,7 @@ fn configuration_precedes_atomic_laced_packets_and_retains_original_source_views
 }
 
 #[test]
-fn late_lace_crc_failure_cannot_publish_a_packet_or_succeed_at_eof() {
+fn bad_adler_checksum_in_the_last_lace_prevents_all_packet_publication() {
     let raw = stored_laced_source(true);
     let pool = Budget::new(128 * 1024).unwrap();
     let mut reader = reader_kit::source_reader(
@@ -367,7 +487,7 @@ fn playback_and_compatibility_seeks_can_land_on_the_first_keyframe() {
     for block_start in [false, true] {
         for target in [0, 250_000_000] {
             let mut reader =
-                BlockingReader::open_seekable(Cursor::new(&input), Limits::default()).unwrap();
+                BlockingReader::open(Cursor::new(&input).into(), Limits::default()).unwrap();
             for _ in 0..2 {
                 let landed = if block_start {
                     triergon_matroska::compat::seek::at_block_start(&mut reader, 0, target, &cancel)
@@ -413,7 +533,7 @@ fn compatibility_seek_prefers_an_earlier_uncued_keyframe() {
     let cues = element(0x1c53bb6b, &cue);
     let input = mkv(&[tracks, first, later, cues].concat());
     let cancel = AtomicBool::new(false);
-    let mut reader = BlockingReader::open_seekable(Cursor::new(input), Limits::default()).unwrap();
+    let mut reader = BlockingReader::open(Cursor::new(input).into(), Limits::default()).unwrap();
     while reader.next_typed_packet(&cancel).unwrap().is_some() {}
     let landing =
         triergon_matroska::compat::seek::at_block_start(&mut reader, 0, 2_000_000_000, &cancel)
@@ -437,7 +557,7 @@ fn compatibility_seek_keeps_the_zero_clamped_preroll_landing() {
     );
     let input = mkv(&[tracks, initial].concat());
     let cancel = AtomicBool::new(false);
-    let mut reader = BlockingReader::open_seekable(Cursor::new(input), Limits::default()).unwrap();
+    let mut reader = BlockingReader::open(Cursor::new(input).into(), Limits::default()).unwrap();
     let landing =
         triergon_matroska::compat::seek::at_block_start(&mut reader, 0, 0, &cancel).unwrap();
     assert_eq!(landing.actual_ns, 0);
@@ -515,8 +635,7 @@ fn playback_recovery_keeps_audio_laces_that_can_cross_the_cutoff() {
         );
         let cues = element(0x1c53bb6b, &cue);
         let raw = mkv(&[tracks.as_slice(), &first, &second, &cues].concat());
-        let mut reader =
-            BlockingReader::open_seekable(Cursor::new(raw), Limits::default()).unwrap();
+        let mut reader = BlockingReader::open(Cursor::new(raw).into(), Limits::default()).unwrap();
         let mut audio_packets = Vec::new();
         for at_block_start in [false, true, false] {
             let landed = if at_block_start {

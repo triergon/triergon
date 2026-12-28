@@ -5,7 +5,7 @@ mod phases;
 use super::carrier::AacAdtsCarrier;
 use super::{AacAdtsFrame, AacAdtsHeader};
 use crate::{ReaderInput, retryable};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
     SourceCapabilities, SourceFailure, SourceId, Step, WorkBudget,
@@ -17,8 +17,8 @@ pub struct AacAdtsStreamLimits {
     /// Most bytes one frame may hold, header included; a header that declares more
     /// is [`Error::Limit`].
     pub maximum_frame_bytes: usize,
-    /// Most frames the reader returns between resets; a further one is
-    /// [`Error::Limit`].
+    /// Most frames the reader returns between resets. A further one returns
+    /// [`Error::Policy`].
     pub maximum_frames: usize,
     /// Most bytes one input window may carry.
     pub maximum_input_window: usize,
@@ -48,14 +48,8 @@ enum Mode {
     /// Carrier units ([`AacAdtsCarrierReader::new`](super::AacAdtsCarrierReader::new)).
     Carrier,
     /// Carrier units split at headers found by scanning
-    /// ([`AacAdtsCarrierReader::for_parser_packets`](super::AacAdtsCarrierReader::for_parser_packets)).
+    /// ([`crate::compat::adts::for_parser_packets`]).
     ParserPackets,
-}
-impl Mode {
-    #[inline(always)]
-    fn carrier(self) -> bool {
-        self != Self::Selected
-    }
 }
 
 /// Reads a stream of consecutive ADTS frames, each one AAC LC raw data block, from
@@ -70,8 +64,8 @@ impl Mode {
 /// CRC and payload whole, in an immutable pool allocation of its own.
 ///
 /// Input is requested and answered as for an [`InputCursor`].
-// Fields in the order the compiler chose for them, held by `repr(C)`.
-#[repr(C)]
+// Keep the compiler-selected 64-bit field order.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct AacAdtsStreamReader {
     capabilities: SourceCapabilities,
     input: ReaderInput,
@@ -110,7 +104,7 @@ impl std::fmt::Debug for AacAdtsStreamReader {
             .finish_non_exhaustive()
     }
 }
-// A shared frozen output wrapped at the two entry points measured +2.15% on ADTS preroll.
+// Shared frozen output cost +2.15% on ADTS preroll, and separate reader loops added 343,505 instructions on repeated transport preroll.
 enum StreamOutput {
     Selected(AacAdtsFrame),
     Carrier(AacAdtsCarrier),
@@ -134,7 +128,7 @@ impl AacAdtsStreamReader {
     ) -> Result<Self> {
         Self::create(pool, source, capabilities, limits, Mode::Carrier)
     }
-    pub(super) fn new_parser_packets(
+    pub(crate) fn new_parser_packets(
         pool: &Budget,
         source: SourceId,
         capabilities: SourceCapabilities,
@@ -246,10 +240,7 @@ impl AacAdtsStreamReader {
         failure: SourceFailure,
     ) -> Result<()> {
         self.cursor_mut()?.fail(source, token, failure)?;
-        self.stop(match failure {
-            SourceFailure::Transport => Error::Transport,
-            SourceFailure::Cancelled => Error::Cancelled,
-        });
+        self.stop(failure.into());
         Ok(())
     }
     /// Starts reading the same source again at `offset`, under another token
@@ -278,18 +269,9 @@ impl AacAdtsStreamReader {
         }
         self.input = ReaderInput::Open(next);
         self.phase = Phase::Start;
-        self.used = 0;
-        self.copied = 0;
-        self.frame_start = offset;
-        self.frame_bytes = 0;
-        self.header = None;
+        self.clear_frame(offset);
         self.buffer = None;
-        self.growth_target = 0;
-        self.growth_copy_credit = 0;
         self.completed = 0;
-        self.header_offset = 0;
-        self.eof_fragment = false;
-        self.selected_error = None;
         Ok(self.request())
     }
     /// Frames returned since the reader was made or last reset.
@@ -327,10 +309,10 @@ impl AacAdtsStreamReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<AacAdtsFrame>> {
-        Ok(match self.step_output(work, cancel)? {
+        Ok(match self.step_output::<false>(work, cancel)? {
             Step::Ready(StreamOutput::Selected(o)) => Step::Ready(o),
             Step::Ready(StreamOutput::Carrier(_)) => {
-                return Err(Error::Invalid("carrier in selected ADTS reader"));
+                return Err(Error::Internal("carrier in selected ADTS reader"));
             }
             Step::NeedInput(r) => Step::NeedInput(r),
             Step::Yield => Step::Yield,
@@ -342,17 +324,17 @@ impl AacAdtsStreamReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<AacAdtsCarrier>> {
-        Ok(match self.step_output(work, cancel)? {
+        Ok(match self.step_output::<true>(work, cancel)? {
             Step::Ready(StreamOutput::Carrier(o)) => Step::Ready(o),
             Step::Ready(StreamOutput::Selected(_)) => {
-                return Err(Error::Invalid("selected frame in ADTS carrier reader"));
+                return Err(Error::Internal("selected frame in ADTS carrier reader"));
             }
             Step::NeedInput(r) => Step::NeedInput(r),
             Step::Yield => Step::Yield,
             Step::End(e) => Step::End(e),
         })
     }
-    fn step_output(
+    fn step_output<const CARRIER: bool>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
@@ -360,7 +342,7 @@ impl AacAdtsStreamReader {
         if let Some(e) = self.input.failure() {
             return Err(e);
         }
-        let result = self.advance(work, cancel);
+        let result = self.advance::<CARRIER>(work, cancel);
         if let Err(e) = result
             && !retryable(e)
         {
@@ -376,10 +358,7 @@ impl AacAdtsStreamReader {
     }
     fn fragment_prefix(&mut self) -> Result<()> {
         if self.completed >= self.limits.maximum_frames {
-            return Err(Error::Limit {
-                requested: self.completed.checked_add(1).ok_or(Error::Overflow)?,
-                maximum: self.limits.maximum_frames,
-            });
+            return Err(Error::Policy("ADTS frame count"));
         }
         self.eof_fragment = true;
         self.selected_error = Some(Error::Truncated);
@@ -387,20 +366,25 @@ impl AacAdtsStreamReader {
         self.phase = Phase::ReserveHeader;
         Ok(())
     }
-    // A zero-work read distinguishes an actual shared-cursor End from starvation
-    // and buffered bytes without consuming a byte beyond the configured bound.
-    fn probe_bound(&mut self, cancel: &AtomicBool) -> Result<Step<usize>> {
-        self.cursor_mut()?
-            .read_into(&mut [0; 1], &mut WorkBudget::new(0), cancel)
-    }
-    fn packet_limit(&self) -> Error {
-        self.limits
-            .maximum_frame_bytes
+    // At the byte limit, accept an explicit end or request evidence of it.
+    fn probe_bound(&mut self, cancel: &AtomicBool) -> Result<Option<InputRequest>> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let maximum = self.limits.maximum_frame_bytes;
+        let cursor = self.cursor_mut()?;
+        if cursor.end_location().is_some() {
+            return Ok(None);
+        }
+        if let Some(request) = cursor.pending_request(cancel)? {
+            return Ok(Some(request));
+        }
+        Err(maximum
             .checked_add(1)
             .map_or(Error::Overflow, |requested| Error::Limit {
                 requested,
-                maximum: self.limits.maximum_frame_bytes,
-            })
+                maximum,
+            }))
     }
     fn minimum(&self, additional: usize) -> Result<usize> {
         let source = match &self.input {

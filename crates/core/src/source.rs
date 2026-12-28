@@ -1,11 +1,12 @@
 //! The caller-owned source protocol a player or probe drives without blocking: a
 //! [`Source`] answers an [`InputRequest`] at once with a [`SourceReply`], which
-//! [`SourceReply::provide_to`] hands to whatever asked ([`Provide`]). A
+//! [`SourceReply::provide_to`] hands to whatever asked ([`InputReceiver`]). A
 //! [`SourceOwner`] aborts and closes a source exactly once, and [`ByteSource`] serves
 //! immutable local bytes. HTTP, authentication and retries stay outside.
+use crate::container::{ContainerReader, ReaderStep, SeekRequest};
 use crate::{
     Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result, SourceFailure,
-    SourceId, WorkBudget,
+    SourceId, Step, WorkBudget,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,7 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// nor an empty reply is the end of the source.
 pub trait Source {
     /// Answers `request` within `work`, promptly: data, the end, a transport failure,
-    /// or `Pending`.
+    /// or `Pending`. Use a `Failed` reply to record a terminal failure on the
+    /// reader. An error returned directly stops the current poll.
     fn poll(
         &mut self,
         request: &InputRequest,
@@ -55,9 +57,8 @@ pub enum SourceReply {
     Pending,
 }
 
-/// What takes a source's replies: an [`InputCursor`], or a reader that answers its own
-/// input requests.
-pub trait Provide {
+/// An [`InputCursor`] or reader that accepts replies to its input requests.
+pub trait InputReceiver {
     /// Answers the last request with `window`.
     fn provide(&mut self, window: &InputWindow) -> Result<()>;
     /// Answers it with the end of the source.
@@ -66,7 +67,7 @@ pub trait Provide {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()>;
 }
 
-impl Provide for InputCursor {
+impl InputReceiver for InputCursor {
     #[inline]
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         InputCursor::provide(self, window)
@@ -84,7 +85,7 @@ impl Provide for InputCursor {
 impl SourceReply {
     /// Hands the reply to `input`, and returns whether it made progress: `false` for
     /// `Pending` or empty data. A failure reply fails with `Transport` or `Cancelled`.
-    pub fn provide_to<P: Provide + ?Sized>(&self, input: &mut P) -> Result<bool> {
+    pub fn provide_to<P: InputReceiver + ?Sized>(&self, input: &mut P) -> Result<bool> {
         match self {
             Self::Pending => Ok(false),
             Self::Data(window) => {
@@ -92,7 +93,7 @@ impl SourceReply {
                 Ok(!window.bytes().is_empty())
             }
             Self::End { source, token } => {
-                input.finish(*source, token.clone())?;
+                input.finish(*source, *token)?;
                 Ok(true)
             }
             Self::Failed {
@@ -100,7 +101,7 @@ impl SourceReply {
                 token,
                 failure,
             } => {
-                input.fail(*source, token.clone(), *failure)?;
+                input.fail(*source, *token, *failure)?;
                 Err((*failure).into())
             }
         }
@@ -119,11 +120,9 @@ pub struct ByteSource {
 
 impl ByteSource {
     /// A source of `bytes` as `source`, replying with at most `quantum` bytes. Fails with
-    /// `Invalid` when `quantum` is zero.
+    /// `Misuse` when `quantum` is zero.
     pub fn new(source: SourceId, bytes: Bytes, quantum: usize) -> Result<Self> {
-        if quantum == 0 {
-            return Err(Error::Invalid("zero read quantum"));
-        }
+        Error::require(quantum != 0, "zero read quantum")?;
         Ok(Self {
             source,
             bytes,
@@ -159,7 +158,7 @@ impl Source for ByteSource {
         if at == self.bytes.len() {
             return Ok(SourceReply::End {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
             });
         }
         let count = (self.bytes.len() - at)
@@ -168,7 +167,7 @@ impl Source for ByteSource {
         let bytes = self.bytes.slice(at..at + count)?;
         Ok(SourceReply::Data(InputWindow::new(
             request.source,
-            request.token.clone(),
+            request.token,
             request.offset,
             bytes,
         )?))
@@ -186,33 +185,43 @@ impl Source for ByteSource {
 /// when it drops.
 #[derive(Debug)]
 pub struct SourceOwner<S: Source> {
-    source: Option<S>,
-    aborted: bool,
+    source: Ownership<S>,
+}
+
+#[derive(Debug)]
+enum Ownership<S> {
+    Open(S),
+    Aborted(S),
+    Closed,
 }
 
 impl<S: Source> SourceOwner<S> {
     /// Takes ownership of `source`.
     pub fn new(source: S) -> Self {
         Self {
-            source: Some(source),
-            aborted: false,
+            source: Ownership::Open(source),
         }
     }
     /// The same ownership over `map(source)`; `Closed` after an abort.
     pub fn map<T: Source>(mut self, map: impl FnOnce(S) -> T) -> Result<SourceOwner<T>> {
-        if self.aborted {
-            return Err(Error::Closed);
+        match std::mem::replace(&mut self.source, Ownership::Closed) {
+            Ownership::Open(source) => Ok(SourceOwner::new(map(source))),
+            state => {
+                self.source = state;
+                Err(Error::Closed)
+            }
         }
-        let source = self.source.take().ok_or(Error::Closed)?;
-        Ok(SourceOwner::new(map(source)))
     }
     /// The source, until it is closed.
     pub fn source_mut(&mut self) -> Option<&mut S> {
-        self.source.as_mut()
+        match &mut self.source {
+            Ownership::Open(source) | Ownership::Aborted(source) => Some(source),
+            Ownership::Closed => None,
+        }
     }
     /// Invalidates an outstanding range operation of the source.
     pub fn invalidate(&mut self) {
-        if let Some(s) = self.source.as_mut() {
+        if let Some(s) = self.source_mut() {
             s.invalidate();
         }
     }
@@ -230,31 +239,104 @@ impl<S: Source> SourceOwner<S> {
         if work.remaining() == 0 {
             return Ok(SourceReply::Pending);
         }
-        self.source
-            .as_mut()
+        self.source_mut()
             .ok_or(Error::Closed)?
             .poll(request, work, cancel)
     }
     /// Aborts the source, once.
     pub fn abort(&mut self) {
-        if !self.aborted {
-            if let Some(s) = self.source.as_mut() {
-                s.abort();
+        self.source = match std::mem::replace(&mut self.source, Ownership::Closed) {
+            Ownership::Open(mut source) => {
+                source.abort();
+                Ownership::Aborted(source)
             }
-            self.aborted = true;
-        }
+            state => state,
+        };
     }
     /// Aborts, then closes the source, once.
     pub fn close(&mut self) {
-        self.abort();
-        if let Some(mut s) = self.source.take() {
-            s.close();
-        }
+        let mut source = match std::mem::replace(&mut self.source, Ownership::Closed) {
+            Ownership::Open(mut source) => {
+                source.abort();
+                source
+            }
+            Ownership::Aborted(source) => source,
+            Ownership::Closed => return,
+        };
+        source.close();
     }
 }
 
 impl<S: Source> Drop for SourceOwner<S> {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// A container reader driven by a source that can return pending input.
+#[derive(Debug)]
+pub struct SourceReader<R, S: Source> {
+    reader: R,
+    source: SourceOwner<S>,
+    pending: Option<InputRequest>,
+}
+
+impl<R: ContainerReader, S: Source> SourceReader<R, S> {
+    /// Drives an open reader from the matching source.
+    pub fn new(reader: R, source: S) -> Self {
+        Self {
+            reader,
+            source: SourceOwner::new(source),
+            pending: None,
+        }
+    }
+
+    /// The reader, for its tracks and format detail.
+    pub fn reader(&self) -> &R {
+        &self.reader
+    }
+
+    /// Returns the reader and closes the source.
+    pub fn into_reader(self) -> R {
+        self.reader
+    }
+
+    /// Starts a seek. Subsequent steps drive it and deliver its receipt.
+    pub fn begin_seek(&mut self, request: SeekRequest) -> Result<()> {
+        let pending = self.reader.request_seek(request)?;
+        self.source.invalidate();
+        self.pending = Some(pending);
+        Ok(())
+    }
+
+    /// Drives the reader and source under one work budget. `NeedInput` means
+    /// the source has no reply yet. Call again when input is ready.
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ReaderStep<R>> {
+        loop {
+            if let Some(request) = &self.pending {
+                let before = work.remaining();
+                let reply = self.source.poll(request, work, cancel)?;
+                if before == 0 {
+                    return Ok(Step::Yield);
+                }
+                match reply.provide_to(&mut self.reader) {
+                    Ok(false) => return Ok(Step::NeedInput(request.clone())),
+                    Ok(true) => self.pending = None,
+                    Err(error) => {
+                        if matches!(reply, SourceReply::Failed { .. }) {
+                            self.pending = None;
+                        }
+                        return Err(error);
+                    }
+                }
+                if work.remaining() == before {
+                    work.take(1);
+                }
+            }
+            match self.reader.step(work, cancel)? {
+                Step::NeedInput(request) => self.pending = Some(request),
+                step => return Ok(step),
+            }
+        }
     }
 }

@@ -1,0 +1,26 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "d31f9a4de0c090b28ed30ecb72786732b38ad4a5d73ed32e9285c0549f522fd3",
+  "pins": {
+    "avc-earliest-picture": {"expected": {"packets": 12, "bytes": 9221, "digest": 5679831116521932256}},
+    "avc-between-keyframes": {"expected": {"packets": 8, "bytes": 5917, "digest": 8730301069862370463}},
+    "hevc-m2ts-preroll": {"expected": {"packets": 2, "bytes": 5523, "digest": 14828060183821136300}},
+    "avc-late-preroll": {"expected": {"packets": 36, "bytes": 27663, "digest": 76181891715901544}},
+    "avc-repeated-preroll": {"expected": {"packets": 172, "bytes": 132055, "digest": 5618912357401909556}},
+    "hevc-m2ts-repeated-preroll": {"expected": {"packets": 14, "bytes": 21303, "digest": 6736888287049410993}},
+    "avc-clock-epoch-ts188-previous": {"expected": {"packets": 8, "bytes": 5917, "digest": 12525530057161271231}},
+    "avc-clock-epoch-ts188-preroll": {"expected": {"packets": 8, "bytes": 5917, "digest": 4160627919056116399}},
+    "avc-clock-epoch-m2ts-previous": {"expected": {"packets": 8, "bytes": 5917, "digest": 12525530057161271231}},
+    "avc-clock-epoch-m2ts-preroll": {"expected": {"packets": 8, "bytes": 5917, "digest": 4160627919056116399}},
+    "avc-configuration-epoch-ts188-previous": {"expected": {"packets": 8, "bytes": 5917, "digest": 12525530057161271231}},
+    "avc-configuration-epoch-ts188-preroll": {"expected": {"packets": 8, "bytes": 5917, "digest": 4160627919056116399}},
+    "avc-configuration-epoch-m2ts-previous": {"expected": {"packets": 8, "bytes": 5917, "digest": 12525530057161271231}},
+    "avc-configuration-epoch-m2ts-preroll": {"expected": {"packets": 8, "bytes": 5917, "digest": 4160627919056116399}},
+    "avc-equal-pts-epoch-ts188-previous": {"expected": {"packets": 8, "bytes": 5917, "digest": 12525530057161271231}},
+    "avc-equal-pts-epoch-ts188-preroll": {"expected": {"packets": 8, "bytes": 5917, "digest": 4160627919056116399}},
+    "avc-equal-pts-epoch-m2ts-previous": {"expected": {"packets": 8, "bytes": 5917, "digest": 12525530057161271231}},
+    "avc-equal-pts-epoch-m2ts-preroll": {"expected": {"packets": 8, "bytes": 5917, "digest": 4160627919056116399}},
+    "avc-physical-repeated-preroll": {"expected": {"packets": 12, "bytes": 16248, "digest": 5306873484708880250}},
+    "hevc-physical-repeated-preroll": {"expected": {"packets": 12, "bytes": 23544, "digest": 17987967839404448802}}
+  }
+}

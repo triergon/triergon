@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{Event, PacketInfo, SeekMethod, SeekPolicy, SeekRequest, TrackInfo};
+use triergon_core::source::InputReceiver;
 use triergon_core::{
     Budget, Bytes, InputWindow, SourceCapabilities, SourceId, Step, Time, WorkBudget,
 };

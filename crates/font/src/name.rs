@@ -57,7 +57,7 @@ pub enum NameId {
 
 impl NameId {
     /// The identifier a record stores as `id`.
-    pub const fn from_id(id: u16) -> Self {
+    pub(crate) const fn from_id(id: u16) -> Self {
         match id {
             0 => Self::Copyright,
             1 => Self::Family,
@@ -134,7 +134,7 @@ pub enum Platform {
 
 impl Platform {
     /// The platform a record stores as `id`.
-    pub const fn from_id(id: u16) -> Self {
+    pub(crate) const fn from_id(id: u16) -> Self {
         match id {
             0 => Self::Unicode,
             1 => Self::Macintosh,
@@ -282,12 +282,12 @@ pub struct Language(pub u16);
 
 impl Language {
     /// Windows LCID 0x0409, English (United States).
-    pub const WINDOWS_ENGLISH_US: Self = Self(0x0409);
+    pub(crate) const WINDOWS_ENGLISH_US: Self = Self(0x0409);
     /// Macintosh language 0, English.
-    pub const MACINTOSH_ENGLISH: Self = Self(0);
+    pub(crate) const MACINTOSH_ENGLISH: Self = Self(0);
 
     /// Whether a Windows LCID's primary language (its low ten bits) is English.
-    pub const fn is_windows_english(self) -> bool {
+    pub(crate) const fn is_windows_english(self) -> bool {
         self.0 & 0x3ff == 0x09
     }
 }
@@ -308,12 +308,13 @@ impl<'a> NameRecord<'a> {
 
     /// Whether this crate decodes the record: UTF-16BE platforms, and Macintosh
     /// Roman (encoding 0) as Mac OS Roman.
-    pub fn is_decodable(&self) -> bool {
+    fn is_decodable(&self) -> bool {
         self.is_utf16() || self.encoding() == CharEncoding::MacRoman
     }
 
     /// The decoded characters. Unpaired UTF-16 surrogates become U+FFFD; an odd
-    /// final byte is dropped. Records [`Self::is_decodable`] rejects yield nothing.
+    /// final byte is dropped. Records other than UTF-16BE ones and Macintosh
+    /// Roman ones (encoding 0) yield nothing.
     pub fn chars(&self) -> NameChars<'a> {
         NameChars {
             bytes: if self.is_decodable() { self.bytes } else { &[] },
@@ -323,7 +324,7 @@ impl<'a> NameRecord<'a> {
 
     /// The raw code units: 16-bit units for UTF-16BE platforms, bytes
     /// otherwise.
-    pub fn code_units(&self) -> impl Iterator<Item = u16> + 'a {
+    pub(crate) fn code_units(&self) -> impl Iterator<Item = u16> + 'a {
         let width = if self.is_utf16() { 2 } else { 1 };
         self.bytes.chunks_exact(width).map(move |unit| match unit {
             [high, low] => u16::from_be_bytes([*high, *low]),

@@ -10,7 +10,9 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::harness::diff::{equal, python_str_len};
+use crate::harness::diff::{Shown, differences_shown, python_str_len, sorted_keys};
+use crate::harness::linux::py_int;
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 use crate::pyrandom::PyRandom;
 use crate::sha256;
@@ -19,14 +21,6 @@ type R<T> = Result<T, String>;
 
 const MAX_JSON_DEPTH: usize = 256;
 const MAX_JSON_NODES: usize = 1_000_000;
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
-fn py_int(value: Option<&Value>) -> Option<i128> {
-    crate::harness::linux::py_int(value)
-}
 
 /// Bound depth and node count of a parsed document.
 pub fn validate_shape(value: &Value) -> R<()> {
@@ -85,67 +79,13 @@ fn shown(value: &Value) -> Value {
     }
 }
 
-fn sorted_keys(members: &[(String, Value)]) -> Vec<&str> {
-    let mut keys: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).collect();
-    keys.sort_unstable();
-    keys.dedup();
-    keys
-}
-
 /// Typed differences of exact-decimal documents, decimals kept exact.
 fn differences(actual: &Value, expected: &Value) -> Vec<Value> {
-    fn walk(a: &Value, b: &Value, at: &str, found: &mut Vec<Value>) {
-        if found.len() >= 40 {
-            return;
-        }
-        let is_bool = |v: &Value| matches!(v, Value::Bool(_));
-        match (a, b) {
-            _ if is_bool(a) != is_bool(b) => found.push(Value::object([
-                ("path", Value::str(at)),
-                ("actual", shown(a)),
-                ("expected", shown(b)),
-            ])),
-            (Value::Object(x), Value::Object(y)) => {
-                let (kx, ky) = (sorted_keys(x), sorted_keys(y));
-                if kx != ky {
-                    found.push(Value::object([
-                        ("path", Value::str(at)),
-                        ("actual_keys", Value::strings(kx.iter().copied())),
-                        ("expected_keys", Value::strings(ky.iter().copied())),
-                    ]));
-                }
-                for key in kx.iter().filter(|k| ky.contains(k)) {
-                    walk(
-                        a.get(key).unwrap(),
-                        b.get(key).unwrap(),
-                        &format!("{at}/{key}"),
-                        found,
-                    );
-                }
-            }
-            (Value::Array(x), Value::Array(y)) => {
-                if x.len() != y.len() {
-                    found.push(Value::object([
-                        ("path", Value::str(at)),
-                        ("actual_length", Value::int(x.len() as i64)),
-                        ("expected_length", Value::int(y.len() as i64)),
-                    ]));
-                }
-                for (i, (l, r)) in x.iter().zip(y).enumerate() {
-                    walk(l, r, &format!("{at}/{i}"), found);
-                }
-            }
-            _ if !equal(a, b) => found.push(Value::object([
-                ("path", Value::str(at)),
-                ("actual", shown(a)),
-                ("expected", shown(b)),
-            ])),
-            _ => {}
-        }
-    }
-    let mut found = Vec::new();
-    walk(actual, expected, "", &mut found);
-    found
+    let shown = Shown {
+        kinds: shown,
+        values: shown,
+    };
+    differences_shown(actual, expected, shown)
 }
 
 /// Apply a recorded edit list to `seed`, checking every bound and both hashes.
@@ -233,15 +173,7 @@ pub fn mutation(
         edits.push(Value::object([
             ("offset", Value::int(offset as i64)),
             ("remove", Value::int(remove as i64)),
-            (
-                "insert_hex",
-                Value::str(
-                    inserted
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>(),
-                ),
-            ),
+            ("insert_hex", Value::str(crate::files::hex(&inserted))),
         ]));
         data.splice(offset..offset + remove, inserted);
     };
@@ -524,7 +456,7 @@ pub fn compare(outcomes: &[(String, Value)]) -> R<Value> {
         if left == "ok" && right == "ok" {
             // A reference's host-dependence flag describes the reference alone
             // (the candidate cannot know it); the work is compared.
-            let mut b = other.get("data").cloned().unwrap_or(Value::Null);
+            let mut b = json::or_null(other, "data");
             if let Value::Object(members) = &mut b {
                 members.retain(|(key, _)| key != crate::generators::HOST_DEPENDENT);
             }
@@ -725,8 +657,8 @@ pub fn feature_manifest(root: &Path, feature: &Feature) -> R<(Value, usize)> {
         seeds.push(Value::object([
             ("id", Value::str(id)),
             ("path", Value::str(relative(&path))),
-            ("sha256", case.get("sha256").cloned().unwrap_or(Value::Null)),
-            ("rights", case.get("rights").cloned().unwrap_or(Value::Null)),
+            ("sha256", json::or_null(case, "sha256")),
+            ("rights", json::or_null(case, "rights")),
             (
                 "arguments",
                 Value::strings(
@@ -874,8 +806,7 @@ pub fn campaign(root: &Path, args: &Campaign) -> R<i32> {
             root.join(p)
         }
     };
-    let manifest_bytes =
-        fs::read(&args.manifest).map_err(|e| format!("{}: {e}", args.manifest.display()))?;
+    let manifest_bytes = crate::files::read(&args.manifest)?;
     let manifest_digest = sha256::hex(&manifest_bytes);
     let manifest = strict_json(&manifest_bytes)?;
     if py_int(manifest.get("schema")) != Some(1) {
@@ -963,7 +894,7 @@ pub fn campaign(root: &Path, args: &Campaign) -> R<i32> {
                 .get(s(operation, "id").unwrap_or_default())
                 .cloned()
                 .unwrap_or(Value::Null);
-            let roles = operation.get("roles").cloned().unwrap_or(Value::Null);
+            let roles = json::or_null(operation, "roles");
             let keys = |v: &Value| match v {
                 Value::Object(m) => sorted_keys(m)
                     .into_iter()
@@ -1115,9 +1046,7 @@ pub fn campaign(root: &Path, args: &Campaign) -> R<i32> {
                         match a.as_str().unwrap_or_default() {
                             "{input}" => command.push(path.as_os_str().to_owned()),
                             "{arguments}" => command.extend(
-                                row.get("arguments")
-                                    .and_then(Value::as_array)
-                                    .unwrap_or_default()
+                                json::items(row, "arguments")
                                     .iter()
                                     .filter_map(Value::as_str)
                                     .map(OsString::from),
@@ -1210,11 +1139,7 @@ pub fn campaign(root: &Path, args: &Campaign) -> R<i32> {
                 if let Value::Object(fields) = &comparison {
                     entry.extend(fields.iter().cloned());
                 }
-                for finding in comparison
-                    .get("findings")
-                    .and_then(Value::as_array)
-                    .unwrap_or_default()
-                {
+                for finding in json::items(&comparison, "findings") {
                     count(&mut finding_counts, s(finding, "kind").unwrap_or_default());
                     finding_total += 1;
                     let mut line = vec![
@@ -1242,11 +1167,8 @@ pub fn campaign(root: &Path, args: &Campaign) -> R<i32> {
             let result = Value::object([
                 ("ordinal", Value::int(cases as i64)),
                 ("seed_id", Value::str(id)),
-                (
-                    "seed_sha256",
-                    row.get("sha256").cloned().unwrap_or(Value::Null),
-                ),
-                ("rights", row.get("rights").cloned().unwrap_or(Value::Null)),
+                ("seed_sha256", json::or_null(row, "sha256")),
+                ("rights", json::or_null(row, "rights")),
                 ("round", Value::int(round as i64)),
                 ("input_sha256", Value::str(&input_sha)),
                 ("recipe", recipe),

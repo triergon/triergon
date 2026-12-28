@@ -2,7 +2,10 @@
 
 use crate::error::{DecodeError, Feature};
 use triergon_bitstream::BitReader;
-use triergon_bitstream::crc::crc16_a52 as crc16;
+use triergon_bitstream::crc::Crc16A52;
+
+/// Bit position immediately after the leading header fields of each syntax.
+pub(crate) const EAC3_BSI: usize = 45;
 
 /// Nominal bit rates in kbit/s per frmsizecod/2 (A/52:2018 Table 5.18).
 pub(crate) const BITRATE_KBPS: [u16; 19] = [
@@ -40,33 +43,112 @@ pub(crate) fn ac3_rate_shift(bsid: u8) -> u32 {
 }
 
 // A/52 section 5.3.2: lfeon and dialnorm follow the optional mix and surround fields.
-#[inline]
-fn ac3_lfe_bit(acmod: u8) -> u32 {
-    let mut bit = 3;
-    if (acmod & 1) != 0 && acmod != 1 {
-        bit += 2;
-    }
-    if acmod & 4 != 0 {
-        bit += 2;
-    }
-    if acmod == 2 {
-        bit += 2;
-    }
-    bit
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum AudioCodingMode {
+    DualMono,
+    Mono,
+    Stereo,
+    ThreeFront,
+    StereoMonoSurround,
+    ThreeFrontMonoSurround,
+    StereoSurroundPair,
+    ThreeFrontSurroundPair,
 }
 
-pub(crate) fn ac3_dialnorm(bsi_prefix: [u8; 2], acmod: u8) -> u8 {
-    ((u16::from_be_bytes(bsi_prefix) >> (10 - ac3_lfe_bit(acmod))) & 31) as u8
+impl AudioCodingMode {
+    pub(crate) fn from_bits(bits: u8) -> Self {
+        use AudioCodingMode::{
+            DualMono, Mono, Stereo, StereoMonoSurround, StereoSurroundPair, ThreeFront,
+            ThreeFrontMonoSurround, ThreeFrontSurroundPair,
+        };
+        [
+            DualMono,
+            Mono,
+            Stereo,
+            ThreeFront,
+            StereoMonoSurround,
+            ThreeFrontMonoSurround,
+            StereoSurroundPair,
+            ThreeFrontSurroundPair,
+        ][usize::from(bits & 7)]
+    }
+
+    pub(crate) fn has_center_mix(self) -> bool {
+        self as u8 & 1 != 0 && self != Self::Mono
+    }
+
+    pub(crate) fn has_surround(self) -> bool {
+        self as u8 & 4 != 0
+    }
+
+    pub(crate) fn has_surround_pair(self) -> bool {
+        self as u8 >= Self::StereoSurroundPair as u8
+    }
+
+    pub(crate) fn has_front_pair(self) -> bool {
+        self as u8 >= Self::Stereo as u8
+    }
+
+    pub(crate) fn is_multichannel(self) -> bool {
+        self as u8 > Self::Stereo as u8
+    }
+
+    pub(crate) fn speakers(self) -> &'static [crate::Speaker] {
+        use crate::Speaker::{BackCenter, FrontCenter, FrontLeft, FrontRight, SideLeft, SideRight};
+        match self {
+            Self::DualMono | Self::Stereo => &[FrontLeft, FrontRight],
+            Self::Mono => &[FrontCenter],
+            Self::ThreeFront => &[FrontLeft, FrontCenter, FrontRight],
+            Self::StereoMonoSurround => &[FrontLeft, FrontRight, BackCenter],
+            Self::ThreeFrontMonoSurround => &[FrontLeft, FrontCenter, FrontRight, BackCenter],
+            Self::StereoSurroundPair => &[FrontLeft, FrontRight, SideLeft, SideRight],
+            Self::ThreeFrontSurroundPair => {
+                &[FrontLeft, FrontCenter, FrontRight, SideLeft, SideRight]
+            }
+        }
+    }
+}
+
+/// AC-3 channel fields of the BSI prefix, interpreted once with the header.
+#[derive(Clone, Copy)]
+pub(crate) struct Ac3Prefix {
+    pub(crate) center_mix: Option<u8>,
+    pub(crate) surround_mix: Option<u8>,
+    pub(crate) dialnorm: u8,
+    pub(crate) end_bit: u8,
+}
+
+impl Ac3Prefix {
+    fn read(word: u16, mode: AudioCodingMode) -> (Self, bool) {
+        let center = mode.has_center_mix();
+        let surround = mode.has_surround();
+        let lfe = 3 + 2
+            * (u32::from(center)
+                + u32::from(surround)
+                + u32::from(mode == AudioCodingMode::Stereo));
+        let prefix = Self {
+            center_mix: center.then_some((word >> 11) as u8 & 3),
+            surround_mix: surround.then_some((word >> (11 - 2 * u32::from(center))) as u8 & 3),
+            dialnorm: (word >> (10 - lfe)) as u8 & 31,
+            end_bit: (48 + lfe + 6) as u8,
+        };
+        (prefix, word >> (15 - lfe) & 1 != 0)
+    }
+}
+
+/// BSI leading fields cached with a decoder's syncframe header.
+#[derive(Clone, Copy)]
+pub(crate) enum BsiPrefix {
+    Ac3(Ac3Prefix),
+    Eac3(Option<Eac3Prefix>),
 }
 
 /// Which syntax a syncframe uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Syntax {
-    /// A/52 main body (bsid 0..=8; bsid 6 = Annex D alternate bsi), and bsid 9/10: the
-    /// reduced-sample-rate AC-3 variants (half/quarter rate; RealAudio "dnet"). These are not in
-    /// A/52:2018, whose Annex E 2.3.1.6 says to mute on them, but FFmpeg 9.0.2 decodes them with
-    /// the bsid 8 syntax, the Table 5.18 frame size in bytes and the sample rate divided by 2/4
-    /// (black-box).
+    /// A/52 main-body syntax (bsid 0–8), including the Annex D metadata at bsid 6.
+    /// The compatibility policy also decodes bsid 9 and 10 at half and quarter rate.
     Ac3,
     /// A/52 Annex E (bsid 11..=16).
     Eac3,
@@ -118,8 +200,6 @@ pub struct FrameHeader {
     pub stream_type: StreamType,
     /// E-AC-3 substream identification (0..=7); 0 for AC-3.
     pub substream_id: u8,
-    /// AC-3 only: frmsizecod.
-    pub frmsizecod: u8,
 }
 
 impl FrameHeader {
@@ -127,10 +207,19 @@ impl FrameHeader {
     pub fn samples(&self) -> usize {
         self.num_blocks * 256
     }
+
+    pub(crate) fn audio_coding_mode(&self) -> AudioCodingMode {
+        AudioCodingMode::from_bits(self.acmod)
+    }
 }
 
-/// Parse the header of the syncframe at the start of `data` (at least 8 bytes needed).
+/// Parses the header of the syncframe at the start of `data` (at least 8 bytes needed).
 pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
+    syncframe_header(data).map(|(header, _)| header)
+}
+
+#[inline]
+pub(crate) fn syncframe_header(data: &[u8]) -> Result<(FrameHeader, BsiPrefix), DecodeError> {
     if data.is_empty() {
         return Err(DecodeError::Empty);
     }
@@ -153,20 +242,22 @@ pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
         let words = ac3_frame_words(fscod, frmsizecod).ok_or(DecodeError::Invalid("frmsizecod"))?;
         let acmod = data[6] >> 5;
         let w = u16::from_be_bytes([data[6], data[7]]);
-        let lfeon = (w >> (15 - ac3_lfe_bit(acmod))) & 1 != 0;
-        return Ok(FrameHeader {
-            syntax: Syntax::Ac3,
-            bsid,
-            frame_bytes: words * 2,
-            sample_rate: SAMPLE_RATES[fscod as usize] >> ac3_rate_shift(bsid),
-            fscod,
-            num_blocks: 6,
-            acmod,
-            lfeon,
-            stream_type: StreamType::Independent,
-            substream_id: 0,
-            frmsizecod,
-        });
+        let (prefix, lfeon) = Ac3Prefix::read(w, AudioCodingMode::from_bits(acmod));
+        return Ok((
+            FrameHeader {
+                syntax: Syntax::Ac3,
+                bsid,
+                frame_bytes: words * 2,
+                sample_rate: SAMPLE_RATES[fscod as usize] >> ac3_rate_shift(bsid),
+                fscod,
+                num_blocks: 6,
+                acmod,
+                lfeon,
+                stream_type: StreamType::Independent,
+                substream_id: 0,
+            },
+            BsiPrefix::Ac3(prefix),
+        ));
     }
     if bsid > 16 {
         return Err(DecodeError::Unsupported(Feature::BitstreamId(bsid)));
@@ -191,24 +282,26 @@ pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
     if frame_bytes < 8 {
         return Err(DecodeError::Invalid("frmsiz too small"));
     }
-    Ok(FrameHeader {
-        syntax: Syntax::Eac3,
-        bsid,
-        frame_bytes,
-        sample_rate,
-        fscod,
-        num_blocks,
-        acmod,
-        lfeon,
-        stream_type,
-        substream_id,
-        frmsizecod: 0,
-    })
+    Ok((
+        FrameHeader {
+            syntax: Syntax::Eac3,
+            bsid,
+            frame_bytes,
+            sample_rate,
+            fscod,
+            num_blocks,
+            acmod,
+            lfeon,
+            stream_type,
+            substream_id,
+        },
+        BsiPrefix::Eac3(None),
+    ))
 }
 
-/// Split the leading access unit off `data`: one AC-3 syncframe, or one E-AC-3
+/// Splits the leading access unit off `data`: one AC-3 syncframe, or one E-AC-3
 /// independent syncframe together with all following dependent/other-program syncframes
-/// up to the next independent substream 0 (the grouping FFmpeg's parser uses).
+/// up to the next independent substream 0.
 /// Returns the AU length in bytes (may exceed `data.len()` for a truncated final frame).
 pub fn access_unit_len(data: &[u8]) -> Result<usize, DecodeError> {
     let first = parse_header(data)?;
@@ -231,46 +324,75 @@ pub fn access_unit_len(data: &[u8]) -> Result<usize, DecodeError> {
     Ok(len)
 }
 
-/// Returns (crc1 ok, crc2 ok). E-AC-3 has a single CRC; it is reported in both.
-pub(crate) fn check_crc(frame: &[u8], h: &FrameHeader) -> (bool, bool) {
+pub(crate) struct SyncframeCrc {
+    pub(crate) crc1_ok: bool,
+    pub(crate) crc2_ok: bool,
+}
+
+/// Checks both AC-3 CRCs. E-AC-3 reports its single CRC in both fields.
+pub(crate) fn check_crc(frame: &[u8], h: &FrameHeader) -> SyncframeCrc {
     let words = frame.len() / 2;
     match h.syntax {
         Syntax::Ac3 => {
             let five8 = (words >> 1) + (words >> 3);
-            let c1 = crc16(0, &frame[2..five8 * 2]) == 0;
-            let c2 = crc16(0, &frame[2..]) == 0;
-            (c1, c2)
+            SyncframeCrc {
+                crc1_ok: Crc16A52::of(&frame[2..five8 * 2]) == 0,
+                crc2_ok: Crc16A52::of(&frame[2..]) == 0,
+            }
         }
         Syntax::Eac3 => {
-            let c = crc16(0, &frame[2..]) == 0;
-            (c, c)
+            let crc2_ok = Crc16A52::of(&frame[2..]) == 0;
+            SyncframeCrc {
+                crc1_ok: crc2_ok,
+                crc2_ok,
+            }
         }
     }
 }
 
-/// Read the custom channel map of an E-AC-3 dependent substream (Annex E Table E1.2).
-pub(crate) fn peek_chanmap(frame: &[u8]) -> Option<u16> {
-    let mut b = [0u8; 24];
-    let n = frame.len().min(16);
-    b[..n].copy_from_slice(&frame[..n]);
-    let mut r = BitReader::at(&b, 16);
-    let strmtyp = r.read(2);
-    r.skip(3 + 11 + 2 + 2); // substreamid, frmsiz, fscod, fscod2 or numblkscod
-    let acmod = r.read(3);
-    r.skip(1 + 5 + 5); // lfeon, bsid, dialnorm
+/// Leading fields reused by the layout and BSI readers of a dependent syncframe.
+#[derive(Clone, Copy)]
+pub(crate) struct Eac3Prefix {
+    pub(crate) dialnorm: u8,
+    pub(crate) channel_map: Option<u16>,
+    pub(crate) end_bit: u8,
+}
+
+/// Reads a dependent substream's prefix from unpadded input.
+pub(crate) fn peek_eac3_prefix(frame: &[u8], header: &FrameHeader) -> Eac3Prefix {
+    let mut bytes = [0u8; 24];
+    let len = frame.len().min(16);
+    bytes[..len].copy_from_slice(&frame[..len]);
+    let mut reader = BitReader::at(&bytes, EAC3_BSI);
+    read_eac3_prefix(&mut reader, header.audio_coding_mode(), header.stream_type)
+}
+
+/// Reads dialnorm through the optional dependent channel map (Annex E Table E1.2).
+#[inline]
+pub(crate) fn read_eac3_prefix(
+    r: &mut BitReader<'_>,
+    mode: AudioCodingMode,
+    stream_type: StreamType,
+) -> Eac3Prefix {
+    let dialnorm = r.read(5) as u8;
     if r.bit() {
         r.skip(8);
     }
-    if acmod == 0 {
+    if mode == AudioCodingMode::DualMono {
         r.skip(5);
         if r.bit() {
             r.skip(8);
         }
     }
-    if strmtyp == 1 && r.bit() {
+    let chanmap = if stream_type == StreamType::Dependent && r.bit() {
         Some(r.read(16) as u16)
     } else {
         None
+    };
+    Eac3Prefix {
+        dialnorm,
+        channel_map: chanmap,
+        end_bit: r.position() as u8,
     }
 }
 

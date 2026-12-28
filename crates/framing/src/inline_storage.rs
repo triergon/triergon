@@ -47,9 +47,11 @@ impl<T, const N: usize> InlineStorage<T, N> {
     pub(crate) fn try_push(&mut self, value: T) -> Result<()> {
         match self {
             Self::Inline { data, len } => {
-                *data
+                // `reserve` moved any table of more than N entries to the heap.
+                let slot = data
                     .get_mut(usize::from(*len))
-                    .ok_or(Error::Invalid("inline descriptor count"))? = value;
+                    .ok_or(Error::Internal("inline table without reserved room"))?;
+                *slot = value;
                 *len += 1;
                 Ok(())
             }
@@ -154,5 +156,22 @@ impl<T, const N: usize> InlineStorage<T, N> {
             Self::Inline { .. } => 0,
             Self::Heap(values) => values.capacity(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_push_beyond_the_inline_table_without_a_reservation_is_an_internal_error() {
+        let mut table = InlineStorage::<u8, 2>::new(|_| 0);
+        table.try_push(1).unwrap();
+        table.try_push(2).unwrap();
+        assert_eq!(
+            table.try_push(3),
+            Err(Error::Internal("inline table without reserved room"))
+        );
+        assert_eq!(table.as_slice(), [1, 2]);
     }
 }

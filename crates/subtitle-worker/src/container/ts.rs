@@ -12,7 +12,7 @@
 //! codec packets by [`PesParser`]. Only the selected stream's packets stay
 //! resident.
 
-use super::{Input, Packet, Result, Selection, Track};
+use super::{Packet, Result, Selection, Track, read_at};
 use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -31,25 +31,23 @@ use triergon_subtitles::compat::dvb::{PesParser, PesProgress};
 /// The largest window handed to the framer at once.
 const WINDOW: usize = 64 * 1024;
 
-/// The packets [`for_each_packet`] hands over, as a track, with the codec the
-/// demuxer opens for the stream.
+/// The packets [`for_each_packet`] hands over, as a track.
 pub fn read(
     file: &Path,
     format: PacketFormat,
     selection: Selection,
     ordinal: usize,
-) -> Result<(Track, Option<CodecId>)> {
+) -> Result<Track> {
     let mut packets = Vec::new();
     let stream = for_each_packet(file, format, selection, ordinal, &mut |_, packet| {
         packets.push(packet);
         Ok(())
     })?;
-    let track = Track {
+    Ok(Track {
         configuration: stream.configuration,
-        time_base: TimeBase::new(1, 90_000)?,
+        time_base: TimeBase::HZ_90000,
         packets,
-    };
-    Ok((track, stream.codec))
+    })
 }
 
 /// A selected stream: the codec the demuxer opens for it and its
@@ -72,7 +70,7 @@ pub fn for_each_packet(
 ) -> Result<Stream> {
     let pool = Budget::new(1 << 30)?;
     let mut file = File::open(file)?;
-    let length = file.length();
+    let length = file.metadata().map_or(0, |metadata| metadata.len());
     let capabilities = SourceCapabilities {
         length: Some(length),
         random_access: false,
@@ -93,7 +91,7 @@ pub fn for_each_packet(
             Ok(Step::Ready(packet)) => packet,
             Ok(Step::NeedInput(request)) if request.offset < length => {
                 let size = request.maximum.min(WINDOW);
-                let read = file.read_at(request.offset, &mut window[..size])?;
+                let read = read_at(&mut file, request.offset, &mut window[..size])?;
                 let bytes = Bytes::copy_from_slice(&pool, &window[..read])?;
                 input.provide_owned(InputWindow::new(
                     request.source,

@@ -9,9 +9,12 @@ mod video;
 use super::{Landing, Reader, ReaderEvent, Shared};
 use crate::SourceEpochs;
 use crate::pes::stream_id;
+use crate::psi::PatTable;
 use crate::psi::stream_type;
-use crate::reader::{AccessUnit, Packet, SourceEvent};
-use crate::stream::TraceEvent;
+use crate::reader::model::{ProgramMapEvent, SourceEventKind};
+use crate::reader::{AccessUnit, Packet, SourceEvent, SourceEventView};
+use crate::stream::{FIRST_MAP_CONFIGURATION_EPOCH, TraceEvent};
+use crate::transport::carrier::{M2TS_PREFIX_BYTES, M2TS192_BYTES, TS188_BYTES};
 use crate::transport::{ContinuityOutcome, TransportPacket, pid};
 use triergon_core::container::{Event, PacketInfo, ReaderStep};
 use triergon_core::{
@@ -19,7 +22,6 @@ use triergon_core::{
 };
 use triergon_framing::mpeg_audio::MpegLayer;
 
-const WIDTH: usize = 188;
 // Video publication can look ahead into the next PES. Keep two bounded PES
 // extents and their tables; anything older or larger simply loses direct proof.
 const PES_CARRIERS: usize = 32;
@@ -27,10 +29,10 @@ const HISTORY: usize = 2 * (PES_CARRIERS + 2);
 
 // Keep fixed-divisor indexing for the common TS188 path.
 fn carrier_slot(offset: u64, width: usize) -> usize {
-    let ordinal = if width == WIDTH {
-        offset / WIDTH as u64
+    let ordinal = if width == TS188_BYTES {
+        offset / TS188_BYTES as u64
     } else {
-        offset / 192
+        offset / M2TS192_BYTES as u64
     };
     (ordinal % HISTORY as u64) as usize
 }
@@ -41,7 +43,7 @@ struct Carrier {
     pid: u16,
     payload: u8,
     pusi: bool,
-    bytes: [u8; 192],
+    bytes: [u8; M2TS192_BYTES],
     width: u8,
 }
 
@@ -49,10 +51,10 @@ impl Carrier {
     fn from_packet(packet: &TransportPacket) -> Option<Self> {
         let width = packet.source.len();
         let prefix = packet.prefix.as_ref().map_or(0, triergon_core::Bytes::len);
-        if width != WIDTH + prefix || !matches!(prefix, 0 | 4) {
+        if width != TS188_BYTES + prefix || !matches!(prefix, 0 | M2TS_PREFIX_BYTES) {
             return None;
         }
-        let mut bytes = [0; 192];
+        let mut bytes = [0; M2TS192_BYTES];
         bytes[..width].copy_from_slice(packet.source.as_ref());
         if packet.transport_error || packet.scrambling != 0 || packet.discontinuity_indicator() {
             return None;
@@ -99,8 +101,8 @@ struct Checkpoint {
 pub(super) struct Index {
     source: SourceId,
     length: u64,
-    pat: SourceEvent,
-    map: SourceEvent,
+    pat: Shared<PatTable>,
+    map: Shared<ProgramMapEvent>,
     checkpoints: BudgetVec<Checkpoint>,
 }
 
@@ -116,8 +118,8 @@ pub(super) struct Capture {
     maximum: usize,
     valid: bool,
     carriers: [Option<Carrier>; HISTORY],
-    pat: Option<SourceEvent>,
-    map: Option<SourceEvent>,
+    pat: Option<Shared<PatTable>>,
+    map: Option<Shared<ProgramMapEvent>>,
     checkpoints: BudgetVec<Checkpoint>,
 }
 
@@ -132,8 +134,9 @@ impl Capture {
         length: u64,
         maximum: usize,
     ) -> Result<Charged<Box<Self>>> {
-        let capacity =
-            maximum.min(usize::try_from(length / (3 * WIDTH) as u64).map_err(|_| Error::Overflow)?);
+        // At most one checkpoint per three carriers; a count beyond `usize` keeps `maximum`.
+        let capacity = usize::try_from(length / (3 * TS188_BYTES) as u64)
+            .map_or(maximum, |carriers| maximum.min(carriers));
         Charged::boxed(
             pool,
             Self {
@@ -177,50 +180,58 @@ impl Capture {
                 let slot = carrier_slot(self.next, self.width);
                 self.carriers[slot] = Some(carrier);
                 self.next += self.width as u64;
-                if packet.pid != pid::PAT && packet.pid != pid::NULL
-                    && !self.map.as_ref().is_some_and(|map| {
-                        map.map().streams.as_slice()[0].pid == packet.pid
-                    })
-                    && !self.pat.as_ref().is_some_and(|pat| {
-                        matches!(pat.event(), TraceEvent::Pat(table) if table.programs.as_slice()[0].pid == packet.pid)
-                    })
-                { self.valid = false; }
+                if packet.pid != pid::PAT
+                    && packet.pid != pid::NULL
+                    && self
+                        .map
+                        .as_ref()
+                        .is_none_or(|map| map.map.streams.as_slice()[0].pid != packet.pid)
+                    && self
+                        .pat
+                        .as_ref()
+                        .is_none_or(|pat| pat.programs.as_slice()[0].pid != packet.pid)
+                {
+                    self.valid = false;
+                }
             }
             ReaderEvent::Continuity { .. } => (),
-            ReaderEvent::Source(source) => match source.event() {
-                TraceEvent::Pat(table)
+            ReaderEvent::Source(source) => match &source.0 {
+                SourceEventKind::Pat(table)
                     if self.pat.is_none()
                         && table.programs.len() == 1
                         && table.source_sections.len() == 1
                         && !table.programs.as_slice()[0].is_network_pid() =>
                 {
-                    self.pat = Some(source.clone());
+                    self.pat = Some(table.clone());
                 }
-                TraceEvent::ProgramMap {
-                    map,
-                    active: true,
-                    configuration_epoch: 2,
-                } if self.map.is_none()
-                    && map.streams.len() == 1
-                    && matches!(
-                        map.streams.as_slice()[0].stream_type,
-                        stream_type::MPEG1_AUDIO
-                            | stream_type::MPEG2_AUDIO
-                            | stream_type::H264
-                            | stream_type::HEVC
-                    )
-                    && (map.pcr_pid == pid::NULL
-                        || map.pcr_pid == map.streams.as_slice()[0].pid) =>
+                SourceEventKind::ProgramMap(map)
+                    if self.map.is_none()
+                        && map.active
+                        && map.configuration_epoch == FIRST_MAP_CONFIGURATION_EPOCH
+                        && map.map.streams.len() == 1
+                        && matches!(
+                            map.map.streams.as_slice()[0].stream_type,
+                            stream_type::MPEG1_AUDIO
+                                | stream_type::MPEG2_AUDIO
+                                | stream_type::H264
+                                | stream_type::HEVC
+                        )
+                        && (map.map.pcr_pid == pid::NULL
+                            || map.map.pcr_pid == map.map.streams.as_slice()[0].pid) =>
                 {
-                    self.map = Some(source.clone());
+                    self.map = Some(map.clone());
                 }
-                TraceEvent::Pes(_) => self.pes += 1,
-                TraceEvent::Section(section) if section.crc_remainder() == Some(0) => (),
-                TraceEvent::Continuity {
-                    outcome: ContinuityOutcome::Null,
-                    ..
-                }
-                | TraceEvent::Finished => (),
+                SourceEventKind::Pes(packet) if !packet.is_unbounded_adts() => self.pes += 1,
+                SourceEventKind::Other(event) if matches!(&**event, TraceEvent::Section(section) if section.crc_remainder() == Some(0)) =>
+                    {}
+                SourceEventKind::Other(event)
+                    if matches!(
+                        &**event,
+                        TraceEvent::Continuity {
+                            outcome: ContinuityOutcome::Null,
+                            ..
+                        } | TraceEvent::Finished
+                    ) => {}
                 _ => self.valid = false,
             },
             _ => self.valid = false,
@@ -240,19 +251,19 @@ impl Capture {
         if self.width == 0 {
             return false;
         }
-        let (maximum_carriers, nals) = match packet.access_unit() {
+        let nals = match packet.access_unit() {
             AccessUnit::MpegAudio(frame)
                 if matches!(frame.header().layer, MpegLayer::I | MpegLayer::II)
                     && frame.header().bitrate_kbps != 0
                     && frame.header().frame_bytes() == Some(packet.payload().len()) =>
             {
-                (PES_CARRIERS, 0)
+                0
             }
             AccessUnit::Video(unit) => {
                 let Some(nals) = video::nals(unit) else {
                     return false;
                 };
-                (PES_CARRIERS, nals)
+                nals
             }
             _ => return false,
         };
@@ -270,7 +281,7 @@ impl Capture {
         let range = packet.elementary_range();
         if self.pes < self.frames + 1
             || pes.spans().is_empty()
-            || pes.spans().len() > maximum_carriers
+            || pes.spans().len() > PES_CARRIERS
             || pes.header.declared_packet_length == 0
             || usize::from(pes.header.declared_packet_length) + 6
                 != pes.header.as_bytes().len() + pes.payload_len
@@ -279,7 +290,7 @@ impl Capture {
                     || !stream_id::VIDEO.contains(&pes.header.stream_id)))
             || packet.epochs()
                 != (SourceEpochs {
-                    configuration: 2,
+                    configuration: FIRST_MAP_CONFIGURATION_EPOCH,
                     clock: 0,
                 })
             || pes.byte_run_epoch != 0
@@ -323,19 +334,31 @@ impl Capture {
         if consumed != pes.payload_len {
             return false;
         }
-        if packet.clock().and_then(|clock| clock.pts.exact).is_some()
+        if !self.record_checkpoint(packet, first, pes.spans().len()) {
+            return false;
+        }
+        let Some(total) = self.nals.checked_add(nals) else {
+            return false;
+        };
+        self.nals = total;
+        self.elementary = range.end;
+        self.frames += 1;
+        true
+    }
+
+    fn record_checkpoint(&mut self, packet: &Packet, first: u64, span_count: usize) -> bool {
+        if packet.clock().and_then(|clock| clock.pts.exact()).is_some()
             && let Some(pat) = first
                 .checked_sub((2 * self.width) as u64)
                 .and_then(|at| self.carrier(at))
             && let Some(pmt) = first
                 .checked_sub(self.width as u64)
                 .and_then(|at| self.carrier(at))
-            && let (Some(pat_source), Some(map)) = (&self.pat, &self.map)
-            && let TraceEvent::Pat(table) = pat_source.event()
+            && let (Some(table), Some(map)) = (&self.pat, &self.map)
             && pat.offset + self.width as u64 == pmt.offset
             && pmt.offset + self.width as u64 == first
             && pat.table(0, table.source_sections.as_slice()[0].as_ref())
-            && pmt.table(table.programs.as_slice()[0].pid, map.map().source.as_ref())
+            && pmt.table(table.programs.as_slice()[0].pid, map.map.source.as_ref())
         {
             if self.checkpoints.len() == self.maximum
                 || (self.checkpoints.is_empty()
@@ -344,13 +367,13 @@ impl Capture {
                 return false;
             }
             let mut carriers = BudgetVec::new(self.checkpoints.budget());
-            if carriers.try_reserve_exact(2 + pes.spans().len()).is_err()
+            if carriers.try_reserve_exact(2 + span_count).is_err()
                 || carriers.try_push(pat).is_err()
                 || carriers.try_push(pmt).is_err()
             {
                 return false;
             }
-            for index in 0..pes.spans().len() {
+            for index in 0..span_count {
                 let Some(carrier) = self.carrier(first + (index * self.width) as u64) else {
                     return false;
                 };
@@ -371,12 +394,6 @@ impl Capture {
                 return false;
             }
         }
-        let Some(total) = self.nals.checked_add(nals) else {
-            return false;
-        };
-        self.nals = total;
-        self.elementary = range.end;
-        self.frames += 1;
         true
     }
 
@@ -481,11 +498,8 @@ impl Direct {
                 self.carriers += 1;
             }
             ReaderEvent::Source(source) => match source.event() {
-                TraceEvent::Pat(table) => {
-                    // A typed PAT with a shared section measured +0.053% at capture and +0.147% at seal.
-                    let TraceEvent::Pat(original) = self.index.pat.event() else {
-                        return crate::refuse(Error::SourceMismatch);
-                    };
+                SourceEventView::Pat(table) => {
+                    let original = &self.index.pat;
                     if self.carriers != 1
                         || table.header != original.header
                         || table.source_sections.as_slice()[0].as_ref()
@@ -493,47 +507,63 @@ impl Direct {
                     {
                         return Err(Error::SourceMismatch);
                     }
-                    *source = self.index.pat.clone();
+                    *source = SourceEvent(SourceEventKind::Pat(self.index.pat.clone()));
                 }
-                TraceEvent::ProgramMap {
+                SourceEventView::ProgramMap {
                     map,
                     active: true,
-                    configuration_epoch: 2,
+                    configuration_epoch: FIRST_MAP_CONFIGURATION_EPOCH,
                 } => {
                     if self.carriers != 2
-                        || map.source.as_ref() != self.index.map.map().source.as_ref()
-                        || reader.lanes.len() != 1
+                        || map.source.as_ref() != self.index.map.map.source.as_ref()
+                        || reader.run.lanes.len() != 1
                     {
                         return Err(Error::SourceMismatch);
                     }
                     let checkpoint = &self.index.checkpoints.as_slice()[self.checkpoint];
-                    let pid = self.index.map.map().streams.as_slice()[0].pid;
+                    let pid = self.index.map.map.streams.as_slice()[0].pid;
                     let crate::reader::Transport::Reading {
                         stream: crate::reader::Stream::Open(stream),
                         ..
-                    } = &mut reader.transport
+                    } = &mut reader.run.transport
                     else {
                         return Err(Error::SourceMismatch);
                     };
                     stream.resume_elementary_offset(pid, checkpoint.elementary)?;
-                    reader.lanes.as_mut_slice()[0].resume_independent(
+                    reader.run.lanes.as_mut_slice()[0].resume_independent(
                         checkpoint.elementary,
                         checkpoint.frames,
                         checkpoint.nals,
                         self.index.map.clone(),
                     )?;
-                    reader.tracks.as_mut_slice()[0] = reader.lanes.as_slice()[0].track.clone();
-                    reader.map = Some(self.index.map.clone());
-                    reader.boundary = Some(self.index.map.clone());
-                    *source = self.index.map.clone();
+                    reader.run.tracks.as_mut_slice()[0] =
+                        reader.run.lanes.as_slice()[0].track.clone();
+                    reader.run.map = Some(self.index.map.clone());
+                    let map = SourceEvent(SourceEventKind::ProgramMap(self.index.map.clone()));
+                    reader.run.boundary = Some(map.clone());
+                    *source = map;
                     self.restored = true;
                 }
-                TraceEvent::Section(_) | TraceEvent::Pes(_) => (),
+                SourceEventView::Other(TraceEvent::Section(_)) | SourceEventView::Pes(_) => (),
                 _ => return Err(Error::SourceMismatch),
             },
             ReaderEvent::Continuity { .. } => (),
             _ => return Err(Error::SourceMismatch),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_capacity_is_the_same_for_every_source_length_and_target() {
+        let pool = Budget::new(1 << 20).unwrap();
+        for (length, expected) in [(564, 1), (3 * 564, 3), (u64::MAX, 16)] {
+            let capture = Capture::new(&pool, SourceId(1), length, 16).unwrap();
+            assert_eq!(capture.maximum, expected);
+        }
     }
 }

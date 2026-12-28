@@ -25,10 +25,9 @@ use triergon_isobmff::{
     payload::{SampleReader, SourcePacket},
 };
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CachedDescription {
-    pub(crate) track: u32,
-    pub(crate) description: u32,
-    pub(crate) revision: u64,
+struct CachedDescription {
+    description: u32,
+    revision: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,7 +62,7 @@ pub(crate) enum SeekReplay {
 /// The MP4 demuxer over one plan: the engine of [`Engine::Mp4`](crate::Engine::Mp4).
 #[derive(Debug)]
 // Fields in the order the compiler chose for them, held by `repr(C)`.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct Mp4Engine {
     pub(crate) plan: PreparedMp4,
     /// The sample being read, as `(track index, reader)`.
@@ -72,7 +71,7 @@ pub struct Mp4Engine {
     pub(crate) progressive: Option<progressive::ProgressiveState>,
     /// The front read boundary, once a packet reached it.
     front_boundary: Option<FrontReadBoundary>,
-    pub(crate) configs: [Option<CachedDescription>; MAXIMUM_TRACKS],
+    configs: [Option<CachedDescription>; MAXIMUM_TRACKS],
     pub(crate) seek: SeekReplay,
     pub(crate) input: InputCursor,
     /// The media a demux-order replay serves from memory, until it is read.
@@ -88,6 +87,8 @@ pub struct Mp4Engine {
 
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<Mp4Engine>() <= 7_344);
+#[cfg(all(target_arch = "arm", target_os = "linux"))]
+const _: () = assert!(size_of::<Mp4Engine>() <= 5_768);
 
 impl Mp4Engine {
     /// An engine over `plan`, which must have been indexed from `input`'s source,
@@ -242,19 +243,25 @@ impl Mp4Engine {
         &self,
         at_track: usize,
         occurrence: &PacketOccurrence,
-    ) -> Result<Option<[u8; 10]>> {
+    ) -> Result<Option<crate::mp4::SampleTrim>> {
         if occurrence.source.fragment_flags.is_some() && occurrence.source.ordinal == 1 {
             let samples = self.plan.tracks.as_slice()[at_track].fragment_aac_trim;
-            return Ok((samples != 0).then(|| {
-                let mut trim = [0; 10];
-                trim[..4].copy_from_slice(&samples.to_le_bytes());
-                trim
+            return Ok((samples != 0).then_some(crate::mp4::SampleTrim {
+                start: samples,
+                end: 0,
             }));
         }
         match &self.plan.encoded_edits {
             Some(plans) => plans.as_slice()[at_track]
                 .as_ref()
-                .map_or(Ok(None), |plan| plan.skip_samples(&occurrence.source)),
+                .map_or(Ok(None), |plan| {
+                    Ok(plan.skip_samples(&occurrence.source)?.map(
+                        |[a, b, c, d, e, f, g, h, _, _]| crate::mp4::SampleTrim {
+                            start: u32::from_le_bytes([a, b, c, d]),
+                            end: u32::from_le_bytes([e, f, g, h]),
+                        },
+                    ))
+                }),
             None => Ok(None),
         }
     }
@@ -270,7 +277,7 @@ impl Mp4Engine {
             Some(cursor) => Some(cursor.take_occurrence()?),
             None => self.plan.demux_row(self.row).cloned(),
         };
-        let encoded_skip_samples = occurrence.as_ref().map_or(Ok(None), |occurrence| {
+        let sample_trim = occurrence.as_ref().map_or(Ok(None), |occurrence| {
             self.skip_samples(at_track, occurrence)
         })?;
         if occurrence.is_some() && source.sample.range.is_empty() {
@@ -290,7 +297,7 @@ impl Mp4Engine {
             source,
             configuration: cfg,
             occurrence,
-            encoded_skip_samples,
+            sample_trim,
         }))))
     }
 
@@ -308,15 +315,12 @@ impl Mp4Engine {
         state.poll(&mut continuation, w, c)
     }
 
-    fn poll_unavailable_first(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<EngineStep> {
-        let start = self
-            .plan
-            .unavailable_first
-            .as_ref()
-            .ok_or(Error::Invalid("missing first sample declaration"))?
-            .sample
-            .range
-            .start;
+    fn poll_unavailable_first(
+        &mut self,
+        start: u64,
+        w: &mut WorkBudget,
+        c: &AtomicBool,
+    ) -> Result<EngineStep> {
         let within_source = if self.plan.demux_recovery {
             Error::Invalid("first demux sample starts before the physical end of the source")
         } else {
@@ -360,28 +364,12 @@ impl Mp4Engine {
         }
     }
 
-    fn poll_packet(
+    fn publish_pending(
         &mut self,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
         cursor: Option<&mut PacketCursor<'_>>,
+        at_track: usize,
+        step: Step<RecoverySampleRead>,
     ) -> Result<EngineStep> {
-        // The sample reader stays parked here while it waits for input or work.
-        let (at_track, reader) = self
-            .packet
-            .as_mut()
-            .ok_or(Error::Invalid("pending sample missing"))?;
-        let at_track = *at_track;
-        let step = if self.plan.demux_recovery && self.plan.demux_row(self.row).is_some() {
-            reader.poll_recovery(&mut self.input, w, c)?
-        } else {
-            match reader.poll(&mut self.input, w, c)? {
-                Step::Ready(packet) => Step::Ready(RecoverySampleRead::Complete(packet)),
-                Step::NeedInput(r) => Step::NeedInput(r),
-                Step::Yield => Step::Yield,
-                Step::End(at) => Step::End(at),
-            }
-        };
         match step {
             Step::Ready(RecoverySampleRead::Complete(source)) => {
                 let event = self.emit_packet(at_track, source, cursor)?;
@@ -397,7 +385,7 @@ impl Mp4Engine {
                     .ok_or(Error::Invalid("short packet needs a demux occurrence"))?
                     .clone();
                 occurrence.demux.flags |= 2;
-                let encoded_skip_samples = self.skip_samples(at_track, &occurrence)?;
+                let sample_trim = self.skip_samples(at_track, &occurrence)?;
                 self.packet = None;
                 self.ended_short = true;
                 Ok(EngineStep::Event(Event::Mp4(Mp4Event::ShortPacket(
@@ -405,7 +393,7 @@ impl Mp4Engine {
                         prefix,
                         configuration,
                         occurrence,
-                        encoded_skip_samples,
+                        sample_trim,
                     },
                 ))))
             }
@@ -413,6 +401,24 @@ impl Mp4Engine {
             Step::Yield => Ok(EngineStep::Yield),
             Step::End(_) => Err(Error::Truncated),
         }
+    }
+
+    fn read_pending(
+        reader: &mut SampleReader,
+        input: &mut InputCursor,
+        recover: bool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Step<RecoverySampleRead>> {
+        if recover {
+            return reader.poll_recovery(input, work, cancel);
+        }
+        Ok(match reader.poll(input, work, cancel)? {
+            Step::Ready(packet) => Step::Ready(RecoverySampleRead::Complete(packet)),
+            Step::NeedInput(request) => Step::NeedInput(request),
+            Step::Yield => Step::Yield,
+            Step::End(end) => Step::End(end),
+        })
     }
 
     /// One packet of a run of empty demux packets at the front read boundary.
@@ -470,7 +476,6 @@ impl Mp4Engine {
         let cfg = self.plan.tracks.as_slice()[at]
             .configuration(row.sample.description_index, revision)?;
         self.configs[at] = Some(CachedDescription {
-            track: row.track_id,
             description: row.sample.description_index,
             revision,
         });
@@ -488,11 +493,12 @@ impl Mp4Engine {
         mut cursor: Option<&mut PacketCursor<'_>>,
     ) -> Result<EngineStep> {
         if self.ended_short {
+            // Check cursor failure and cancellation without consuming input.
             self.input.read_into(&mut [], w, c)?;
             return Ok(EngineStep::End);
         }
-        if self.plan.unavailable_first.is_some() {
-            return self.poll_unavailable_first(w, c);
+        if let Some(row) = &self.plan.unavailable_first {
+            return self.poll_unavailable_first(row.sample.range.start, w, c);
         }
         if let Some((packet, remaining)) = self.empty_run
             && self.front_boundary == Some(packet.boundary)
@@ -502,8 +508,11 @@ impl Mp4Engine {
         if self.media_cache_fill.is_some() {
             return self.fill_media_cache(w, c);
         }
-        if self.packet.is_some() {
-            return self.poll_packet(w, c, cursor);
+        if let Some((at, reader)) = &mut self.packet {
+            let at = *at;
+            let recover = self.plan.demux_recovery && self.plan.demux_row(self.row).is_some();
+            let step = Self::read_pending(reader, &mut self.input, recover, w, c)?;
+            return self.publish_pending(cursor, at, step);
         }
         match &mut self.seek {
             SeekReplay::Forward => {}
@@ -566,22 +575,15 @@ impl Mp4Engine {
         }
         let at = self
             .plan
-            .tracks
-            .as_slice()
-            .iter()
-            .position(|t| t.snapshot.track_id == row.track_id)
+            .track_index(row.track_id)
             .ok_or(Error::Invalid("sample track missing"))?;
-        let changed = self.configs[at].is_none_or(|d| {
-            d.track != row.track_id || d.description != row.sample.description_index
-        });
-        if changed {
+        if self.configs[at].is_none_or(|d| d.description != row.sample.description_index) {
             return self.publish_configuration(at, &row, w);
         }
         let sequential = !self.input.capabilities().random_access;
         let position = self.input.position();
         if sequential && position < row.sample.range.start {
-            let count = usize::try_from((row.sample.range.start - position).min(usize::MAX as u64))
-                .map_err(|_| Error::Overflow)?;
+            let count = usize::try_from(row.sample.range.start - position).unwrap_or(usize::MAX);
             // Discard charges the byte work itself. With a one-unit quantum
             // that unit must reach the input cursor for the gap to advance.
             return match self.input.read_discard(count, w, c)? {
@@ -593,6 +595,7 @@ impl Mp4Engine {
         w.take(1);
         if sequential && position > row.sample.range.start {
             if let Some(payload) = self.plan.cached_payload(&row.sample.range)? {
+                // Check cursor failure and cancellation without consuming input.
                 self.input.read_into(&mut [], w, c)?;
                 if payload.len() > self.maximum_packet {
                     return Err(Error::Limit {
@@ -671,10 +674,12 @@ impl Mp4Engine {
                 )?,
             }
         };
-        self.packet = Some((at, packet));
+        let (_, reader) = self.packet.insert((at, packet));
         if w.remaining() == 0 {
             return Ok(EngineStep::Yield);
         }
-        self.poll_packet(w, c, cursor)
+        let recover = self.plan.demux_recovery && self.plan.demux_row(self.row).is_some();
+        let step = Self::read_pending(reader, &mut self.input, recover, w, c)?;
+        self.publish_pending(cursor, at, step)
     }
 }

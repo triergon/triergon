@@ -1,14 +1,11 @@
 //! Sample payloads. [`SampleReader`] reads one sample's bytes through the caller's input
 //! cursor into a [`SourcePacket`], and [`TerminalMdat`] bounds samples in a final `mdat`
 //! whose length is not known.
-use crate::{
-    Sample,
-    boxes::BoxHeader,
-    compat::mov::field_recovery::{RecoverySampleExtent, RecoverySampleRead, ShortSample},
-};
+use crate::{Sample, boxes::BoxHeader};
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{
-    BudgetVec, Bytes, Error, InputCursor, InputToken, Result, SourceId, Step, WorkBudget,
+    BudgetVec, Bytes, Error, InputCursor, InputToken, Result, SourceId, SourceLocation, Step,
+    WorkBudget,
 };
 
 /// One sample and its payload, from [`SampleReader`].
@@ -23,6 +20,41 @@ pub struct SourcePacket {
     pub source: SourceId,
     /// The input token of the read that produced it.
     pub token: InputToken,
+}
+
+/// The bytes of a sample that exist before its source ends, at least one, from
+/// [`SampleReader::poll_recovery`]. The declared sample and the place the source ended are
+/// kept apart.
+#[derive(Clone, Debug)]
+pub struct ShortSample {
+    /// The sample as the table declares it, its range unchanged.
+    pub declared: Sample,
+    /// The bytes read before the source ended: a nonempty prefix of the declared range.
+    pub payload: Bytes,
+    /// Where the source ended, as the input reported it.
+    pub end: SourceLocation,
+    /// The input token of the read.
+    pub token: InputToken,
+}
+
+/// The result of [`SampleReader::poll_recovery`].
+#[derive(Debug)]
+pub enum RecoverySampleRead {
+    /// The whole declared sample was read.
+    Complete(SourcePacket),
+    /// The source ended inside the sample after at least one byte.
+    Short(ShortSample),
+}
+
+/// The media extent a recovery read is checked against, for
+/// [`SampleReader::new_recovery`].
+#[derive(Debug)]
+pub enum RecoverySampleExtent {
+    /// A finite `mdat` payload extent in absolute file offsets; the sample must lie inside
+    /// it.
+    Finite(Range<u64>),
+    /// A terminal size-zero `mdat`; the sample must start at or after its payload.
+    Terminal(TerminalMdat),
 }
 
 /// A top-level size-zero `mdat`, which runs to the end of a source of unknown length.
@@ -136,7 +168,7 @@ impl SampleReader {
         terminal.require_sample(&sample)?;
         Self::new_checked(input, sample, maximum_packet, ReadMode::Reserved)
     }
-    /// A reader for the FFmpeg-compatible recovery view, whose
+    /// A reader whose
     /// [`poll_recovery`](Self::poll_recovery) returns what exists of a sample cut off by
     /// the end of the source. The sample may end past the known source length if it
     /// starts before it.
@@ -218,7 +250,7 @@ impl SampleReader {
     }
     /// [`poll`](Self::poll), except that a source ending inside the sample after at least
     /// one copied byte returns those bytes as [`RecoverySampleRead::Short`] instead of
-    /// failing, as FFmpeg's MOV demuxer returns the part of a sample that exists.
+    /// failing.
     pub fn poll_recovery(
         &mut self,
         input: &mut InputCursor,
@@ -245,7 +277,7 @@ impl SampleReader {
                         declared: self.sample.clone(),
                         payload: self.freeze_buffer()?,
                         end,
-                        token: self.token.clone(),
+                        token: self.token,
                     }))
                 }
             })
@@ -352,7 +384,7 @@ impl SampleReader {
             sample: self.sample.clone(),
             payload,
             source: self.source,
-            token: self.token.clone(),
+            token: self.token,
         }
     }
     fn freeze_buffer(&mut self) -> Result<Bytes> {
@@ -482,7 +514,7 @@ mod terminal_mdat_tests {
         let r = input.request();
         let bytes = Bytes::copy_from_slice(&b, b"terminaldata").unwrap();
         input
-            .provide_owned(InputWindow::new(r.source, r.token.clone(), r.offset, bytes).unwrap())
+            .provide_owned(InputWindow::new(r.source, r.token, r.offset, bytes).unwrap())
             .unwrap();
         let used = b.used();
         assert!(matches!(

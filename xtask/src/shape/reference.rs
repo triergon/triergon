@@ -107,7 +107,7 @@ fn compile_harfbuzz(cache: &Path, harfbuzz: &Path) -> Result<PathBuf, String> {
         .arg(harfbuzz.join("src/harfbuzz.cc"))
         .arg("-o")
         .arg(&object))?;
-    let data = fs::read(&object).map_err(|e| format!("{}: {e}", object.display()))?;
+    let data = crate::files::read(&object)?;
     json::write(&record, &compiled(&sha256::hex(&data)))?;
     Ok(object)
 }
@@ -122,7 +122,7 @@ pub fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, S
     let prefix = cache.join("install");
     let lib = prefix.join("lib");
     let pkgconfig = lib.join("pkgconfig");
-    fs::create_dir_all(&pkgconfig).map_err(|e| format!("{}: {e}", pkgconfig.display()))?;
+    crate::files::make_directory(&pkgconfig)?;
     let make = |dir: &Path, args: &[&str]| {
         run(Command::new("make")
             .arg(format!("-j{jobs}"))
@@ -148,7 +148,7 @@ pub fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, S
     let _ = fs::remove_file(&archive);
     run(Command::new("ar").arg("rcs").arg(&archive).arg(&object))?;
     let include = prefix.join("include/harfbuzz");
-    fs::create_dir_all(&include).map_err(|e| format!("{}: {e}", include.display()))?;
+    crate::files::make_directory(&include)?;
     for entry in fs::read_dir(harfbuzz.join("src")).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         let name = path

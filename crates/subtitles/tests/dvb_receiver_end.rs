@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, WorkBudget};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{Decoder, Options, Subtitle};
 use triergon_subtitles::dvb::Size;
 
@@ -23,7 +24,12 @@ fn receive(pool: &Budget, bytes: &[u8], check: impl FnOnce(Subtitle<'_>)) {
     let mut decoder = Decoder::new(pool, &[0, 1, 0, 2, 0x14], Options::default());
     let mut work = WorkBudget::new(u64::MAX);
     let subtitle = decoder
-        .decode(bytes, Some(1_000_000), &mut work, &AtomicBool::new(false))
+        .decode(
+            bytes,
+            PacketClock::from_microseconds(Some(1_000_000)),
+            &mut work,
+            &AtomicBool::new(false),
+        )
         .unwrap()
         .subtitle()
         .expect("presented display set");

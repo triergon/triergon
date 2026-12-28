@@ -24,7 +24,7 @@ fn entry(pool: &Budget, extensions: &[u8], at: u64) -> SampleDescription {
     SampleDescription::parse(raw, 1).unwrap()
 }
 fn job(d: &SampleDescription, limits: Limits) -> SampleEntryHeaderJob {
-    SampleEntryHeaderJob::new(d, EntryLayout::Visual, limits, SampleEntryHeaderProfile).unwrap()
+    SampleEntryHeaderJob::new(d, EntryLayout::Visual, limits).unwrap()
 }
 fn finish(mut j: SampleEntryHeaderJob, quantum: u64) -> Result<SampleEntryHeader> {
     let cancel = AtomicBool::new(false);
@@ -202,7 +202,7 @@ fn later_malformed_source_header_wins_over_earlier_demux_rejection() {
     let d = entry(&pool, &raw, 0);
     assert_eq!(
         finish(job(&d, Limits::default()), 1).unwrap_err(),
-        Error::Truncated
+        Error::Invalid("child box exceeds parent")
     );
 }
 #[test]
@@ -223,10 +223,7 @@ fn count_limit_stays_source_error_after_a_demux_rejection() {
             1
         )
         .unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("child boxes")
     );
 }
 #[test]

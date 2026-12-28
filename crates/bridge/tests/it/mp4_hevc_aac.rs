@@ -12,7 +12,7 @@ use triergon_playback::{
 };
 
 #[test]
-fn real_hevc_mp4_packets_frame_as_annex_b_from_their_source_bytes() {
+fn hevc_mp4_packets_frame_as_annex_b_from_their_source_bytes() {
     let (mut p, b, _, _) = player(
         include_bytes!("../../../playback/tests/fixtures/mp4/encoded-hevc-aac-front.mp4"),
         false,
@@ -38,7 +38,7 @@ fn real_hevc_mp4_packets_frame_as_annex_b_from_their_source_bytes() {
     }
 }
 
-fn aac_fixture_player() -> (Player<ByteSource>, Budget, Bytes, u64) {
+fn aac_fixture_player() -> (QueuedPlayer<ByteSource>, Budget, Bytes, u64) {
     use triergon_isobmff::config::ConfigurationLimits;
     use triergon_isobmff::{CursorStatus, compat::mov::encoded::*};
     let raw = include_bytes!("../../../playback/tests/fixtures/mp4/encoded-avc-aac-front.mp4");
@@ -99,7 +99,7 @@ fn aac_fixture_player() -> (Player<ByteSource>, Budget, Bytes, u64) {
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
     while !index.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
     let plan = index.finish().unwrap();
-    let player = Player::new(
+    let player = QueuedPlayer::new_queued(
         Engine::mp4(opened.input, plan, 1 << 20).unwrap(),
         opened.source,
         Selection::All,
@@ -125,7 +125,7 @@ fn aac_packets() -> (Vec<Mp4Packet>, Budget, Bytes, u64) {
 }
 
 #[test]
-fn real_aac_mp4_adts_bridge_uses_source_asc_and_keeps_whole_raw_packet() {
+fn aac_mp4_adts_bridge_uses_source_asc_and_keeps_whole_raw_packet() {
     use triergon_framing::{
         BuildStep,
         aac::{AacAscParser, AacConfigLimits, AacSource},
@@ -171,11 +171,12 @@ fn real_aac_mp4_adts_bridge_uses_source_asc_and_keeps_whole_raw_packet() {
                 break x;
             }
         };
-        assert_eq!(o.source.source.sample, sample);
-        assert_eq!(o.source.source.payload.as_ref(), bytes.as_ref());
-        assert_eq!(o.adts.payload_bytes().unwrap().as_ref(), bytes.as_ref());
-        assert_eq!(o.adts.constructed_header().coded_frequency_hz(), Some(core));
-        assert_eq!(o.adts.payload_source().offset, sample.range.start);
+        let original = job.into_source();
+        assert_eq!(original.source.sample, sample);
+        assert_eq!(original.source.payload.as_ref(), bytes.as_ref());
+        assert_eq!(o.payload_bytes().as_ref(), bytes.as_ref());
+        assert_eq!(o.constructed_header().coded_frequency_hz(), Some(core));
+        assert_eq!(o.payload_source().offset, sample.range.start);
     }
 }
 
@@ -215,7 +216,7 @@ fn aac_bridge_refuses_configuration_change_before_packet_conversion() {
 }
 
 #[test]
-fn mp4_playback_feeds_real_simulator_decoders_across_clock_and_seek() {
+fn mp4_playback_feeds_decoder_sessions_across_clock_changes_and_seek() {
     use triergon_core::Rounding;
     use triergon_framing::aac::{AacAscParser, AacConfigLimits, AacSource};
     use triergon_session::{
@@ -228,7 +229,7 @@ fn mp4_playback_feeds_real_simulator_decoders_across_clock_and_seek() {
     let mut video = VideoSession::new(QueueLimits::VIDEO);
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
     let selection = StreamSelection {
-        video: VideoCodec::H264,
+        video: Some(VideoCodec::H264),
         audio: Some(AudioCodec::Aac),
     };
     selection.load(&mut video, &mut audio, &[]).unwrap();
@@ -291,13 +292,13 @@ fn mp4_playback_feeds_real_simulator_decoders_across_clock_and_seek() {
                 b"mp4a" => {
                     let mut job = aac_bridge.packet(packet.clone()).unwrap();
                     let unit = ready(|work| job.step(work, &cancel).unwrap());
-                    audio.feed(unit.adts.bytes().as_ref(), pts).unwrap();
+                    audio.feed(unit.bytes().as_ref(), pts).unwrap();
                 }
                 codec => panic!("unexpected fixture codec {codec:?}"),
             }
         }
-        video.end_of_stream();
-        audio.end_of_stream();
+        video.finish();
+        audio.finish();
         let mut pcm = PcmBlock::default();
         assert!(!video.step(Some(-1)));
         assert_eq!(audio.pull(Some(-1), 0, &mut pcm), 0);
@@ -337,8 +338,8 @@ fn mp4_playback_feeds_real_simulator_decoders_across_clock_and_seek() {
                     .unwrap()
             );
             assert!(outputs.iter().all(|out| !player.current(out)));
-            video.flush();
-            audio.flush();
+            video.reset();
+            audio.reset();
             assert_eq!(video.latest().unwrap().sequence, second.sequence);
             reference = Some((first, second, pcm));
         } else {

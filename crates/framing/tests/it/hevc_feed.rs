@@ -208,10 +208,7 @@ fn bad_tails_headers_limits_and_cancel_do_not_publish() {
     let mut job = config.job(&two, one).unwrap();
     assert_eq!(
         job.step(&mut WorkBudget::new(2), &OFF).err(),
-        Some(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Some(Error::Policy("HEVC sample NAL unit count"))
     );
     let mut job = config.job(&two, LIMITS).unwrap();
     assert!(matches!(

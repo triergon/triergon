@@ -7,7 +7,7 @@
 //! [`BitmapTransform::restore`] rebuilds the matrix the bitmap is drawn with.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use triergon_core::round_ties_even_i32;
+use crate::geometry::round_ties_even_i32;
 
 use crate::fp;
 use crate::geometry::{Rect, Vector};
@@ -237,6 +237,8 @@ impl BitmapTransform {
         m[1][1] = f64::from(self.y.y) * q_y;
         let qmx = self.x.x.abs() + self.x.y.abs();
         let qmy = self.y.x.abs() + self.y.y.abs();
+        // A transform whose x and y quantise to nothing divides by zero here:
+        // the matrix fills with NaN, and no outline is in range under it.
         let scale_z = 1.0 / POSITION_PRECISION / f64::from(qmx.max(qmy));
         m[2][0] = f64::from(self.z.x) * q_x * scale_z;
         m[2][1] = f64::from(self.z.y) * q_y * scale_z;

@@ -6,7 +6,7 @@
 //! packet of the frame after them, and bytes after the last frame form a last,
 //! incomplete packet, as FFmpeg's demuxer delivers them.
 //!
-//! # Gapless trim (`compat::mpeg`)
+//! # Gapless trim
 //!
 //! A LAME extension written by LAME or by FFmpeg (encoder string starting `LAME`,
 //! `Lavf` or `Lavc`) trims the stream as FFmpeg 9.0.2 does: the first packet drops
@@ -76,8 +76,16 @@ impl MpegAudio {
         self.first.map_or(1152, |h| h.samples_per_frame())
     }
 
+    /// The information frame, unless the source length contradicts it: then neither the
+    /// duration nor a seek rests on it.
+    fn trusted_info(&self) -> Option<&InfoFrame> {
+        self.info.as_ref().filter(|info| info.consistent)
+    }
+
     fn audio_frames(&self) -> Option<u64> {
-        self.info.and_then(|info| info.frame.frames).map(u64::from)
+        self.trusted_info()
+            .and_then(|info| info.frame.frames)
+            .map(u64::from)
     }
 
     /// Average bytes per audio frame: the information frame's counts, else the first
@@ -220,7 +228,7 @@ impl Syntax for MpegAudio {
     }
 
     fn duration(&self) -> Option<u64> {
-        let info = self.info.filter(|info| info.consistent)?;
+        let info = self.trusted_info()?;
         let total = u64::from(info.frame.frames?) * u64::from(self.samples_per_frame());
         let trim = info.frame.lame.map_or(0, |tag| {
             u64::from(tag.encoder_delay) + u64::from(tag.encoder_padding)
@@ -244,7 +252,7 @@ impl Syntax for MpegAudio {
 
     fn plan_seek(&self, target: u64, context: SeekContext) -> Plan {
         if target == 0 && self.info.is_some() {
-            return Plan::Scan;
+            return Plan::Scan(context.audio_start);
         }
         let spf = u64::from(self.samples_per_frame());
         if let (Some(info), Some(frames)) = (self.info, self.audio_frames())
@@ -253,18 +261,24 @@ impl Syntax for MpegAudio {
         {
             let total = frames * spf;
             let percent = (target.min(total) * 100 / total).min(99) as usize;
-            let offset = info.offset + u64::from(toc[percent]) * u64::from(bytes) / 256;
+            let offset = info
+                .offset
+                .saturating_add(u64::from(toc[percent]) * u64::from(bytes) / 256);
             return Plan::Estimate {
                 offset,
                 basis: SeekBasis::Toc,
+                start: context.audio_start,
             };
         }
         match self.frame_bytes(context) {
             Some(frame_bytes) => Plan::Estimate {
-                offset: context.audio_start + ((target / spf) as f64 * frame_bytes) as u64,
+                offset: context
+                    .audio_start
+                    .saturating_add(((target / spf) as f64 * frame_bytes) as u64),
                 basis: SeekBasis::Bitrate,
+                start: context.audio_start,
             },
-            None => Plan::Scan,
+            None => Plan::Scan(context.audio_start),
         }
     }
 
@@ -300,16 +314,6 @@ impl Syntax for MpegAudio {
                 .frame_bytes(context)
                 .map_or(0, |bytes| (into as f64 / bytes).round() as u64),
         };
-        frame * spf
-    }
-
-    fn reset(&mut self) {
-        *self = MpegAudio {
-            first: None,
-            info: None,
-            gapless: None,
-        };
+        frame.saturating_mul(spf)
     }
 }
-
-impl crate::Format for MpegAudio {}

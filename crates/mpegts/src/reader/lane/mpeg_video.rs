@@ -3,13 +3,20 @@
 //! H.262 §§6.2.1–6.2.4 and Table 6-1 define the start codes and header
 //! fields. H.222.0 Table 2-34 identifies stream types 1 and 2; PES alignment
 //! alone never proves a picture boundary. Slice payloads remain coded bytes.
-use super::{Piece, pes_storage::Storage};
-use crate::pes::{Pes, stream_id};
+use super::{Piece, SpanCursor, pes_storage::Output};
+use crate::pes::stream_id;
 use crate::psi::stream_type;
 use crate::reader::{MpegPictureCoding, MpegVideoPicture};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_bitstream::bits_at;
-use triergon_core::{BudgetVec, Bytes, Error, Result, Time, WorkBudget};
+use triergon_core::{BudgetVec, Error, Result, Time, WorkBudget};
+
+// H.262 Table 6-1 start-code suffixes.
+const PICTURE_START: u8 = 0x00;
+const SEQUENCE_HEADER: u8 = 0xb3;
+const EXTENSION_START: u8 = 0xb5;
+const SEQUENCE_END: u8 = 0xb7;
+const GROUP_START: u8 = 0xb8;
 
 const PROFILE: Error =
     Error::Unsupported("MPEG video requires one supported picture in an aligned finite PES");
@@ -27,21 +34,12 @@ enum Phase {
 }
 
 #[derive(Default)]
-enum Output {
-    #[default]
-    Scanning,
-    Borrowing,
-    Auditing(Storage),
-    Copying(BudgetVec<u8>),
-}
-
-#[derive(Default)]
 pub(super) struct Reader {
     scan: usize,
-    span: usize,
-    offset: usize,
+    bytes: SpanCursor,
     prefix: u32,
     header: [u8; 12],
+    scanned: bool,
     output: Output,
     start: usize,
     phase: Phase,
@@ -67,7 +65,10 @@ impl Reader {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        let piece = pieces.as_slice().last().ok_or(Error::Truncated)?;
+        let piece = pieces
+            .as_slice()
+            .last()
+            .ok_or(Error::Internal("MPEG-TS video lane has no PES"))?;
         let pes = piece.source.pes();
         if !stream_id::VIDEO.contains(&pes.header.stream_id)
             || pes.header.declared_packet_length == 0
@@ -80,28 +81,28 @@ impl Reader {
         }
         // Scan source spans directly. Only the fixed header prefix is retained;
         // coded slices are never staged in a PES-sized parsing buffer.
-        while matches!(self.output, Output::Scanning) && self.scan < pes.payload_len {
+        while !self.scanned && self.scan < pes.payload_len {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             if !work.try_charge(1) {
                 return Ok(None);
             }
-            let span = pes.spans().get(self.span).ok_or(Error::Truncated)?;
-            let byte = *span.as_ref().get(self.offset).ok_or(Error::Truncated)?;
+            let span = pes
+                .spans()
+                .get(self.bytes.span)
+                .ok_or(Error::Truncated)?
+                .as_ref();
+            let byte = *span.get(self.bytes.offset).ok_or(Error::Truncated)?;
             let at = self.scan;
             let relative = at - self.start;
             if relative < self.header.len() {
                 self.header[relative] = byte;
             }
             self.prefix = (self.prefix << 8 | u32::from(byte)) & 0x00ff_ffff;
-            self.offset += 1;
+            self.bytes.advance(1, span.len());
             self.scan += 1;
-            if self.offset == span.as_ref().len() {
-                self.span += 1;
-                self.offset = 0;
-            }
-            if self.scan == 4 && self.header[..4] != [0, 0, 1, 0xb3] {
+            if self.scan == 4 && self.header[..4] != [0, 0, 1, SEQUENCE_HEADER] {
                 return Err(PROFILE);
             }
             if at >= self.start + 6 && self.prefix == 1 {
@@ -112,7 +113,7 @@ impl Reader {
                 self.header[..3].copy_from_slice(&[0, 0, 1]);
             }
         }
-        if matches!(self.output, Output::Scanning) {
+        if !self.scanned {
             if !work.try_charge(1) {
                 return Ok(None);
             }
@@ -120,15 +121,12 @@ impl Reader {
             if self.slices == 0 || !matches!(self.phase, Phase::End) {
                 return Err(PROFILE);
             }
-            self.output = if pes.spans().len() == 1 {
-                Output::Borrowing
-            } else {
-                Output::Auditing(Storage::new(pes, pieces, Some(pes.payload_len))?)
-            };
-            self.span = 0;
-            self.offset = 0;
+            self.scanned = true;
         }
-        let Some(bytes) = self.materialize(pes, pieces, work, cancel)? else {
+        let Some(bytes) = self
+            .output
+            .step::<0>(pes, pieces, pes.payload_len, work, cancel)?
+        else {
             return Ok(None);
         };
         let (numerator, denominator) = match self.rate {
@@ -169,69 +167,10 @@ impl Reader {
         )
     }
 
-    // The public packet owns contiguous AU bytes. Coalesce only after syntax
-    // validation, under the same pool and work budget as the retained PES.
-    // A single source span keeps its original allocation without copying.
-    fn materialize(
-        &mut self,
-        pes: &Pes,
-        pieces: &BudgetVec<Piece>,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<Bytes>> {
-        if matches!(self.output, Output::Borrowing) {
-            return Ok(Some(pes.spans()[0].payload_bytes()?));
-        }
-        if let Output::Auditing(storage) = &mut self.output {
-            if !storage.step(pes, work, cancel)? {
-                return Ok(None);
-            }
-            storage.check_limit(pieces.budget())?;
-            if !work.try_charge(1) {
-                return Ok(None);
-            }
-            let mut buffer = BudgetVec::new(pieces.budget());
-            buffer.try_reserve_exact(pes.payload_len)?;
-            self.output = Output::Copying(buffer);
-        }
-        let Output::Copying(buffer) = &mut self.output else {
-            return Err(Error::Truncated);
-        };
-        while let Some(span) = pes.spans().get(self.span) {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let source = span.as_ref();
-            let count = work.take((source.len() - self.offset).min(4096) as u64) as usize;
-            if count == 0 {
-                return Ok(None);
-            }
-            buffer.try_extend_from_slice(&source[self.offset..self.offset + count])?;
-            self.offset += count;
-            if self.offset == source.len() {
-                self.span += 1;
-                self.offset = 0;
-            }
-        }
-        if !work.try_charge(1) {
-            return Ok(None);
-        }
-        let Output::Copying(buffer) = std::mem::take(&mut self.output) else {
-            return Err(Error::Truncated);
-        };
-        match buffer.freeze() {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) => {
-                self.output = Output::Copying(error.value);
-                Err(error.error)
-            }
-        }
-    }
-
     fn unit(&mut self, code: u8, data: &[u8], length: usize, stream_type: u8) -> Result<()> {
         let bits = |at, width| bits_at(data, at, width).ok_or(Error::Truncated);
         match (&self.phase, code) {
-            (Phase::Sequence, 0xb3) => {
+            (Phase::Sequence, SEQUENCE_HEADER) => {
                 if length != 8 || bits(50, 1)? != 1 || bits(62, 2)? != 0 {
                     return Err(PROFILE);
                 }
@@ -254,7 +193,7 @@ impl Reader {
                 }
                 self.phase = Phase::AfterSequence;
             }
-            (Phase::AfterSequence, 0xb5) if stream_type == stream_type::MPEG2_VIDEO => {
+            (Phase::AfterSequence, EXTENSION_START) if stream_type == stream_type::MPEG2_VIDEO => {
                 // Main Profile, progressive 4:2:0, base dimensions and frame rate.
                 if length != 6
                     || bits(0, 4)? != 1
@@ -270,13 +209,13 @@ impl Reader {
                 self.mpeg2 = true;
                 self.phase = Phase::Setup;
             }
-            (Phase::AfterSequence | Phase::Setup, 0xb8) => {
+            (Phase::AfterSequence | Phase::Setup, GROUP_START) => {
                 if length != 4 || bits(12, 1)? != 1 || bits(27, 5)? != 0 {
                     return Err(PROFILE);
                 }
                 self.phase = Phase::Group;
             }
-            (Phase::AfterSequence | Phase::Setup | Phase::Group, 0x00)
+            (Phase::AfterSequence | Phase::Setup | Phase::Group, PICTURE_START)
                 if stream_type == stream_type::MPEG1_VIDEO || self.mpeg2 =>
             {
                 // H.262 §6.2.3: predictive headers carry forward and, for B,
@@ -300,7 +239,7 @@ impl Reader {
                     Phase::Slices
                 };
             }
-            (Phase::Coding, 0xb5) => {
+            (Phase::Coding, EXTENSION_START) => {
                 if length != 5
                     || bits(0, 4)? != 8
                     || bits(22, 2)? != 3
@@ -321,7 +260,9 @@ impl Reader {
                 self.last_slice = code;
                 self.slices += 1;
             }
-            (Phase::Slices, 0xb7) if self.slices != 0 && length == 0 => self.phase = Phase::End,
+            (Phase::Slices, SEQUENCE_END) if self.slices != 0 && length == 0 => {
+                self.phase = Phase::End;
+            }
             _ => return Err(PROFILE),
         }
         Ok(())

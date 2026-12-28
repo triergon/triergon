@@ -1,5 +1,6 @@
 //! Self-contained ADTS tests with synthetic (self-authored) bitstreams.
-use triergon_codec::Budget;
+use triergon_codec::{AudioDecoder, Budget, Concealment};
+use triergon_codec_aac::compat::ffmpeg::Policy;
 use triergon_codec_aac::{
     AudioFrame, DecodeError, Decoder, Feature, Limits, RawLcConfig, RawLcDecoder, Speaker,
 };
@@ -109,6 +110,8 @@ fn block(cpe: bool) -> Vec<u8> {
 
 #[test]
 fn an_explicit_container_edit_supersedes_the_adts_delay_signature() {
+    use triergon_codec_aac::compat::ffmpeg::{Policy, priming};
+
     let mut bits = Bw::new();
     bits.put(6, 3); // ID_FIL
     bits.put(15, 4);
@@ -123,11 +126,18 @@ fn an_explicit_container_edit_supersedes_the_adts_delay_signature() {
     let packet = adts(1, 3, 1, &[bits.bytes()], false);
 
     let mut pcm = AudioFrame::default();
-    Decoder::new().decode(&packet, &mut pcm).unwrap();
+    Decoder::new()
+        .with_policy(Policy::Reference)
+        .decode(&packet, &mut pcm)
+        .unwrap();
     assert_eq!(pcm.samples_per_channel, 0);
 
+    Decoder::new().decode(&packet, &mut pcm).unwrap();
+    assert_eq!(pcm.samples_per_channel, 1024);
+
     let mut decoder = Decoder::new()
-        .with_priming_policy(triergon_codec_aac::compat::ffmpeg::priming::Policy::Container);
+        .with_policy(Policy::Reference)
+        .with_priming_policy(priming::Policy::Container);
     decoder.decode(&packet, &mut pcm).unwrap();
     assert_eq!((pcm.sample_rate, pcm.samples_per_channel), (48_000, 1024));
     decoder.reset();
@@ -435,10 +445,12 @@ fn a_truncated_raw_coupling_element_releases_its_charge() {
 #[test]
 fn silent_mono_frame() {
     let mut d = Decoder::new();
+    assert_eq!(d.sample_rate(), None);
     let mut f = AudioFrame::default();
     d.decode(&adts(1, 4, 1, &[block(false)], false), &mut f)
         .unwrap();
     assert_eq!(f.sample_rate, 44100);
+    assert_eq!(d.sample_rate(), Some(f.sample_rate));
     assert_eq!(f.samples_per_channel, 1024);
     assert_eq!(f.layout.speakers(), &[Speaker::FrontCenter]);
     assert!(f.planes[0].iter().all(|&s| s == 0.0));
@@ -448,23 +460,60 @@ fn silent_mono_frame() {
 fn crc_protected_and_multiple_raw_data_blocks() {
     let mut d = Decoder::new();
     let mut f = AudioFrame::default();
-    d.decode(&adts(1, 3, 2, &[block(true)], true), &mut f)
-        .unwrap();
+    let report =
+        AudioDecoder::decode(&mut d, &adts(1, 3, 2, &[block(true)], true), &mut f).unwrap();
     assert_eq!(f.samples_per_channel, 1024);
+    assert!(
+        report
+            .concealment
+            .contains(Concealment::CHECKSUM_UNVERIFIED)
+    );
     assert_eq!(
         f.layout.speakers(),
         &[Speaker::FrontLeft, Speaker::FrontRight]
     );
     // three raw_data_blocks in one ADTS frame, with and without CRC
     for crc in [false, true] {
-        d.decode(
+        let decoded = AudioDecoder::decode(
+            &mut d,
             &adts(1, 3, 2, &[block(true), block(true), block(true)], crc),
             &mut f,
         )
         .unwrap();
         assert_eq!(f.samples_per_channel, 3 * 1024);
         assert_eq!(f.planes.len(), 2);
+        assert_eq!(decoded.concealment.is_clean(), !crc);
+        assert_eq!(decoded.concealment, d.decode_info());
     }
+    // A complete last block still needs both bytes of its signalled CRC.
+    let mut partial = adts(1, 3, 2, &[block(true), block(true)], true);
+    partial.pop();
+    let len = partial.len();
+    partial[3] = (partial[3] & 0xfc) | ((len >> 11) as u8 & 3);
+    partial[4] = (len >> 3) as u8;
+    partial[5] = (partial[5] & 0x1f) | ((len as u8 & 7) << 5);
+    assert_eq!(d.decode(&partial, &mut f), Err(DecodeError::Truncated));
+    assert_eq!(f.samples_per_channel, 0);
+    assert!(d.decode_info().is_clean());
+
+    assert!(d.decode(&[], &mut f).is_err());
+    assert_eq!(d.decode_info(), Concealment::default());
+}
+
+#[test]
+fn a_fill_count_that_runs_past_the_block_is_a_fill_overrun() {
+    let mut w = Bw::new();
+    for _ in 0..4 {
+        w.put(6, 3); // ID_FIL
+        w.put(0, 4); // no bytes
+    }
+    w.put(6, 3); // ID_FIL
+    w.put(1, 1); // the only bit of its count inside the block: count 8
+    let mut frame = AudioFrame::default();
+    assert_eq!(
+        Decoder::new().decode(&adts(1, 4, 1, &[w.bytes()], false), &mut frame),
+        Err(DecodeError::Invalid("fill element overrun"))
+    );
 }
 
 #[test]
@@ -508,6 +557,7 @@ fn typed_errors() {
 #[test]
 fn fixed_channel_configurations_map_like_ffmpeg() {
     use Speaker::*;
+    use triergon_codec_aac::compat::ffmpeg::Policy;
     let cases: &[(u32, &[bool], &[Speaker])] = &[
         (3, &[false, true], &[FrontLeft, FrontRight, FrontCenter]),
         (
@@ -556,7 +606,7 @@ fn fixed_channel_configurations_map_like_ffmpeg() {
             silent_ics(&mut w);
         }
         w.put(7, 3);
-        let mut d = Decoder::new();
+        let mut d = Decoder::new().with_policy(Policy::Reference);
         let mut f = AudioFrame::default();
         d.decode(&adts(1, 4, cfg, &[w.bytes()], false), &mut f)
             .unwrap();
@@ -629,6 +679,59 @@ fn noise_ics(w: &mut Bw) {
     w.put(0, 3); // pulse, tns, gain control
 }
 
+/// A channel pair with a common long window of four bands: noise on the left, and on the
+/// right `right_book` (noise or in-phase intensity) for all four.
+fn common_window_pair(ms_mask_present: u32, right_book: u32) -> Vec<u8> {
+    let mut w = Bw::new();
+    w.put(1, 3); // ID_CPE
+    w.put(0, 4);
+    w.put(1, 1); // common_window
+    w.put(0, 1 + 2 + 1); // reserved, ONLY_LONG, sine
+    w.put(4, 6); // max_sfb
+    w.put(0, 1); // predictor_data_present
+    w.put(ms_mask_present, 2);
+    for book in [13, right_book] {
+        w.put(100, 8); // global_gain
+        w.put(book, 4);
+        w.put(4, 5); // for all four bands
+        if book == 13 {
+            w.put(256, 9); // first noise energy: global_gain - 90
+            w.put(0, 3); // three scalefactor codes of delta 0
+        } else {
+            w.put(0, 4); // four intensity positions of delta 0
+        }
+        w.put(0, 3); // pulse, tns, gain control
+    }
+    w.put(7, 3);
+    w.bytes()
+}
+
+fn decode_pair(block: Vec<u8>) -> AudioFrame {
+    let mut decoder = Decoder::new();
+    let mut frame = AudioFrame::default();
+    decoder
+        .decode(&adts(1, 4, 2, &[block], false), &mut frame)
+        .unwrap();
+    assert!(frame.planes[0].iter().any(|&s| s != 0.0));
+    frame
+}
+
+#[test]
+fn noise_in_both_channels_is_correlated_where_mid_side_is_flagged() {
+    let independent = decode_pair(common_window_pair(0, 13));
+    assert_ne!(independent.planes[0], independent.planes[1]);
+    let correlated = decode_pair(common_window_pair(2, 13));
+    assert_eq!(correlated.planes[0], correlated.planes[1]);
+}
+
+#[test]
+fn a_whole_element_mid_side_flag_does_not_invert_intensity() {
+    for ms_mask_present in [0, 2] {
+        let frame = decode_pair(common_window_pair(ms_mask_present, 15));
+        assert_eq!(frame.planes[0], frame.planes[1]);
+    }
+}
+
 fn program_config(w: &mut Bw, groups: [&[(bool, u32)]; 3], comment: &[u8]) {
     w.put(0, 4); // element_instance_tag
     w.put(1, 2); // object_type: LC
@@ -681,7 +784,7 @@ fn noise_block(pce: bool, cpe: bool, sbr: bool) -> Vec<u8> {
 /// Decode `units`; the access unit at `refused` is decoded with the pool exhausted and must
 /// be refused. Returns every other access unit's output, in order.
 fn decode_refusing(units: &[Vec<u8>], refused: Option<usize>) -> Vec<Vec<Vec<f32>>> {
-    decode_refusing_with(units, refused, 0)
+    decode_refusing_with(units, refused, 0, Policy::Specification)
 }
 
 /// [`decode_refusing`], with `spare` bytes of the pool left free for the refused one.
@@ -689,9 +792,10 @@ fn decode_refusing_with(
     units: &[Vec<u8>],
     refused: Option<usize>,
     spare: usize,
+    policy: Policy,
 ) -> Vec<Vec<Vec<f32>>> {
     let budget = Budget::new(8 << 20).unwrap();
-    let mut d = Decoder::new_in(&budget);
+    let mut d = Decoder::new_in(&budget).with_policy(policy);
     let mut f = AudioFrame::default();
     let mut outputs = Vec::new();
     for (i, au) in units.iter().enumerate() {
@@ -724,7 +828,10 @@ fn a_refusal_with_spare_is_as_if_the_access_unit_never_arrived(
     without.remove(refused);
     let expected = decode_refusing(&without, None);
     assert!(expected.iter().flatten().flatten().any(|&s| s != 0.0));
-    assert_eq!(decode_refusing_with(units, Some(refused), spare), expected);
+    assert_eq!(
+        decode_refusing_with(units, Some(refused), spare, Policy::Specification),
+        expected
+    );
 }
 
 #[test]
@@ -773,10 +880,41 @@ fn a_refusal_after_a_decoded_block_leaves_a_consistent_decoder() {
 
 #[test]
 fn a_refused_cpe_in_a_mono_stream_leaves_the_decoder_as_it_was() {
+    use triergon_codec_aac::compat::ffmpeg::Policy;
+
     let mono = adts(1, 4, 1, &[noise_block(false, false, false)], false);
     let cpe = adts(1, 4, 1, &[noise_block(false, true, false)], false);
     let units = [&mono, &mono, &cpe, &mono, &mono].map(Vec::clone);
-    a_refusal_is_as_if_the_access_unit_never_arrived(&units, 2);
+    let expected = decode_refusing_with(&[&mono; 4].map(Vec::clone), None, 0, Policy::Reference);
+    assert!(
+        expected
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|&sample| sample != 0.0)
+    );
+    assert_eq!(
+        decode_refusing_with(&units, Some(2), 0, Policy::Reference),
+        expected
+    );
+}
+
+#[test]
+fn stereo_element_in_mono_adts_requires_compatibility_policy() {
+    use triergon_codec_aac::compat::ffmpeg::Policy;
+
+    let cpe = adts(1, 4, 1, &[noise_block(false, true, false)], false);
+    let mut out = AudioFrame::default();
+    assert_eq!(
+        Decoder::new().decode(&cpe, &mut out),
+        Err(DecodeError::Invalid("element not in channel configuration"))
+    );
+    Decoder::new()
+        .with_policy(Policy::Reference)
+        .decode(&cpe, &mut out)
+        .unwrap();
+    assert_eq!(out.layout.channels(), 2);
+    assert_eq!(out.samples_per_channel, 1024);
 }
 
 #[test]
@@ -807,11 +945,57 @@ fn an_sbr_payload_that_does_not_parse_leaves_the_frame_without_sbr_data() {
     let mut decoder = Decoder::new();
     let mut frame = AudioFrame::default();
     let (mut at, mut samples) = (0, 0);
+    let mut report = Concealment::default();
     while let Some((offset, header)) = triergon_codec_aac::adts::find_frame(&stream, at) {
         let end = offset + header.frame_length;
-        decoder.decode(&stream[offset..end], &mut frame).unwrap();
+        let decoded = AudioDecoder::decode(&mut decoder, &stream[offset..end], &mut frame).unwrap();
+        report.insert(decoded.concealment);
         samples += frame.samples_per_channel;
         at = end;
     }
     assert_eq!(samples, 4 * 2048);
+    assert!(report.contains(Concealment::EXTENSION_SKIPPED));
+}
+
+#[test]
+fn an_access_unit_reports_a_missing_configured_element_in_any_raw_block() {
+    let mut decoder = Decoder::new();
+    let mut frame = AudioFrame::default();
+    let good = block(true);
+    let damaged = adts(1, 3, 2, &[good.clone(), vec![0xe0], good], false);
+    let report = AudioDecoder::decode(&mut decoder, &damaged, &mut frame).unwrap();
+    assert!(report.concealment.contains(Concealment::DATA_MISSING));
+    assert_eq!(frame.samples_per_channel, 3 * 1024);
+    assert!(
+        frame
+            .planes
+            .iter()
+            .all(|plane| plane[1024..2048].iter().all(|&s| s == 0.0))
+    );
+}
+
+#[test]
+fn reports_missing_sbr_and_invalid_stereo_parameters() {
+    for (stream, expected) in [
+        (
+            &include_bytes!("../../../harness/codecs/aac/ps/open/ps-open-sbr-after-missing.adts")[..],
+            Concealment::EXTENSION_MISSING,
+        ),
+        (
+            &include_bytes!("../../../harness/codecs/aac/ps/open/ps-open-noext-after-error.adts")[..],
+            Concealment::STEREO_FALLBACK,
+        ),
+    ] {
+        let mut decoder = Decoder::new();
+        let mut frame = AudioFrame::default();
+        let mut at = 0;
+        let mut report = Concealment::default();
+        while let Some((offset, header)) = triergon_codec_aac::adts::find_frame(stream, at) {
+            at = offset + header.frame_length;
+            let decoded =
+                AudioDecoder::decode(&mut decoder, &stream[offset..at], &mut frame).unwrap();
+            report.insert(decoded.concealment);
+        }
+        assert!(report.contains(expected), "{report:?}");
+    }
 }

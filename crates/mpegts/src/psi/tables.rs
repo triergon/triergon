@@ -1,6 +1,8 @@
-use super::{Descriptors, Section, descriptor_tag, fields, stream_type};
+//! Incremental PAT and PMT readers for complete PSI sections.
+
+use super::{Descriptor, Descriptors, Section, descriptor_tag, fields, stream_type};
 use crate::transport::pid;
-use crate::{ParseLimits, SourceRange, limit};
+use crate::{ParseLimits, SourceRange};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
@@ -27,7 +29,6 @@ pub struct SectionHeader {
 
 fn header(section: &Section, id: u8) -> Result<SectionHeader> {
     let data = section.bytes().as_ref();
-    // Sharing PSI field views added 10 instructions to reordered progressive TS playback.
     if data.len() < 12 || data[0] != id || section.crc_remainder() != Some(0) {
         return Err(Error::Invalid("PSI table identity/CRC"));
     }
@@ -36,14 +37,7 @@ fn header(section: &Section, id: u8) -> Result<SectionHeader> {
     if data[1] & 0xc0 != 0x80 || data[6] > data[7] {
         return Err(Error::Invalid("PSI syntax/section number"));
     }
-    Ok(SectionHeader {
-        table_id: id,
-        extension: u16::from_be_bytes([data[3], data[4]]),
-        version: (data[5] >> 1) & 31,
-        current_next: data[5] & 1 != 0,
-        section_number: data[6],
-        last_section_number: data[7],
-    })
+    Ok(fields::section_header(data, id))
 }
 
 /// A cooperative table parse outcome, governed by the caller’s work grant.
@@ -99,22 +93,22 @@ pub struct PatReader {
 impl PatReader {
     /// A parser of `section`, charging its tables to `budget`.
     ///
-    /// Fails with `Invalid` when the section uses another byte pool, is not a long-form PAT section
-    /// with a valid CRC, or has a partial program entry, and with `Limit` when it lists more
+    /// Fails with `ForeignPool` for a section of another byte pool, `Invalid` when it is not a long-form PAT section
+    /// with a valid CRC, or has a partial program entry, and with `Policy` when it lists more
     /// programs than `limits` allows. Reserved bits are ignored.
     pub fn new(section: &Section, budget: &Budget, limits: ParseLimits) -> Result<Self> {
         limits.validate()?;
         if !section.bytes().belongs_to(budget) {
-            return Err(Error::Invalid("foreign PAT byte pool"));
+            return Err(Error::ForeignPool);
         }
-        let header = header(section, 0)?;
+        let header = header(section, fields::PAT_TABLE_ID)?;
         let length = section.bytes().len();
         if !(length - 12).is_multiple_of(4) {
             return Err(Error::Invalid("PAT entry alignment"));
         }
         let count = (length - 12) / 4;
         if count > limits.programs {
-            return Err(limit(count, limits.programs));
+            return Err(Error::Policy("MPEG-TS program count"));
         }
         let mut source_ranges = BudgetVec::new(budget);
         source_ranges.try_extend_from_slice(section.source_ranges())?;
@@ -254,8 +248,9 @@ enum Loop {
 }
 
 /// Incremental parser of one PMT section's descriptor and elementary stream loops.
+// Pinning the descriptor-loop field order measured +0.000585% at worst on transport.
 #[derive(Debug)]
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct PmtReader {
     descriptor_loop: Loop,
     streams: BudgetVec<ElementaryStream>,
@@ -278,7 +273,7 @@ impl PmtReader {
     /// A parser of `section` with no descriptor namespace; see
     /// [`new_with_namespace`](Self::new_with_namespace).
     ///
-    /// Fails with `Invalid` when the section uses another byte pool, is not a valid PMT section 0
+    /// Fails with `ForeignPool` for a section of another byte pool, `Invalid` when it is not a valid PMT section 0
     /// of 0 for a nonzero program, or has a program info length beyond the section. Reserved bits
     /// are ignored.
     pub fn new(section: &Section, budget: &Budget, limits: ParseLimits) -> Result<Self> {
@@ -299,9 +294,9 @@ impl PmtReader {
     ) -> Result<Self> {
         limits.validate()?;
         if !section.bytes().belongs_to(budget) {
-            return Err(Error::Invalid("foreign PMT byte pool"));
+            return Err(Error::ForeignPool);
         }
-        let header = header(section, 2)?;
+        let header = header(section, fields::PMT_TABLE_ID)?;
         let source = section.bytes().clone();
         let data = source.as_ref();
         if data.len() < 16
@@ -341,9 +336,9 @@ impl PmtReader {
     /// `Done`.
     ///
     /// Fails with `Invalid` for malformed entries or descriptors, a reserved or duplicate
-    /// elementary PID
-    /// or an HEVC descriptor outside an HEVC stream, with `Limit` beyond the stream or descriptor
-    /// limits, with `Cancelled` when `cancel` is set, and when the budget refuses the table.
+    /// elementary PID or an HEVC descriptor outside an HEVC stream, with `Policy` beyond the stream
+    /// or descriptor limits, with `Cancelled` when `cancel` is set, and when the budget refuses
+    /// the table.
     pub fn poll(
         &mut self,
         work: &mut WorkBudget,
@@ -361,27 +356,22 @@ impl PmtReader {
                     return Ok(TableStep::Yield);
                 }
                 if self.descriptor_count == self.limits.descriptors {
-                    return Err(limit(
-                        self.descriptor_count.saturating_add(1),
-                        self.limits.descriptors,
-                    ));
+                    return Err(Error::Policy("MPEG-TS descriptor count"));
                 }
-                let descriptor =
-                    Descriptors::new(&self.source.as_ref()[self.position..self.descriptor_end])
-                        .next()
-                        .ok_or(Error::Invalid("descriptor disappeared"))??;
+                let descriptor = Descriptor::from_prefix(
+                    &self.source.as_ref()[self.position..self.descriptor_end],
+                )?;
                 descriptor.validate_selected_syntax()?;
-                if matches!(self.namespace, super::DescriptorNamespace::Dvb(_)) {
+                if matches!(self.namespace, super::DescriptorNamespace::Dvb) {
                     // Each TLV is at most 257 bytes. Service counting is O(1);
                     // no uncharged second descriptor walk or metadata allocation.
                     descriptor.validate_dvb_audio_syntax()?;
-                    if descriptor.tag == descriptor_tag::DVB_SUBTITLING {
-                        descriptor.dvb_subtitling()?;
-                    }
                     if let Loop::Stream(stream) = &mut self.descriptor_loop {
                         stream
                             .dvb
                             .observe(descriptor, self.position - self.descriptor_start)?;
+                    } else if descriptor.tag == descriptor_tag::DVB_SUBTITLING {
+                        descriptor.dvb_subtitling()?;
                     }
                 }
                 if descriptor.tag == descriptor_tag::HEVC_VIDEO
@@ -401,18 +391,14 @@ impl PmtReader {
                 self.descriptor_count += 1;
                 continue;
             }
-            match self.descriptor_loop {
-                Loop::Program => self.descriptor_loop = Loop::Between,
-                Loop::Stream(_) => {
-                    self.streams.try_reserve_exact(1)?;
-                    let Loop::Stream(stream) =
-                        std::mem::replace(&mut self.descriptor_loop, Loop::Between)
-                    else {
-                        return Err(Error::Invalid("missing pending stream"));
-                    };
-                    self.streams.try_push(stream).map_err(|error| error.error)?;
+            if let Loop::Stream(stream) =
+                std::mem::replace(&mut self.descriptor_loop, Loop::Between)
+            {
+                if let Err(error) = self.streams.try_reserve_exact(1) {
+                    self.descriptor_loop = Loop::Stream(stream);
+                    return Err(error);
                 }
-                Loop::Between => {}
+                self.streams.try_push(stream).map_err(|error| error.error)?;
             }
             if self.position == self.source.len() - 4 {
                 self.done = true;
@@ -433,10 +419,7 @@ impl PmtReader {
                 return Ok(TableStep::Yield);
             }
             if self.streams.len() == self.limits.streams {
-                return Err(limit(
-                    self.streams.len().saturating_add(1),
-                    self.limits.streams,
-                ));
+                return Err(Error::Policy("MPEG-TS stream count"));
             }
             let end = self.source.len() - 4;
             if self.position + 5 > end {

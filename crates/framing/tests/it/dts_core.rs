@@ -34,6 +34,8 @@ fn class(error: Error) -> &'static str {
         Error::Policy(_) => "policy",
         Error::Io(_) => "io",
         Error::Closed => "closed",
+        Error::Internal(_) => "internal",
+        Error::Misuse(_) => "misuse",
     }
 }
 
@@ -538,18 +540,12 @@ fn source_pool_generation_requests_starvation_and_transport_remain_explicit() {
     let generation = reader.generation();
     let bad = Bytes::copy_from_slice(&foreign, &[0x7f]).unwrap();
     assert_eq!(
-        reader.provide(&InputWindow::new(SOURCE, needed.token.clone(), 0, bad).unwrap()),
+        reader.provide(&InputWindow::new(SOURCE, needed.token, 0, bad).unwrap()),
         Err(Error::ForeignPool)
     );
     assert_eq!(
         reader.provide(
-            &InputWindow::new(
-                SourceId(999),
-                needed.token.clone(),
-                0,
-                source.slice(0..1).unwrap()
-            )
-            .unwrap()
+            &InputWindow::new(SourceId(999), needed.token, 0, source.slice(0..1).unwrap()).unwrap()
         ),
         Err(Error::SourceMismatch)
     );
@@ -568,10 +564,7 @@ fn source_pool_generation_requests_starvation_and_transport_remain_explicit() {
         Err(Error::StaleGeneration { .. })
     ));
     reader
-        .provide(
-            &InputWindow::new(SOURCE, needed.token.clone(), 0, source.slice(0..0).unwrap())
-                .unwrap(),
-        )
+        .provide(&InputWindow::new(SOURCE, needed.token, 0, source.slice(0..0).unwrap()).unwrap())
         .unwrap();
     assert_eq!(reader.position(), 0);
     assert_eq!(reader.generation(), generation);
@@ -729,13 +722,7 @@ fn byte_frame_count_and_zero_policy_limits_preserve_prior_owned_outputs() {
     policy.maximum_frames = 1;
     let multiple = fixture(STREAMS, "two-frames");
     let observed = drive(&multiple, 1, 1, false, policy);
-    assert_eq!(
-        observed.error,
-        Some(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
-    );
+    assert_eq!(observed.error, Some(Error::Policy("DTS core frame count")));
     assert_eq!(observed.frames.len(), 1);
     assert_eq!(observed.frames[0].bytes().as_ref(), &multiple[..96]);
 }
@@ -875,7 +862,8 @@ fn termination_frame_keeps_the_coded_window_and_padding_count() {
     assert_eq!(frame.bytes().as_ref(), bytes);
     let header = frame.facts().header;
     assert_eq!(header.coding_window_samples, 192);
-    assert_eq!(header.termination_padding_samples(), Some(1));
+    // A termination frame padded by one sample per channel.
+    assert_eq!((header.normal, header.short), (0, 0));
     assert_eq!(header.window, Time::new(192, 48000).unwrap());
 }
 

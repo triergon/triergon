@@ -3,6 +3,7 @@
 use std::io::{Read, Write};
 use triergon_codec_h264::{Decoder, Picture};
 use triergon_framing::nal::AnnexBUnits;
+use triergon_pixel::Plane;
 
 /// Offset of the last 0x000001 start code (including a preceding zero byte), if any.
 fn last_start_code(b: &[u8]) -> Option<usize> {
@@ -28,21 +29,38 @@ fn first_mb_is_zero(nal: &[u8]) -> bool {
 
 fn write_pic(out: &mut Option<std::io::BufWriter<std::fs::File>>, p: &Picture, n: usize) {
     if let Some(out) = out {
-        for pl in &p.planes {
-            for r in 0..pl.height {
-                out.write_all(pl.row(r)).unwrap();
+        for plane in &p.planes {
+            let Plane::U8 {
+                data,
+                stride,
+                offset,
+            } = plane.view()
+            else {
+                unreachable!("AVC output uses byte samples");
+            };
+            if stride == plane.width {
+                out.write_all(&data[offset..offset + plane.width * plane.height])
+                    .unwrap();
+            } else {
+                for row in 0..plane.height {
+                    let start = offset + row * stride;
+                    out.write_all(&data[start..start + plane.width]).unwrap();
+                }
             }
         }
     }
+    let (sar_width, sar_height) = p
+        .sar
+        .map_or((0, 0), |sar| (sar.width.get(), sar.height.get()));
     eprintln!(
         "{{\"n\":{},\"width\":{},\"height\":{},\"pts\":{},\"poc\":{},\"sar\":[{},{}]}}",
         n,
         p.width,
         p.height,
         p.pts.map_or("null".into(), |v| v.to_string()),
-        p.poc,
-        p.sar.0,
-        p.sar.1
+        p.picture_order_count(),
+        sar_width,
+        sar_height
     );
 }
 
@@ -52,6 +70,7 @@ fn main() {
         eprintln!("usage: decode IN.264 OUT.yuv");
         std::process::exit(2);
     }
+    // Holding a complete access unit before the NAL loop raised the AVC example total by 0.15%.
     // Stream the input in 1 MiB chunks; a NAL unit is complete once the next start code is seen.
     let mut input = std::fs::File::open(&args[1]).expect("open input");
     // "/dev/null" (or "-") skips writing, matching `ffmpeg -f null` for timing.

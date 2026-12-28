@@ -6,16 +6,17 @@ use super::{
 };
 use crate::configuration::{Configuration, StateChangeJob, StateCopyJob};
 use crate::step::{Required, check};
-use crate::track::extensions::TrackExtensionsJob;
 use crate::zlib::restore::{COPY_CHUNK_BYTES, RestoreJob, RestorePlan};
 use crate::{
     Error, Limits, Result, ebml,
     packet::{Packet, PacketData},
+    seek::plan::BlockClock,
     step::ParseStep,
     storage::SharedBytes,
     timing::BlockTiming,
     track::Track,
 };
+use std::num::NonZeroU64;
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{Budget, BudgetVec, Bytes, Time, WorkBudget};
 
@@ -68,7 +69,7 @@ pub(crate) fn scan_track_is_plain(track: &Track) -> bool {
 pub(crate) struct FrameParameters {
     pub cluster_ticks: u64,
     pub offset: i16,
-    pub scale: u64,
+    pub scale: NonZeroU64,
     pub duration_ticks: Option<u64>,
     pub frame: u16,
     pub frames: u16,
@@ -100,6 +101,8 @@ impl FrameParameters {
     ) -> Result<PacketFields> {
         PacketFields::new(index, self.timing(track), keyframe, discard)
     }
+    // Keep the timing projection outside the scan prefix dispatcher.
+    #[inline(never)]
     pub(crate) fn scan_fields(
         self,
         index: usize,
@@ -109,11 +112,15 @@ impl FrameParameters {
         if self.frames == 1 && self.frame == 0 && self.duration_ticks.is_none() {
             // A single frame starts at the integral block timestamp. Its
             // optional u64 default duration is already representable in ns.
-            let pts_ns =
-                i64::try_from(self.timing(track).source_base_ns()?).map_err(|_| Error::Overflow)?;
+            let timing = self.timing(track);
+            let pts_ns = timing
+                .integral_frame_pts(timing.source_base_ns()?)?
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| Error::Overflow)?;
             return Ok(ScanPacketFields {
                 track: index,
-                pts_ns: Some(pts_ns),
+                pts_ns,
                 keyframe,
             });
         }
@@ -133,17 +140,12 @@ fn validate_batch_input(
     source: &SharedBytes,
     configuration: &Configuration,
     limits: Limits,
-    scale: u64,
     pool: &Budget,
 ) -> Result<()> {
     if !source.belongs_to(pool) || !configuration.belongs_to(pool) {
         return Err(Error::ForeignPool);
     }
-    crate::step::check_byte_limit(source.len(), limits.block_bytes)?;
-    if scale == 0 {
-        return Err(Error::Invalid("zero TimestampScale"));
-    }
-    Ok(())
+    crate::step::check_byte_limit(source.len(), limits.block_bytes)
 }
 fn validate_track_lacing(flags: u8, track: &Track) -> Result<()> {
     if (flags >> 1) & 3 != 0 && !track.lacing {
@@ -154,20 +156,16 @@ fn validate_track_lacing(flags: u8, track: &Track) -> Result<()> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RecoveryCutoff {
     pub(crate) lower_ns: i64,
-    pub(crate) block_start_ticks: Option<i64>,
+    /// Selects audio by whole Block: a cutoff on this clock.
+    pub(crate) blocks: Option<(&'static BlockClock, i64)>,
 }
 
 fn keep_recovery_packet(kind: u64, packet: &Packet, cutoff: RecoveryCutoff) -> Result<bool> {
     let lower = cutoff.lower_ns;
     if kind == Track::AUDIO
-        && let Some(cutoff_ticks) = cutoff.block_start_ticks
+        && let Some((clock, cutoff_ticks)) = cutoff.blocks
     {
-        let timing = packet.timing;
-        return Ok(crate::compat::clock::block_start_ticks(
-            timing.timestamp_ticks,
-            timing.codec_delay_ns,
-            timing.scale_ns,
-        )? >= i128::from(cutoff_ticks));
+        return (clock.keeps_block)(packet.timing, cutoff_ticks);
     }
     let Some(pts) = packet.pts_ns else {
         return Ok(true);
@@ -176,6 +174,7 @@ fn keep_recovery_packet(kind: u64, packet: &Packet, cutoff: RecoveryCutoff) -> R
         return Ok(kind == Track::SUBTITLE || pts >= lower);
     }
     let mut timing = packet.timing;
+    // A zero BlockDuration says nothing; DefaultDuration does.
     let zero_block_duration = timing.duration_ticks == Some(0);
     if zero_block_duration {
         timing.duration_ticks = None;
@@ -195,7 +194,7 @@ fn keep_recovery_packet(kind: u64, packet: &Packet, cutoff: RecoveryCutoff) -> R
         // their sample counts when applying the trim.
         let start = timing.source_base_ns()?;
         let multiplier = if timing.duration_ticks.is_some() {
-            timing.scale_ns
+            timing.scale_ns.get()
         } else {
             u64::from(timing.frames)
         };
@@ -268,11 +267,11 @@ enum Phase {
     Lace,
     Reserve,
     StartFrame,
-    Frame,
     Store,
     Publish,
     Ready,
     Done,
+    CompleteFrames,
 }
 /// The ordinary one-frame batch needs no pointer-vector allocation. Laced
 /// batches keep a precharged arena and validate every frame first.
@@ -296,12 +295,6 @@ impl Staged {
     ) -> std::result::Result<(), triergon_core::Refused<SharedBytes>> {
         match self {
             Self::Single(slot) => {
-                if slot.is_some() {
-                    return Err(triergon_core::Refused {
-                        value: packet.data.storage,
-                        error: Error::Invalid("single packet already staged"),
-                    });
-                }
                 *slot = Some(packet);
                 Ok(())
             }
@@ -341,8 +334,8 @@ impl Staged {
     }
 }
 /// A job that must finish before the block's own steps continue: the BlockGroup's
-/// children before the Block header, the track's extensions before the lace, and a
-/// CodecState's copy and the configuration it changes before the packets are handed
+/// children before the Block header, and a CodecState's copy and the configuration
+/// it changes before the packets are handed
 /// out. It is one inline workspace, with no allocation of its own.
 // An explicit tag byte: with the tag in a niche of the group job the frame loop ran
 // up to 0.12% more instructions.
@@ -356,16 +349,16 @@ enum SideJob {
     /// No side job: the block's own steps run.
     Idle,
     Group(GroupJob),
-    Extensions(TrackExtensionsJob),
-    StateCopy(StateCopyJob),
-    StateChange(StateChangeJob),
+    Restore(RestoreJob) = 2,
+    StateCopy(StateCopyJob) = 3,
+    StateChange(StateChangeJob) = 4,
 }
 #[derive(Debug)]
 pub(crate) struct PacketBatchJob {
     source: SharedBytes,
+    // The block's last packet takes it, so a block of one frame counts no reference.
     configuration: Option<Configuration>,
     limits: Limits,
-    simple: bool,
     phase: Phase,
     side: SideJob,
     // `None` for a block of one frame; `frames` is set once the lace is read.
@@ -377,16 +370,14 @@ pub(crate) struct PacketBatchJob {
     reference: bool,
     discard: i64,
     cluster_ticks: u64,
-    scale: u64,
+    scale: NonZeroU64,
     number: u64,
     payload: Range<usize>,
     offset: i16,
     flags: u8,
     track: usize,
     staged: Staged,
-    frame: usize,
     publish: usize,
-    restore: Option<RestoreJob>,
     ready: SharedBytes,
     decoded_capacity: usize,
     failed: bool,
@@ -404,28 +395,21 @@ impl PacketBatchJob {
         simple: bool,
         location: Option<GroupLocation>,
         cluster_ticks: u64,
-        scale: u64,
+        scale: NonZeroU64,
         configuration: Configuration,
         limits: Limits,
         pool: &Budget,
     ) -> Result<Self> {
-        validate_batch_input(&source, &configuration, limits, scale, pool)?;
+        validate_batch_input(&source, &configuration, limits, pool)?;
         let side = if simple {
             SideJob::Idle
         } else {
-            SideJob::Group(GroupJob::new(
-                source.clone(),
-                u64::MAX,
-                location,
-                limits,
-                pool,
-            )?)
+            SideJob::Group(GroupJob::new(source.clone(), location, limits, pool)?)
         };
         Ok(Self {
             source,
             configuration: Some(configuration),
             limits,
-            simple,
             phase: Phase::Header,
             side,
             lace: None,
@@ -443,9 +427,7 @@ impl PacketBatchJob {
             flags: 0,
             track: 0,
             staged: Staged::Single(None),
-            frame: 0,
             publish: 0,
-            restore: None,
             ready: SharedBytes::default(),
             decoded_capacity: 0,
             failed: false,
@@ -468,7 +450,7 @@ impl PacketBatchJob {
     ) -> Result<Option<Range<usize>>> {
         match &mut self.lace {
             None => Ok(Some(self.payload.clone())),
-            Some(lace) => lace.frame_range(self.frame, work, cancel),
+            Some(lace) => lace.frame_range(work, cancel),
         }
     }
     pub(crate) fn step(
@@ -489,26 +471,7 @@ impl PacketBatchJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<()>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
-        }
-        let result = self.advance(prefix, work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(prefix, work, cancel))
     }
     fn advance(
         &mut self,
@@ -531,17 +494,11 @@ impl PacketBatchJob {
                         }
                         other => return crate::step::pending(other),
                     },
-                    SideJob::Extensions(job) => match job.step_job(work, cancel)? {
-                        ParseStep::Event(extensions) => {
-                            // Extensions are read for a group that carries additions.
-                            if let Some(group) = &self.group {
-                                self.live_configuration()?.validate_additions(
-                                    self.track,
-                                    group,
-                                    &extensions,
-                                )?;
-                            }
+                    SideJob::Restore(job) => match job.step(work, cancel)? {
+                        ParseStep::Event(bytes) => {
+                            self.ready = bytes;
                             self.side = SideJob::Idle;
+                            self.phase = Phase::Store;
                         }
                         other => return crate::step::pending(other),
                     },
@@ -599,24 +556,18 @@ impl PacketBatchJob {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        let Some(track) =
-                            block_track(self.live_configuration()?, self.track, self.number)?
+                        let configuration = self.live_configuration()?;
+                        let Some(track) = block_track(configuration, self.track, self.number)?
                         else {
                             self.track += 1;
                             continue;
                         };
                         validate_track_lacing(self.flags, track)?;
-                        if self
-                            .group
-                            .as_ref()
-                            .is_some_and(|group| group.max_addition_id() != 0)
-                        {
-                            self.side = SideJob::Extensions(
-                                self.live_configuration()?
-                                    .track_extensions_job(self.track, self.limits)?,
-                            );
-                            self.phase = Phase::StartLace;
-                            continue 'side;
+                        if let Some(group) = &self.group {
+                            let maximum = group.max_addition_id();
+                            if maximum != 0 {
+                                configuration.validate_additions(track, group, maximum)?;
+                            }
                         }
                         self.phase = Phase::StartLace;
                     }
@@ -637,16 +588,16 @@ impl PacketBatchJob {
                             self.phase = Phase::Lace;
                         }
                     }
-                    Phase::Lace => match &mut self.lace {
-                        Some(lace) => match lace.step_descriptors(work, cancel)? {
+                    Phase::Lace => {
+                        let lace = self.lace.as_mut().required("missing lace")?;
+                        match lace.step_descriptors(work, cancel)? {
                             ParseStep::Event(frames) => {
                                 self.frames = frames;
                                 self.phase = Phase::Reserve;
                             }
                             other => return crate::step::pending(other),
-                        },
-                        None => self.phase = Phase::Reserve,
-                    },
+                        }
+                    }
                     Phase::Reserve => {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
@@ -661,47 +612,26 @@ impl PacketBatchJob {
                     }
                     Phase::StartFrame => {
                         let frames = self.frames;
-                        if self.frame == frames {
-                            self.source = SharedBytes::default();
-                            self.lace = None;
-                            if let Some(group) = self
-                                .group
-                                .as_ref()
-                                .filter(|group| group.codec_state().is_some())
-                            {
-                                self.side = SideJob::StateCopy(StateCopyJob::new(
-                                    group,
-                                    self.limits.block_bytes,
-                                    self.live_configuration()?.budget(),
-                                )?);
-                                self.phase = Phase::Publish;
-                                continue 'side;
-                            }
-                            self.phase = Phase::Publish;
-                            continue;
-                        }
                         let Some(range) = self.frame_range(work, cancel)? else {
                             return Ok(ParseStep::Yield);
                         };
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        let track = &self.live_configuration()?.tracks()[self.track];
+                        let track = self.live_configuration()?.track(self.track)?;
                         let laced = frames != 1;
                         let plain = scan_track_is_plain(track);
                         if !laced && plain {
-                            // Exactly RestorePlan::identity's immutable source view.
-                            // The same one-unit StartFrame admission and subsequent
-                            // loop cancellation/Store work gate remain in force.
+                            // A plain frame can retain its immutable source span.
                             self.ready = std::mem::take(&mut self.source).into_slice(range)?;
                             self.phase = Phase::Store;
                             continue;
                         }
                         let limit = if laced {
-                            self.limits
-                                .block_bytes
-                                .checked_sub(self.decoded_capacity)
-                                .ok_or(Error::Policy("decoded laced block bytes"))?
+                            crate::step::byte_allowance(
+                                self.limits.block_bytes,
+                                self.decoded_capacity,
+                            )?
                         } else {
                             self.limits.block_bytes
                         };
@@ -729,70 +659,38 @@ impl PacketBatchJob {
                         } else {
                             RestorePlan::header(track.packet_prefix.clone())
                         };
-                        self.restore = Some(RestoreJob::new(
+                        self.side = SideJob::Restore(RestoreJob::new(
                             self.source.slice(range)?,
                             plan,
                             self.limits,
                             limit,
                             self.live_configuration()?.budget(),
                         )?);
-                        self.phase = Phase::Frame;
+                        continue 'side;
                     }
-                    Phase::Frame => match self
-                        .restore
-                        .as_mut()
-                        .required("missing frame restore")?
-                        .step(work, cancel)?
-                    {
-                        ParseStep::Event(bytes) => {
-                            self.ready = bytes;
-                            self.restore = None;
-                            self.phase = Phase::Store;
-                        }
-                        other => return crate::step::pending(other),
-                    },
                     Phase::Store => {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        let frames = self.frames;
-                        let track = &self.live_configuration()?.tracks()[self.track];
-                        let capacity = if frames != 1 {
-                            self.decoded_capacity
-                                .checked_add(self.ready.retained_capacity())
-                                .ok_or(Error::Overflow)?
-                        } else {
-                            0
-                        };
-                        crate::step::check_byte_limit(capacity, self.limits.block_bytes)?;
-                        let fields = FrameParameters {
-                            cluster_ticks: self.cluster_ticks,
-                            offset: self.offset,
-                            scale: self.scale,
-                            duration_ticks: self.duration,
-                            frame: self.frame as u16,
-                            frames: frames as u16,
+                        self.store_frame()?;
+                    }
+                    Phase::CompleteFrames => {
+                        self.source = SharedBytes::default();
+                        self.lace = None;
+                        if let Some(group) = self
+                            .group
+                            .as_ref()
+                            .filter(|group| group.codec_state().is_some())
+                        {
+                            self.side = SideJob::StateCopy(StateCopyJob::new(
+                                group,
+                                self.limits.block_bytes,
+                                self.live_configuration()?.budget(),
+                            )?);
+                            self.phase = Phase::Publish;
+                            continue 'side;
                         }
-                        .fields(
-                            self.track,
-                            track,
-                            if self.simple {
-                                self.flags & 0x80 != 0
-                            } else {
-                                !self.reference
-                            },
-                            self.discard,
-                        )?;
-                        let storage = std::mem::take(&mut self.ready);
-                        let range = 0..storage.len();
-                        let packet = fields.finish(PacketData { storage, range });
-                        if let Err(rejected) = self.staged.push(packet) {
-                            self.ready = rejected.value;
-                            return Err(rejected.error);
-                        }
-                        self.decoded_capacity = capacity;
-                        self.frame += 1;
-                        self.phase = Phase::StartFrame;
+                        self.phase = Phase::Publish;
                     }
                     Phase::Publish => {
                         if self.publish == self.staged.len() {
@@ -804,7 +702,7 @@ impl PacketBatchJob {
                         }
                         if let Some(cutoff) = prefix {
                             let packet = self.staged.peek(self.publish)?;
-                            let kind = self.live_configuration()?.tracks()[packet.track].kind;
+                            let kind = self.live_configuration()?.track(packet.track)?.kind;
                             // Consumer recovery selection at the real replay input
                             // boundary. Every subtitle packet in this prefix is kept,
                             // including known ends before the cutoff. This is not a visibility test:
@@ -825,61 +723,93 @@ impl PacketBatchJob {
             }
         }
     }
-    /// One caller-side extraction after step_ready's original publication work
-    /// and validation. No new owner, allocation or cancellation boundary.
+    #[inline]
+    fn store_frame(&mut self) -> Result<()> {
+        let frames = self.frames;
+        let track = self.live_configuration()?.track(self.track)?;
+        let capacity = if frames != 1 {
+            self.decoded_capacity
+                .checked_add(self.ready.retained_capacity())
+                .ok_or(Error::Overflow)?
+        } else {
+            0
+        };
+        crate::step::check_byte_limit(capacity, self.limits.block_bytes)?;
+        let fields = FrameParameters {
+            cluster_ticks: self.cluster_ticks,
+            offset: self.offset,
+            scale: self.scale,
+            duration_ticks: self.duration,
+            frame: self.lace.as_ref().map_or(0, LaceJob::frame) as u16,
+            frames: frames as u16,
+        }
+        .fields(
+            self.track,
+            track,
+            // Only a SimpleBlock carries the flag; a Block refers to others or not.
+            if self.group.is_none() {
+                self.flags & 0x80 != 0
+            } else {
+                !self.reference
+            },
+            self.discard,
+        )?;
+        let storage = std::mem::take(&mut self.ready);
+        let range = 0..storage.len();
+        let packet = fields.finish(PacketData { storage, range });
+        if let Err(rejected) = self.staged.push(packet) {
+            self.ready = rejected.value;
+            return Err(rejected.error);
+        }
+        self.decoded_capacity = capacity;
+        self.phase = if self.lace.as_mut().is_some_and(LaceJob::advance_frame) {
+            Phase::StartFrame
+        } else {
+            Phase::CompleteFrames
+        };
+        Ok(())
+    }
+
+    /// Move the published packet and its configuration out of the batch.
     #[inline(always)]
     pub(crate) fn take_ready(&mut self) -> Result<TypedPacket> {
         if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
+        let packet = self.publish_ready();
+        self.failed = packet.is_err();
+        packet
+    }
+    #[inline(always)]
+    fn publish_ready(&mut self) -> Result<TypedPacket> {
         if !matches!(self.phase, Phase::Ready) {
-            self.failed = true;
-            return Err(Error::Invalid("packet is not ready"));
+            return Err(Error::Internal("packet is not ready"));
         }
-        let packet = match self.staged.take(self.publish) {
-            Ok(packet) => packet,
-            Err(error) => {
-                self.failed = true;
-                return Err(error);
-            }
-        };
+        let packet = self.staged.take(self.publish)?;
         self.publish += 1;
-        let last = self.publish == self.staged.len();
-        let configuration = if last {
-            let Some(configuration) = self.configuration.take() else {
-                self.failed = true;
-                return Err(Error::Invalid("missing packet configuration"));
-            };
-            configuration
+        let (configuration, group) = if self.publish == self.staged.len() {
+            (self.configuration.take(), self.group.take())
         } else {
-            let Some(configuration) = self.configuration.as_ref() else {
-                self.failed = true;
-                return Err(Error::Invalid("missing packet configuration"));
-            };
-            configuration.clone()
-        };
-        let group = if last {
-            self.group.take()
-        } else {
-            self.group.clone()
+            (self.configuration.clone(), self.group.clone())
         };
         self.phase = Phase::Publish;
         Ok(TypedPacket {
             packet,
-            configuration,
+            configuration: configuration.required("missing packet configuration")?,
             group,
         })
     }
 }
 
-// At most one of the side job and the lace is live: the same slots as one job.
+// Preserve the charge traversal order during a suspended frame restore.
 crate::storage::usage::storage!(PacketBatchJob, |s| [
     s.source,
     s.configuration,
     s.staged,
-    s.restore,
+    match &s.side {
+        SideJob::Restore(job) => Some(job),
+        _ => None,
+    },
     matches!(s.phase, Phase::Store).then_some(&s.ready),
     s.side,
     s.lace,
@@ -887,45 +817,17 @@ crate::storage::usage::storage!(PacketBatchJob, |s| [
     s.configuration_change
 ]);
 
-impl crate::storage::usage::Storage for Staged {
-    fn storage_slots(&self) -> Result<usize> {
-        use crate::storage::usage::{Packets, slots};
-        match self {
-            Self::Single(packet) => Packets(std::slice::from_ref(packet)).storage_slots(),
-            Self::Laced(packets) => slots(&[packets, &Packets(packets.as_slice())]),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        use crate::storage::usage::{Packets, owner};
-        match self {
-            Self::Single(packet) => Packets(std::slice::from_ref(packet)).storage_owner(index),
-            Self::Laced(packets) => owner(&[packets, &Packets(packets.as_slice())], index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(Staged {
+    Self::Single(packet) => [crate::storage::usage::Packets(std::slice::from_ref(packet))],
+    Self::Laced(packets) => [packets, crate::storage::usage::Packets(packets.as_slice())],
+});
 
-// An inline union owns only its active variant. Every nested unique allocation
-// and shared retained owner still joins the same bounded deduplication proof.
-impl crate::storage::usage::Storage for SideJob {
-    fn storage_slots(&self) -> Result<usize> {
-        match self {
-            Self::Idle => Ok(0),
-            Self::Group(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::Extensions(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::StateCopy(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::StateChange(job) => crate::storage::usage::Storage::storage_slots(job),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        match self {
-            Self::Idle => Ok(None),
-            Self::Group(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::Extensions(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::StateCopy(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::StateChange(job) => crate::storage::usage::Storage::storage_owner(job, index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(SideJob {
+    Self::Idle | Self::Restore(_) => [],
+    Self::Group(job) => [job],
+    Self::StateCopy(job) => [job],
+    Self::StateChange(job) => [job],
+});
 
 #[cfg(test)]
 mod tests;

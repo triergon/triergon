@@ -1,10 +1,8 @@
 # media-worker
 
-Matroska measurement worker for the harness. It runs one operation of
-[triergon-matroska](../matroska/README.md) on one input, as the FFmpeg reference
-worker in `harness/` does with FFmpeg's Matroska demuxer, and is the candidate of the
-Matroska features that name no other. It is tooling (`publish = false`), not part of
-the library.
+The Matroska candidate for the comparison harness. It reads one input with
+[triergon-matroska](../matroska/README.md) and emits the trace, digest or memory
+record for the selected operation. The package is unpublished.
 
 ## Command line
 
@@ -36,7 +34,10 @@ nanoseconds and prints the packet there; `seek-trace` and `playback-seek-trace` 
 every packet after a block-start or playback seek of track 0, from the end with
 `after-eof`. `inflate` decompresses FILE as one zlib stream under the given limits. The
 `baseline` modes read the input and parse nothing. Inputs are read whole before the
-operation, at most 64 MiB.
+operation, at most 256 MiB. A read supports up to 64 tracks across all Tracks
+elements. For packet traces and digests, first-packet trim also covers tracks
+added after opening. `catalogue-source` preserves the raw metadata and writes JSON
+`null` for the decoded value of a malformed repeated leaf.
 
 The trace modes print the harness protocol's records; the bench and memory modes print
 its one JSON line, the bench mode with the elapsed time and the memory mode around one

@@ -2,6 +2,8 @@
 //! headers, transport and cancellation, and scan limits inside a buffered header.
 use crate::ebml_kit::element;
 use crate::element::*;
+use crate::test_kit;
+use crate::test_kit::window;
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, WorkBudget};
 
 fn fixture(width: usize) -> Vec<u8> {
@@ -23,34 +25,89 @@ fn fixture(width: usize) -> Vec<u8> {
 }
 
 fn reader(pool: &Budget) -> ElementReader {
-    ElementReader::new(
-        pool,
+    test_kit::envelope(pool, SourceId(9160), None, false, 8192)
+}
+
+fn provide_prefix(reader: &mut ElementReader, source: &[u8], chunk: usize) {
+    // The public cursor request supplies the window's source, token and offset.
+    let request = reader.request();
+    test_kit::feed_envelope(reader, source, request, chunk).unwrap();
+}
+
+#[test]
+fn block_admission_reports_the_requested_and_maximum_bytes() {
+    let source = fixture(1);
+    let limits = Limits {
+        block_bytes: 6,
+        ..Limits::default()
+    };
+    let pool = Budget::new(64 * 1024).unwrap();
+    let mut reader = ElementReader::new(
+        &pool,
         SourceId(9160),
         SourceCapabilities {
             length: None,
             random_access: false,
         },
-        Limits::default(),
+        limits,
         8192,
     )
-    .unwrap()
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    loop {
+        match reader.step(&mut WorkBudget::new(8192), &cancel) {
+            Ok(ParseStep::NeedInput(_)) => provide_prefix(&mut reader, &source, 8192),
+            Ok(ParseStep::Event(_)) => (),
+            Err(error) => {
+                assert_eq!(
+                    error,
+                    Error::Limit {
+                        requested: 7,
+                        maximum: 6,
+                    },
+                );
+                break;
+            }
+            other => panic!("unexpected block admission step: {other:?}"),
+        }
+    }
 }
 
-fn provide_prefix(reader: &mut ElementReader, pool: &Budget, source: &[u8], chunk: usize) {
-    // Deliberately use the public core-window request, not a forged widened
-    // parser hint. The same source/token/offset and actual supplied prefix are
-    // checked by provide. This exercises already-owned multi-part headers.
-    let request = reader.request();
-    let at = request.offset as usize;
-    if at == source.len() {
-        reader.finish(request.source, request.token).unwrap();
-    } else {
-        let end = source.len().min(at + chunk.min(request.maximum));
-        assert!(end > at);
-        let bytes = Bytes::copy_from_slice(pool, &source[at..end]).unwrap();
-        let window =
-            InputWindow::new(request.source, request.token, request.offset, bytes).unwrap();
-        reader.provide(&window).unwrap();
+#[test]
+fn unknown_cluster_ends_at_its_finite_segment_before_trailing_void() {
+    let mut cluster = vec![0x1f, 0x43, 0xb6, 0x75, 0xff];
+    cluster.extend(element(TIMESTAMP, &[0]));
+    let mut source = crate::ebml_kit::mkv(&cluster);
+    let segment_end = source.len() as u64;
+    source.extend(element(VOID, b"padding"));
+
+    for chunk in [1, 8192] {
+        let pool = Budget::new(64 * 1024).unwrap();
+        let mut reader = reader(&pool);
+        let cancel = AtomicBool::new(false);
+        let mut ended = Vec::new();
+        let mut skipped_void = false;
+        let mut finished = false;
+        for _ in 0..128 {
+            match reader.step(&mut WorkBudget::new(8192), &cancel).unwrap() {
+                ParseStep::NeedInput(_) => provide_prefix(&mut reader, &source, chunk),
+                ParseStep::Event(ElementEvent::End { id, offset, .. }) => ended.push((id, offset)),
+                ParseStep::Event(ElementEvent::Skipped(header)) if header.id == VOID => {
+                    assert_eq!(ended, [(CLUSTER, segment_end), (SEGMENT, segment_end)]);
+                    assert_eq!(header.start, segment_end);
+                    skipped_void = true;
+                }
+                ParseStep::Finished => {
+                    finished = true;
+                    break;
+                }
+                ParseStep::Event(_) | ParseStep::Yield => (),
+                ParseStep::Backpressure(_) => panic!("ample pool"),
+            }
+        }
+        assert!(finished && skipped_void);
+        assert_eq!(ended, [(CLUSTER, segment_end), (SEGMENT, segment_end)]);
+        assert_eq!(reader.position(), source.len() as u64);
     }
 }
 
@@ -66,79 +123,35 @@ fn header_loop_widths_fragmentation_and_literal_work_keep_source_and_owners() {
                 let cancel = AtomicBool::new(false);
                 let mut held = Vec::new();
                 let mut blocks = Vec::new();
-                let mut trace = Vec::new();
                 for turn in 0..10000 {
                     let allowance = if turn % 3 == 0 { 0 } else { quantum };
                     let mut work = WorkBudget::new(allowance);
-                    let before = reader.position();
                     let step = reader.step(&mut work, &cancel).unwrap();
                     assert!(work.spent() <= allowance);
-                    let fact = match step {
+                    match step {
                         ParseStep::NeedInput(request) => {
                             let core = reader.request();
                             assert_eq!(request.source, core.source);
                             assert_eq!(request.token, core.token);
                             assert_eq!(request.offset, core.offset);
-                            let text = format!(
-                                "N:{}:{}:{}:{}",
-                                request.offset,
-                                request.maximum,
-                                request.token.generation(),
-                                request.token.request()
-                            );
-                            provide_prefix(&mut reader, &pool, &source, chunk);
-                            text
+                            provide_prefix(&mut reader, &source, chunk);
                         }
                         ParseStep::Event(ElementEvent::Start(h)) => {
                             if h.id == 0x18538067 {
                                 assert_eq!(h.size, None);
                             }
-                            format!(
-                                "S:{}:{}:{}:{:?}:{}",
-                                h.id, h.start, h.data, h.size, h.generation
-                            )
                         }
                         ParseStep::Event(ElementEvent::Leaf { header: h, data }) => {
                             assert_eq!(h.size, Some(data.len() as u64));
                             if h.id == 0xa3 {
                                 blocks.push(data.as_ref().to_vec());
                             }
-                            let text = format!(
-                                "L:{}:{}:{}:{:?}:{}:{:?}",
-                                h.id,
-                                h.start,
-                                h.data,
-                                h.size,
-                                h.generation,
-                                data.as_ref()
-                            );
                             held.push(data);
-                            text
                         }
-                        ParseStep::Event(ElementEvent::Skipped(h)) => {
-                            format!("K:{}:{}:{}:{:?}", h.id, h.start, h.data, h.size)
-                        }
-                        ParseStep::Event(ElementEvent::End {
-                            id,
-                            offset,
-                            generation,
-                        }) => format!("E:{id}:{offset}:{generation}"),
-                        ParseStep::Yield => "Y".to_owned(),
-                        ParseStep::Backpressure { .. } => panic!("ample authored pool"),
-                        ParseStep::Finished => {
-                            trace.push(format!(
-                                "F:{before}:{}:{}",
-                                reader.position(),
-                                work.spent()
-                            ));
-                            break;
-                        }
-                    };
-                    trace.push(format!(
-                        "{fact}:{before}:{}:{}",
-                        reader.position(),
-                        work.spent()
-                    ));
+                        ParseStep::Backpressure(_) => panic!("ample authored pool"),
+                        ParseStep::Finished => break,
+                        _ => (),
+                    }
                     assert!(turn < 9999, "bounded authored stream must finish");
                 }
                 assert_eq!(blocks, [vec![0x81, 0, 0, 0x80, b'a', b'b', b'c']]);
@@ -147,7 +160,6 @@ fn header_loop_widths_fragmentation_and_literal_work_keep_source_and_owners() {
                 assert!(pool.used() > base);
                 drop(held);
                 assert_eq!(pool.used(), base);
-                println!("HEADER_LOOP_TRACE width={width} chunk={chunk} work={quantum} {trace:?}");
             }
         }
     }
@@ -170,16 +182,15 @@ fn header_loop_malformed_or_partial_header_keeps_exact_error_position() {
             let base = pool.used();
             let mut reader = reader(&pool);
             let cancel = AtomicBool::new(false);
-            let mut trace = Vec::new();
             let error = (0..128)
                 .find_map(|_| {
                     let mut work = WorkBudget::new(quantum);
                     let step = reader.step(&mut work, &cancel);
-                    trace.push(format!("{}:{}", reader.position(), work.spent()));
+                    assert!(work.spent() <= quantum);
                     match step {
                         Err(error) => Some(error),
                         Ok(ParseStep::NeedInput(_)) => {
-                            provide_prefix(&mut reader, &pool, source, 8192);
+                            provide_prefix(&mut reader, source, 8192);
                             None
                         }
                         Ok(ParseStep::Yield) => None,
@@ -195,9 +206,6 @@ fn header_loop_malformed_or_partial_header_keeps_exact_error_position() {
             assert_eq!(reader.position(), position);
             drop(reader);
             assert_eq!(pool.used(), base);
-            println!(
-                "HEADER_LOOP_ERROR source={source:?} work={quantum} invalid={invalid:?} {trace:?}"
-            );
         }
     }
 }
@@ -208,13 +216,13 @@ fn header_loop_partial_header_transport_precedes_cancel_and_reset_rejects_stale(
     let base = pool.used();
     let mut reader = reader(&pool);
     let cancel = AtomicBool::new(false);
-    provide_prefix(&mut reader, &pool, &[0x1a, 0x45], 8192);
+    provide_prefix(&mut reader, &[0x1a, 0x45], 8192);
     let ParseStep::NeedInput(old) = reader.step(&mut WorkBudget::new(32), &cancel).unwrap() else {
         panic!("the unfinished four-byte ID needs a real prefix");
     };
     assert_eq!(old.offset, 2);
     reader
-        .fail(old.source, old.token.clone(), SourceFailure::Transport)
+        .fail(old.source, old.token, SourceFailure::Transport)
         .unwrap();
     cancel.store(true, Ordering::Relaxed);
     assert!(matches!(
@@ -249,7 +257,6 @@ fn header_loop_owned_width_bits_need_no_work_but_final_header_needs_one_unit() {
     // is admitted here; this is not a complete semantic EBML document test.
     provide_prefix(
         &mut reader,
-        &pool,
         &[0x1a, 0x45, 0xdf, 0xa3, 0x40, 2, b'x', b'y'],
         8192,
     );
@@ -317,14 +324,9 @@ fn failure_position(scan: u64) -> Option<u64> {
             Ok(ParseStep::NeedInput(request)) => {
                 let bytes =
                     Bytes::copy_from_slice(&pool, &data[request.offset as usize..]).unwrap();
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                reader.provide(&window(request, bytes)).unwrap();
             }
-            Err(Error::Policy("operation read bytes")) => return Some(reader.position()),
+            Err(Error::Limit { .. }) => return Some(reader.position()),
             Err(other) => panic!("unexpected {other:?}"),
             Ok(_) => (),
         }
@@ -334,7 +336,6 @@ fn failure_position(scan: u64) -> Option<u64> {
 
 #[test]
 fn scan_limit_inside_a_buffered_header_fails_at_the_byte_wise_position() {
-    // Recorded from the preimage's byte-wise header reads.
     let expected = [
         Some(1),
         Some(5),

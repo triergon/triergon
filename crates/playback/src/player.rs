@@ -1,11 +1,20 @@
+//! Bounded source, selection, seek and delivery for one player.
+use crate::compat::DemuxEvent;
+use crate::mp4::catalogue::{
+    CatalogueChange, CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue,
+};
 use crate::{Engine, EngineStep, Event, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
+pub use triergon_core::container::Delivery;
+use triergon_core::container::{MediaKind, PacketScope};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
-use triergon_core::{Budget, BudgetVec, Error, InputRequest, Step, Time, TimeBase, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Error, InputRequest, Step, Time, WorkBudget};
 use triergon_isobmff::compat::mov::packets::PacketCursor;
 use triergon_mpegts::stream::TraceEvent;
 
 mod mp4_demux_seek;
+pub mod queue;
+use queue::OutputBuffer;
 mod mp4_range;
 mod mp4_sync_seek;
 pub use mp4_demux_seek::{Mp4DemuxSeekCommand, Mp4DemuxSeekJob, Mp4DemuxSeekRequest};
@@ -25,13 +34,6 @@ pub enum TrackKey {
         /// The PID the elementary stream is carried on.
         pid: u16,
     },
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrackKind {
-    Video,
-    Audio,
-    Subtitle,
-    Other,
 }
 /// The tracks a player delivers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,17 +70,14 @@ impl Selection {
         else {
             return Ok(());
         };
-        let facts = engine.facts()?;
+        engine.check_track_count()?;
         for (key, kind) in [
-            (video, TrackKind::Video),
-            (audio, TrackKind::Audio),
-            (subtitle, TrackKind::Subtitle),
+            (video, MediaKind::Video),
+            (audio, MediaKind::Audio),
+            (subtitle, MediaKind::Subtitle),
         ] {
             if let Some(key) = key
-                && !facts
-                    .as_slice()
-                    .iter()
-                    .any(|f| f.key == key && f.kind == kind && f.enabled)
+                && !engine.permits_track(key, kind)
             {
                 return Err(Error::Invalid(
                     "selected source track missing/disabled/kind",
@@ -109,28 +108,11 @@ pub enum ClockChoice {
     /// The demux view's packet clocks, as FFmpeg's demuxers report them.
     Demux,
 }
-/// How a caller delivers an output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Delivery {
-    /// A source fact without a track, such as a configuration.
-    Source,
-    /// A packet of a track outside the selection.
-    Unselected,
-    /// A packet before the seek target: decode it, but do not present it.
-    DecodeOnly {
-        /// Seek target on the chosen playback clock. Decode the packet without presenting it.
-        until: Time,
-    },
-    /// A packet to present.
-    Present,
-    /// A packet without a presentation time on the player's clock.
-    UnknownTime,
-}
 /// Matches outputs by source, pool, session, epoch and generation.
-#[derive(Debug)]
-pub struct OutputScope<Pool = Budget> {
+#[derive(Clone, Debug)]
+pub struct OutputScope {
     source: triergon_core::SourceId,
-    pool: Pool,
+    pool: Budget,
     session: u64,
     epoch: u64,
     generation: u64,
@@ -140,22 +122,19 @@ impl OutputScope {
     /// Whether `output` belongs to this scope.
     #[inline]
     pub fn matches(&self, output: &Output) -> bool {
-        self.source == output.source
-            && self.session == output.session
-            && self.epoch == output.epoch
-            && self.generation == output.generation
-            && self.pool.same_pool(output.pool())
+        let scope = &output.scope;
+        self.source == scope.source
+            && self.session == scope.session
+            && self.epoch == scope.epoch
+            && self.generation == scope.generation
+            && self.pool.same_pool(&scope.pool)
     }
 }
 
 /// An event with its delivery decision and playback scope.
 #[derive(Debug)]
 pub struct Output {
-    source: triergon_core::SourceId,
-    pool: Option<Budget>,
-    session: u64,
-    epoch: u64,
-    generation: u64,
+    scope: OutputScope,
     event: Event,
     delivery: Delivery,
     bytes: usize,
@@ -168,13 +147,7 @@ impl Output {
             return None;
         };
         Some(MatroskaReplayOutput {
-            scope: OutputScope {
-                source: self.source,
-                pool: self.pool,
-                session: self.session,
-                epoch: self.epoch,
-                generation: self.generation,
-            },
+            scope: self.scope,
             event,
             delivery: self.delivery,
             bytes: self.bytes,
@@ -184,7 +157,7 @@ impl Output {
     /// The source the output came from.
     #[inline]
     pub fn source_id(&self) -> triergon_core::SourceId {
-        self.source
+        self.scope.source
     }
     /// Whether the output's storage is charged to `pool`.
     #[inline]
@@ -192,44 +165,25 @@ impl Output {
         self.pool().same_pool(pool)
     }
     /// The budget the output's storage is charged to.
-    #[expect(
-        clippy::expect_used,
-        reason = "an output without a payload budget of its own stores the player's"
-    )]
     pub fn pool(&self) -> &Budget {
-        // Only events without a payload budget keep a separate budget handle.
-        Self::event_budget(&self.event)
-            .or(self.pool.as_ref())
-            .expect("output without a payload budget retains its allocation budget")
+        &self.scope.pool
     }
 
+    /// Source, allocation pool and delivery epoch for a packet receiver.
     #[inline]
-    fn event_budget(event: &Event) -> Option<&Budget> {
-        match event {
-            Event::Matroska(triergon_matroska::Event::Packet(packet)) => {
-                Some(packet.configuration.budget())
-            }
-            Event::DemuxPes { packet, .. } => Some(packet.spans.budget()),
-            Event::Ts(event) => match &event.source {
-                TraceEvent::Transport(packet) => Some(packet.source.budget()),
-                TraceEvent::Section(section) => Some(section.bytes().budget()),
-                TraceEvent::Pes(packet) => Some(packet.header_source_ranges.budget()),
-                _ => None,
-            },
-            _ => None,
+    pub fn packet_scope(&self) -> PacketScope<'_> {
+        PacketScope {
+            source: self.scope.source,
+            pool: &self.scope.pool,
+            generation: self.scope.generation,
+            epoch: self.scope.epoch,
         }
     }
 
     /// The playback state this output belongs to.
     #[inline]
     pub fn scope(&self) -> OutputScope {
-        OutputScope {
-            source: self.source,
-            pool: self.pool().clone(),
-            session: self.session,
-            epoch: self.epoch,
-            generation: self.generation,
-        }
+        self.scope.clone()
     }
     /// The event.
     #[inline]
@@ -249,12 +203,12 @@ impl Output {
     /// The delivery epoch; each seek and selection change starts a new one.
     #[inline]
     pub fn epoch(&self) -> u64 {
-        self.epoch
+        self.scope.epoch
     }
     /// The input generation the output was read in.
     #[inline]
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.scope.generation
     }
     /// Takes the event.
     #[inline]
@@ -265,9 +219,7 @@ impl Output {
 /// A retained Matroska output, which a caller can deliver later in order.
 #[derive(Debug)]
 pub struct MatroskaReplayOutput {
-    // Packet configurations already retain the pool. Other events carry the
-    // same explicit budget handle as their original output.
-    scope: OutputScope<Option<Budget>>,
+    scope: OutputScope,
     /// The Matroska reader's event, as the player read it.
     pub event: triergon_matroska::Event,
     /// How the output was to be delivered.
@@ -279,11 +231,7 @@ impl MatroskaReplayOutput {
     /// The output again, for delivery.
     pub fn into_output(self) -> Output {
         Output {
-            source: self.scope.source,
-            pool: self.scope.pool,
-            session: self.scope.session,
-            epoch: self.scope.epoch,
-            generation: self.scope.generation,
+            scope: self.scope,
             event: Event::Matroska(self.event),
             delivery: self.delivery,
             bytes: self.bytes,
@@ -348,12 +296,12 @@ pub enum Progress {
     Ended,
     /// The player stopped.
     Stopped,
-    /// The pool is full of output the caller still holds: release some, then
-    /// advance again.
+    /// The current output needs more free pool or queue bytes. Release stored
+    /// outputs or pop queued outputs, then advance again.
     Backpressure {
         /// Bytes the step needed.
         requested: usize,
-        /// Bytes the pool had free.
+        /// Free bytes under the bound that stopped this step.
         available: usize,
     },
     /// A TS entity ended: continue with the next entity or finish the logical source.
@@ -368,76 +316,106 @@ struct ActiveSeek {
     reached_target: bool,
 }
 
-fn mp4_tick_before(ticks: i64, base: TimeBase, target: Time) -> Result<bool> {
-    // `ticks · n / d < N / D` as `ticks · n · D < N · d`. When `ticks · n`, `N`
-    // and `D` fit 64 bits, both sides are products of two 64-bit magnitudes:
-    // widening multiplications, where the general path multiplies 128-bit values
-    // with overflow checks, a long library call on 32-bit targets.
-    if let (Ok(scaled), Ok(target_numerator), Ok(target_denominator)) = (
-        u64::try_from(widening_product(ticks.unsigned_abs(), base.numerator())),
-        i64::try_from(target.numerator()),
-        u64::try_from(target.denominator()),
-    ) {
-        let left = widening_product(scaled, target_denominator);
-        let right = widening_product(target_numerator.unsigned_abs(), base.denominator());
-        return Ok(match (ticks < 0, target_numerator < 0) {
-            (false, false) => left < right,
-            (true, true) => left > right,
-            // A negative tick count lies below every target that is not negative.
-            (true, false) => true,
-            (false, true) => false,
-        });
-    }
-    // A signed 64-bit tick count times an unsigned 64-bit scale fits i128.
-    // Compare the fractions before reducing them to Time.
-    let numerator = i128::from(ticks) * i128::from(base.numerator());
-    if let Ok(denominator) = i128::try_from(target.denominator())
-        && let Some(left) = numerator.checked_mul(denominator)
-        && let Some(right) = target
-            .numerator()
-            .checked_mul(i128::from(base.denominator()))
-    {
-        return Ok(left < right);
-    }
-    Ok(Time::from_ticks(i128::from(ticks), base)? < target)
+#[cold]
+#[inline(never)]
+fn event_count_limit() -> Error {
+    Error::Policy("playback source event count")
 }
 
-/// `a · b` from four 32-bit limb products, which 32-bit targets multiply in
-/// instructions.
-fn widening_product(a: u64, b: u64) -> u128 {
-    let (a_low, a_high) = (a & 0xffff_ffff, a >> 32);
-    let (b_low, b_high) = (b & 0xffff_ffff, b >> 32);
-    let middle = u128::from(a_high * b_low) + u128::from(a_low * b_high);
-    (u128::from(a_high * b_high) << 64) + (middle << 32) + u128::from(a_low * b_low)
-}
-
+// The event stays at offset zero in the 768-byte pending slot on AArch64.
 #[derive(Debug)]
-#[repr(C)]
-struct PendingEvent {
-    event: Event,
-    source: triergon_core::SourceId,
+#[cfg_attr(target_pointer_width = "64", repr(C))]
+pub(crate) struct PendingEvent {
+    pub(crate) event: Event,
+    pub(crate) source: triergon_core::SourceId,
+}
+
+struct Admitted {
+    bytes: usize,
+    delivery: Option<Delivery>,
 }
 
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<PendingEvent>() <= 768);
+#[cfg(all(target_arch = "arm", target_os = "linux"))]
+const _: () = assert!(size_of::<PendingEvent>() <= 648);
 
-/// Drives an engine over its source and admits events into a bounded FIFO.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Running {
+    Reading,
+    Paused,
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Terminal {
+    Stopped,
+    Cancelled,
+    Failed,
+}
+
 #[derive(Debug)]
-pub struct Player<S: Source> {
-    engine: Option<Engine>,
-    source: Option<SourceOwner<S>>,
+struct Active<S: Source> {
+    engine: Engine,
+    source: SourceOwner<S>,
+    mode: Running,
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "active playback is stepped in place"
+)]
+enum Lifecycle<S: Source> {
+    Active(Active<S>),
+    Terminal(Terminal),
+}
+
+impl<S: Source> Lifecycle<S> {
+    fn active(&self) -> Option<&Active<S>> {
+        match self {
+            Self::Active(active) => Some(active),
+            Self::Terminal(_) => None,
+        }
+    }
+
+    fn active_mut(&mut self) -> Result<&mut Active<S>> {
+        match self {
+            Self::Active(active) => Ok(active),
+            Self::Terminal(_) => Err(Error::Closed),
+        }
+    }
+
+    fn state(&self) -> State {
+        match self {
+            Self::Active(active) => match active.mode {
+                Running::Reading => State::Running,
+                Running::Paused => State::Paused,
+                Running::Ended => State::Ended,
+            },
+            Self::Terminal(Terminal::Stopped) => State::Stopped,
+            Self::Terminal(Terminal::Cancelled) => State::Cancelled,
+            Self::Terminal(Terminal::Failed) => State::Failed,
+        }
+    }
+}
+
+/// Drives an engine over its source, delivering into the caller's output slot.
+pub type Player<S> = Playback<S, ()>;
+
+/// Shared playback state for the direct reader and the queued reader.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Playback<S: Source, B: OutputBuffer = ()> {
+    lifecycle: Lifecycle<S>,
     pool: Budget,
     session: u64,
     generation: u64,
     epoch: u64,
-    state: State,
     policy: PlayerPolicy,
     selection: Selection,
     clock: ClockChoice,
-    queue: BudgetVec<Option<Output>>,
-    head: usize,
-    count: usize,
-    bytes: usize,
+    output: B,
     pending: Option<PendingEvent>,
     request: Option<InputRequest>,
     seek: Option<ActiveSeek>,
@@ -445,35 +423,14 @@ pub struct Player<S: Source> {
     events: u64,
     cancel: AtomicBool,
 }
-impl<S: Source> Player<S> {
-    /// Allocates the FIFO and binds the engine, source and track selection.
+impl<S: Source> Playback<S, ()> {
+    /// Binds the engine, source and track selection for direct output.
     /// Fails with `Invalid` for invalid bounds, track selection or engine state.
     pub fn new(
         engine: Engine,
         source: SourceOwner<S>,
         selection: Selection,
         policy: PlayerPolicy,
-    ) -> Result<Self> {
-        Self::with_queue(engine, source, selection, policy, true)
-    }
-
-    /// Defers FIFO allocation until the first queued advance, before any queued read.
-    /// Pool pressure is retryable. Direct reads use [`Self::read_output`].
-    pub fn new_direct(
-        engine: Engine,
-        source: SourceOwner<S>,
-        selection: Selection,
-        policy: PlayerPolicy,
-    ) -> Result<Self> {
-        Self::with_queue(engine, source, selection, policy, false)
-    }
-
-    fn with_queue(
-        engine: Engine,
-        source: SourceOwner<S>,
-        selection: Selection,
-        policy: PlayerPolicy,
-        eager: bool,
     ) -> Result<Self> {
         if policy.slots == 0
             || policy.slots > PlayerPolicy::MAXIMUM_SLOTS
@@ -485,30 +442,25 @@ impl<S: Source> Player<S> {
         engine.validate_binding()?;
         let pool = engine.pool().clone();
         let session = engine.generation();
-        let mut queue = BudgetVec::new(&pool);
-        if eager {
-            Self::allocate_slots(&mut queue, policy.slots)?;
-        }
         // MP4 catalogues are already known. Streaming catalogues are validated when
         // emitted, while All always preserves every selected-program source packet.
         if matches!(engine, Engine::Mp4(_)) {
             selection.validate(&engine)?;
         }
         Ok(Self {
-            engine: Some(engine),
-            source: Some(source),
+            lifecycle: Lifecycle::Active(Active {
+                engine,
+                source,
+                mode: Running::Reading,
+            }),
             pool,
             session,
             generation: session,
             epoch: 0,
-            state: State::Running,
             policy,
             selection,
             clock: ClockChoice::Source,
-            queue,
-            head: 0,
-            count: 0,
-            bytes: 0,
+            output: (),
             pending: None,
             request: None,
             seek: None,
@@ -517,17 +469,37 @@ impl<S: Source> Player<S> {
             cancel: AtomicBool::new(false),
         })
     }
-    fn allocate_slots(queue: &mut BudgetVec<Option<Output>>, slots: usize) -> Result<()> {
-        queue.try_reserve_exact(slots)?;
-        for _ in 0..slots {
-            queue.try_push(None).map_err(|failure| failure.error)?;
+    /// Adds an empty FIFO. The next queued advance reserves its storage before
+    /// reading. An input request or event already pending remains available.
+    #[must_use]
+    pub fn into_queued(mut self) -> queue::QueuedPlayer<S> {
+        Playback {
+            lifecycle: std::mem::replace(
+                &mut self.lifecycle,
+                Lifecycle::Terminal(Terminal::Stopped),
+            ),
+            pool: self.pool.clone(),
+            session: self.session,
+            generation: self.generation,
+            epoch: self.epoch,
+            policy: self.policy,
+            selection: self.selection,
+            clock: self.clock,
+            output: queue::OutputQueue::new(&self.pool),
+            pending: self.pending.take(),
+            request: self.request.take(),
+            seek: self.seek,
+            seek_read: self.seek_read,
+            events: self.events,
+            cancel: AtomicBool::new(self.cancel.load(Ordering::Relaxed)),
         }
-        Ok(())
     }
+}
 
+impl<S: Source, B: OutputBuffer> Playback<S, B> {
     /// Chooses the packet clock. Fails with `Invalid` after the first event.
     pub fn set_clock_view(&mut self, clock: ClockChoice) -> Result<()> {
-        if self.count != 0 || self.pending.is_some() || self.events != 0 {
+        if self.pending.is_some() || self.events != 0 {
             return Err(Error::Invalid("clock view must be frozen before delivery"));
         }
         self.clock = clock;
@@ -539,7 +511,7 @@ impl<S: Source> Player<S> {
     }
     /// The caller's source, while the player still owns it.
     pub fn source_mut(&mut self) -> Option<&mut S> {
-        self.source.as_mut().and_then(SourceOwner::source_mut)
+        self.lifecycle.active_mut().ok()?.source.source_mut()
     }
     /// The seek in progress, if any.
     pub fn seek_intent(&self) -> Option<SeekIntent> {
@@ -547,23 +519,11 @@ impl<S: Source> Player<S> {
     }
     /// The player's state.
     pub fn state(&self) -> State {
-        self.state
-    }
-    /// The number of queued outputs.
-    pub fn queued(&self) -> usize {
-        self.count
+        self.lifecycle.state()
     }
     /// The engine; `None` after the player stopped.
     pub fn engine(&self) -> Option<&Engine> {
-        self.engine.as_ref()
-    }
-    /// Hands a consumed PES's lists back to the observer of `pid`, so that it
-    /// allocates nothing for its next PES. Does nothing for other engines.
-    #[inline]
-    pub fn reuse_pes_lists(&mut self, pid: u16, lists: triergon_mpegts::compat::pes::SpentLists) {
-        if let Some(engine) = self.engine.as_mut() {
-            engine.reuse_pes_lists(pid, lists);
-        }
+        self.lifecycle.active().map(|active| &active.engine)
     }
     /// The input request the player waits on, if any.
     pub fn pending_request(&self) -> Option<&InputRequest> {
@@ -571,84 +531,58 @@ impl<S: Source> Player<S> {
     }
     /// Whether `output` matches the active scope while running or paused.
     pub fn current(&self, output: &Output) -> bool {
-        !matches!(
-            self.state,
-            State::Stopped | State::Cancelled | State::Failed
-        ) && self.pool.same_pool(output.pool())
-            && self.session == output.session
-            && self.generation == output.generation
-            && self.epoch == output.epoch
+        matches!(self.lifecycle, Lifecycle::Active(_))
+            && self.pool.same_pool(output.pool())
+            && self.session == output.scope.session
+            && self.generation == output.scope.generation
+            && self.epoch == output.scope.epoch
     }
     /// Whether `output` is current and the player is not paused.
     pub fn may_deliver(&self, output: &Output) -> bool {
-        self.current(output) && self.state != State::Paused
+        self.current(output) && self.state() != State::Paused
     }
     /// Pauses or resumes delivery. Fails with `Closed` unless running or paused.
     pub fn pause(&mut self, paused: bool) -> Result<()> {
-        if !matches!(self.state, State::Running | State::Paused) {
+        let active = self.lifecycle.active_mut()?;
+        if active.mode == Running::Ended {
             return Err(Error::Closed);
         }
-        self.state = if paused {
-            State::Paused
+        active.mode = if paused {
+            Running::Paused
         } else {
-            State::Running
+            Running::Reading
         };
         Ok(())
     }
-    /// The next queued output; `None` when the queue is empty or the player is paused.
-    pub fn pop(&mut self) -> Option<Output> {
-        if self.count == 0 || self.state == State::Paused {
-            return None;
-        }
-        let out = self.queue.as_mut_slice()[self.head].take()?;
-        self.head = self.queue_index(1);
-        self.count -= 1;
-        self.bytes -= out.bytes;
-        Some(out)
-    }
-    fn queue_index(&self, offset: usize) -> usize {
-        let at = self.head + offset;
-        if at < self.policy.slots {
-            at
-        } else {
-            at - self.policy.slots
-        }
-    }
     fn drain(&mut self) {
-        for s in self.queue.as_mut_slice() {
-            *s = None;
+        if let Some(queue) = self.output.queue_mut() {
+            queue.clear();
         }
-        self.head = 0;
-        self.count = 0;
-        self.bytes = 0;
         self.pending = None;
         self.request = None;
     }
-    fn shutdown(&mut self, state: State) {
-        if matches!(
-            self.state,
-            State::Stopped | State::Cancelled | State::Failed
-        ) {
+    fn shutdown(&mut self, terminal: Terminal) {
+        let Ok(active) = self.lifecycle.active_mut() else {
             return;
-        }
+        };
         self.cancel.store(true, Ordering::Relaxed);
-        if let Some(s) = self.source.as_mut() {
-            s.abort();
-        }
+        active.source.abort();
         self.drain();
-        self.engine = None;
-        if let Some(mut s) = self.source.take() {
-            s.close();
+        if let Lifecycle::Active(Active {
+            engine, mut source, ..
+        }) = std::mem::replace(&mut self.lifecycle, Lifecycle::Terminal(terminal))
+        {
+            drop(engine);
+            source.close();
         }
-        self.state = state;
     }
     /// Aborts and closes the source, clears the queue and stops the player.
     pub fn stop(&mut self) {
-        self.shutdown(State::Stopped);
+        self.shutdown(Terminal::Stopped);
     }
     /// As [`Self::stop`], with the state `Cancelled`.
     pub fn cancel(&mut self) {
-        self.shutdown(State::Cancelled);
+        self.shutdown(Terminal::Cancelled);
     }
     /// Seeks to `target` on the video track `track` and switches to `selection`;
     /// `false` when `work` had no work left. Outputs from before the seek are no longer
@@ -662,9 +596,10 @@ impl<S: Source> Player<S> {
         cancel: &AtomicBool,
     ) -> Result<bool> {
         self.apply_seek(track, target, selection, None, work, cancel)
+            .map(|intent| intent.is_some())
     }
 
-    fn apply_seek(
+    pub(crate) fn apply_seek(
         &mut self,
         track: TrackKey,
         target: Time,
@@ -672,33 +607,25 @@ impl<S: Source> Player<S> {
         mp4_landing: Option<crate::engine::Mp4RangeLanding<'_>>,
         w: &mut WorkBudget,
         c: &AtomicBool,
-    ) -> Result<bool> {
+    ) -> Result<Option<SeekIntent>> {
         if c.load(Ordering::Relaxed) {
             self.cancel();
             return Err(Error::Cancelled);
         }
-        if !matches!(self.state, State::Running | State::Paused | State::Ended) {
-            return Err(Error::Closed);
-        }
+        let active = self.lifecycle.active_mut()?;
         if w.remaining() == 0 {
-            return Ok(false);
+            return Ok(None);
         }
-        let engine = self.engine.as_mut().ok_or(Error::Closed)?;
+        let engine = &mut active.engine;
         selection.validate(engine)?;
-        let enabled_video = match (&*engine, track) {
-            (Engine::Mp4(mp4), TrackKey::Mp4(id)) => mp4
-                .plan
-                .track(id)
-                .is_ok_and(|t| t.snapshot.handler == *b"vide" && t.snapshot.enabled),
-            (Engine::Mp4(_), _) => false,
-            _ => engine
-                .facts()?
-                .as_slice()
-                .iter()
-                .any(|f| f.key == track && f.kind == TrackKind::Video && f.enabled),
-        };
-        if !enabled_video {
-            return Err(Error::Invalid("seek target must be source video"));
+        engine.check_track_count()?;
+        if !(engine.permits_track(track, MediaKind::Video)
+            || matches!(engine, Engine::Matroska(_))
+                && engine.permits_track(track, MediaKind::Audio))
+        {
+            return Err(Error::Invalid(
+                "seek target must be source video, or Matroska audio",
+            ));
         }
         let epoch = self.epoch.checked_add(1).ok_or(Error::Overflow)?;
         let intent = SeekIntent {
@@ -708,28 +635,28 @@ impl<S: Source> Player<S> {
             replay_from_start: mp4_landing.is_none() && !matches!(engine, Engine::Matroska(_)),
         };
         if !w.try_charge(1) {
-            return Ok(false);
+            return Ok(None);
         }
         let before = engine.generation();
         let result = engine.begin_seek(&intent, mp4_landing);
         let after = engine.generation();
         if let Err(e) = result {
             if before != after {
-                self.shutdown(State::Failed);
+                self.shutdown(Terminal::Failed);
             }
             return Err(e);
         }
         let source = engine.source();
-        self.source.as_mut().ok_or(Error::Closed)?.invalidate();
+        active.source.invalidate();
+        if active.mode == Running::Ended {
+            active.mode = Running::Reading;
+        }
         self.drain();
         self.epoch = epoch;
         self.generation = after;
         self.selection = selection;
         self.stage_seek(source, intent);
-        if self.state == State::Ended {
-            self.state = State::Running;
-        }
-        Ok(true)
+        Ok(Some(intent))
     }
     pub(crate) fn stage_seek(&mut self, source: triergon_core::SourceId, intent: SeekIntent) {
         // Integral packet PTS is below the exact target precisely when it
@@ -763,7 +690,7 @@ impl<S: Source> Player<S> {
     pub fn continue_entity(
         &mut self,
         id: triergon_core::SourceId,
-        caps: triergon_core::SourceCapabilities,
+        capabilities: triergon_core::SourceCapabilities,
         next: &mut Option<S>,
         discontinuity: bool,
         work: &mut WorkBudget,
@@ -773,96 +700,53 @@ impl<S: Source> Player<S> {
             self.cancel();
             return Err(Error::Cancelled);
         }
-        if !matches!(self.state, State::Running | State::Paused) {
+        let active = self.lifecycle.active_mut()?;
+        if active.mode == Running::Ended {
             return Err(Error::Closed);
         }
         if work.remaining() == 0 {
             return Ok(false);
         }
-        if next.is_none() {
-            return Err(Error::Invalid("next source owner missing"));
+        let source = next
+            .take()
+            .ok_or(Error::Invalid("next source owner missing"))?;
+        work.try_charge(1);
+        let result = active
+            .engine
+            .continue_entity(id, capabilities, discontinuity);
+        if let Err(error) = result {
+            *next = Some(source);
+            return Err(error);
         }
-        if !work.try_charge(1) {
-            return Ok(false);
-        }
-        self.engine
-            .as_mut()
-            .ok_or(Error::Closed)?
-            .continue_entity(id, caps, discontinuity)?;
-        if let Some(mut old) = self.source.take() {
-            old.close();
-        }
-        self.source = Some(SourceOwner::new(
-            next.take()
-                .ok_or(Error::Invalid("next source owner missing"))?,
-        ));
+        active.source.close();
+        active.source = SourceOwner::new(source);
         self.request = None;
         Ok(true)
     }
-    /// Prepare an explicit fresh MP4 catalogue without polling either source.
-    /// Refusals (including cancellation of this attempt) preserve the old source,
-    /// every cursor/output and the candidate. The distinct SourceId is supplied
-    /// by the caller's stable-entity contract, never inferred from metadata.
+    /// Prepares an explicit fresh MP4 catalogue without polling either source.
+    /// The candidate must have a distinct caller-assigned source ID. Failure
+    /// or cancellation leaves both catalogues and queued outputs in place.
     pub fn prepare_mp4_catalogue<'a>(
         &'a mut self,
-        next: &'a mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &'a mut Option<Mp4Catalogue<S>>,
         selection: Selection,
         work: &mut WorkBudget,
         cancel: &'a AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::CatalogueCommit<'a, S>>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        if !matches!(self.state, State::Running | State::Paused | State::Ended) {
-            return Err(Error::Closed);
-        }
-        if work.remaining() == 0 {
-            return Ok(None);
-        }
-        let old = self.engine.as_ref().ok_or(Error::Closed)?;
-        if !matches!(old, Engine::Mp4(_)) || self.source.is_none() {
-            return Err(Error::Invalid("catalogue replacement needs active MP4"));
-        }
-        let candidate = next.as_ref().ok_or(Error::Invalid("replacement missing"))?;
-        candidate.engine.validate_binding()?;
-        if !candidate.engine.pool().same_pool(&self.pool) {
-            return Err(Error::ForeignPool);
-        }
-        if candidate.engine.source() == old.source() {
-            return Err(Error::SourceMismatch);
-        }
-        let epoch = self.epoch.checked_add(1).ok_or(Error::Overflow)?;
-        if !work.try_charge(1) {
-            return Ok(None);
-        }
-        selection.validate(&candidate.engine)?;
-        let queue = self.prepare_retired_queue()?;
-        Ok(Some(crate::mp4::catalogue::CatalogueCommit {
-            player: self,
-            next,
-            selection,
-            epoch,
-            queue,
-            cancel,
-            seek: None,
-        }))
+    ) -> Result<Option<CatalogueCommit<'a, S, B>>> {
+        self.prepare_catalogue_change(next, CatalogueChange::Replace(selection), work, cancel)
     }
 
     fn prepare_retired_queue(&self) -> Result<BudgetVec<Option<Output>>> {
-        // Reserve only actual queued envelopes before moving any owners.
         let mut queue = BudgetVec::new(&self.pool);
-        queue.try_reserve_exact(self.count)?;
-        for _ in 0..self.count {
-            queue.try_push(None).map_err(|e| e.error)?;
+        if let Some(output) = self.output.queue() {
+            queue.try_extend_with(output.len(), |_| None)?;
         }
         Ok(queue)
     }
-    fn progressive_seek_candidate<'a>(
-        &self,
-        next: &'a crate::mp4::catalogue::Mp4Catalogue<S>,
-    ) -> Result<&'a Engine> {
+
+    fn progressive_seek_candidate<'a>(&self, next: &'a Mp4Catalogue<S>) -> Result<&'a Engine> {
         let (Some(Engine::Mp4(old)), engine @ Engine::Mp4(candidate)) =
-            (self.engine.as_ref(), &next.engine)
+            (self.engine(), &next.engine)
         else {
             return Err(Error::Invalid(
                 "progressive range seek requires MP4 catalogues",
@@ -892,7 +776,7 @@ impl<S: Source> Player<S> {
     /// Apply a range seek planned for this player's current generation.
     fn apply_range_seek(
         &mut self,
-        seek: crate::mp4::catalogue::RangeSeek<'_>,
+        seek: RangeSeek<'_>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
@@ -910,10 +794,11 @@ impl<S: Source> Player<S> {
                 received: seek.candidate_generation,
             });
         }
-        if matches!(seek.landing, crate::engine::Mp4RangeLanding::Demux(_))
-            && self.clock != ClockChoice::Demux
-        {
-            return Err(Error::Invalid("demux seek clock changed"));
+        if self.clock != seek.intent.clock {
+            return Err(Error::Invalid(match seek.intent.clock {
+                ClockChoice::Source => "source seek clock changed",
+                ClockChoice::Demux => "demux seek clock changed",
+            }));
         }
         self.apply_seek(
             seek.intent.track,
@@ -923,60 +808,85 @@ impl<S: Source> Player<S> {
             work,
             cancel,
         )
+        .map(|intent| intent.is_some())
     }
 
-    pub(crate) fn prepare_progressive_commit<'a>(
+    pub(crate) fn prepare_catalogue_change<'a>(
         &'a mut self,
-        next: &'a mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
-        seek: crate::mp4::catalogue::RangeSeek<'a>,
+        next: &'a mut Option<Mp4Catalogue<S>>,
+        change: CatalogueChange<'a>,
         work: &mut WorkBudget,
         cancel: &'a AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::CatalogueCommit<'a, S>>> {
+    ) -> Result<Option<CatalogueCommit<'a, S, B>>> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if !matches!(self.state, State::Running | State::Paused | State::Ended) {
-            return Err(Error::Closed);
-        }
+        let active = self.lifecycle.active().ok_or(Error::Closed)?;
         if work.remaining() == 0 {
             return Ok(None);
         }
-        if !self.pool.same_pool(seek.pool) {
-            return Err(Error::ForeignPool);
-        }
-        let generation = seek.active_generation.ok_or(Error::Invalid(
-            "seek command does not promote a progressive catalogue",
-        ))?;
-        if self.generation != generation {
-            return Err(Error::StaleGeneration {
-                expected: self.generation,
-                received: generation,
-            });
-        }
-        if self.clock != seek.intent.clock {
-            return Err(Error::Invalid("progressive seek clock changed"));
-        }
-        let candidate = next.as_ref().ok_or(Error::Invalid("replacement missing"))?;
-        let engine = self.progressive_seek_candidate(candidate)?;
-        if engine.generation() != seek.candidate_generation {
-            return Err(Error::StaleGeneration {
-                expected: engine.generation(),
-                received: seek.candidate_generation,
-            });
-        }
+        let (engine, selection, seek) = match change {
+            CatalogueChange::Replace(selection) => {
+                let old = &active.engine;
+                if !matches!(old, Engine::Mp4(_)) {
+                    return Err(Error::Invalid("catalogue replacement needs active MP4"));
+                }
+                let engine = &next
+                    .as_ref()
+                    .ok_or(Error::Invalid("replacement missing"))?
+                    .engine;
+                engine.validate_binding()?;
+                if !engine.pool().same_pool(&self.pool) {
+                    return Err(Error::ForeignPool);
+                }
+                if engine.source() == old.source() {
+                    return Err(Error::SourceMismatch);
+                }
+                (engine, selection, None)
+            }
+            CatalogueChange::ProgressiveSeek(seek) => {
+                if !self.pool.same_pool(seek.pool) {
+                    return Err(Error::ForeignPool);
+                }
+                let generation = seek.active_generation.ok_or(Error::Invalid(
+                    "seek command does not promote a progressive catalogue",
+                ))?;
+                if self.generation != generation {
+                    return Err(Error::StaleGeneration {
+                        expected: self.generation,
+                        received: generation,
+                    });
+                }
+                if self.clock != seek.intent.clock {
+                    return Err(Error::Invalid("progressive seek clock changed"));
+                }
+                let candidate = next.as_ref().ok_or(Error::Invalid("replacement missing"))?;
+                let engine = self.progressive_seek_candidate(candidate)?;
+                if engine.generation() != seek.candidate_generation {
+                    return Err(Error::StaleGeneration {
+                        expected: engine.generation(),
+                        received: seek.candidate_generation,
+                    });
+                }
+                (engine, seek.selection, Some((seek.intent, seek.landing)))
+            }
+        };
         let epoch = self.epoch.checked_add(1).ok_or(Error::Overflow)?;
         if !work.try_charge(1) {
             return Ok(None);
         }
+        if seek.is_none() {
+            selection.validate(engine)?;
+        }
         let queue = self.prepare_retired_queue()?;
-        Ok(Some(crate::mp4::catalogue::CatalogueCommit {
+        Ok(Some(CatalogueCommit {
             player: self,
             next,
-            selection: seek.selection,
+            selection,
             epoch,
             queue,
             cancel,
-            seek: Some((seek.intent, seek.landing)),
+            seek,
         }))
     }
 
@@ -984,56 +894,47 @@ impl<S: Source> Player<S> {
     /// `None` when `work` had no work left.
     pub fn replace_mp4_catalogue(
         &mut self,
-        next: &mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &mut Option<Mp4Catalogue<S>>,
         selection: Selection,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::RetiredCatalogue>> {
+    ) -> Result<Option<RetiredCatalogue>> {
         self.prepare_mp4_catalogue(next, selection, work, cancel)?
-            .map(crate::mp4::catalogue::CatalogueCommit::commit)
+            .map(CatalogueCommit::commit)
             .transpose()
     }
     pub(crate) fn commit_mp4_catalogue(
         &mut self,
-        next: crate::mp4::catalogue::Mp4Catalogue<S>,
+        next: Mp4Catalogue<S>,
         selection: Selection,
         epoch: u64,
         mut queue: BudgetVec<Option<Output>>,
-    ) -> crate::mp4::catalogue::RetiredCatalogue {
-        for (i, slot) in queue.as_mut_slice().iter_mut().enumerate() {
-            *slot = self.queue.as_mut_slice()[(self.head + i) % self.policy.slots].take();
+    ) -> Result<RetiredCatalogue> {
+        let active = self.lifecycle.active_mut()?;
+        if let Some(output) = self.output.queue_mut() {
+            output.retire_into(&mut queue);
         }
-        let pending = self.pending.take();
-        let pending_source = pending.as_ref().map(|pending| pending.source);
-        let retired = crate::mp4::catalogue::RetiredCatalogue {
-            engine: self.engine.replace(next.engine),
+        let retired = RetiredCatalogue {
+            engine: Some(std::mem::replace(&mut active.engine, next.engine)),
             queue,
             head: 0,
-            pending: pending.map(|pending| pending.event),
-            pending_source,
+            pending: self.pending.take(),
             request: self.request.take(),
             seek: self.seek.take().map(|seek| seek.intent),
         };
-        if let Some(mut old) = self.source.replace(next.source) {
-            old.close();
-        }
-        self.head = 0;
-        self.count = 0;
-        self.bytes = 0;
+        active.source.close();
+        active.source = next.source;
         self.seek_read = 0;
         self.selection = selection;
         self.epoch = epoch;
-        self.generation = self
-            .engine
-            .as_ref()
-            .map_or(self.generation, Engine::generation);
+        self.generation = active.engine.generation();
         // Clock view and the cumulative event cap remain the caller's original
         // choices. Ordinal/revision restart belongs to the new source, not a repair
         // of the old source clocks/configuration/cursor.
-        if self.state == State::Ended {
-            self.state = State::Running;
+        if active.mode == Running::Ended {
+            active.mode = Running::Reading;
         }
-        retired
+        Ok(retired)
     }
     /// Ends a TS sequence after its last entity. Returns `false` when out of work.
     pub fn finish_logical_source(
@@ -1051,15 +952,16 @@ impl<S: Source> Player<S> {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        self.engine
-            .as_mut()
-            .ok_or(Error::Closed)?
+        self.lifecycle
+            .active_mut()?
+            .engine
             .finish_logical_source()?;
         Ok(true)
     }
     /// Supplies a reply to the pending request, and returns whether the engine accepted
     /// it. Fails with `Invalid` without a pending request, and with `Limit` for more
-    /// data than requested or more seek input than the policy allows.
+    /// data than requested or more seek input than the policy allows. A reply
+    /// that crosses the seek budget fails the player and closes its source.
     pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         let r = self
             .request
@@ -1073,7 +975,7 @@ impl<S: Source> Player<S> {
                 maximum: r.maximum,
             });
         }
-        let accepted = self.engine.as_mut().ok_or(Error::Closed)?.provide(reply)?;
+        let accepted = self.lifecycle.active_mut()?.engine.provide(reply)?;
         if accepted {
             if self.seek.is_some_and(|seek| !seek.reached_target)
                 && let SourceReply::Data(window) = reply
@@ -1083,30 +985,25 @@ impl<S: Source> Player<S> {
                     .checked_add(window.bytes().len() as u64)
                     .ok_or(Error::Overflow)?;
                 if self.seek_read > self.policy.seek_input_bytes {
-                    return Err(Error::Limit {
-                        requested: usize::try_from(self.seek_read).map_err(|_| Error::Overflow)?,
-                        maximum: usize::try_from(self.policy.seek_input_bytes)
-                            .map_err(|_| Error::Overflow)?,
-                    });
+                    return Err(self.fail_seek_budget());
                 }
             }
             self.request = None;
         }
         Ok(accepted)
     }
-    /// Reads, classifies and queues within `work`.
-    pub fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Progress> {
-        self.drive::<false>(work, cancel, None, None)
-    }
-
-    /// Queues a ready event in this call if its work and FIFO charges fit.
-    /// Otherwise the event is retained for retry.
-    pub fn advance_ready(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Progress> {
-        self.drive::<true>(work, cancel, None, None)
+    #[cold]
+    #[inline(never)]
+    fn fail_seek_budget(&mut self) -> Error {
+        let error = match (
+            usize::try_from(self.seek_read),
+            usize::try_from(self.policy.seek_input_bytes),
+        ) {
+            (Ok(requested), Ok(maximum)) => Error::Limit { requested, maximum },
+            _ => Error::Overflow,
+        };
+        self.shutdown(Terminal::Failed);
+        error
     }
 
     /// Fills an empty slot, transferring the oldest queued output first.
@@ -1139,7 +1036,9 @@ impl<S: Source> Player<S> {
         if slot.is_some() {
             return Ok(Progress::OutputFull);
         }
-        if let Some(output) = self.pop() {
+        if self.state() != State::Paused
+            && let Some(output) = self.output.queue_mut().and_then(queue::OutputQueue::pop)
+        {
             *slot = Some(output);
             return Ok(Progress::Queued);
         }
@@ -1175,6 +1074,7 @@ impl<S: Source> Player<S> {
         result
     }
 
+    // READY admits a new event in the same turn instead of staging it for the next turn.
     fn drive<const READY: bool>(
         &mut self,
         w: &mut WorkBudget,
@@ -1212,7 +1112,7 @@ impl<S: Source> Player<S> {
             });
         }
         if result.is_err() {
-            self.shutdown(State::Failed);
+            self.shutdown(Terminal::Failed);
         }
         result
     }
@@ -1223,43 +1123,41 @@ impl<S: Source> Player<S> {
         cursor: Option<&mut PacketCursor<'_>>,
         events: &mut u64,
     ) -> Result<Progress> {
-        match self.state {
-            State::Paused => return Ok(Progress::Paused),
-            State::Ended => return Ok(Progress::Ended),
-            State::Stopped | State::Cancelled => return Ok(Progress::Stopped),
-            State::Failed => return Err(Error::Closed),
-            State::Running => {}
-        }
+        let active = match &mut self.lifecycle {
+            Lifecycle::Active(Active {
+                mode: Running::Paused,
+                ..
+            }) => return Ok(Progress::Paused),
+            Lifecycle::Active(Active {
+                mode: Running::Ended,
+                ..
+            }) => return Ok(Progress::Ended),
+            Lifecycle::Active(active) => active,
+            Lifecycle::Terminal(Terminal::Stopped | Terminal::Cancelled) => {
+                return Ok(Progress::Stopped);
+            }
+            Lifecycle::Terminal(Terminal::Failed) => return Err(Error::Closed),
+        };
         if w.remaining() == 0 {
             return Ok(Progress::Yield);
         }
-        if self.count == self.policy.slots {
-            return Ok(Progress::OutputFull);
+        if let Some(queue) = self.output.queue_mut() {
+            if queue.len() == self.policy.slots {
+                return Ok(Progress::OutputFull);
+            }
+            if slot.is_none() {
+                queue.prepare(self.policy.slots)?;
+            }
         }
-        if slot.is_none() && self.queue.is_empty() {
-            Self::allocate_slots(&mut self.queue, self.policy.slots)?;
-        }
-        if let Some(pending) = self.pending.as_ref() {
-            let Some((bytes, delivery)) = self.admit(&pending.event, w, *events)? else {
-                return Ok(Progress::Yield);
-            };
-            // Changing pending-state admission raised TS program counts by 0.46% with the same layout.
-            let PendingEvent { event, source } = self
-                .pending
-                .take()
-                .ok_or(Error::Invalid("pending event missing"))?;
-            return Ok(self.publish(source, event, bytes, delivery, slot, events));
+        if let Some(PendingEvent { event, source }) = self.pending.take() {
+            return self.accept_event::<true, true>(source, event, w, slot, events);
         }
         if let Some(r) = self.request.clone() {
-            let reply = self
-                .source
-                .as_mut()
-                .ok_or(Error::Closed)?
-                .poll(&r, w, &self.cancel)?;
+            let reply = active.source.poll(&r, w, &self.cancel)?;
             self.provide(&reply)?;
             return Ok(Progress::Yield);
         }
-        let engine = self.engine.as_mut().ok_or(Error::Closed)?;
+        let engine = &mut active.engine;
         // A step is as large as the largest event, an MP4 packet, and most steps are
         // yields: each engine writes its result in place and the match below moves
         // only an event out of it, where `?` or a temporary would move every step.
@@ -1267,7 +1165,7 @@ impl<S: Source> Player<S> {
             match matroska.step(w, &self.cancel)? {
                 Step::Ready(event) => {
                     let source = engine.source();
-                    return self.accept_event::<READY>(
+                    return self.accept_event::<READY, false>(
                         source,
                         Event::Matroska(event),
                         w,
@@ -1282,16 +1180,10 @@ impl<S: Source> Player<S> {
         } else {
             engine.poll(w, &self.cancel)
         };
-        let skipped = engine.take_suppressed_events();
-        if skipped != 0 {
-            let next = events.checked_add(skipped).ok_or(Error::Overflow)?;
-            Self::check_event_limit(next, self.policy.maximum_events)?;
-            *events = next;
-        }
         match step {
             Ok(EngineStep::Event(event)) => {
                 let source = engine.source();
-                self.accept_event::<READY>(source, event, w, slot, events)
+                self.accept_event::<READY, false>(source, event, w, slot, events)
             }
             Ok(EngineStep::NeedInput(r)) => {
                 self.request = Some(r.clone());
@@ -1300,7 +1192,7 @@ impl<S: Source> Player<S> {
             Ok(EngineStep::Yield) => Ok(Progress::Yield),
             Ok(EngineStep::AwaitEntity) => Ok(Progress::AwaitEntity),
             Ok(EngineStep::End) => {
-                self.state = State::Ended;
+                active.mode = Running::Ended;
                 Ok(Progress::Ended)
             }
             Ok(EngineStep::Backpressure {
@@ -1315,7 +1207,7 @@ impl<S: Source> Player<S> {
     }
 
     #[inline]
-    fn accept_event<const READY: bool>(
+    fn accept_event<const READY: bool, const STAGED: bool>(
         &mut self,
         source: triergon_core::SourceId,
         event: Event,
@@ -1325,12 +1217,20 @@ impl<S: Source> Player<S> {
     ) -> Result<Progress> {
         let progress = if READY {
             match self.admit(&event, work, *events) {
-                Ok(Some((bytes, delivery))) => {
+                Ok(Some(Admitted {
+                    bytes,
+                    delivery: Some(delivery),
+                })) => {
                     return Ok(self.publish(source, event, bytes, delivery, slot, events));
                 }
-                Ok(None) => Ok(Progress::Yield),
-                Err(error @ Error::Backpressure { .. }) => Err(error),
-                Err(error) => return Err(error),
+                Ok(Some(Admitted { delivery: None, .. })) => {
+                    *events += 1;
+                    return Ok(Progress::Yield);
+                }
+                Err(error) if !STAGED && !matches!(error, Error::Backpressure { .. }) => {
+                    return Err(error);
+                }
+                result => result.map(|_| Progress::Yield),
             }
         } else {
             Ok(Progress::Yield)
@@ -1339,12 +1239,8 @@ impl<S: Source> Player<S> {
         progress
     }
 
-    fn admit(
-        &self,
-        e: &Event,
-        w: &mut WorkBudget,
-        events: u64,
-    ) -> Result<Option<(usize, Delivery)>> {
+    // Forcing this into the read loop raises gated progressive MP4 counts by up to 0.53%.
+    fn admit(&self, e: &Event, w: &mut WorkBudget, events: u64) -> Result<Option<Admitted>> {
         let bytes = e.payload_bytes();
         if bytes > self.policy.queued_payload_bytes {
             return Err(Error::Limit {
@@ -1352,7 +1248,11 @@ impl<S: Source> Player<S> {
                 maximum: self.policy.queued_payload_bytes,
             });
         }
-        let available = self.policy.queued_payload_bytes - self.bytes;
+        let occupied = self
+            .output
+            .queue()
+            .map_or(0, queue::OutputQueue::payload_bytes);
+        let available = self.policy.queued_payload_bytes - occupied;
         if bytes > available {
             return Err(Error::Backpressure(triergon_core::Backpressure {
                 requested: bytes,
@@ -1371,16 +1271,17 @@ impl<S: Source> Player<S> {
                 })
         ) {
             self.selection
-                .validate(self.engine.as_ref().ok_or(Error::Closed)?)?;
+                .validate(self.engine().ok_or(Error::Closed)?)?;
         }
-        let facts_only = (self.clock == ClockChoice::Source && matches!(e, Event::DemuxPes { .. }))
+        let facts_only = (self.clock == ClockChoice::Source
+            && matches!(e, Event::Demux(DemuxEvent::Pes { .. })))
             || (self.clock == ClockChoice::Demux
                 && matches!(
                     e,
                     Event::Ts(crate::TsEvent {
                         source: TraceEvent::Pes(pes),
                         ..
-                    }) if self.engine.as_ref().is_some_and(|engine| {
+                    }) if self.engine().is_some_and(|engine| {
                         engine.assembles_pid(pes.pid)
                     })
                 ));
@@ -1390,7 +1291,19 @@ impl<S: Source> Player<S> {
             match e.track() {
                 None => Delivery::Source,
                 Some(key) if !self.selection.includes(key) => Delivery::Unselected,
-                Some(_) => match (self.clock, self.seek, e) {
+                Some(_) => match (self.clock, self.seek.as_ref(), e) {
+                    (_, Some(seek), Event::Matroska(triergon_matroska::Event::Packet(packet)))
+                        if !seek.reached_target
+                            && let Some(Engine::Matroska(matroska)) = self.engine()
+                            && matroska.skips_packet(&packet.packet) =>
+                    {
+                        let events = events.checked_add(1).ok_or(Error::Overflow)?;
+                        Self::check_event_limit(events, self.policy.maximum_events)?;
+                        return Ok(Some(Admitted {
+                            bytes,
+                            delivery: None,
+                        }));
+                    }
                     // Matroska already checked and rounded the source PTS.
                     // Before a seek, delivery needs only its knownness.
                     (
@@ -1404,7 +1317,7 @@ impl<S: Source> Player<S> {
                             Delivery::UnknownTime
                         }
                     }
-                    (ClockChoice::Demux, None, Event::DemuxPes { clock, .. }) => {
+                    (ClockChoice::Demux, None, Event::Demux(DemuxEvent::Pes { clock, .. })) => {
                         if clock.pts90.is_some() {
                             Delivery::Present
                         } else {
@@ -1421,7 +1334,7 @@ impl<S: Source> Player<S> {
                         Event::Matroska(triergon_matroska::Event::Packet(packet)),
                     ) if packet.packet.timing.frames == 1 => match packet.packet.pts_ns {
                         None => Delivery::UnknownTime,
-                        Some(pts) if pts < ceiling => Delivery::DecodeOnly {
+                        Some(pts) if pts < *ceiling => Delivery::DecodeOnly {
                             until: intent.target,
                         },
                         Some(_) => Delivery::Present,
@@ -1438,7 +1351,7 @@ impl<S: Source> Player<S> {
                         {
                             None => Delivery::UnknownTime,
                             Some((pts, base)) => match seek {
-                                Some(s) if mp4_tick_before(pts, base, s.intent.target)? => {
+                                Some(s) if base.ticks_before(pts, s.intent.target) => {
                                     Delivery::DecodeOnly {
                                         until: s.intent.target,
                                     }
@@ -1465,15 +1378,15 @@ impl<S: Source> Player<S> {
         };
         let events = events.checked_add(1).ok_or(Error::Overflow)?;
         Self::check_event_limit(events, self.policy.maximum_events)?;
-        Ok(Some((bytes, delivery)))
+        Ok(Some(Admitted {
+            bytes,
+            delivery: Some(delivery),
+        }))
     }
 
     fn check_event_limit(events: u64, maximum: u64) -> Result<()> {
         if events > maximum {
-            return Err(Error::Limit {
-                requested: usize::try_from(maximum + 1).map_err(|_| Error::Overflow)?,
-                maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-            });
+            return Err(event_count_limit());
         }
         Ok(())
     }
@@ -1489,38 +1402,47 @@ impl<S: Source> Player<S> {
         slot: Option<&mut Option<Output>>,
         events: &mut u64,
     ) -> Progress {
-        if let Some(seek) = self.seek.as_mut().filter(|seek| !seek.reached_target)
-            && bytes != 0
-            && matches!(delivery, Delivery::Present | Delivery::Unselected)
-            && event.track() == Some(seek.intent.track)
-            && !matches!(&event, Event::Mp4(crate::mp4::Mp4Event::ShortPacket(_)))
-            && !matches!(&event, Event::DemuxPes { packet, .. } if packet.flags & 2 != 0)
-        {
-            // Reordered packets still need the original presentation target.
-            // Only the preroll input accounting ends here.
-            seek.reached_target = delivery == Delivery::Present
-                || match seek.intent.clock {
-                    ClockChoice::Source => event.source_pts(),
-                    ClockChoice::Demux => event.demux_pts(),
-                }
-                .is_ok_and(|pts| pts.is_some_and(|pts| pts >= seek.intent.target));
+        if let Some(seek) = self.seek.as_mut().filter(|seek| !seek.reached_target) {
+            use triergon_matroska::Event as MkvEvent;
+            if let Event::Matroska(output @ (MkvEvent::Seek(_) | MkvEvent::Packet(_))) = &event
+                && let Ok(Active {
+                    engine: Engine::Matroska(matroska),
+                    ..
+                }) = self.lifecycle.active_mut()
+            {
+                matroska.observe_output(output);
+            }
+            if bytes != 0
+                && matches!(delivery, Delivery::Present | Delivery::Unselected)
+                && event.track() == Some(seek.intent.track)
+                && !matches!(&event, Event::Mp4(crate::mp4::Mp4Event::ShortPacket(_)))
+                && !matches!(&event, Event::Demux(DemuxEvent::Pes { packet, .. }) if packet.is_corrupt())
+            {
+                // Reordered packets still need the original presentation target.
+                // Only the preroll input accounting ends here.
+                seek.reached_target = delivery == Delivery::Present
+                    || match seek.intent.clock {
+                        ClockChoice::Source => event.source_pts(),
+                        ClockChoice::Demux => event.demux_pts(),
+                    }
+                    .is_ok_and(|pts| pts.is_some_and(|pts| pts >= seek.intent.target));
+            }
         }
         let destination = if let Some(slot) = slot {
             slot
+        } else if let Some(queue) = self.output.queue_mut() {
+            queue.reserve_output(bytes)
         } else {
-            let at = self.queue_index(self.count);
-            self.count += 1;
-            self.bytes += bytes;
-            &mut self.queue.as_mut_slice()[at]
+            return Progress::OutputFull;
         };
         *destination = Some(Output {
-            source,
-            pool: Output::event_budget(&event)
-                .is_none()
-                .then(|| self.pool.clone()),
-            session: self.session,
-            epoch: self.epoch,
-            generation: self.generation,
+            scope: OutputScope {
+                source,
+                pool: self.pool.clone(),
+                session: self.session,
+                epoch: self.epoch,
+                generation: self.generation,
+            },
             event,
             delivery,
             bytes,
@@ -1529,85 +1451,8 @@ impl<S: Source> Player<S> {
         Progress::Queued
     }
 }
-impl<S: Source> Drop for Player<S> {
+impl<S: Source, B: OutputBuffer> Drop for Playback<S, B> {
     fn drop(&mut self) {
-        self.shutdown(State::Stopped);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mp4_seek_tick_comparison_keeps_exact_order() {
-        let audio = TimeBase::new(1, 48_000).unwrap();
-        let wide = TimeBase::new(u64::MAX, u64::MAX - 1).unwrap();
-        for (ticks, base, target) in [
-            (-1024, audio, Time::new(-1, 48).unwrap()),
-            (1000, audio, Time::new(1, 48).unwrap()),
-            (i64::MIN, wide, Time::new(i128::MIN + 1, u128::MAX).unwrap()),
-            (i64::MAX, wide, Time::new(i128::MAX, u128::MAX).unwrap()),
-        ] {
-            let pts = Time::from_ticks(i128::from(ticks), base).unwrap();
-            assert_eq!(mp4_tick_before(ticks, base, target).unwrap(), pts < target);
-        }
-        let bases = [
-            (1, 48_000),
-            (1, 90_000),
-            (1001, 30_000),
-            (1, 1),
-            (u64::MAX, 3),
-            (7, u64::MAX),
-        ]
-        .map(|(n, d)| TimeBase::new(n, d).unwrap());
-        let targets = [
-            (0, 1),
-            (3072, 125),
-            (-3072, 125),
-            (60, 1),
-            (1, 3),
-            (-1, 90_000),
-            (i128::from(i64::MAX), 1),
-            (i128::from(i64::MIN), 1),
-            (i128::from(i64::MAX) + 1, 7),
-            (5, u128::from(u64::MAX) + 2),
-        ]
-        .map(|(n, d)| Time::new(n, d).unwrap());
-        let ticks = [
-            0,
-            1,
-            -1,
-            2,
-            -2,
-            1023,
-            -1023,
-            48_000,
-            -90_000,
-            i64::MAX,
-            i64::MIN,
-            1 << 40,
-        ];
-        for base in bases {
-            for target in targets {
-                for ticks in ticks {
-                    let pts = Time::from_ticks(i128::from(ticks), base).unwrap();
-                    assert_eq!(
-                        mp4_tick_before(ticks, base, target).unwrap(),
-                        pts < target,
-                        "{ticks} in {base:?} before {target:?}"
-                    );
-                }
-            }
-        }
-        for (a, b) in [
-            (0, 0),
-            (u64::MAX, u64::MAX),
-            (u64::MAX, 1),
-            (1 << 32, 1 << 32),
-            (0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321),
-        ] {
-            assert_eq!(widening_product(a, b), u128::from(a) * u128::from(b));
-        }
+        self.shutdown(Terminal::Stopped);
     }
 }

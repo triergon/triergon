@@ -7,10 +7,13 @@
 //! read. A stream without the marker starts at its first frame.
 use crate::stream::Limits;
 use crate::syntax::{Gap, Length, Plan, Prelude, Probe, SeekContext, Syntax, TrackFacts};
-use triergon_bitstream::crc::crc16_a52;
+use std::cmp::Ordering;
+use triergon_bitstream::crc::Crc16A52;
 use triergon_core::container::{CodecId, SeekMethod};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result};
 use triergon_framing::flac::{self, FlacBlocking, FlacFrameHeader, FlacStreamInfo};
+
+const SEEK_POINT_BYTES: usize = 18;
 
 /// The kind of a metadata block (RFC 9639 section 8.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -107,37 +110,29 @@ impl Flac {
         &self.seek_points
     }
 
-    fn record(&mut self, kind: FlacBlockKind, len: u32, body: Option<Bytes>) -> Result<()> {
-        self.metadata
-            .try_push(FlacMetadata { kind, len, body })
-            .map_err(|pushed| pushed.error)
-    }
-
+    /// Keep the whole points of a SEEKTABLE body; bytes after them are ignored.
     fn read_seek_table(&mut self, body: &[u8]) -> Result<()> {
-        let points = body.chunks_exact(18);
+        let (points, _) = body.as_chunks::<SEEK_POINT_BYTES>();
         if points.len() > self.seek_point_limit {
             return Ok(());
         }
-        self.seek_points.try_reserve_exact(points.len())?;
-        for point in points {
-            let sample = u64::from_be_bytes(point[..8].try_into().map_err(|_| Error::Truncated)?);
+        for [position @ .., high, low] in points {
+            // The sample and offset fields, 64 bits each.
+            let position = u128::from_be_bytes(*position);
+            let sample = (position >> 64) as u64;
             if sample == u64::MAX {
                 continue;
             }
             let entry = FlacSeekPoint {
                 sample,
-                offset: u64::from_be_bytes(point[8..16].try_into().map_err(|_| Error::Truncated)?),
-                samples: u16::from_be_bytes([point[16], point[17]]),
+                offset: position as u64,
+                samples: u16::from_be_bytes([*high, *low]),
             };
             self.seek_points
                 .try_push(entry)
                 .map_err(|pushed| pushed.error)?;
         }
         Ok(())
-    }
-
-    fn after_block(&mut self, last: bool) {
-        self.expect = if last { Expect::Frames } else { Expect::Block };
     }
 
     /// Whether a frame's coded number counts samples rather than frames (RFC 9639
@@ -149,16 +144,6 @@ impl Flac {
             || self
                 .stream_info
                 .is_some_and(|info| info.min_block_size != info.max_block_size)
-    }
-
-    /// Samples per frame number in a stream numbered in frames: the first frame's block
-    /// size, which every frame but the last shares. The first frame, not STREAMINFO,
-    /// decides it, as for FFmpeg when STREAMINFO states it wrongly.
-    fn frame_samples(&self, header: &FlacFrameHeader) -> u64 {
-        u64::from(
-            self.first
-                .map_or(header.block_size, |first| first.block_size),
-        )
     }
 }
 
@@ -202,18 +187,23 @@ impl Syntax for Flac {
         reference.blocking == next.blocking
     }
 
-    fn numbers_on(&self, header: &FlacFrameHeader, next: &FlacFrameHeader) -> bool {
-        let expected = if self.numbers_samples(header) {
-            header.number + u64::from(header.block_size)
+    fn numbering(&self, header: &FlacFrameHeader, next: &FlacFrameHeader) -> Ordering {
+        let step = if self.numbers_samples(header) {
+            u64::from(header.block_size)
         } else {
-            header.number + 1
+            1
         };
-        next.number == expected
+        next.number.cmp(&(header.number + step))
+    }
+
+    fn max_frame_size(&self) -> Option<usize> {
+        let size = self.stream_info?.max_frame_size as usize;
+        (size != 0).then_some(size)
     }
 
     /// The CRC-16 of the whole frame, its footer included, leaves zero.
     fn checks(&self, frame: &[u8]) -> bool {
-        crc16_a52(0, frame) == 0
+        Crc16A52::of(frame) == 0
     }
 
     fn samples(&self, header: &FlacFrameHeader) -> u32 {
@@ -221,11 +211,15 @@ impl Syntax for Flac {
     }
 
     fn first_sample(&self, header: &FlacFrameHeader) -> Option<u64> {
-        if self.numbers_samples(header) {
-            Some(header.number)
+        // A fixed-block stream numbers its frames by the size of its first block.
+        let unit = if self.numbers_samples(header) {
+            1
         } else {
-            header.number.checked_mul(self.frame_samples(header))
-        }
+            self.first.as_ref().unwrap_or(header).block_size
+        };
+        // At most 52 bits: the coded number has at most 36 and the block size is at most
+        // 65536.
+        Some(header.number * u64::from(unit))
     }
 
     fn prelude(&mut self, view: &[u8], at_end: bool) -> Result<Prelude> {
@@ -247,12 +241,24 @@ impl Syntax for Flac {
                 };
                 let kind = FlacBlockKind::from_code(header[0] & 0x7f);
                 let len = u32::from_be_bytes([0, header[1], header[2], header[3]]);
-                // RFC 9639 section 8: STREAMINFO comes first; FFmpeg refuses the stream
-                // otherwise.
-                if self.metadata.is_empty() && kind != FlacBlockKind::StreamInfo {
-                    return Err(Error::Invalid(
-                        "FLAC first metadata block is not STREAMINFO",
-                    ));
+                let first = self.metadata.is_empty();
+                match kind {
+                    FlacBlockKind::Reserved(127) => {
+                        return Err(Error::Invalid("forbidden FLAC metadata block type"));
+                    }
+                    FlacBlockKind::StreamInfo if !first => {
+                        return Err(Error::Invalid("duplicate FLAC STREAMINFO"));
+                    }
+                    FlacBlockKind::StreamInfo if len != FlacStreamInfo::BYTES as u32 => {
+                        return Err(Error::Invalid("FLAC STREAMINFO block length"));
+                    }
+                    FlacBlockKind::StreamInfo => {}
+                    _ if first => {
+                        return Err(Error::Invalid(
+                            "FLAC first metadata block is not STREAMINFO",
+                        ));
+                    }
+                    _ => {}
                 }
                 self.expect = Expect::Body {
                     kind,
@@ -261,10 +267,9 @@ impl Syntax for Flac {
                 };
                 Prelude::Skip(4)
             }
-            Expect::Body { kind, len, last } => {
+            Expect::Body { kind, len, .. } => {
                 if kind == FlacBlockKind::Padding || len == 0 {
-                    self.record(kind, len, None)?;
-                    self.after_block(last);
+                    self.keep(None)?;
                     Prelude::Skip(u64::from(len))
                 } else {
                     Prelude::Keep(u64::from(len))
@@ -274,33 +279,43 @@ impl Syntax for Flac {
         })
     }
 
-    fn keep(&mut self, bytes: Bytes) -> Result<()> {
-        let Expect::Body { kind, len, last } = self.expect else {
-            return Err(Error::Invalid("FLAC metadata body out of place"));
-        };
-        match kind {
-            FlacBlockKind::StreamInfo if self.stream_info.is_none() => {
-                self.stream_info = Some(FlacStreamInfo::parse(&bytes)?);
+    fn reserve_metadata(&mut self, len: usize) -> Result<()> {
+        self.metadata.try_reserve(1)?;
+        let points = len / SEEK_POINT_BYTES;
+        if matches!(
+            self.expect,
+            Expect::Body {
+                kind: FlacBlockKind::SeekTable,
+                ..
             }
-            FlacBlockKind::SeekTable if self.seek_points.is_empty() => {
-                self.read_seek_table(&bytes)?;
-            }
-            _ => {}
+        ) && self.seek_points.is_empty()
+            && points <= self.seek_point_limit
+        {
+            self.seek_points.try_reserve_exact(points)?;
         }
-        self.record(kind, len, Some(bytes))?;
-        self.after_block(last);
         Ok(())
     }
 
-    fn omit(&mut self, len: u64) -> Result<()> {
-        let Expect::Body { kind, last, .. } = self.expect else {
-            return Err(Error::Invalid("FLAC metadata body out of place"));
+    fn keep(&mut self, body: Option<Bytes>) -> Result<()> {
+        let Expect::Body { kind, len, last } = self.expect else {
+            return Err(Error::Internal("FLAC metadata body out of place"));
         };
-        if kind == FlacBlockKind::StreamInfo {
-            return Err(Error::Invalid("FLAC STREAMINFO beyond the retention limit"));
+        match (kind, body.as_ref()) {
+            (FlacBlockKind::StreamInfo, Some(bytes)) => {
+                self.stream_info = Some(FlacStreamInfo::parse(bytes)?);
+            }
+            (FlacBlockKind::StreamInfo, None) => {
+                return Err(Error::Invalid("FLAC STREAMINFO beyond the retention limit"));
+            }
+            (FlacBlockKind::SeekTable, Some(bytes)) if self.seek_points.is_empty() => {
+                self.read_seek_table(bytes)?;
+            }
+            _ => {}
         }
-        self.record(kind, u32::try_from(len).map_err(|_| Error::Overflow)?, None)?;
-        self.after_block(last);
+        self.metadata
+            .try_push(FlacMetadata { kind, len, body })
+            .map_err(|pushed| pushed.error)?;
+        self.expect = if last { Expect::Frames } else { Expect::Block };
         Ok(())
     }
 
@@ -309,12 +324,9 @@ impl Syntax for Flac {
         let mut configuration = BudgetVec::new(budget);
         let (sample_rate, channels, duration) = match self.stream_info {
             Some(info) => {
-                let body = self
-                    .metadata
-                    .iter()
-                    .find(|block| block.kind == FlacBlockKind::StreamInfo)
-                    .and_then(|block| block.body.as_ref())
-                    .ok_or(Error::Invalid("FLAC STREAMINFO not kept"))?;
+                let Some(body) = self.metadata.first().and_then(|block| block.body.as_ref()) else {
+                    return Err(Error::Internal("FLAC STREAMINFO not kept"));
+                };
                 // The decoder reads the channel mask from the Vorbis comment, as FFmpeg's
                 // demuxer does.
                 let comment = self
@@ -325,7 +337,7 @@ impl Syntax for Flac {
                 let last = if comment.is_some() { 0 } else { 0x80 };
                 configuration.try_extend_from_slice(b"fLaC")?;
                 configuration.try_extend_from_slice(&[last | flac::STREAMINFO, 0, 0, 34])?;
-                configuration.try_extend_from_slice(&body[..FlacStreamInfo::BYTES])?;
+                configuration.try_extend_from_slice(body)?;
                 if let Some(comment) = comment {
                     let len = u32::try_from(comment.len()).map_err(|_| Error::Overflow)?;
                     let [_, a, b, c] = len.to_be_bytes();
@@ -361,41 +373,34 @@ impl Syntax for Flac {
 
     fn plan_seek(&self, target: u64, context: SeekContext) -> Plan {
         let points = self.seek_points();
-        let below = points.iter().rposition(|point| point.sample <= target);
-        let low = below.map_or((context.audio_start, 0), |i| {
-            (context.audio_start + points[i].offset, points[i].sample)
+        let offset = |point: &FlacSeekPoint| {
+            context
+                .audio_start
+                .checked_add(point.offset)
+                .filter(|&absolute| context.audio_end.is_none_or(|end| absolute < end))
+        };
+        let below = points.iter().enumerate().rev().find_map(|(index, point)| {
+            if point.sample <= target {
+                offset(point).map(|at| (index, (at, point.sample)))
+            } else {
+                None
+            }
         });
-        let above = below.map_or(points.first(), |i| points.get(i + 1));
-        let high = above
-            .map(|point| context.audio_start + point.offset)
-            .or(context.audio_end);
-        match high {
-            Some(high) => Plan::Bisect {
-                low,
-                high,
-                method: if below.is_some() {
-                    SeekMethod::Index
-                } else {
-                    SeekMethod::BoundedScan
-                },
+        let low = below.map_or((context.audio_start, 0), |(_, low)| low);
+        let next = below.map_or(0, |(index, _)| index + 1);
+        let high = points[next..].iter().find_map(offset).or(context.audio_end);
+        // Without an upper offset, read forward from the last usable seek point.
+        let Some(high) = high.or_else(|| below.map(|_| low.0)) else {
+            return Plan::Scan(context.audio_start);
+        };
+        Plan::Bisect {
+            low,
+            high,
+            method: if below.is_some() {
+                SeekMethod::Index
+            } else {
+                SeekMethod::BoundedScan
             },
-            // Without the source length, read forward from the seek point.
-            None if below.is_some() => Plan::Bisect {
-                low,
-                high: low.0,
-                method: SeekMethod::Index,
-            },
-            None => Plan::Scan,
         }
     }
-
-    fn reset(&mut self) {
-        self.expect = Expect::Marker;
-        self.stream_info = None;
-        self.first = None;
-        self.metadata.clear();
-        self.seek_points.clear();
-    }
 }
-
-impl crate::Format for Flac {}

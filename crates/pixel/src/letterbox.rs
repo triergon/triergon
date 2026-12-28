@@ -1,33 +1,10 @@
-//! Letterbox one decoded 4:2:0 picture into an RGBA [`Canvas`], reproducing the
-//! reference chain `scale=W:H:force_original_aspect_ratio=decrease,pad=W:H:
-//! (ow-iw)/2:(oh-ih)/2,format=rgba` bit for bit. The default canvas is 1920x1080, the
-//! one the reference comparisons cover; other sizes follow the same rules.
+//! Scale a decoded 4:2:0 picture into an RGBA [`Canvas`] with opaque black padding.
 //!
-//! Every rule below was recovered by black-box observation of the reference
-//! build (crafted impulses, ramps and constant fields through its public filter
-//! API).
-//!
-//! * Geometry: the fitted size is the display size scaled to fit, rounded to
-//!   nearest; the padding offset is `(canvas - fitted) / 2` rounded down (odd
-//!   offsets included); padding is opaque black.
-//! * Same-size 8-bit pictures take a direct converter: luma at 15 fractional
-//!   bits, each chroma product floored to 14 bits, one final rounding, chroma
-//!   shared by each 2x2 block (`Direct`).
-//! * Everything else (any resampling, and every 10-bit picture) takes the
-//!   separable path: a horizontal pass to 15-bit intermediates (14-bit taps,
-//!   `>> (bit_depth - 1)`, clamped above at 32767), a vertical pass with
-//!   12-bit taps rounded to 8 bits, chroma resampled as its own plane to half
-//!   the fitted width and the full fitted height, then luma-domain table
-//!   offsets and one grey ramp per range (`Conversion`). Taps come from
-//!   `Filter::new`.
-//! * An odd fitted width switches to the `Wide` stage (chroma at full
-//!   width, 13-bit coefficients, wrapping 32-bit sum).
-//! * The picture is first widened by the part of a left crop the reference
-//!   decoder keeps for alignment (`reference_crop`).
-//!
-//! Tap weights use the fixed-point bicubic stages of the selected receiver
-//! profile. The tap and complete picture comparisons are separate checks.
+//! Same-size 8-bit pictures use direct conversion. Other pictures use separable
+//! fixed-point bicubic scaling, with full-width chroma for odd fitted widths.
+//! The reference crop and conversion rules are in the crate documentation.
 use crate::view::{Colour, PictureView, Plane};
+use crate::{Error, Result};
 
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
@@ -40,7 +17,7 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    /// The most pixels a side of a canvas has: 65535, so fitting a picture cannot overflow.
+    /// The most pixels a side of a canvas has: 65535.
     pub const MAX_SIDE: usize = u16::MAX as usize;
 
     /// A `width` x `height` canvas; `None` when either is zero or above
@@ -76,9 +53,17 @@ impl Canvas {
     pub fn fit(self, width: usize, height: usize) -> Fit {
         let (ow, oh) = (self.width as u64, self.height as u64);
         let (iw, ih) = (width.max(1) as u64, height.max(1) as u64);
-        let rescale = |a: u64, b: u64, c: u64| (a * b + c / 2) / c;
-        let w = rescale(oh, iw, ih).clamp(1, ow) as usize;
-        let h = rescale(ow, ih, iw).clamp(1, oh) as usize;
+        let width_at_full_height = u128::from(oh) * u128::from(iw);
+        let height_at_full_width = u128::from(ow) * u128::from(ih);
+        let rounded = |product: u128, divisor: u64| {
+            let divisor = u128::from(divisor);
+            ((product + divisor / 2) / divisor).max(1) as usize
+        };
+        let (w, h) = if width_at_full_height <= height_at_full_width {
+            (rounded(width_at_full_height, ih), self.height)
+        } else {
+            (self.width, rounded(height_at_full_width, iw))
+        };
         Fit {
             width: w,
             height: h,
@@ -109,6 +94,20 @@ pub struct Fit {
     pub x: usize,
     /// Rows of padding above it.
     pub y: usize,
+}
+
+// Each conversion domain has its own quantized coefficients. They share H.273
+// selection except that direct 8-bit conversion also accepts code 10 as BT.2020.
+macro_rules! matrix_coefficients {
+    ($code:expr $(, $extra_bt2020:literal)?; $bt709:expr, $fcc:expr, $smpte240:expr, $bt2020:expr, $bt601:expr $(,)?) => {
+        match $code {
+            1 => $bt709,
+            4 => $fcc,
+            7 => $smpte240,
+            9 $(| $extra_bt2020)? => $bt2020,
+            _ => $bt601,
+        }
+    };
 }
 
 /// One resampling pass: `len` taps per output sample, all inside the source
@@ -268,29 +267,13 @@ impl Filter {
     }
 }
 
-trait Sample: Copy {
-    fn get(self) -> i32;
-}
-impl Sample for u8 {
-    #[inline(always)]
-    fn get(self) -> i32 {
-        i32::from(self)
-    }
-}
-impl Sample for u16 {
-    #[inline(always)]
-    fn get(self) -> i32 {
-        i32::from(self)
-    }
-}
-
 /// Horizontal pass of one source row into 15-bit intermediates.
-fn hscale<T: Sample>(src: &[T], f: &Filter, shift: u32, out: &mut [i16]) {
+fn hscale<T: Copy + Into<i32>>(src: &[T], f: &Filter, shift: u32, out: &mut [i16]) {
     match f.len {
         1 => {
             let up = 14 - shift as i32;
             for (o, &s) in out.iter_mut().zip(src) {
-                *o = ((s.get() << up.max(0)) >> (-up).max(0)).min(32767) as i16;
+                *o = ((Into::<i32>::into(s) << up.max(0)) >> (-up).max(0)).min(32767) as i16;
             }
         }
         4 => hscale_fixed::<T, 4>(src, f, shift, out),
@@ -301,7 +284,7 @@ fn hscale<T: Sample>(src: &[T], f: &Filter, shift: u32, out: &mut [i16]) {
                 let acc: i32 = c
                     .iter()
                     .zip(taps)
-                    .map(|(&c, &t)| i32::from(c) * t.get())
+                    .map(|(&c, &t)| i32::from(c) * Into::<i32>::into(t))
                     .sum();
                 *o = (acc >> shift).min(32767) as i16;
             }
@@ -310,18 +293,23 @@ fn hscale<T: Sample>(src: &[T], f: &Filter, shift: u32, out: &mut [i16]) {
 }
 
 #[inline(always)]
-fn hscale_fixed<T: Sample, const L: usize>(src: &[T], f: &Filter, shift: u32, out: &mut [i16]) {
+fn hscale_fixed<T: Copy + Into<i32>, const L: usize>(
+    src: &[T],
+    f: &Filter,
+    shift: u32,
+    out: &mut [i16],
+) {
     for ((o, &s), c) in out.iter_mut().zip(&f.start).zip(f.coef.chunks_exact(L)) {
         #[expect(
             clippy::expect_used,
-            reason = "the slice above has L samples; the loop keeps its measured form"
+            reason = "filter starts leave L samples in the source row"
         )]
-        let taps: &[T; L] = src[s as usize..][..L]
-            .try_into()
+        let taps = src[s as usize..]
+            .first_chunk::<L>()
             .expect("filter inside source");
         let mut acc = 0_i32;
         for j in 0..L {
-            acc += i32::from(c[j]) * taps[j].get();
+            acc += i32::from(c[j]) * Into::<i32>::into(taps[j]);
         }
         *o = (acc >> shift).min(32767) as i16;
     }
@@ -478,28 +466,28 @@ struct Conversion {
 impl Conversion {
     fn new(colour: Colour) -> Self {
         // Matrices the reference refuses (8, 10, 11+) fall back to BT.601.
-        let (tv, pc) = match colour.matrix {
-            1 => (
+        let (tv, pc) = matrix_coefficients!(colour.matrix;
+            (
                 [100902, -12002, -29994, 118894],
                 [103205, -12280, -30680, 121608],
             ),
-            4 => (
+            (
                 [89702, -21264, -45612, 114052],
                 [91725, -21748, -46650, 116651],
             ),
-            7 => (
+            (
                 [100981, -14519, -30540, 116998],
                 [103286, -14850, -31236, 119668],
             ),
-            9 => (
+            (
                 [94483, -10545, -36608, 120546],
                 [96640, -10783, -37431, 123299],
             ),
-            _ => (
+            (
                 [89831, -22048, -45755, 113537],
                 [91881, -22552, -46793, 116128],
             ),
-        };
+        );
         Self {
             inc: if colour.full_range { pc } else { tv },
             full: colour.full_range,
@@ -663,28 +651,28 @@ struct Wide {
 
 impl Wide {
     fn new(colour: Colour) -> Self {
-        let (tv, pc) = match colour.matrix {
-            1 => (
+        let (tv, pc) = matrix_coefficients!(colour.matrix;
+            (
                 [9539, 14686, 17305, 1747, 4366],
                 [8192, 12901, 15201, 1534, 3835],
             ),
-            4 => (
+            (
                 [9539, 13056, 16600, 3095, 6639],
                 [8192, 11469, 14582, 2719, 5831],
             ),
-            7 => (
+            (
                 [9539, 14697, 17029, 2113, 4445],
                 [8192, 12911, 14959, 1856, 3904],
             ),
-            9 => (
+            (
                 [9539, 13752, 17545, 1535, 5328],
                 [8192, 12080, 15412, 1348, 4680],
             ),
-            _ => (
+            (
                 [9539, 13075, 16525, 3209, 6660],
                 [8192, 11485, 14516, 2819, 5850],
             ),
-        };
+        );
         if colour.full_range {
             Self { k: pc, offset: 0 }
         } else {
@@ -746,18 +734,33 @@ impl Scaler {
     }
 
     /// Writes the whole canvas: opaque black padding and `picture` scaled to
-    /// its [`fit`](Canvas::fit). Panics unless `rgba` is the canvas's
-    /// [`bytes`](Canvas::bytes) long, and when a plane is shorter than the picture's
-    /// size and offsets say.
-    pub fn letterbox(&mut self, picture: &PictureView<'_>, rgba: &mut [u8]) {
+    /// its [`fit`](Canvas::fit). Returns [`Error::OutputLength`] if `rgba` is the
+    /// wrong length and [`Error::Geometry`] if the picture has no width or no
+    /// height, without writing to `rgba`.
+    ///
+    /// # Panics
+    ///
+    /// A picture's planes must cover the declared dimensions and offsets.
+    pub fn letterbox(&mut self, picture: &PictureView<'_>, rgba: &mut [u8]) -> Result<()> {
         let canvas = self.canvas;
-        assert_eq!(rgba.len(), canvas.bytes());
+        if rgba.len() != canvas.bytes() {
+            return Err(Error::OutputLength {
+                expected: canvas.bytes(),
+                actual: rgba.len(),
+            });
+        }
+        if picture.width == 0 || picture.height == 0 {
+            return Err(Error::Geometry {
+                width: u32::try_from(picture.width).unwrap_or(u32::MAX),
+                height: u32::try_from(picture.height).unwrap_or(u32::MAX),
+            });
+        }
         let picture = &reference_crop(picture);
         let f = canvas.fit(picture.width, picture.height);
         pad(f, canvas.width, rgba);
         if picture.bit_depth <= 8 && (f.width, f.height) == (picture.width, picture.height) {
             self.direct(picture, f, rgba);
-            return;
+            return Ok(());
         }
         let key = (picture.width, picture.height, picture.bit_depth);
         if self
@@ -771,6 +774,7 @@ impl Scaler {
             .plan
             .get_or_insert_with(|| (key, Plan::new(picture.width, picture.height, f)));
         plan.run(picture, f, canvas.width, rgba);
+        Ok(())
     }
 
     fn direct(&mut self, picture: &PictureView<'_>, f: Fit, rgba: &mut [u8]) {
@@ -969,13 +973,13 @@ impl Direct {
     fn new(colour: Colour) -> Self {
         let full = colour.full_range;
         // [crv, cbu, cgu, cgv] for limited, then full range.
-        let (limited, full_set): ([i32; 4], [i32; 4]) = match colour.matrix {
-            1 => ([58745, 69219, 6988, 17462], [51603, 60804, 6138, 15339]),
-            4 => ([52224, 66399, 12380, 26555], [45875, 58328, 10876, 23326]),
-            7 => ([58789, 68115, 8451, 17779], [51642, 59834, 7424, 15616]),
-            9 | 10 => ([55007, 70179, 6138, 21305], [48320, 61650, 5392, 18722]),
-            _ => ([52299, 66097, 12835, 26639], [45941, 58060, 11277, 23401]),
-        };
+        let (limited, full_set): ([i32; 4], [i32; 4]) = matrix_coefficients!(colour.matrix, 10;
+            ([58745, 69219, 6988, 17462], [51603, 60804, 6138, 15339]),
+            ([52224, 66399, 12380, 26555], [45875, 58328, 10876, 23326]),
+            ([58789, 68115, 8451, 17779], [51642, 59834, 7424, 15616]),
+            ([55007, 70179, 6138, 21305], [48320, 61650, 5392, 18722]),
+            ([52299, 66097, 12835, 26639], [45941, 58060, 11277, 23401]),
+        );
         let [crv, cbu, cgu, cgv] = if full { full_set } else { limited };
         Self {
             cy: if full { 32768 } else { 38156 },
@@ -1010,89 +1014,30 @@ mod tests {
 
     #[test]
     fn fit_follows_the_decrease_rule_and_floor_offsets() {
-        let fit = |width, height| Canvas::default().fit(width, height);
-        assert_eq!(
-            fit(1920, 1080),
-            Fit {
-                width: 1920,
-                height: 1080,
-                x: 0,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(3840, 2160),
-            Fit {
-                width: 1920,
-                height: 1080,
-                x: 0,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(1280, 720),
-            Fit {
-                width: 1920,
-                height: 1080,
-                x: 0,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(1440, 1080),
-            Fit {
-                width: 1440,
-                height: 1080,
-                x: 240,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(1920, 800),
-            Fit {
-                width: 1920,
-                height: 800,
-                x: 0,
-                y: 140
-            }
-        );
-        // Observed: odd offsets are kept (pad runs on RGBA).
-        assert_eq!(
-            fit(720, 576),
-            Fit {
-                width: 1350,
-                height: 1080,
-                x: 285,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(1920, 1088),
-            Fit {
-                width: 1906,
-                height: 1080,
-                x: 7,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(412, 236),
-            Fit {
-                width: 1885,
-                height: 1080,
-                x: 17,
-                y: 0
-            }
-        );
-        assert_eq!(
-            fit(300, 168),
-            Fit {
-                width: 1920,
-                height: 1075,
-                x: 0,
-                y: 2
-            }
-        );
+        let canvas = Canvas::default();
+        for ((width, height), [fitted_width, fitted_height, x, y]) in [
+            ((1920, 1080), [1920, 1080, 0, 0]),
+            ((3840, 2160), [1920, 1080, 0, 0]),
+            ((1280, 720), [1920, 1080, 0, 0]),
+            ((1440, 1080), [1440, 1080, 240, 0]),
+            ((1920, 800), [1920, 800, 0, 140]),
+            // RGBA padding keeps odd pixel offsets.
+            ((720, 576), [1350, 1080, 285, 0]),
+            ((1920, 1088), [1906, 1080, 7, 0]),
+            ((412, 236), [1885, 1080, 17, 0]),
+            ((300, 168), [1920, 1075, 0, 2]),
+        ] {
+            assert_eq!(
+                canvas.fit(width, height),
+                Fit {
+                    width: fitted_width,
+                    height: fitted_height,
+                    x,
+                    y,
+                },
+                "source {width}×{height}",
+            );
+        }
     }
 
     fn row(f: &Filter, i: usize) -> (u32, Vec<i16>) {
@@ -1254,9 +1199,9 @@ mod tests {
                 (full.width, 1080, 1, 0)
             );
             let mut reference = vec![0; Canvas::default().bytes()];
-            Scaler::default().letterbox(&view, &mut reference);
+            Scaler::default().letterbox(&view, &mut reference).unwrap();
             let mut rgba = vec![0; canvas.bytes()];
-            Scaler::new(canvas).letterbox(&view, &mut rgba);
+            Scaler::new(canvas).letterbox(&view, &mut rgba).unwrap();
             for (y, line) in rgba.chunks_exact(canvas_width * 4).enumerate() {
                 let fitted = &reference[(y * 1920 + full.x) * 4..][..full.width * 4];
                 assert_eq!(&line[4..][..own.width * 4], fitted, "row {y}");

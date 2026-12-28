@@ -116,19 +116,19 @@ impl VorbisModes {
         if header_type(setup) != Some(5) {
             return Err(Error::Invalid("Vorbis setup header"));
         }
-        let bit = |at: usize| setup[at >> 3] >> (at & 7) & 1 != 0;
+        const MODE_BITS: usize = 41;
+        const COUNT_BITS: usize = 6;
+        const MAX_MODE_BYTES: usize = (64 * MODE_BITS + COUNT_BITS).div_ceil(8);
+        // The framing bit is the last bit set after the packet header.
+        let body = &setup[7..];
+        let error = Error::Invalid("Vorbis setup header mode configuration");
+        let last = body.iter().rposition(|&byte| byte != 0).ok_or(error)?;
+        let tail = &body[last.saturating_sub(MAX_MODE_BYTES)..=last];
+        let framing = tail.len() * 8 - 1 - tail[tail.len() - 1].leading_zeros() as usize;
+        let bit = |at: usize| tail[at >> 3] >> (at & 7) & 1 != 0;
         let field = |at: usize, width: usize| {
             (0..width).fold(0u32, |value, k| value | u32::from(bit(at + k)) << k)
         };
-        // The framing bit is the last bit set; padding after it is zero.
-        let last = setup
-            .iter()
-            .rposition(|&byte| byte != 0)
-            .ok_or(Error::Truncated)?;
-        let framing = last * 8 + 7 - setup[last].leading_zeros() as usize;
-        // Bits of the header body after the 7-byte packet header.
-        let body = 7 * 8;
-        const MODE_BITS: usize = 41;
         // Bit `k` of `from_end` is the block flag of the `k`-th mode before the framing bit.
         let mut found = 0;
         let mut from_end = 0u64;
@@ -136,10 +136,7 @@ impl VorbisModes {
             let Some(start) = framing.checked_sub(MODE_BITS * (found + 1)) else {
                 break;
             };
-            if start < body
-                || field(start + 1, 16) != 0
-                || field(start + 17, 16) != 0
-                || field(start + 33, 8) >= 64
+            if field(start + 1, 16) != 0 || field(start + 17, 16) != 0 || field(start + 33, 8) >= 64
             {
                 break;
             }
@@ -148,7 +145,7 @@ impl VorbisModes {
         }
         for count in (1..=found).rev() {
             let start = framing - MODE_BITS * count;
-            if start >= body + 6 && field(start - 6, 6) as usize == count - 1 {
+            if start >= COUNT_BITS && field(start - COUNT_BITS, COUNT_BITS) as usize == count - 1 {
                 let mask = u64::MAX >> (64 - count);
                 return Ok(VorbisModes {
                     count: count as u8,
@@ -156,7 +153,7 @@ impl VorbisModes {
                 });
             }
         }
-        Err(Error::Invalid("Vorbis setup header mode configuration"))
+        Err(error)
     }
 
     #[cfg(test)]
@@ -186,7 +183,7 @@ impl VorbisModes {
         }
         let long = self.is_long(mode);
         let flag_at = 1 + width;
-        if long && packet.len() * 8 < (flag_at + 2) as usize {
+        if long && flag_at + 2 > 8 && packet.len() == 1 {
             return Err(Error::Truncated);
         }
         Ok(VorbisBlock {
@@ -207,11 +204,10 @@ pub fn header_type(packet: &[u8]) -> Option<u8> {
 
 /// Splits Xiph-laced packets (Matroska CodecPrivate for `A_VORBIS`): a byte holding the
 /// packet count minus one, the size of each packet but the last as runs of 255 ending in
-/// a smaller byte, then the packets. `out` receives the range of each packet in `bytes`,
-/// the last one reaching to the end. Fails when `bytes` is empty or ends inside the
-/// sizes, or the sizes pass its end.
-fn xiph_split(bytes: &[u8], out: &mut Vec<core::ops::Range<usize>>) -> Result<()> {
-    out.clear();
+/// a smaller byte, then the packets. The last packet reaches to the end. Fails
+/// for truncated lacing or payloads, or when the configuration has other than
+/// three packets.
+fn xiph_split(bytes: &[u8]) -> Result<[&[u8]; 3]> {
     let count = usize::from(*bytes.first().ok_or(Error::Truncated)?) + 1;
     let mut at = 1;
     let mut sizes = [0usize; 256];
@@ -225,16 +221,20 @@ fn xiph_split(bytes: &[u8], out: &mut Vec<core::ops::Range<usize>>) -> Result<()
             }
         }
     }
-    for &size in &sizes[..count - 1] {
+    let mut packets = [&[][..]; 3];
+    for (index, &size) in sizes[..count - 1].iter().enumerate() {
         let end = at.checked_add(size).ok_or(Error::Overflow)?;
-        if end > bytes.len() {
-            return Err(Error::Truncated);
+        let payload = bytes.get(at..end).ok_or(Error::Truncated)?;
+        if let Some(packet) = packets.get_mut(index) {
+            *packet = payload;
         }
-        out.push(at..end);
         at = end;
     }
-    out.push(at..bytes.len());
-    Ok(())
+    if count != packets.len() {
+        return Err(Error::Invalid("Vorbis configuration packet count"));
+    }
+    packets[2] = &bytes[at..];
+    Ok(packets)
 }
 
 /// The three Vorbis header packets of a canonical configuration.
@@ -253,15 +253,11 @@ impl<'a> VorbisHeaders<'a> {
     /// when the lacing is malformed, does not hold three packets, or a packet does not
     /// start with the type byte and `vorbis` of its place.
     pub fn from_laced(bytes: &'a [u8]) -> Result<VorbisHeaders<'a>> {
-        let mut ranges = Vec::with_capacity(3);
-        xiph_split(bytes, &mut ranges)?;
-        let [a, b, c] = ranges.as_slice() else {
-            return Err(Error::Invalid("Vorbis configuration packet count"));
-        };
+        let [identification, comment, setup] = xiph_split(bytes)?;
         let headers = VorbisHeaders {
-            identification: &bytes[a.clone()],
-            comment: &bytes[b.clone()],
-            setup: &bytes[c.clone()],
+            identification,
+            comment,
+            setup,
         };
         if header_type(headers.identification) != Some(1)
             || header_type(headers.comment) != Some(3)
@@ -311,12 +307,13 @@ mod tests {
         let c = vec![5u8; 7];
         let laced = xiph_join(&[&a, &b, &c]);
         assert_eq!(&laced[..5], &[2, 30, 255, 255, 90]);
-        let mut ranges = Vec::new();
-        xiph_split(&laced, &mut ranges).unwrap();
-        assert_eq!(ranges.len(), 3);
-        assert_eq!(&laced[ranges[1].clone()], &b[..]);
-        assert_eq!(&laced[ranges[2].clone()], &c[..]);
-        assert!(xiph_split(&laced[..40], &mut ranges).is_err());
+        assert_eq!(xiph_split(&laced).unwrap(), [&a[..], &b[..], &c[..]]);
+        assert_eq!(xiph_split(&laced[..40]), Err(Error::Truncated));
+        assert_eq!(
+            xiph_split(&[3, 0, 0, 0]),
+            Err(Error::Invalid("Vorbis configuration packet count"))
+        );
+        assert_eq!(xiph_split(&[3, 0, 0, 1]), Err(Error::Truncated));
     }
 
     /// A setup header whose body is `prefix` bits, then the mode count and modes, then
@@ -378,6 +375,17 @@ mod tests {
         assert_eq!(VorbisModes::from_setup(&single).unwrap().count(), 1);
         assert!(VorbisModes::from_setup(b"\x05vorbis").is_err());
         assert!(VorbisModes::from_setup(b"\x05vorbis\x01").is_err());
+    }
+
+    #[test]
+    fn mode_suffix_includes_all_sixty_four_modes() {
+        let prefix = [(u32::MAX, 32); 100];
+        let modes = std::array::from_fn::<_, 64, _>(|mode| (mode == 63, 0));
+        let setup = setup_with_modes(&prefix, &modes);
+        let modes = VorbisModes::from_setup(&setup).unwrap();
+        assert_eq!(modes.count(), 64);
+        assert_eq!(modes.block(&[126]), Err(Error::Truncated));
+        assert_eq!(modes.block(&[254, 0]).unwrap().previous_long, Some(true));
     }
 
     #[test]

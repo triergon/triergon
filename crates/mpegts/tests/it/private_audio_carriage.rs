@@ -13,9 +13,7 @@ use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::stream_type;
 use triergon_mpegts::psi::{CodecIdentification, DescriptorNamespace};
 #[cfg(feature = "reference-trace")]
-use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, RecoveryObserver, RejectedPolicy,
-};
+use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 #[cfg(feature = "reference-trace")]
 use triergon_mpegts::transport::{TransportInspection, TransportInspector};
@@ -80,11 +78,7 @@ fn scope(case: Case) -> DemuxScope {
     }
 }
 fn context(ordinal: u64) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: ordinal,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+    super::support::context(ordinal, EPOCHS)
 }
 fn observer(case: Case, budget: &Budget) -> DemuxObserver {
     DemuxObserver::new_private_audio(
@@ -99,28 +93,14 @@ fn observer(case: Case, budget: &Budget) -> DemuxObserver {
     })
 }
 fn carrier(raw: &[u8], budget: &Budget, offset: u64) -> TransportPacket {
-    let bytes = Bytes::copy_from_slice(budget, raw).unwrap();
-    let mut packet = parse_transport(bytes, PacketFormat::Ts188, offset).unwrap();
-    packet.source_id = Some(SourceId(1));
-    packet
+    super::support::carrier(raw, budget, PacketFormat::Ts188, offset)
 }
 fn original(case: Case, budget: &Budget) -> TransportPacket {
     assert_eq!(case.bytes.len(), 564);
     carrier(&case.bytes[376..564], budget, 376)
 }
 fn drain(observer: &mut DemuxObserver) -> Vec<DemuxPacket> {
-    let mut out = Vec::new();
-    for _ in 0..16_384 {
-        let mut work = WorkBudget::new(1);
-        match observer.poll(&mut work, &AtomicBool::new(false)).unwrap() {
-            AssemblyStep::Output(packet) => out.push(packet),
-            AssemblyStep::Yield => (),
-            AssemblyStep::NeedPayload => return out,
-            AssemblyStep::Finished => panic!("input starvation is not EOF"),
-        }
-        assert!(work.spent() <= 1);
-    }
-    panic!("bounded actual field/byte work did not finish");
+    super::support::drain(16_384, Some(false), |work, stop| observer.poll(work, stop)).unwrap()
 }
 fn check_packet(packet: &DemuxPacket, case: Case) {
     assert_eq!((packet.program, packet.pid), (1, 257));
@@ -344,13 +324,19 @@ fn audio_original_source_operation_retains_unspecified_namespace_unknown_dts_and
 }
 
 #[test]
-fn audio_legacy_new_remains_h264_only() {
+fn registered_avc_refuses_the_audio_scope() {
     for case in CASES {
         let budget = Budget::new(4096).unwrap();
         let used = budget.used();
         assert_eq!(
-            DemuxObserver::new(scope(case), budget.clone(), ParseLimits::default()).unwrap_err(),
-            Error::Unsupported("AVC PES requires PMT stream type 0x1b and PES stream ID 0xe0")
+            DemuxObserver::new_registered(
+                scope(case),
+                triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+                budget.clone(),
+                ParseLimits::default()
+            )
+            .unwrap_err(),
+            Error::Invalid("registered PES carriage disagrees with the PMT stream type")
         );
         assert_eq!(budget.used(), used);
     }
@@ -583,10 +569,7 @@ fn audio_bad_tlv_and_real_descriptor_limits_remain_checked() {
             }
         )
         .unwrap_err(),
-        Error::Limit {
-            requested: 3,
-            maximum: 2
-        }
+        Error::Policy("MPEG-TS descriptor count")
     );
 }
 
@@ -700,13 +683,7 @@ fn audio_hidden_backing_is_fully_charged_and_not_replaced_by_visible_length() {
 // Authored H.222 transport/PES byte encodings.
 fn time(value: u64) -> [u8; 5] {
     assert!(value < (1_u64 << 33));
-    [
-        0x21 | (((value >> 30) as u8 & 7) << 1),
-        (value >> 22) as u8,
-        (((value >> 15) as u8 & 0x7f) << 1) | 1,
-        (value >> 7) as u8,
-        ((value as u8 & 0x7f) << 1) | 1,
-    ]
+    super::support::timestamp(2, value)
 }
 fn pes(body: &[u8], pts: u64) -> Vec<u8> {
     let length = u16::try_from(body.len() + 8).unwrap();
@@ -992,7 +969,12 @@ fn audio_composed_wrapper_explicit_policy_uses_real_accepted_packets_only() {
         ParseLimits::default(),
     )
     .unwrap();
-    assert_eq!(observer.policy(), RejectedPolicy::NoRejectedCarrier);
+    let rejected = super::rejected_carrier::original(&budget);
+    let refusal = observer.push_rejected(rejected, context(7)).unwrap_err();
+    assert_eq!(
+        refusal.error,
+        Error::Unsupported("private audio PES does not recover rejected carriers")
+    );
     observer
         .push_accepted(original(AC3_DVB, &budget), context(8))
         .unwrap();

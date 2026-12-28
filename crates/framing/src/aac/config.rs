@@ -20,8 +20,8 @@ pub struct AacSource {
     pub offset: u64,
 }
 
-/// Bounds on one AudioSpecificConfig record. A record beyond one of them is refused
-/// with [`Error::Limit`].
+/// Bounds on one AudioSpecificConfig record. A byte bound returns [`Error::Limit`].
+/// An excess of program config elements returns [`Error::Policy`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AacConfigLimits {
     /// Most bytes the record may hold. Zero is refused as [`Error::Invalid`].
@@ -337,15 +337,12 @@ impl Bits {
     // Every field goes through here; a call per field costs more than the read.
     #[inline(always)]
     fn read(&mut self, raw: &[u8], count: usize) -> Result<u32> {
-        if count > 24 {
-            return Err(Error::Invalid("AAC scalar bit width"));
-        }
-        let end = self.position.checked_add(count).ok_or(Error::Overflow)?;
-        if end > self.end {
+        debug_assert!(count <= 24);
+        if count > self.remaining() {
             return Err(Error::Truncated);
         }
         let value = bits_at(raw, self.position, count as u32).ok_or(Error::Truncated)?;
-        self.position = end;
+        self.position += count;
         Ok(value)
     }
     fn object_type(&mut self, raw: &[u8]) -> Result<AacObjectType> {
@@ -644,9 +641,26 @@ impl AacAscParser {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<BuildStep<AacAudioSpecificConfig>> {
+        if matches!(self.state, State::Complete) {
+            return Ok(BuildStep::Complete);
+        }
+        Ok(self
+            .poll(work, cancel)?
+            .map_or(BuildStep::Yield, BuildStep::Ready))
+    }
+
+    /// Returns the configuration or yields. The caller retires this parser on output.
+    pub(super) fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<AacAudioSpecificConfig>> {
         let walk = match &mut self.state {
             State::Reading(walk) => walk,
-            State::Complete => return Ok(BuildStep::Complete),
+            State::Complete => {
+                debug_assert!(false, "the AAC parser output was already taken");
+                return Ok(None);
+            }
             State::Failed(error) => return Err(*error),
         };
         let result = walk.read(
@@ -658,10 +672,9 @@ impl AacAscParser {
             cancel,
         );
         match result {
-            Ok(BuildStep::Ready(_)) => self.state = State::Complete,
-            Ok(BuildStep::Yield | BuildStep::Complete) => {}
+            Ok(Some(_)) => self.state = State::Complete,
             Err(error) if !retryable(error) => self.state = State::Failed(error),
-            Err(_) => {}
+            Ok(None) | Err(_) => {}
         }
         result
     }
@@ -678,14 +691,14 @@ impl Walk {
         source: AacSource,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<BuildStep<AacAudioSpecificConfig>> {
+    ) -> Result<Option<AacAudioSpecificConfig>> {
         let raw = self.raw.as_ref();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             if !work.try_charge(1) {
-                return Ok(BuildStep::Yield);
+                return Ok(None);
             }
             match &mut self.phase {
                 Phase::Config(field) => {
@@ -721,7 +734,8 @@ impl Walk {
                     BodyField::Publish => {
                         return self
                             .fields
-                            .publish(&self.raw, head, program.take(), source, *bits);
+                            .publish(&self.raw, head, program.take(), source, *bits)
+                            .map(Some);
                     }
                 },
                 Phase::Pce(head, build, field) => {
@@ -892,8 +906,7 @@ impl Fields {
             }
         })
     }
-    /// The configuration of a walk that read the whole record, sharing its bytes, as
-    /// the step that returns it.
+    /// The configuration of a completed walk, sharing the record bytes.
     fn publish(
         &self,
         raw: &Bytes,
@@ -901,7 +914,7 @@ impl Fields {
         program: Option<AacProgramConfig>,
         source: AacSource,
         bits: Bits,
-    ) -> Result<BuildStep<AacAudioSpecificConfig>> {
+    ) -> Result<AacAudioSpecificConfig> {
         let channel = head.opening.channel;
         let core_channels = match &program {
             Some(program) => program.facts.channel_count,
@@ -923,12 +936,12 @@ impl Fields {
             understood_end_bit: bits.position,
             source_bit_length: bits.end,
         };
-        Ok(BuildStep::Ready(AacAudioSpecificConfig {
+        Ok(AacAudioSpecificConfig {
             raw: raw.clone(),
             source,
             facts,
             pce: program,
-        }))
+        })
     }
 }
 
@@ -978,7 +991,11 @@ impl PceBuild {
                     *count = bits.read(raw.as_ref(), width)? as u8;
                 }
                 let total: usize = self.facts.counts.iter().map(|n| usize::from(*n)).sum();
-                check_limit(total, limits.maximum_pce_elements)?;
+                crate::check_count(
+                    total,
+                    limits.maximum_pce_elements,
+                    "AAC program config element count",
+                )?;
                 let bytes = total
                     .checked_mul(size_of::<AacPceElement>())
                     .ok_or(Error::Overflow)?;

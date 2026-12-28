@@ -1,8 +1,7 @@
 //! Content restoration of one charged frame: header stripping, the single stored
 //! zlib block and the inflater, through zlib's header and Adler-32 checks.
 //! Persistent transform state, no I/O adapter.
-use super::{InflateLimits, Inflater, adler32, header};
-use crate::step::Required;
+use super::{InflateLimits, Inflater, adler32, combine_adler, header};
 use crate::{
     Error, Limits, Result,
     content_encoding::{DecodeStep, Decoder},
@@ -66,9 +65,7 @@ enum CopyPhase {
 pub(crate) struct CopyJob {
     prefix: SharedBytes,
     input: SharedBytes,
-    buffer: Option<BudgetVec<u8>>,
-    // Plain results at the same offsets cost up to 0.214% more instructions on zlib restoration.
-    result: Option<SharedBytes>,
+    buffer: BudgetVec<u8>,
     size: usize,
     at: usize,
     phase: CopyPhase,
@@ -92,8 +89,7 @@ impl CopyJob {
         Ok(Self {
             prefix,
             input,
-            buffer: Some(BudgetVec::new(pool)),
-            result: None,
+            buffer: BudgetVec::new(pool),
             size,
             at: 0,
             phase: CopyPhase::Reserve,
@@ -107,37 +103,25 @@ impl CopyJob {
         loop {
             cancelled(cancel)?;
             match self.phase {
-                CopyPhase::Done => {
-                    return Ok(ParseStep::Event(
-                        self.result
-                            .as_ref()
-                            .required("missing restored result")?
-                            .clone(),
-                    ));
-                }
+                CopyPhase::Done => return Ok(ParseStep::Finished),
                 CopyPhase::Reserve => {
                     if self.prefix.is_empty()
                         && self.size <= COPY_CHUNK_BYTES
                         && work.remaining() >= self.size as u64 + 2
-                        && let Some(buffer) = &self.buffer
                         && let Ok(bytes) =
-                            triergon_core::Bytes::copy_from_slice(buffer.budget(), &self.input)
+                            triergon_core::Bytes::copy_from_slice(self.buffer.budget(), &self.input)
                     {
                         // Charge reserve, the copy and publication as in the
                         // resumable path. Each frame keeps its own exact span.
                         work.take(self.size as u64 + 2);
-                        self.result = Some(SharedBytes::from_core(bytes));
-                        self.buffer = None;
                         self.phase = CopyPhase::Done;
-                        continue;
+                        cancelled(cancel)?;
+                        return Ok(ParseStep::Event(SharedBytes::from_core(bytes)));
                     }
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    self.buffer
-                        .as_mut()
-                        .required("missing restore buffer")?
-                        .try_reserve_exact(self.size)?;
+                    self.buffer.try_reserve_exact(self.size)?;
                     self.phase = CopyPhase::Prefix;
                 }
                 CopyPhase::Prefix | CopyPhase::Input => {
@@ -161,8 +145,6 @@ impl CopyJob {
                         return Ok(ParseStep::Yield);
                     }
                     self.buffer
-                        .as_mut()
-                        .required("missing restore buffer")?
                         .try_extend_from_slice(&bytes[self.at..self.at + count])?;
                     self.at += count;
                 }
@@ -170,16 +152,18 @@ impl CopyJob {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    let buffer = self.buffer.take().required("missing restore buffer")?;
+                    let empty = BudgetVec::new(self.buffer.budget());
+                    let buffer = std::mem::replace(&mut self.buffer, empty);
                     // Even an empty header restoration keeps the API's
                     // owned empty allocation; pure empty zlib is separate below.
                     match buffer.freeze() {
                         Ok(bytes) => {
-                            self.result = Some(SharedBytes::from_core(bytes));
                             self.phase = CopyPhase::Done;
+                            cancelled(cancel)?;
+                            return Ok(ParseStep::Event(SharedBytes::from_core(bytes)));
                         }
                         Err(error) => {
-                            self.buffer = Some(error.value);
+                            self.buffer = error.value;
                             return Err(error.error);
                         }
                     }
@@ -200,7 +184,7 @@ fn cancelled(cancel: &AtomicBool) -> Result<()> {
 enum StoredPhase {
     Layout,
     Checksum,
-    Copy,
+    Copy(CopyJob),
     Done,
 }
 #[derive(Debug)]
@@ -213,9 +197,6 @@ struct StoredJob {
     a: u32,
     b: u32,
     phase: StoredPhase,
-    copy: Option<CopyJob>,
-    // Plain results at the same offsets cost up to 0.214% more instructions on zlib restoration.
-    result: Option<SharedBytes>,
     borrow: bool,
 }
 impl StoredJob {
@@ -230,8 +211,6 @@ impl StoredJob {
             a: 1,
             b: 0,
             phase: StoredPhase::Layout,
-            copy: None,
-            result: None,
             borrow,
         }
     }
@@ -242,7 +221,7 @@ impl StoredJob {
     ) -> Result<ParseStep<SharedBytes>> {
         loop {
             cancelled(cancel)?;
-            match self.phase {
+            match &mut self.phase {
                 StoredPhase::Layout => {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
@@ -261,15 +240,10 @@ impl StoredJob {
                             Error::Invalid("trailing zlib bytes")
                         });
                     }
-                    if length
-                        > self.limits.output_bytes.min(
-                            self.source
-                                .len()
-                                .saturating_mul(self.limits.expansion_ratio),
-                        )
-                    {
-                        return Err(Error::Policy("inflated output bytes or expansion ratio"));
-                    }
+                    crate::step::check_byte_limit(
+                        length,
+                        self.limits.maximum_output_bytes(self.source.len()),
+                    )?;
                     if length as u64 + 1 > self.limits.work {
                         return Err(Error::Policy("inflate work"));
                     }
@@ -291,22 +265,22 @@ impl StoredJob {
                             return Err(Error::Invalid("Adler-32 mismatch"));
                         }
                         if self.borrow {
-                            self.result = Some(self.source.slice(self.range.clone())?);
+                            let bytes = self.source.slice(self.range.clone())?;
                             self.phase = StoredPhase::Done;
-                            continue;
+                            cancelled(cancel)?;
+                            return Ok(ParseStep::Event(bytes));
                         }
                         if self.range.is_empty() {
-                            self.result = Some(SharedBytes::default());
                             self.phase = StoredPhase::Done;
-                            continue;
+                            cancelled(cancel)?;
+                            return Ok(ParseStep::Event(SharedBytes::default()));
                         }
-                        self.copy = Some(CopyJob::new(
+                        self.phase = StoredPhase::Copy(CopyJob::new(
                             SharedBytes::default(),
                             self.source.slice(self.range.clone())?,
                             self.range.len(),
                             &self.pool,
                         )?);
-                        self.phase = StoredPhase::Copy;
                         continue;
                     }
                     let count = work.take((self.range.end - self.at).min(4096) as u64) as usize;
@@ -314,65 +288,41 @@ impl StoredJob {
                         return Ok(ParseStep::Yield);
                     }
                     let chunk = adler32(&self.source[self.at..self.at + count], cancel)?;
-                    let old_a = self.a;
-                    self.a = (self.a + (chunk & 0xffff) + 65520) % 65521;
-                    self.b = ((u64::from(self.b)
-                        + u64::from(chunk >> 16)
-                        + count as u64 * ((u64::from(old_a) + 65520) % 65521))
-                        % 65521) as u32;
+                    (self.a, self.b) = combine_adler(self.a, self.b, chunk, count);
                     self.at += count;
                 }
-                StoredPhase::Copy => {
-                    match self
-                        .copy
-                        .as_mut()
-                        .required("missing stored copy")?
-                        .step(work, cancel)?
-                    {
-                        ParseStep::Event(bytes) => {
-                            self.result = Some(bytes);
-                            self.copy = None;
-                            self.phase = StoredPhase::Done;
-                        }
-                        other => return Ok(other),
+                StoredPhase::Copy(copy) => match copy.step(work, cancel)? {
+                    ParseStep::Event(bytes) => {
+                        self.phase = StoredPhase::Done;
+                        cancelled(cancel)?;
+                        return Ok(ParseStep::Event(bytes));
                     }
-                }
-                StoredPhase::Done => {
-                    return Ok(ParseStep::Event(
-                        self.result
-                            .as_ref()
-                            .required("missing stored result")?
-                            .clone(),
-                    ));
-                }
+                    other => return Ok(other),
+                },
+                StoredPhase::Done => return Ok(ParseStep::Finished),
             }
         }
     }
 }
-// Compressed work owns one charged slot. Copy, stored and identity work do
-// not carry the inflater's maximum fixed state through their return values.
+// One charged inflater. Copy, stored and identity work do not carry its fixed state
+// through their return values; a charged box would allocate without a refusal.
 #[derive(Debug)]
-struct InflateSlot {
-    jobs: BudgetVec<Inflater>,
-}
+#[repr(transparent)]
+struct InflateSlot(BudgetVec<Inflater>);
 impl InflateSlot {
     fn new(source: SharedBytes, limits: InflateLimits, pool: &Budget) -> Result<Self> {
         let mut jobs = BudgetVec::new(pool);
         jobs.try_reserve_exact(1)?;
         jobs.try_push(Inflater::new(source, limits, pool)?)
             .map_err(|error| error.error)?;
-        Ok(Self { jobs })
+        Ok(Self(jobs))
     }
     fn step(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SharedBytes>> {
-        self.jobs
-            .as_mut_slice()
-            .first_mut()
-            .required("missing retained inflater")?
-            .step(work, cancel)
+        self.0.as_mut_slice()[0].step(work, cancel)
     }
 }
 #[derive(Debug)]
@@ -419,9 +369,6 @@ impl RestoreJob {
         if !source.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        if plan.decoder.count > plan.decoder.steps.len() {
-            return Err(Error::Policy("content encoding count"));
-        }
         Ok(Self {
             current: source,
             plan,
@@ -438,24 +385,7 @@ impl RestoreJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SharedBytes>> {
-        if self.failed {
-            return Err(Error::Invalid("restore requires replacement after error"));
-        }
-        let result = self.advance(work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(
         &mut self,
@@ -475,16 +405,13 @@ impl RestoreJob {
                 }
                 continue;
             }
-            if self.at == self.plan.decoder.count {
+            let Some(step) = self.plan.decoder.step(self.at) else {
                 return Ok(ParseStep::Event(self.current.clone()));
-            }
+            };
             if !work.try_charge(1) {
                 return Ok(ParseStep::Yield);
             }
-            match self.plan.decoder.steps[self.at]
-                .as_ref()
-                .required("empty decoder step")?
-            {
+            match step {
                 DecodeStep::Header(prefix) => {
                     self.job = Some(Transform::Copy(CopyJob::new(
                         prefix.clone(),
@@ -521,29 +448,24 @@ impl RestoreJob {
 }
 
 crate::storage::usage::storage!(RestorePlan, |s| [s.decoder]);
-crate::storage::usage::storage!(CopyJob, |s| [s.prefix, s.input, s.buffer, s.result]);
-crate::storage::usage::storage!(StoredJob, |s| [s.source, s.copy, s.result]);
+crate::storage::usage::storage!(CopyJob, |s| [s.prefix, s.input, s.buffer]);
+crate::storage::usage::storage!(StoredJob, |s| [
+    s.source,
+    match &s.phase {
+        StoredPhase::Copy(copy) => Some(copy),
+        _ => None,
+    }
+]);
 crate::storage::usage::storage!(RestoreJob, |s| [s.current, s.plan, s.job]);
 // The allocation itself and every source/output/growth/result owner inside the
 // live inflater are separate terms in the deduplicated pressure walk.
-crate::storage::usage::storage!(InflateSlot, |s| [s.jobs, s.jobs.as_slice().first()]);
+crate::storage::usage::storage!(InflateSlot, |s| [s.0, &s.0.as_slice()[0]]);
 
-impl crate::storage::usage::Storage for Transform {
-    fn storage_slots(&self) -> Result<usize> {
-        match self {
-            Self::Copy(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::Stored(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::Inflate(job) => crate::storage::usage::Storage::storage_slots(job),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        match self {
-            Self::Copy(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::Stored(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::Inflate(job) => crate::storage::usage::Storage::storage_owner(job, index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(Transform {
+    Self::Copy(job) => [job],
+    Self::Stored(job) => [job],
+    Self::Inflate(job) => [job],
+});
 
 #[cfg(test)]
 mod tests;

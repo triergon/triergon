@@ -44,11 +44,11 @@ fn picture() -> Vec<u8> {
 }
 
 fn clock() -> Clock {
-    Clock {
-        pts: Some(90_000),
-        dts: Some(89_000),
-        timebase: TimeBase::new(1, 90_000).unwrap(),
-    }
+    Clock::timestamps(
+        Some(90_000),
+        Some(89_000),
+        TimeBase::new(1, 90_000).unwrap(),
+    )
 }
 
 fn decoder(b: &Budget, forced: bool) -> Decoder {
@@ -125,23 +125,32 @@ fn output_has_literal_pixels_palette_geometry_and_raw_clock() {
 fn constructor_refuses_limits_above_the_format_ceilings() {
     let b = Budget::new(4096).unwrap();
     let baseline = b.used();
-    for limits in [
-        Limits {
-            max_objects: 65,
-            ..Limits::default()
-        },
-        Limits {
-            max_palettes: 9,
-            ..Limits::default()
-        },
-        Limits {
-            max_references: 256,
-            ..Limits::default()
-        },
+    for (limits, policy) in [
+        (
+            Limits {
+                max_objects: 65,
+                ..Limits::default()
+            },
+            "PGS object cache count",
+        ),
+        (
+            Limits {
+                max_palettes: 9,
+                ..Limits::default()
+            },
+            "PGS palette cache count",
+        ),
+        (
+            Limits {
+                max_references: 256,
+                ..Limits::default()
+            },
+            "PGS composition object count",
+        ),
     ] {
         assert!(matches!(
             Decoder::new(&b, Options::default(), limits),
-            Err(Error::Limit { .. })
+            Err(Error::Policy(name)) if name == policy
         ));
         assert_eq!(b.used(), baseline);
     }
@@ -341,7 +350,7 @@ fn cumulative_work_limit_poison_cannot_be_bypassed_by_small_quanta_or_reset_retr
             }
         }
         let error = error.expect("a finite work ceiling must refuse input");
-        assert!(matches!(error, Error::Limit { .. }));
+        assert_eq!(error, Error::Policy("PGS cumulative work"));
         assert_eq!((d.work_spent(), b.used()), (1, baseline));
         assert_eq!(
             d.poll(&mut WorkBudget::new(0), &AtomicBool::new(false)),

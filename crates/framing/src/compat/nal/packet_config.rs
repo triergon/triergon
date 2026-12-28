@@ -1,10 +1,11 @@
 //! The configuration of a packet session as Annex B extradata, in a bounded output.
 use super::NalPacketConfiguration;
 use crate::compat::nal::packet::{
-    NalConfigurationRefusal, copy_annex_b_segment, copy_annex_b_whole, start_annex_b_output,
+    NalConfigurationRefusal, copy_annex_b_whole, start_annex_b_output,
 };
+use crate::nal::annexb::copy_annex_b_segment;
 use crate::retryable;
-use crate::{BuildStep, avc::AvcConfigArrayKind};
+use crate::{BuildStep, avc::AvcConfigArrayKind, check_limit};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
@@ -91,19 +92,39 @@ impl NalPacketConfigRejection {
 // A byte tag: a niche tag in the output would be decoded on every round.
 #[repr(u8)]
 enum Phase {
-    /// Admit the HEVC decoder arrays.
-    Arrays,
-    /// Size the output, NAL by NAL or from the record's validated extent.
-    Size,
-    /// Charge and allocate the output.
-    Reserve,
+    /// Admit the HEVC decoder arrays, `admitted` of them so far.
+    Arrays { admitted: usize },
+    /// Size the output, NAL by NAL or from the record's validated extent: the NAL
+    /// units before `index` take `total` bytes.
+    Size { index: usize, total: usize },
+    /// Charge and allocate the output of `total` bytes.
+    Reserve { total: usize },
     /// Copy the start codes and NAL payloads into the output, then publish it once
     /// it is `filled`.
-    Write { output: BudgetVec<u8>, filled: bool },
+    Write {
+        output: BudgetVec<u8>,
+        /// The bytes the output holds when it is filled.
+        total: usize,
+        /// The NAL unit being copied.
+        index: usize,
+        /// The bytes of that unit's start code and payload copied so far.
+        copied: usize,
+        filled: bool,
+    },
     /// Published: every later step reports completion.
     Complete,
     /// Failed: every later step returns the error.
     Failed(Error),
+}
+
+/// One NAL unit of the configuration, or the whole of one that is already Annex B.
+struct OutputNal<'a> {
+    payload: &'a [u8],
+    /// Bytes of the start code written before the payload.
+    prefix: usize,
+    /// Whether the output holds the unit: it leaves out AVC sequence parameter set
+    /// extensions.
+    written: bool,
 }
 
 /// Writes the configuration of a [`NalPacketSession`](crate::compat::nal::NalPacketSession)
@@ -113,13 +134,8 @@ pub struct NalPacketConfigWriter<'a> {
     config: &'a NalPacketConfiguration,
     length_prefixed: bool,
     maximum: usize,
-    total: usize,
-    array: usize,
-    index: usize,
-    copied: usize,
     phase: Phase,
     rejected_array: Option<u8>,
-    rejection_taken: bool,
 }
 impl std::fmt::Debug for NalPacketConfigWriter<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -149,13 +165,8 @@ impl<'a> NalPacketConfigWriter<'a> {
             config: configuration,
             length_prefixed: configuration.width().is_some(),
             maximum: maximum_output_bytes,
-            total: 0,
-            array: 0,
-            index: 0,
-            copied: 0,
-            phase: Phase::Arrays,
+            phase: Phase::Arrays { admitted: 0 },
             rejected_array: None,
-            rejection_taken: false,
         })
     }
     // Sizing and copying use the same checked view of the config record.
@@ -164,29 +175,27 @@ impl<'a> NalPacketConfigWriter<'a> {
         config: &NalPacketConfiguration,
         length_prefixed: bool,
         index: usize,
-    ) -> Option<(bool, &[u8], usize)> {
+    ) -> Option<OutputNal<'_>> {
         if length_prefixed {
-            config.config_nal(index).map(|n| {
-                (
-                    n.kind != Some(AvcConfigArrayKind::SequenceExtension),
-                    n.payload(),
-                    4,
-                )
+            config.config_nal(index).map(|n| OutputNal {
+                payload: n.payload(),
+                prefix: 4,
+                written: n.kind != Some(AvcConfigArrayKind::SequenceExtension),
             })
         } else {
-            (index == 0).then_some((true, config.bytes().as_ref(), 0))
+            (index == 0).then(|| OutputNal {
+                payload: config.bytes().as_ref(),
+                prefix: 0,
+                written: true,
+            })
         }
     }
     /// After [`step`](Self::step) refused an HEVC record for the type of one of
     /// its arrays: the record and the error, once. `None` for every other
     /// failure, before a failure and on later calls.
     pub fn take_rejection(&mut self) -> Option<NalPacketConfigRejection> {
-        if self.rejection_taken {
-            return None;
-        }
-        let declared_array_type = self.rejected_array?;
         let error = self.failure()?;
-        self.rejection_taken = true;
+        let declared_array_type = self.rejected_array.take()?;
         Some(NalPacketConfigRejection {
             source: self.config.bytes().clone(),
             error,
@@ -236,8 +245,8 @@ impl<'a> NalPacketConfigWriter<'a> {
                 return Err(Error::Cancelled);
             }
             match &mut self.phase {
-                Phase::Arrays => match self.config.admit_hevc_arrays(&mut self.array, work) {
-                    Ok(true) => self.phase = Phase::Size,
+                Phase::Arrays { admitted } => match self.config.admit_hevc_arrays(admitted, work) {
+                    Ok(true) => self.phase = Phase::Size { index: 0, total: 0 },
                     Ok(false) => return Ok(BuildStep::Yield),
                     Err(declared) => {
                         self.rejected_array = Some(declared);
@@ -246,58 +255,57 @@ impl<'a> NalPacketConfigWriter<'a> {
                         ));
                     }
                 },
-                Phase::Size => {
+                Phase::Size { index, total } => {
                     // A successful full sizing pass can use the validated extent.
                     // Keep the incremental walk for short work budgets and to
                     // report the first NAL that crosses the output limit.
-                    if self.index == 0
+                    if *index == 0
                         && let Some((len, charge)) = self.config.annex_b_configuration_extent()
                         && len <= self.maximum
                         && work.try_charge(charge)
                     {
-                        self.total = len;
-                        self.phase = Phase::Reserve;
+                        self.phase = Phase::Reserve { total: len };
                         continue;
                     }
                     if !work.try_charge(1) {
                         return Ok(BuildStep::Yield);
                     }
-                    if let Some((selected, n, prefix)) =
-                        Self::nal(self.config, self.length_prefixed, self.index)
-                    {
-                        if selected {
-                            let total = self
-                                .total
-                                .checked_add(prefix)
-                                .and_then(|v| v.checked_add(n.len()))
+                    if let Some(nal) = Self::nal(self.config, self.length_prefixed, *index) {
+                        if nal.written {
+                            let sum = total
+                                .checked_add(nal.prefix)
+                                .and_then(|v| v.checked_add(nal.payload.len()))
                                 .ok_or(Error::Overflow)?;
-                            if total > self.maximum {
-                                return Err(Error::Limit {
-                                    requested: total,
-                                    maximum: self.maximum,
-                                });
-                            }
-                            self.total = total;
+                            check_limit(sum, self.maximum)?;
+                            *total = sum;
                         }
-                        self.index += 1;
+                        *index += 1;
                     } else {
-                        self.phase = Phase::Reserve;
-                        self.index = 0;
+                        self.phase = Phase::Reserve { total: *total };
                     }
                 }
-                Phase::Reserve => {
+                &mut Phase::Reserve { total } => {
                     if !work.try_charge(1) {
                         return Ok(BuildStep::Yield);
                     }
                     self.phase = Phase::Write {
-                        output: start_annex_b_output(self.config.bytes().budget(), self.total)?,
+                        output: start_annex_b_output(self.config.bytes().budget(), total)?,
+                        total,
+                        index: 0,
+                        copied: 0,
                         filled: false,
                     };
                 }
-                Phase::Write { output, filled } => {
+                Phase::Write {
+                    output,
+                    total,
+                    index,
+                    copied,
+                    filled,
+                } => {
                     if !*filled {
                         let (config, length_prefixed) = (self.config, self.length_prefixed);
-                        if self.index == 0 && self.copied == 0 {
+                        if *index == 0 && *copied == 0 {
                             let entries = if length_prefixed {
                                 config.config_nal_count()
                             } else {
@@ -305,27 +313,23 @@ impl<'a> NalPacketConfigWriter<'a> {
                             };
                             let copies = (0..)
                                 .map_while(|index| Self::nal(config, length_prefixed, index))
-                                .filter(|&(selected, ..)| selected)
-                                .map(|(_, payload, prefix)| Ok((prefix, payload)));
-                            if copy_annex_b_whole(
-                                output, self.total, entries, copies, work, cancel,
-                            )? {
+                                .filter(|nal| nal.written)
+                                .map(|nal| Ok((nal.prefix, nal.payload)));
+                            if copy_annex_b_whole(output, *total, entries, copies, work, cancel)? {
                                 *filled = true;
                                 continue;
                             }
                         }
-                        let Some((selected, b, prefix)) =
-                            Self::nal(config, length_prefixed, self.index)
-                        else {
+                        let Some(nal) = Self::nal(config, length_prefixed, *index) else {
                             *filled = true;
                             continue;
                         };
-                        if selected
+                        if nal.written
                             && !copy_annex_b_segment(
-                                prefix,
-                                b,
+                                nal.prefix,
+                                nal.payload,
                                 output,
-                                &mut self.copied,
+                                copied,
                                 work,
                                 cancel,
                             )?
@@ -335,18 +339,19 @@ impl<'a> NalPacketConfigWriter<'a> {
                         if !work.try_charge(1) {
                             return Ok(BuildStep::Yield);
                         }
-                        self.index += 1;
-                        self.copied = 0;
+                        *index += 1;
+                        *copied = 0;
                         continue;
                     }
                     if !work.try_charge(1) {
                         return Ok(BuildStep::Yield);
                     }
-                    // Freezing in place measured +0.66% with an empty vector, +0.29% with a slot, and +0.39% out of line.
+                    // Freezing in place added 2,845 instructions with an empty vector and 2,446 with an optional slot on unconfigured AVC.
+                    let (total, index) = (*total, *index);
                     let Phase::Write { output, .. } =
                         std::mem::replace(&mut self.phase, Phase::Complete)
                     else {
-                        unreachable!("the writer is writing")
+                        return Err(Error::Internal("packet configuration publication phase"));
                     };
                     return match output.freeze() {
                         Ok(bytes) => Ok(BuildStep::Ready(NalPacketConfigOutput {
@@ -357,6 +362,9 @@ impl<'a> NalPacketConfigWriter<'a> {
                         Err(refused) => {
                             self.phase = Phase::Write {
                                 output: refused.value,
+                                total,
+                                index,
+                                copied: 0,
                                 filled: true,
                             };
                             Err(refused.error)

@@ -287,7 +287,7 @@ fn resplit_and_shifted_times_cover_one_source_cut_differently() {
 }
 
 #[test]
-fn reviewed_lists_must_hash_to_their_digest_and_name_known_dispositions() {
+fn reviewed_pins_require_digests_and_known_dispositions() {
     let rules = r#"{"formats": {"ogg": {"streams": "position-in-link", "align_by": "size",
             "views": {"native": {"compare": ["pts"]}}}},
             "dispositions": [{"id": "a", "reason": "why", "clause": "test clause", "scope": {"views": ["native"],
@@ -295,10 +295,11 @@ fn reviewed_lists_must_hash_to_their_digest_and_name_known_dispositions() {
     let rows = r#"[[0, 0, 0, "pts", 1, 2]]"#;
     let digest = list_sha256(json::parse(rows).unwrap().as_array().unwrap());
     let differences = |id: &str, digest: &str| {
+        let attribution = attribution_sha256([id]);
         format!(
             r#"{{"schema": "{DIFFERENCES_SCHEMA}", "cases": [{{"name": "n", "sha256": "s",
                 "view": "native", "dispositions": ["{id}"], "difference_sha256": "{digest}",
-                "differences": [[0, 0, 0, "pts", 1, 2, "{id}"]]}}]}}"#
+                "difference_count": 1, "attribution_sha256": "{attribution}"}}]}}"#
         )
     };
     let parse = |d: String| Rules::parse(&json::parse(rules).unwrap(), &json::parse(&d).unwrap());
@@ -342,7 +343,7 @@ fn the_repository_rules_load() {
     let vectors = manifest.get("vectors").and_then(Value::as_array).unwrap();
     let ogg_vectors = vectors
         .iter()
-        .filter(|v| v.get("lane").and_then(Value::as_str) == Some("reader-ogg"))
+        .filter(|v| json::string_field(v, "lane") == Some("reader-ogg"))
         .count();
     assert_eq!(ogg_vectors, OGG_CASES);
     assert_eq!(vectors.len(), READER_CASES);
@@ -350,7 +351,7 @@ fn the_repository_rules_load() {
     for seek in &seeks {
         let lane = vectors
             .iter()
-            .find(|v| v.get("name").and_then(Value::as_str) == Some(seek.input.as_str()))
+            .find(|v| json::string_field(v, "name") == Some(seek.input.as_str()))
             .and_then(|v| v.get("lane"))
             .and_then(Value::as_str);
         assert!(
@@ -518,4 +519,26 @@ fn ffmpeg_packets_before_the_reader_landing_are_counted_not_compared() {
     // FFmpeg stopping early still lands on the reader's first packet.
     let mut short = reference_of(vec![packet(100, 5), packet(300, 7)]);
     assert_eq!(before_landing(&ours, &mut short), [(0, 1)]);
+}
+
+#[test]
+fn compact_difference_pins_check_counts_and_the_order_of_attribution() {
+    let first = "time";
+    let second = "size";
+    let digest = "0".repeat(64);
+    let mut observation = Value::object([
+        ("difference_sha256", Value::str(&digest)),
+        ("difference_count", Value::int(2)),
+        (
+            "attribution_sha256",
+            Value::str(attribution_sha256([first, second])),
+        ),
+    ]);
+    let pin = DifferencePin::read(&observation, "example").unwrap();
+    assert!(pin.matches(&digest, 2));
+    assert!(!pin.matches(&digest, 1));
+    assert!(pin.matches_attribution(&[Some(first.into()), Some(second.into())]));
+    assert!(!pin.matches_attribution(&[Some(second.into()), Some(first.into())]));
+    crate::harness::validation::put(&mut observation, "difference_count", Value::int(0)).unwrap();
+    assert!(DifferencePin::read(&observation, "example").is_err());
 }

@@ -6,7 +6,9 @@ use triergon_core::{
     Step, Time, WorkBudget,
 };
 use triergon_mpegts::pes::PesAssembler;
-use triergon_mpegts::psi::{PatReader, PmtReader, PsiCrc32, SectionAssembler, TableStep};
+use triergon_mpegts::psi::{
+    PatCollector, PatReader, PmtReader, PsiCrc32, SectionAssembler, TableStep,
+};
 use triergon_mpegts::transport::{
     Continuity, ContinuityOutcome, FrameState, TransportFramer, parse_transport,
 };
@@ -54,13 +56,7 @@ fn pmt(descriptors: &[u8]) -> Vec<u8> {
 }
 
 fn stamp(raw: u64, prefix: u8) -> [u8; 5] {
-    [
-        prefix << 4 | ((raw >> 29) as u8 & 0x0e) | 1,
-        (raw >> 22) as u8,
-        ((raw >> 14) as u8 & 0xfe) | 1,
-        (raw >> 7) as u8,
-        ((raw << 1) as u8) | 1,
-    ]
+    super::support::timestamp(prefix, raw)
 }
 
 fn pes(data: &[u8], pts: Option<u64>, dts: Option<u64>, unbounded: bool) -> Vec<u8> {
@@ -160,6 +156,27 @@ fn crc_and_pat_preserve_source_and_network_program_identity() {
     drop(reader);
     drop(original);
     assert_eq!(result.source.as_ref(), PAT);
+}
+
+#[test]
+fn pat_collector_refuses_a_complete_version_with_the_wrong_section_number() {
+    let pool = pool();
+    let limits = ParseLimits::default();
+    let original = section(&pool, PAT, 1);
+    let mut reader = PatReader::new(&original, &pool, limits).unwrap();
+    let TableStep::Output(mut section) = reader.poll(&mut WorkBudget::new(8), &cancel()).unwrap()
+    else {
+        panic!("PAT section did not complete");
+    };
+    section.header.section_number = 1;
+    let mut collector = PatCollector::new(pool, limits).unwrap();
+    collector.submit(section).unwrap();
+    assert_eq!(
+        collector
+            .poll(&mut WorkBudget::new(8), &cancel())
+            .unwrap_err(),
+        Error::Invalid("complete PAT missing section")
+    );
 }
 
 #[test]
@@ -269,6 +286,20 @@ fn transport_192_preserves_prefix_pcr_and_large_physical_offsets() {
 }
 
 #[test]
+fn caller_supplied_pcr_count_remains_exact_beyond_u64() {
+    let clock = triergon_mpegts::transport::Pcr {
+        base: u64::MAX,
+        extension: 299,
+    };
+    let ticks = (u128::from(u64::MAX) + 1) * 300 - 1;
+    assert_eq!(clock.ticks_27mhz(), ticks);
+    assert_eq!(
+        clock.raw_time(),
+        Time::new(ticks as i128, 27_000_000).unwrap()
+    );
+}
+
+#[test]
 fn continuity_wrap_adaptation_duplicate_and_changed_pcr_are_distinct() {
     let pool = pool();
     let mut state = Continuity::new(PID).unwrap();
@@ -335,7 +366,8 @@ fn malformed_adaptation_and_pcr_cannot_reach_payload() {
 #[test]
 fn framing_survives_every_input_byte_and_work_yield_without_duplicate_packets() {
     let pool = pool();
-    let mut reader = TransportFramer::new(pool.clone(), PacketFormat::Ts188);
+    let mut reader =
+        triergon_mpegts::transport::SliceTransportFramer::new(pool.clone(), PacketFormat::Ts188);
     let source = packet(b"hello", 0, true, None);
     let mut outputs = 0;
     for (offset, byte) in source.iter().enumerate() {
@@ -721,13 +753,7 @@ fn entity_eof_is_separate_from_logical_pes_eof_in_the_concrete_cursor() {
         let request = input.request();
         input
             .provide(
-                &InputWindow::new(
-                    request.source,
-                    request.token.clone(),
-                    0,
-                    bytes(&pool, source),
-                )
-                .unwrap(),
+                &InputWindow::new(request.source, request.token, 0, bytes(&pool, source)).unwrap(),
             )
             .unwrap();
         input.finish(request.source, request.token).unwrap();
@@ -766,10 +792,14 @@ fn entity_eof_is_separate_from_logical_pes_eof_in_the_concrete_cursor() {
                         .collect::<Vec<_>>(),
                     [SourceId(1), SourceId(2)]
                 );
-                assert_eq!(
-                    pes.header.raw_pts_time().unwrap(),
-                    Some(Time::new(1, 1).unwrap())
-                );
+                let mut header = pes.header;
+                assert_eq!(header.raw_pts_time(), Some(Time::new(1, 1).unwrap()));
+                assert_eq!(header.raw_dts_time(), None);
+                header.pts_raw33 = Some(u64::MAX);
+                header.dts_raw33 = Some(u64::MAX);
+                let maximum = Some(Time::new(i128::from(u64::MAX), 90_000).unwrap());
+                assert_eq!(header.raw_pts_time(), maximum);
+                assert_eq!(header.raw_dts_time(), maximum);
             }
             other => panic!("{other:?}"),
         }
@@ -802,7 +832,7 @@ fn transport_failure_and_reset_cannot_be_reinterpreted_as_eof_or_old_packet_byte
         .provide(
             &InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 0,
                 bytes(&pool, &source[..50]),
             )
@@ -1064,4 +1094,48 @@ fn forbidden_timing_flags_and_marker_bits_preserve_bad_header_for_diagnosis() {
         ));
         assert_eq!(reader.partial_header(), &raw[..14]);
     }
+}
+
+#[test]
+fn a_padding_stream_packet_is_skipped_without_interrupting_the_pid() {
+    let pool = pool();
+    let mut reader = PesAssembler::new(
+        PID,
+        true,
+        pool.clone(),
+        ParseLimits::default(),
+        SourceEpochs::default(),
+    )
+    .unwrap();
+    let padding = [0, 0, 1, 0xbe, 0, 10, 0xff, 0xff, 0xff, 0xff];
+    let payloads: [(Vec<u8>, bool); 4] = [
+        (pes(b"first", Some(1), None, false), true),
+        (padding.to_vec(), true),
+        (vec![0xff; 6], false),
+        (pes(b"second", Some(2), None, false), true),
+    ];
+    let mut packets = Vec::new();
+    for (position, (payload, start)) in payloads.iter().enumerate() {
+        reader
+            .push(
+                bytes(&pool, payload),
+                *start,
+                SourceId(9),
+                188 * position as u64,
+            )
+            .unwrap();
+        loop {
+            match reader.poll(&mut WorkBudget::new(3), &cancel()).unwrap() {
+                AssemblyStep::Output(packet) => packets.push(packet),
+                AssemblyStep::Yield => {}
+                AssemblyStep::NeedPayload => break,
+                AssemblyStep::Finished => panic!("not EOF"),
+            }
+        }
+    }
+    assert_eq!(packets.len(), 2);
+    assert_eq!(packets[1].header.pts_raw33, Some(2));
+    assert_eq!(packets[1].elementary_offset, 5);
+    assert_eq!(packets[1].byte_run_epoch, packets[0].byte_run_epoch);
+    assert_eq!(packets[1].header_source_ranges.as_slice()[0].offset, 564);
 }

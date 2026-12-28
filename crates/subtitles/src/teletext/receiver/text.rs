@@ -24,7 +24,7 @@ pub(super) fn write(
     visible_only: bool,
     chop_top: bool,
     chop_spaces: bool,
-    out: &mut Out<'_>,
+    out: &mut Out,
 ) -> Result<bool> {
     let mut buffer = [0; PRINT_BYTES];
     let print = print_page(grid, visible_only, chop_top, &mut buffer);
@@ -113,20 +113,21 @@ fn chop(line: &[u8]) -> &[u8] {
     line
 }
 
-/// The reference's ASS escaping of plain text.
-fn escape(text: &[u8], out: &mut Out<'_>) -> Result<()> {
+/// The reference's ASS escaping of plain text, which the `ass` format does
+/// not share: a word joiner follows a backslash and `}` stays as it is.
+fn escape(text: &[u8], out: &mut Out) -> Result<()> {
     let special = |b: &u8| matches!(b, b'\n' | b'\\' | b'{');
     for piece in text.split_inclusive(special) {
         match piece.split_last() {
             Some((&last, body)) if special(&last) => {
-                out.bytes(body)?;
+                out.put(body)?;
                 out.str(match last {
                     b'\n' => "\\N",
                     b'\\' => "\\\u{2060}",
                     _ => "\\{{}",
                 })?;
             }
-            _ => out.bytes(piece)?,
+            _ => out.put(piece)?,
         }
     }
     Ok(())

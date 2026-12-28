@@ -33,7 +33,7 @@ fn every_line_kind_is_recognised() {
                 language: Some(b"de"),
                 index: None
             }),
-            Ok(Line::Delay(-1500)),
+            Ok(Line::Delay(b" -00:00:01:500")),
             Ok(Line::Timestamp {
                 milliseconds: 3_723_004,
                 filepos: 0x1a800
@@ -94,9 +94,15 @@ fn streams_are_created_by_their_first_timestamp() {
 /// saturating at 2³¹ − 1 and −2³¹, missing fields zero, never an error.
 #[test]
 fn delays_are_read_as_32_bit_arm_reads_them() {
-    let delay = |value: &str| match lines(format!("delay:{value}").as_bytes())[..] {
-        [Ok(Line::Delay(milliseconds))] => milliseconds,
-        ref other => panic!("{value:?}: {other:?}"),
+    let budget = Budget::new(1 << 16).unwrap();
+    let delay = |value: &str| {
+        let text = format!("id: en, index: 0\ndelay:{value}\ntimestamp: 0:0:0:0, filepos: 0\n");
+        VobSubIndex::parse(&budget, text.as_bytes())
+            .unwrap()
+            .entries(0)
+            .next()
+            .unwrap()
+            .milliseconds
     };
     for (value, milliseconds) in [
         (" 00:00:01:000", 1000),
@@ -142,7 +148,6 @@ fn delays_are_read_as_32_bit_arm_reads_them() {
         assert_eq!(delay(value), milliseconds, "{value:?}");
     }
     // Each line replaces the delay, whatever it says.
-    let budget = Budget::new(1 << 16).unwrap();
     let text = b"id: en, index: 0\ndelay: 00:00:05:000\ndelay: garbage\n\
         timestamp: 00:00:01:000, filepos: 0\ndelay: 1:2:3:4\ndelay: 00:00:07\n\
         timestamp: 00:00:01:000, filepos: 800\n";

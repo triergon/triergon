@@ -3,9 +3,10 @@
 //! finishes the row. Results are identical to the scalar path (8-bit SaoOffsetVal fits
 //! i8, and saturating u8 arithmetic is the clip to [0, 255]).
 
-use std::simd::Simd;
+use crate::deblock::LumaLanes;
 use std::simd::cmp::{SimdOrd, SimdPartialEq, SimdPartialOrd};
 use std::simd::num::{SimdInt, SimdUint};
+use std::simd::{Mask, Select, Simd, SimdElement, Swizzle, simd_swizzle};
 
 type U8x16 = Simd<u8, 16>;
 type I8x16 = Simd<i8, 16>;
@@ -79,12 +80,8 @@ pub(super) fn sao_bo(src: &[u8], dst: &mut [u8], band_pos: u8, o: &[i16; 4]) -> 
 
 // ------------------------------------------------------------------------- luma deblocking
 
-use std::simd::{Mask, Select, simd_swizzle};
-
 type I16x16 = Simd<i16, 16>;
 type M16 = Mask<i16, 16>;
-
-use crate::deblock::LumaLanes;
 
 /// Broadcast line 0 / line 3 of each 4-line segment to the segment's lanes.
 #[inline(always)]
@@ -219,8 +216,6 @@ pub(super) fn luma_h16_u16(d: &mut [u16], pos: usize, stride: usize, prm: &LumaL
 // Vertical edges have the samples across the edge (p3..q3) contiguous in each row. Sixteen
 // rows of 8 samples are transposed into 8 vectors of 16 lines with three two-input shuffle
 // stages (pairs of rows, then 4 rows, then 16 rows per column) and back after filtering.
-
-use std::simd::{SimdElement, Swizzle};
 
 struct F1;
 impl Swizzle<16> for F1 {

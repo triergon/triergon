@@ -1,9 +1,9 @@
 //! Events a player delivers and the engine steps that carry them.
 
-use crate::compat::pes::AdmittedCarriage;
+use crate::compat::DemuxEvent;
 use crate::{Result, SeekIntent, TrackKey, mp4::plan::Mp4Configuration};
 use triergon_core::container::{PacketInfo, RandomAccess, TrackId, Trim};
-use triergon_core::{Backpressure, Error, InputRequest, SourceLocation, Step, Time, TimeBase};
+use triergon_core::{Backpressure, InputRequest, SourceLocation, Step, Time, TimeBase};
 use triergon_isobmff::{
     Access,
     compat::mov::{front::FrontReadBoundary, packets::PacketOccurrence, recovery::ShortSample},
@@ -15,7 +15,7 @@ use triergon_mpegts::{
     self as ts,
     clock::{ClockKey, SourceTimestamp},
 };
-use ts::compat::pes::{DemuxPacket, DemuxTimeView};
+use ts::compat::pes::DemuxTimeView;
 /// One MP4 sample with its configuration and, on the demux view, its occurrence.
 #[derive(Clone, Debug)]
 pub struct Mp4Packet {
@@ -29,11 +29,26 @@ pub struct Mp4Packet {
     /// The demux view's occurrence of the sample, with its clocks; `None` on the source
     /// view.
     pub occurrence: Option<PacketOccurrence>,
-    /// Decoded samples to discard, as FFmpeg's skip-samples side data: leading
-    /// and trailing counts as little-endian `u32` in bytes 0..4 and 4..8.
-    /// [`Packet::demux_times`] reads it as a `Trim`.
-    // A typed sample count with worker-side record encoding raises MP4 views by 0.17%.
-    pub encoded_skip_samples: Option<[u8; 10]>,
+    /// Decoder output to discard on the demux clock.
+    pub sample_trim: Option<SampleTrim>,
+}
+
+/// Decoded output to discard at either end of a demux occurrence.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SampleTrim {
+    /// Leading samples, or media ticks for the leading Opus edit.
+    pub start: u32,
+    /// Trailing samples.
+    pub end: u32,
+}
+
+impl From<SampleTrim> for Trim {
+    fn from(trim: SampleTrim) -> Self {
+        Self {
+            start: (trim.start != 0).then_some(i64::from(trim.start)),
+            end: (trim.end != 0).then_some(i64::from(trim.end)),
+        }
+    }
 }
 
 /// An empty packet the demux view reports at its front read boundary. No sample
@@ -68,8 +83,8 @@ pub struct Mp4ShortPacket {
     pub configuration: Mp4Configuration,
     /// The demux view's occurrence of the declared sample.
     pub occurrence: PacketOccurrence,
-    /// The leading samples a decoder skips, as in [`Mp4Packet::encoded_skip_samples`].
-    pub encoded_skip_samples: Option<[u8; 10]>,
+    /// The leading samples a decoder skips, as in [`Mp4Packet::sample_trim`].
+    pub sample_trim: Option<SampleTrim>,
 }
 
 /// The demux view's end at a first sample that is declared with a size but
@@ -91,6 +106,7 @@ pub enum Mp4Event {
     Configuration(Mp4Configuration),
     /// A sample.
     Packet(Mp4Packet),
+    // Moving MOV recovery into Event::Demux puts the tightest TS replay 0.288% above main.
     /// The demux view's empty packet.
     EmptyPacket(Mp4EmptyPacket),
     /// The demux view's truncated packet.
@@ -121,24 +137,8 @@ pub enum Event {
     Mp4Root(triergon_isobmff::boxes::BoxView),
     /// The end of one entity of a TS entity sequence.
     EntityEnd(ts::stream::MediaEntityEnd),
-    /// A demux PES of a selected TS track.
-    DemuxPes {
-        /// The PES and its payload spans.
-        packet: DemuxPacket,
-        /// Its times on the program's demux clock.
-        clock: DemuxTimeView,
-    },
-    /// The carriage of a selected TS track, admitted from the active PMT.
-    PesCarriage(AdmittedCarriage),
-    /// A selected TS track the demux view refuses.
-    PesRefusal {
-        /// The selected track, which delivers no more demux PES.
-        track: TrackKey,
-        /// Why it is refused.
-        error: Error,
-        /// The ordinal of the source event the refusal follows.
-        source_event_ordinal: u64,
-    },
+    /// A packet, carriage or recovery event from a compatibility policy.
+    Demux(DemuxEvent),
     /// A Matroska reader event.
     Matroska(MkvEvent),
     /// An MP4 engine event.
@@ -204,7 +204,7 @@ impl Event {
     /// The track the event belongs to, if any.
     pub fn track(&self) -> Option<TrackKey> {
         match self {
-            Self::DemuxPes { packet, .. } => Some(TrackKey::Ts {
+            Self::Demux(DemuxEvent::Pes { packet, .. }) => Some(TrackKey::Ts {
                 program: packet.program,
                 pid: packet.pid,
             }),
@@ -236,14 +236,14 @@ impl Event {
                 };
                 Ok(p.source.sample.source_times(base)?.cts)
             }
-            Self::Ts(e) => Ok(e.source_pts.and_then(|p| p.exact)),
+            Self::Ts(e) => Ok(e.source_pts.and_then(|p| p.exact())),
             _ => Ok(None),
         }
     }
     /// The presentation time on the demux clock, if the event has one.
     pub fn demux_pts(&self) -> Result<Option<Time>> {
         match self {
-            Self::DemuxPes { clock, .. } => clock
+            Self::Demux(DemuxEvent::Pes { clock, .. }) => clock
                 .pts90
                 .map(|t| Time::from_ticks(t, TimeBase::HZ_90000))
                 .transpose(),
@@ -283,7 +283,7 @@ impl Event {
     #[inline]
     pub fn payload_bytes(&self) -> usize {
         match self {
-            Self::DemuxPes { packet, .. } => packet.payload_len,
+            Self::Demux(DemuxEvent::Pes { packet, .. }) => packet.payload_len,
             Self::Matroska(MkvEvent::Packet(p)) => p.packet.data.len(),
             Self::Matroska(MkvEvent::Envelope(triergon_matroska::ElementEvent::Leaf {
                 data,
@@ -336,24 +336,6 @@ fn tick(ticks: Option<i128>) -> Option<i64> {
     ticks.and_then(|ticks| i64::try_from(ticks).ok())
 }
 
-/// The leading and trailing trim of an encoded skip-samples record: bytes 0..4
-/// and 4..8, little endian.
-#[inline]
-fn skip_samples_trim(record: Option<[u8; 10]>) -> Trim {
-    let Some(record) = record else {
-        return Trim::default();
-    };
-    let word = |at: usize| {
-        let value =
-            u32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]]);
-        (value != 0).then_some(i64::from(value))
-    };
-    Trim {
-        start: word(0),
-        end: word(4),
-    }
-}
-
 impl Packet<'_> {
     /// The packet's timestamps on the demux clock; `None` for an MP4 packet of a
     /// plan indexed in the source view, which has no demux occurrence.
@@ -371,14 +353,14 @@ impl Packet<'_> {
                 pts: occurrence.demux.pts,
                 dts: occurrence.demux.dts,
                 duration: Some(occurrence.demux.duration),
-                trim: skip_samples_trim(packet.encoded_skip_samples),
+                trim: packet.sample_trim.unwrap_or_default().into(),
             }),
             Self::Mp4Short(packet) => Some(DemuxTimes {
                 time_base: packet.occurrence.media_clock.demux_base,
                 pts: packet.occurrence.demux.pts,
                 dts: packet.occurrence.demux.dts,
                 duration: Some(packet.occurrence.demux.duration),
-                trim: skip_samples_trim(packet.encoded_skip_samples),
+                trim: packet.sample_trim.unwrap_or_default().into(),
             }),
         }
     }

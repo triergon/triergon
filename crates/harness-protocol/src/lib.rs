@@ -13,6 +13,7 @@
 pub mod digest;
 pub mod interleaved;
 pub mod md5;
+pub mod pcm;
 pub mod test_report;
 
 use std::{fmt::Write as _, io};

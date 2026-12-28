@@ -5,9 +5,10 @@
 //! usage: decode_audio INPUT OUTPUT.f32 [--native-frames] [--crc reject] [--reset-at N,...]
 //!
 //! Prints one JSON line to stderr: sample rate, channels, layout, frames, samples.
+
 use std::io::Write;
 use triergon::{
-    AnyPacket, AnyReader, Budget, CodecId, ContainerReader, MediaKind, PacketInfo, open_blocking,
+    AnyPacket, AnyReader, Budget, CodecId, ContainerReader, MediaKind, PacketInfo, open_seekable,
 };
 use triergon_codec::{AudioFrame, ChannelLayout};
 use triergon_session::TrackDecoder;
@@ -123,7 +124,7 @@ fn decode(
 ) -> Result<(), String> {
     let pool = Budget::new(256 << 20).map_err(|e| e.to_string())?;
     let mut source =
-        open_blocking(std::io::BufReader::new(file), &pool).map_err(|e| e.to_string())?;
+        open_seekable(std::io::BufReader::new(file), &pool).map_err(|e| e.to_string())?;
     let mut decoder: Option<(triergon::TrackId, Decoder, bool)> = None;
     let mut frame = AudioFrame::default();
     let mut bytes = Vec::new();
@@ -151,7 +152,7 @@ fn decode(
                 Decoder::Flac(Box::new(
                     triergon_codec_flac::Decoder::new_in(&configuration, &pool)
                         .map_err(|error| format!("{error:?}"))?
-                        .with_crc_policy(triergon_codec_flac::compat::ffmpeg::CrcPolicy::Reject),
+                        .with_crc_policy(triergon_codec_flac::CrcPolicy::Reject),
                 ))
             } else if triergon_session::audio_codec(track.codec()).is_none() {
                 return Err(match track.codec() {
@@ -223,13 +224,13 @@ impl Summary {
                         frame.samples_per_channel
                     );
                 }
-                bytes.clear();
-                for i in 0..frame.samples_per_channel {
-                    for plane in &frame.planes {
-                        bytes.extend_from_slice(&plane[i].to_le_bytes());
-                    }
-                }
-                out.write_all(bytes).map_err(|e| e.to_string())?;
+                triergon_harness_protocol::pcm::write_f32le(
+                    &frame.planes,
+                    frame.samples_per_channel,
+                    bytes,
+                    out,
+                )
+                .map_err(|e| e.to_string())?;
             }
             Err(error) => {
                 self.errors += 1;

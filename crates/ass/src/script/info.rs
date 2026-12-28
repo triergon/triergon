@@ -2,38 +2,39 @@
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use crate::number::{header_bool, header_int, strtod};
-use crate::scan::{is_space, trim_end, trim_start};
+use crate::scan::{is_space, skip_while, trim_end, trim_start};
 
-/// The script dialect, from `ScriptType` or the styles section header.
+/// The script dialect, from `ScriptType` or the styles section header, by
+/// libass's number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ScriptType {
     /// Neither declared; a whole script without one is rejected.
     #[default]
-    Unknown,
+    Unknown = 0,
     /// v4.00+, `[V4+ Styles]`.
-    Ass,
+    Ass = 1,
     /// v4.00, `[V4 Styles]`.
-    Ssa,
+    Ssa = 2,
 }
 
 /// How lines wrap (`WrapStyle`, `\q`). Values other than 0 to 3 wrap as
 /// [`WrapStyle::Smart`] does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WrapStyle {
-    /// 0: smart wrapping into lines of even width, the upper one wider.
+    /// Smart wrapping into lines of even width, the upper one wider.
     #[default]
-    Smart,
-    /// 1: wrapping at the end of a line; only `\N` breaks.
-    EndOfLine,
-    /// 2: no wrapping; `\n` and `\N` break.
-    Manual,
-    /// 3: smart wrapping, the lower line wider.
-    SmartLower,
+    Smart = 0,
+    /// Wrapping at the end of a line; only `\N` breaks.
+    EndOfLine = 1,
+    /// No wrapping; `\n` and `\N` break.
+    Manual = 2,
+    /// Smart wrapping, the lower line wider.
+    SmartLower = 3,
 }
 
 impl WrapStyle {
     /// The wrap style of a `WrapStyle` or `\q` value.
-    pub const fn from_value(value: i32) -> Self {
+    pub(crate) const fn from_value(value: i32) -> Self {
         match value {
             1 => Self::EndOfLine,
             2 => Self::Manual,
@@ -43,37 +44,36 @@ impl WrapStyle {
     }
 }
 
-/// The `YCbCr Matrix` header.
+/// The `YCbCr Matrix` header, by libass's number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum YCbCrMatrix {
     /// No header, or an empty one.
     #[default]
-    Default,
+    Default = 0,
     /// An unrecognised value.
-    Unknown,
+    Unknown = 1,
     /// `None`: colours are not converted.
-    None,
+    None = 2,
     /// `TV.601`.
-    Bt601Tv,
+    Bt601Tv = 3,
     /// `PC.601`.
-    Bt601Pc,
+    Bt601Pc = 4,
     /// `TV.709`.
-    Bt709Tv,
+    Bt709Tv = 5,
     /// `PC.709`.
-    Bt709Pc,
+    Bt709Pc = 6,
     /// `TV.240M`.
-    Smpte240mTv,
+    Smpte240mTv = 7,
     /// `PC.240M`.
-    Smpte240mPc,
+    Smpte240mPc = 8,
     /// `TV.FCC`.
-    FccTv,
+    FccTv = 9,
     /// `PC.FCC`.
-    FccPc,
+    FccPc = 10,
 }
 
 impl YCbCrMatrix {
-    /// The header's value: blanks trimmed, the first 15 bytes compared
-    /// ignoring ASCII case.
+    /// The header's value: blanks trimmed, the name in any case.
     pub(crate) fn parse(value: &[u8]) -> Self {
         const NAMES: [(&[u8], YCbCrMatrix); 9] = [
             (b"none", YCbCrMatrix::None),
@@ -90,7 +90,6 @@ impl YCbCrMatrix {
         if value.is_empty() {
             return Self::Default;
         }
-        let value = &value[..value.len().min(15)];
         NAMES
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(value))
@@ -178,35 +177,26 @@ impl Info {
         let colon = line.iter().position(|&c| c == b':')?;
         let (key, value) = (&line[..colon], &line[colon + 1..]);
         let header = match key {
-            b"PlayResX" => Header::PlayResX,
-            b"PlayResY" => Header::PlayResY,
-            b"LayoutResX" => Header::LayoutResX,
-            b"LayoutResY" => Header::LayoutResY,
-            b"Timer" => Header::Timer,
-            b"WrapStyle" => Header::WrapStyle,
-            b"ScaledBorderAndShadow" => Header::ScaledBorderAndShadow,
-            b"Kerning" => Header::Kerning,
-            b"YCbCr Matrix" => Header::ColourMatrix,
             b"Language" => {
-                let value = &value[value
-                    .iter()
-                    .position(|&c| !is_space(c))
-                    .unwrap_or(value.len())..];
+                let value = skip_while(value, is_space);
                 let mut bytes = [0; 2];
                 let n = value.len().min(2);
                 bytes[..n].copy_from_slice(&value[..n]);
                 self.language = Some((bytes, n as u8));
-                return Some(Header::Language);
+                Header::Language
             }
             b"ScriptType" => {
                 if let Some(kind) = script_type(value) {
                     self.script_type = kind;
                 }
-                return Some(Header::ScriptType);
+                Header::ScriptType
             }
-            _ => return None,
+            _ => {
+                let header = Header::settable(|name| name == key)?;
+                self.set(header, value);
+                header
+            }
         };
-        self.set(header, value);
         Some(header)
     }
 
@@ -260,8 +250,9 @@ pub(super) enum Header {
 }
 
 impl Header {
-    /// The headers a style override sets, by their name in any case.
-    pub(super) fn overridable(name: &[u8]) -> Option<Self> {
+    /// The header with a value of its own whose name `is` accepts: a script
+    /// names it exactly, a style override in any case.
+    pub(super) fn settable(is: impl Fn(&[u8]) -> bool) -> Option<Self> {
         const NAMES: [(&[u8], Header); 9] = [
             (b"PlayResX", Header::PlayResX),
             (b"PlayResY", Header::PlayResY),
@@ -275,7 +266,7 @@ impl Header {
         ];
         NAMES
             .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .find(|(name, _)| is(name))
             .map(|&(_, header)| header)
     }
 

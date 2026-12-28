@@ -10,7 +10,10 @@ use crate::files;
 use crate::json::{self, Value};
 use crate::process::git;
 
+mod api;
 mod registry;
+
+pub(crate) use registry::listed_case_errors;
 
 /// Every relative link target in a tracked-style Markdown file must exist.
 pub fn links(root: &Path) -> Vec<String> {
@@ -108,6 +111,7 @@ pub fn design(root: &Path) -> Result<String, Vec<String>> {
             .map(|(_, document)| document)
     };
     errors.extend(crate::exceptions::check(
+        root,
         document(crate::exceptions::FILE),
         &data,
     ));
@@ -204,9 +208,12 @@ fn contract_fields(root: &Path) -> Vec<String> {
                         crate::harness::oracle_compare::kind(&contract)
                             .err()
                             .or_else(|| {
-                                let manifest = json::read(&path.with_file_name("corpus.json"));
+                                let manifest = crate::harness::manifest::read(
+                                    root,
+                                    &path.with_file_name("corpus.json"),
+                                );
                                 manifest
-                                    .and_then(|manifest| {
+                                    .and_then(|(manifest, _)| {
                                         crate::harness::manifest::validate_required(
                                             &contract, &manifest,
                                         )

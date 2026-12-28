@@ -4,11 +4,9 @@ use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
 };
 use triergon_mpegts::compat::pes::{
-    DemuxClock, DemuxObserver, DemuxScope, PesFaultCarrier, PesFaultKind, PesFaultPolicy,
-    RecoveredPes, SourceContext, TransportFaultKind, TransportFaultPacket, TransportFaultRecovery,
+    DemuxClock, DemuxObserver, PesFaultCarrier, PesFaultKind, PesFaultPacket, PesFaultPolicy,
+    RecoveredPes, SourceContext, TransportFaultRecovery,
 };
-use triergon_mpegts::pes::stream_id;
-use triergon_mpegts::psi::stream_type;
 use triergon_mpegts::stream::{TraceEvent, TraceFault, TransportStream};
 use triergon_mpegts::transport::TransportPacket;
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
@@ -22,26 +20,10 @@ const EPOCHS: SourceEpochs = SourceEpochs {
 const ORIGINAL: &[u8] = b"lane-ts-original-payload\0\x47\xff";
 
 fn context(ordinal: u64) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: ordinal,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+    super::support::context(ordinal, EPOCHS)
 }
 fn observer(budget: &Budget, limits: ParseLimits) -> DemuxObserver {
-    DemuxObserver::new(
-        DemuxScope {
-            program: 1,
-            pid: 256,
-            stream_type: stream_type::H264,
-            stream_id: stream_id::VIDEO_FIRST,
-            entity: SourceId(1),
-            epochs: EPOCHS,
-        },
-        budget.clone(),
-        limits,
-    )
-    .unwrap()
+    super::support::avc_observer(budget, EPOCHS, limits)
 }
 fn source(data: &[u8], budget: &Budget) -> Vec<(TraceEvent, SourceContext)> {
     let backing = Bytes::copy_from_slice(budget, data).unwrap();
@@ -160,20 +142,9 @@ fn following_fault(budget: &Budget, capacity: usize) -> TransportPacket {
     packet
 }
 fn drain(policy: &mut TransportFaultRecovery) -> triergon_core::Result<Vec<RecoveredPes>> {
-    let mut packets = Vec::new();
-    for _ in 0..4096 {
-        let mut work = WorkBudget::new(1);
-        let step = policy.poll(&mut work, &AtomicBool::new(false))?;
-        assert!(work.spent() <= 1);
-        match step {
-            AssemblyStep::Output(packet) => packets.push(packet),
-            AssemblyStep::Yield => {}
-            AssemblyStep::NeedPayload | AssemblyStep::Finished => return Ok(packets),
-        }
-    }
-    panic!("bounded policy did not progress");
+    super::support::drain(4096, None, |work, stop| policy.poll(work, stop))
 }
-fn one(policy: &mut TransportFaultRecovery) -> TransportFaultPacket {
+fn one(policy: &mut TransportFaultRecovery) -> PesFaultPacket {
     let mut packets = drain(policy).unwrap();
     assert_eq!(packets.len(), 1);
     let RecoveredPes::Faulted(packet) = packets.pop().unwrap() else {
@@ -185,17 +156,17 @@ fn one(policy: &mut TransportFaultRecovery) -> TransportFaultPacket {
 #[test]
 fn wire_flags_keep_raw_bytes_faults_and_unknown_source_dts() {
     for (data, kind, expected, pts) in [
-        (TEI, TransportFaultKind::TransportError, ORIGINAL, 90_000),
-        (SCRAMBLED, TransportFaultKind::Scrambling, ORIGINAL, 90_000),
+        (TEI, PesFaultKind::TransportError, ORIGINAL, 90_000),
+        (SCRAMBLED, PesFaultKind::Scrambling, ORIGINAL, 90_000),
         (
             include_bytes!("../data/selected-faults-v1/scrambling-1.ts").as_slice(),
-            TransportFaultKind::Scrambling,
+            PesFaultKind::Scrambling,
             b"fault-controls\0\x47\xff".as_slice(),
             180_000,
         ),
         (
             include_bytes!("../data/selected-faults-v1/scrambling-3.ts").as_slice(),
-            TransportFaultKind::Scrambling,
+            PesFaultKind::Scrambling,
             b"fault-controls\0\x47\xff".as_slice(),
             180_000,
         ),
@@ -225,17 +196,19 @@ fn wire_flags_keep_raw_bytes_faults_and_unknown_source_dts() {
             panic!();
         };
         assert_eq!(packet.kind, kind);
-        assert_eq!(packet.carrier.source.as_ref(), &data[376..564]);
+        assert_eq!(packet.carrier.backing_bytes().as_ref(), &data[376..564]);
         assert_eq!(
             packet.payload().flatten().copied().collect::<Vec<_>>(),
             expected
         );
         assert_eq!(packet.payload_len, expected.len());
-        assert_eq!(packet.encoded_header.encoded_pts_raw33(), pts);
+        assert_eq!(packet.encoded_header.encoded_pts_raw33(), Some(pts));
         assert_eq!(packet.encoded_header.encoded_dts_raw33(), None);
         assert_eq!(packet.source_epochs, EPOCHS);
         assert_eq!(packet.position, 376);
+        #[cfg(feature = "reference-trace")]
         assert_eq!(packet.flags, 0);
+        #[cfg(feature = "reference-trace")]
         assert_eq!(packet.duration90_raw, 0);
         assert_eq!(packet.stream_id, 0xe0);
         assert_eq!(packet.input_context, context(8));
@@ -245,21 +218,21 @@ fn wire_flags_keep_raw_bytes_faults_and_unknown_source_dts() {
             packet
                 .encoded_header
                 .backing_bytes()
-                .shares_storage_with(&packet.carrier.source)
+                .shares_storage_with(packet.carrier.backing_bytes())
         );
         assert!(
             packet.spans.as_slice()[0]
                 .backing_bytes()
-                .shares_storage_with(&packet.carrier.source)
+                .shares_storage_with(packet.carrier.backing_bytes())
         );
         let mut clock = DemuxClock::new(1).unwrap();
         let time = clock
-            .project_transport_fault(&packet, &mut WorkBudget::new(1), &AtomicBool::new(false))
+            .project_pes_fault(&packet, &mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap()
             .unwrap();
-        assert_eq!(time.encoded_pts_raw33, pts);
+        assert_eq!(time.encoded_pts_raw33, Some(pts));
         assert_eq!(time.encoded_dts_raw33, None);
-        assert_eq!(time.pts90, i128::from(pts));
+        assert_eq!(time.pts90, Some(i128::from(pts)));
         assert_eq!(time.dts90, time.pts90);
     }
 }
@@ -300,7 +273,12 @@ fn actual_confirmation_order_and_eof_are_required() {
     assert!(policy.confirm_source_fault(&fault, context(11)).is_err());
     assert!(policy.end_of_source().is_err());
     let output = one(&mut policy);
-    assert!(output.carrier.source.shares_storage_with(&packet.source));
+    assert!(
+        output
+            .carrier
+            .backing_bytes()
+            .shares_storage_with(&packet.source)
+    );
     assert!(!policy.awaiting_source_fault());
     let replay = policy.push(packet, context(11)).unwrap_err();
     assert_eq!(
@@ -365,7 +343,12 @@ fn each_charged_reserve_retries_without_losing_input_or_duplicating_spans() {
         let packet = one(&mut policy);
         assert_eq!(packet.header_source_ranges.len(), 1);
         assert_eq!(packet.spans.len(), 1);
-        assert!(packet.carrier.source.shares_storage_with(&original.source));
+        assert!(
+            packet
+                .carrier
+                .backing_bytes()
+                .shares_storage_with(&original.source)
+        );
         assert_eq!(packet.source_fault.error, fault.error);
         assert!(drain(&mut policy).unwrap().is_empty());
         drop(packet);
@@ -556,19 +539,19 @@ fn encoded_clock_yield_cancellation_and_program_mismatch_leave_no_anchor() {
     let mut clock = DemuxClock::new(2).unwrap();
     assert!(
         clock
-            .project_transport_fault(&packet, &mut WorkBudget::new(0), &AtomicBool::new(false))
+            .project_pes_fault(&packet, &mut WorkBudget::new(0), &AtomicBool::new(false))
             .unwrap()
             .is_none()
     );
     assert_eq!(
         clock
-            .project_transport_fault(&packet, &mut WorkBudget::new(0), &AtomicBool::new(true))
+            .project_pes_fault(&packet, &mut WorkBudget::new(0), &AtomicBool::new(true))
             .unwrap_err(),
         Error::Cancelled
     );
     assert_eq!(
         clock
-            .project_transport_fault(&packet, &mut WorkBudget::new(1), &AtomicBool::new(false))
+            .project_pes_fault(&packet, &mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap_err(),
         Error::Invalid("transport fault clock program mismatch")
     );
@@ -589,7 +572,7 @@ fn encoded_clock_yield_cancellation_and_program_mismatch_leave_no_anchor() {
     let mut clock = DemuxClock::new(1).unwrap();
     assert!(
         clock
-            .project_transport_fault(&packet, &mut WorkBudget::new(1), &AtomicBool::new(true))
+            .project_pes_fault(&packet, &mut WorkBudget::new(1), &AtomicBool::new(true))
             .is_err()
     );
     assert!(
@@ -608,7 +591,7 @@ fn encoded_clock_yield_cancellation_and_program_mismatch_leave_no_anchor() {
     );
     assert_eq!(
         clock
-            .project_transport_fault(&packet, &mut WorkBudget::new(1), &AtomicBool::new(false))
+            .project_pes_fault(&packet, &mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap()
             .unwrap()
             .encoded_dts_raw33,
@@ -675,15 +658,19 @@ fn faulted_then_valid_preserves_counter_order_and_shared_clock_interval() {
         for packet in drain(&mut policy).unwrap() {
             let time = match packet {
                 RecoveredPes::Faulted(packet) => {
+                    assert!(matches!(
+                        packet.kind,
+                        PesFaultKind::TransportError | PesFaultKind::Scrambling
+                    ));
                     let time = clock
-                        .project_transport_fault(
+                        .project_pes_fault(
                             &packet,
                             &mut WorkBudget::new(1),
                             &AtomicBool::new(false),
                         )
                         .unwrap()
                         .unwrap();
-                    (time.pts90, time.origin)
+                    (time.pts90.unwrap(), time.origin.unwrap())
                 }
                 RecoveredPes::Accepted(packet) => {
                     assert_eq!(packet.source_header.dts_raw33, None);
@@ -698,9 +685,6 @@ fn faulted_then_valid_preserves_counter_order_and_shared_clock_interval() {
                         .unwrap()
                         .unwrap();
                     (time.pts90.unwrap(), time.origin.unwrap())
-                }
-                RecoveredPes::PesFault(packet) => {
-                    panic!("default policy admitted another source fault: {packet:?}")
                 }
             };
             times.push(time);
@@ -862,14 +846,16 @@ fn finite_header_and_rejected_clock_policies_keep_strict_source_facts() {
             packets.extend(drain(&mut policy).unwrap());
         }
         assert_eq!(packets.len(), count);
-        let RecoveredPes::PesFault(packet) = packets.remove(0) else {
+        let RecoveredPes::Faulted(packet) = packets.remove(0) else {
             panic!("source refusal became accepted PES");
         };
         assert_eq!(packet.kind, kind);
         assert_eq!(packet.source_origin.offset, 376);
         assert_eq!(packet.position, 376);
         assert_eq!(packet.source_epochs, EPOCHS);
+        #[cfg(feature = "reference-trace")]
         assert_eq!(packet.flags, 0);
+        #[cfg(feature = "reference-trace")]
         assert_eq!(packet.duration90_raw, 0);
         assert_eq!(packet.stream_id, 0xe0);
         assert_eq!(
@@ -1045,7 +1031,7 @@ fn finite_fault_jobs_preserve_each_work_cancel_and_pressure_boundary() {
             let mut output = drain(&mut policy).unwrap();
             assert_eq!(output.len(), 1);
             drop(policy);
-            let RecoveredPes::PesFault(packet) = output.pop().unwrap() else {
+            let RecoveredPes::Faulted(packet) = output.pop().unwrap() else {
                 panic!();
             };
             assert_eq!(packet.payload_len, ORIGINAL.len());
@@ -1127,7 +1113,7 @@ fn finite_timing_variants_keep_absence_and_following_packet_order() {
             packets.extend(drain(&mut policy).unwrap());
         }
         assert_eq!(packets.len(), count);
-        let RecoveredPes::PesFault(packet) = packets.remove(0) else {
+        let RecoveredPes::Faulted(packet) = packets.remove(0) else {
             panic!();
         };
         assert_eq!(packet.encoded_header.encoded_pts_raw33(), pts);
@@ -1229,7 +1215,7 @@ fn finite_fault_budget_limits_count_rejected_aliases_and_full_width_ranges() {
                     "{kind:?}"
                 );
             } else {
-                let AssemblyStep::Output(RecoveredPes::PesFault(packet)) = result.unwrap() else {
+                let AssemblyStep::Output(RecoveredPes::Faulted(packet)) = result.unwrap() else {
                     panic!();
                 };
                 assert_eq!(packet.source_origin.offset, offset);
@@ -1304,12 +1290,13 @@ fn rejected_opcr_carriers_retain_every_raw_counter_without_source_continuity_cla
             packets.extend(drain(&mut policy).unwrap());
         }
         assert_eq!(packets.len(), 2);
-        let RecoveredPes::PesFault(second) = packets.pop().unwrap() else {
+        let RecoveredPes::Faulted(second) = packets.pop().unwrap() else {
             panic!();
         };
         assert_eq!(second.kind, PesFaultKind::OpcrWithoutPcr);
         assert_eq!(second.carrier.backing_bytes().as_ref()[3] & 15, counter);
         assert_eq!(second.position, 564);
+        #[cfg(feature = "reference-trace")]
         assert_eq!(second.flags, 0);
         assert_eq!(second.payload_len, ORIGINAL.len());
     }

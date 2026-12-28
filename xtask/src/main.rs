@@ -19,6 +19,7 @@ mod fate;
 mod fetch;
 mod ffprobe;
 mod files;
+mod fixtures;
 mod fonts;
 mod framing_bench;
 mod framing_views;
@@ -43,6 +44,7 @@ mod pyrandom;
 mod python;
 mod raster;
 mod references;
+mod rust_tables;
 mod session_queues;
 mod sha256;
 mod shape;
@@ -55,6 +57,7 @@ mod toml;
 mod transport_fate;
 mod transport_fixtures;
 mod transport_views;
+mod views;
 mod worker_tests;
 mod zlib;
 
@@ -70,20 +73,23 @@ const HELP: &str = "usage: cargo xtask COMMAND [ARGUMENT]...
        cargo xtask COMMAND --help
 
 commands:
-  check          [PART]   everything CI runs: format, tests, lints, builds and the checks
+  check          [PART] [--shard I/N]   format, tests, lints, builds and the checks
                  below; PART runs one of its parts, which CI runs as separate jobs: lint
                  (format, lints, rustdoc and the repository checks), test (the workspace
                  tests), variants (the reference-trace tests, the release build, the
                  nightly SIMD tests and the core time oracle) or parity (the worker tests,
                  the required feature reports, the fuzz smoke rounds and the link orders);
+                 parity --shard I/N runs one share of the required comparisons, with
+                 the worker tests, fuzz smoke and link orders on the first shard.
                  docs runs only the steps that read the documents and evidence sets
                  (format, check-design, check-links, check-revisions and the evidence
                  index tests), all a pull request that changes nothing else needs
   check-simd     clippy and tests of the std::simd paths (HEVC, AAC) on the pinned nightly
-  prepare-check  [PART]   once before `check`: the pinned FFmpeg, FreeType, HarfBuzz,
-                 FriBidi and libass references, the fixtures, the required vectors, the
-                 font corpus and the workers (built with the reference first on PATH);
-                 with PART, only what that part of `check` reads
+  prepare-check  [PART] [--workers-only|--fixtures-only]   the pinned references,
+                 fixtures, required vectors, font corpus and built workers for `check`.
+                 PART prepares what that part reads. For parity, --workers-only builds
+                 the references and workers. --fixtures-only uses the prepared
+                 reference tools to generate and fetch comparison inputs.
   check-links    every relative link in the Markdown files resolves
   check-design   harness data files parse and recorded gates keep their values
   check-safety   owned packages only, no build scripts, no unsafe code
@@ -116,27 +122,8 @@ commands:
                  archive, which the prepare commands restore instead of building
   oracle-compare [--contract FILE] [--output DIR]
                  compare candidate traces with an independent oracle
-  codec-views    fixtures media|audio | fixtures --write-manifests FEATURE | VIEWS
-                 the inputs of the codec views worker's features and their reference
-                 pins. For every views command, VIEWS is `fixtures [FEATURE]`, which
-                 checks each feature's inputs against its manifest, or `manifest
-                 --record [FEATURE [--cases ID...]]`, which records the built
-                 reference's folds
-  framing-views  fixtures [--write-manifests] config|streams|nal | fixtures dts
-                 | manifest --record dts | VIEWS   the framing views worker's inputs
-  isobmff-views  author-indexes | author-packets DIR | author-seek DIR | VIEWS
-                 the ISO BMFF views worker's inputs
-  matroska-views generate | draft DIR | VIEWS   the Matroska views worker's inputs
-  play-views     seek --record [--cases ID...] | seek WORKER OUTPUT | VIEWS
-                 the play views worker's seek cases
-  playback-views author-probes | VIEWS   the playback views worker's probe controls
-  subtitle-views fixtures corpus | fixtures --write-to DIR | VIEWS
-                 the subtitle views worker's inputs
-                 | charset-tables big5|shift_jis|euc-kr INDEX [--write]
-                 | charset-tables gbk INDEX RANGES [--write]   compare the strict
-                 multibyte tables with the Encoding Standard's indexes, or write them
-  transport-views fixtures catalogue-packets | fixtures --write-manifest source-signatures
-                 | VIEWS   the transport views worker's inputs
+  views FAMILY fixtures [FEATURE] | manifest --record [FEATURE [--cases ID...]]
+                 | author NAME [ARG...]   author or verify a comparison corpus
   fetch-specs    [--record]   cache the specification texts and verify specs/sources.json
   fetch-vectors  cache the required external test vectors and verify their hashes
   external-vector --output DIR [--pairs N] [--iterations N] [--benchmark] [--memory]
@@ -306,6 +293,9 @@ const COMMANDS: &[Subcommand] = &[
     Subcommand::task("check", |root, args| match args {
         [] => check(root, None),
         [part] => Part::named(part).and_then(|part| check(root, Some(part))),
+        [part, flag, shard] if part == "parity" && flag == "--shard" => {
+            check_parity(root, gate::parse_part(shard)?)
+        }
         _ => Err(usage_of("check")),
     }),
     Subcommand::plain("check-simd", |root| {
@@ -314,6 +304,12 @@ const COMMANDS: &[Subcommand] = &[
     Subcommand::task("prepare-check", |_, args| match args {
         [] => prepare_check(None),
         [part] => Part::named(part).and_then(|part| prepare_check(Some(part))),
+        [part, flag] if part == "parity" && flag == "--workers-only" => {
+            prepare_parity(ParityPreparation::Workers)
+        }
+        [part, flag] if part == "parity" && flag == "--fixtures-only" => {
+            prepare_parity(ParityPreparation::Fixtures)
+        }
         _ => Err(usage_of("prepare-check")),
     }),
     Subcommand::plain("check-links", check_links),
@@ -338,14 +334,7 @@ const COMMANDS: &[Subcommand] = &[
     Subcommand::task("prepare-mpg123", mpg123::prepare),
     Subcommand::task("references", references::main).usage(references::USAGE),
     Subcommand::measure("oracle-compare", harness::oracle_compare::main),
-    Subcommand::task("codec-views", codec_views::main),
-    Subcommand::task("framing-views", framing_views::main),
-    Subcommand::task("isobmff-views", isobmff_views::main),
-    Subcommand::task("matroska-views", matroska_views::main),
-    Subcommand::task("play-views", play_views::main),
-    Subcommand::task("playback-views", playback_views::main),
-    Subcommand::task("subtitle-views", subtitle_views::main),
-    Subcommand::task("transport-views", transport_views::main),
+    Subcommand::task("views", views::main).usage(views::USAGE),
     Subcommand::task("fetch-specs", |root, args| {
         let record = match args {
             [] => false,
@@ -467,9 +456,11 @@ fn main() -> ExitCode {
                     Run::Exit(run) => run(&root, args),
                 }
             }
-            None => task(Err(format!(
-                "{name}: no such command; `cargo xtask help` lists them"
-            ))),
+            None => task(views::legacy(&root(), name, args).unwrap_or_else(|| {
+                Err(format!(
+                    "{name}: no such command; `cargo xtask help` lists them"
+                ))
+            })),
         },
     }
 }
@@ -980,10 +971,7 @@ fn fate_inventory(args: &[String]) -> Task {
     );
     let mut report = fate::inventory(&source)?;
     if let Some(list) = configured {
-        fate::annotate(
-            &mut report,
-            &std::fs::read(&list).map_err(|e| format!("{}: {e}", list.display()))?,
-        )?;
+        fate::annotate(&mut report, &files::read(&list)?)?;
     }
     json::write(&output, &report)?;
     let count = report
@@ -1160,7 +1148,7 @@ fn fixture(root: &Path, args: &[String]) -> Task {
         }
         _ => return Err(FIXTURE_USAGE.to_owned()),
     };
-    std::fs::write(&output, data).map_err(|e| format!("{}: {e}", output.display()))
+    files::write(&output, data)
 }
 
 fn cargo(root: &Path, toolchain: Option<&str>, args: &[&str]) -> Task {
@@ -1261,46 +1249,66 @@ fn tests_with_skips(root: &Path, toolchain: Option<&str>, args: &[&str]) -> Task
 /// path, and the AAC decoder's, which the gate build's codec worker uses.
 pub(crate) const NIGHTLY: &str = "nightly-2026-10-17";
 
-/// Everything `check` needs once, or what one part of it reads: each step runs as
-/// its own `cargo xtask` command with the pinned reference first on `PATH`, so the
-/// worker build records that reference.
-fn prepare_check(part: Option<Part>) -> Task {
-    let steps: &[&[&str]] = match part {
-        None | Some(Part::Parity) => &[
+pub(crate) const DECODER: &str = ".research/reference-decode/install/bin/ffmpeg";
+
+/// What to prepare for the parity check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParityPreparation {
+    All,
+    Workers,
+    Fixtures,
+}
+
+fn prepare_parity(preparation: ParityPreparation) -> Task {
+    if preparation != ParityPreparation::Fixtures {
+        prepare_steps(&[
             &["prepare-ffmpeg"],
             &["prepare-ffmpeg", "--profile", "formats"],
             &["prepare-ffmpeg", "--profile", "framing-views"],
             &["prepare-ffmpeg", "--profile", "decode"],
-            &[
-                "codecs",
-                "derive",
-                "--ffmpeg",
-                ".research/reference-decode/install/bin/ffmpeg",
-            ],
-            &["framing-views", "fixtures", "dts"],
-            &["framing-views", "fixtures", "streams"],
-            &["framing-views", "fixtures", "config"],
             &["prepare-ffmpeg", "--profile", "transport-dts"],
             &["prepare-ffmpeg", "--profile", "transport-mpeg-video"],
             &["prepare-mpg123"],
             &["prepare-ffmpeg", "--profile", "video"],
             &["prepare-ffmpeg", "--profile", "subtitles"],
-            &["fixtures"],
-            &["fetch-vectors"],
-            &["codec-views", "fixtures", "media"],
-            &["codec-views", "fixtures", "audio"],
-            &["subtitle-views", "fixtures", "corpus"],
             &["fonts", "prepare"],
-            &["fonts", "fetch"],
             &["shape", "prepare"],
             &["raster", "prepare"],
-            &["build-workers"],
-        ],
+        ])?;
+    }
+    if preparation != ParityPreparation::Workers {
+        prepare_steps(&[
+            &["codecs", "derive", "--ffmpeg", DECODER],
+            &["views", "framing", "fixtures", "dts"],
+            &["views", "framing", "fixtures", "streams"],
+            &["views", "framing", "fixtures", "config"],
+            &["fixtures"],
+            &["fetch-vectors"],
+            &["views", "codec", "author", "media"],
+            &["views", "codec", "author", "audio"],
+            &["views", "subtitle", "author", "corpus"],
+            &["fonts", "fetch"],
+        ])?;
+    }
+    if preparation != ParityPreparation::Fixtures {
+        prepare_steps(&[&["build-workers"]])?;
+    }
+    Ok(())
+}
+
+/// The pinned references, workers and inputs used by each part of `check`.
+fn prepare_check(part: Option<Part>) -> Task {
+    match part {
+        None | Some(Part::Parity) => prepare_parity(ParityPreparation::All),
         // The table checks read the unpacked FreeType and HarfBuzz releases.
-        Some(Part::Lint) => &[&["fonts", "prepare"], &["shape", "prepare"]],
-        Some(Part::Test | Part::Variants) => &[&["fixtures"], &["fetch-vectors"]],
-        Some(Part::Docs) => &[],
-    };
+        Some(Part::Lint) => prepare_steps(&[&["fonts", "prepare"], &["shape", "prepare"]]),
+        Some(Part::Test | Part::Variants) => prepare_steps(&[&["fixtures"], &["fetch-vectors"]]),
+        Some(Part::Docs) => Ok(()),
+    }
+}
+
+/// Runs the preparation commands using the pinned reference first on PATH.
+fn prepare_steps(steps: &[&[&str]]) -> Task {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     for step in steps {
         run(Command::new(&exe).args(*step))?;
@@ -1372,17 +1380,20 @@ fn simd_tests(root: &Path) -> Task {
 }
 
 /// Crates whose comparison-only projections sit behind the `reference-trace` feature.
-const REFERENCE_TRACE_CRATES: [&str; 12] = [
+const REFERENCE_TRACE_CRATES: [&str; 15] = [
     "triergon-bridge",
     "triergon-capture",
     "triergon-codec",
     "triergon-codec-aac",
     "triergon-codec-ac3",
+    "triergon-codec-h264",
+    "triergon-codec-hevc",
     "triergon-font",
     "triergon-framing",
     "triergon-isobmff",
     "triergon-matroska",
     "triergon-mpegts",
+    "triergon-pixel",
     "triergon-playback",
     "triergon-subtitles",
 ];
@@ -1423,11 +1434,31 @@ fn run_reports(
     result
 }
 
-/// Prepare generated inputs and run the contracts required by the workspace check.
-fn check_features(root: &Path) -> Task {
+/// Runs each parity shard with the same comparisons as the complete check.
+fn check_parity(root: &Path, shard: (usize, usize)) -> Task {
+    if shard.0 == 0 {
+        println!("$ cargo xtask worker-tests");
+        worker_tests::run(root, None)?;
+    }
+    check_features(root, shard)?;
+    if shard.0 == 0 {
+        println!("$ cargo xtask link-order check");
+        harness::link_training::check(root)?;
+    }
+    Ok(())
+}
+
+/// Prepare generated inputs and run the required contracts assigned to this shard.
+fn check_features(root: &Path, (index, count): (usize, usize)) -> Task {
     let contracts = harness::features::required(root)?;
     if contracts.is_empty() {
         return Err("no required feature contracts".into());
+    }
+    if count > contracts.len() {
+        return Err(format!(
+            "{count} shards for {} required contracts",
+            contracts.len()
+        ));
     }
     for generator in generators::GENERATORS {
         if contracts.iter().any(|contract| {
@@ -1436,6 +1467,12 @@ fn check_features(root: &Path) -> Task {
             (generator.write_inputs)(root)?;
         }
     }
+    let contracts: Vec<_> = contracts.into_iter().skip(index).step_by(count).collect();
+    println!(
+        "parity shard {}/{count}: {} required comparisons",
+        index + 1,
+        contracts.len()
+    );
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| error.to_string())?
@@ -1449,6 +1486,10 @@ fn check_features(root: &Path) -> Task {
         .iter()
         .filter(|contract| contract.document.get("oracle").is_some())
     {
+        println!(
+            "$ cargo xtask oracle-compare --contract {}",
+            contract.path.display()
+        );
         if harness::oracle_compare::compare_with_inputs(
             root,
             &contract.path,
@@ -1520,34 +1561,30 @@ fn check_features(root: &Path) -> Task {
             output.display()
         ));
     }
-    let passed = contracts
+    let mut unresolved = Vec::new();
+    for contract in contracts
         .iter()
         .filter(|contract| !configured_aac(contract) && !dsp(contract))
-        .all(|contract| {
-            json::read(&output.join(&contract.id).join("report.json"))
-                .ok()
-                .and_then(|report| {
-                    report
-                        .get("cases")
-                        .and_then(json::Value::as_array)
-                        .map(|cases| {
-                            !cases.is_empty()
-                                && cases.iter().all(harness::acceptance::parity_passes)
-                        })
-                })
-                == Some(true)
-        });
-    if passed {
-        std::fs::remove_dir_all(&output)
-            .map_err(|error| format!("{}: {error}", output.display()))?;
-    } else {
-        println!(
-            "Feature reports with unresolved parity in {}",
-            output.display()
-        );
+    {
+        let report = json::read(&output.join(&contract.id).join("report.json"))?;
+        let open = harness::acceptance::unresolved_parity(&contract.document, &report)
+            .map_err(|error| format!("{}: {error}", contract.id))?;
+        if !open.is_empty() {
+            unresolved.push(format!("{}: {}", contract.id, open.join(", ")));
+        }
     }
-    for generator in generators::GENERATORS {
-        smoke_campaigns(root, generator.smoke.iter().copied())?;
+    if !unresolved.is_empty() {
+        return Err(format!(
+            "unresolved parity, reports in {}:\n{}",
+            output.display(),
+            unresolved.join("\n")
+        ));
+    }
+    std::fs::remove_dir_all(&output).map_err(|error| format!("{}: {error}", output.display()))?;
+    if index == 0 {
+        for generator in generators::GENERATORS {
+            smoke_campaigns(root, generator.smoke.iter().copied())?;
+        }
     }
     Ok(())
 }
@@ -1622,8 +1659,7 @@ fn link_order(root: &Path, args: &[String]) -> Task {
         Some(_) => {
             let trained = match option("--trained")? {
                 Some(path) => {
-                    let text = std::fs::read_to_string(path)
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    let text = files::read_text(path)?;
                     harness::link_order::parse_trained(&text)
                         .map_err(|error| format!("{}: {error}", path.display()))?
                 }
@@ -1770,12 +1806,31 @@ const CHECK: &[(Part, Step)] = &[
         }
         Ok(())
     }),
+    // The views workers build only with features the workspace lint leaves off.
+    (Part::Lint, |root| {
+        cargo(
+            root,
+            None,
+            &[
+                "clippy",
+                "-p",
+                "subtitle-worker",
+                "-p",
+                "transport-worker",
+                "-p",
+                "views-worker",
+                "--features",
+                "triergon-subtitles/reference-trace,transport-worker/views,views-worker/views,views-worker/play,views-worker/playback-views",
+                "--all-targets",
+                "--locked",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        )
+    }),
     (Part::Lint, simd_lints),
     (Part::Variants, simd_tests),
-    (Part::Parity, |root| {
-        println!("$ cargo xtask worker-tests");
-        worker_tests::run(root, None)
-    }),
     // The Unicode and glyph-name tables are what their generators write.
     (Part::Lint, |root| {
         println!("$ cargo xtask shape ucd --check");
@@ -1785,7 +1840,7 @@ const CHECK: &[(Part, Step)] = &[
         println!("$ cargo xtask fonts tables --check");
         fonts::main(root, &["tables".to_owned(), "--check".to_owned()])
     }),
-    (Part::Parity, check_features),
+    (Part::Parity, |root| check_parity(root, (0, 1))),
     (Part::Lint, check_safety),
     (Part::Lint, check_design),
     (Part::Lint, check_links),
@@ -1794,10 +1849,6 @@ const CHECK: &[(Part, Step)] = &[
         run(Command::new("python3")
             .arg("tools/test-ci-scope.py")
             .current_dir(root))
-    }),
-    (Part::Parity, |root| {
-        println!("$ cargo xtask link-order check");
-        harness::link_training::check(root)
     }),
     (Part::Variants, |root| {
         let mut args = vec!["--toolchain".to_owned(), NIGHTLY.to_owned()];
@@ -1828,7 +1879,17 @@ fn evidence_index_tests(root: &Path) -> Task {
     let mut args = vec!["test", "-p", "xtask", "--bin", "xtask", "--locked"];
     args.extend(["--", "--exact"]);
     args.extend(gate::INDEX_TESTS);
-    cargo_for_workers(root, None, &args)
+    let target = harness::gate_build::target_args()?;
+    let mut command = Command::new("cargo");
+    command
+        .args(with_target(&args, &target))
+        .env("CARGO_INCREMENTAL", "0")
+        .current_dir(root);
+    let shown = shown_on_reference_path(&mut command)?;
+    match test_skips::run_exact(&mut command, &gate::INDEX_TESTS)? {
+        0 => Ok(()),
+        code => Err(format!("{shown}: exit status {code}")),
+    }
 }
 
 /// Every step of `check`, or those of one part.

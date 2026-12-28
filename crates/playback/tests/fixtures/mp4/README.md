@@ -1,7 +1,7 @@
 The fixtures named here are synthetic and use the repository's dual MIT or
 Apache-2.0 licence. The [`mp4-range`](../../../../../harness/features/mp4-range/corpus.json)
-and [`mp4-forward`](../../../../../harness/features/mp4-forward/corpus.json) corpora
-record their SHA-256.
+corpus records their SHA-256; the [`mp4-forward`](../../../../../harness/features/mp4-forward/contract.json)
+contract describes its corpus, which is generated.
 
 ## Range playback
 

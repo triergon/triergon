@@ -14,27 +14,20 @@ fn lace(data: &[u8], mode: u8) -> Result<Vec<Vec<u8>>> {
     }
     let mut frames = Vec::new();
     for index in 0..job.frame_count().unwrap() {
-        let Some(range) = job.frame_range(
-            index,
-            &mut WorkBudget::new(u64::MAX),
-            &AtomicBool::new(false),
-        )?
+        assert_eq!(job.frame(), index);
+        let Some(range) =
+            job.frame_range(&mut WorkBudget::new(u64::MAX), &AtomicBool::new(false))?
         else {
             panic!("unlimited lace work yielded");
         };
         frames.push(data[range].to_vec());
+        job.advance_frame();
     }
     Ok(frames)
 }
 
 #[test]
-fn all_lacing_schemes_and_malformed_lengths() {
-    assert_eq!(lace(&[1, 1, 4, 5, 6], 1).unwrap(), [&[4][..], &[5, 6]]);
-    assert_eq!(lace(&[1, 4, 5, 6, 7], 2).unwrap(), [&[4, 5][..], &[6, 7]]);
-    assert_eq!(
-        lace(&[2, 0x81, 0xc0, 4, 5, 6, 7, 8, 9], 3).unwrap(),
-        [&[4][..], &[5, 6], &[7, 8, 9]]
-    );
+fn malformed_laces_are_rejected() {
     for b in [&[][..], &[0][..], &[1, 255][..], &[2, 0x81, 0x80][..]] {
         assert!(lace(b, 3).is_err(), "{b:?}");
     }
@@ -56,24 +49,21 @@ fn xiph_range_resumes_each_octet_and_checks_cancellation_when_cached() {
     ));
     for _ in 0..3 {
         assert!(
-            job.frame_range(0, &mut WorkBudget::new(1), &running)
+            job.frame_range(&mut WorkBudget::new(1), &running)
                 .unwrap()
                 .is_none()
         );
     }
     assert!(matches!(
-        job.frame_range(0, &mut WorkBudget::new(1), &running).unwrap(),
+        job.frame_range(&mut WorkBudget::new(1), &running).unwrap(),
         Some(range) if range == (5..770)
     ));
     assert_eq!(
-        job.frame_range(0, &mut WorkBudget::new(0), &AtomicBool::new(true))
+        job.frame_range(&mut WorkBudget::new(0), &AtomicBool::new(true))
             .unwrap_err(),
         Error::Cancelled
     );
-    assert!(
-        job.frame_range(0, &mut WorkBudget::new(1), &running)
-            .is_err()
-    );
+    assert!(job.frame_range(&mut WorkBudget::new(1), &running).is_err());
 }
 
 #[test]
@@ -99,41 +89,43 @@ fn lace_job_resumes_descriptors_and_exposes_checked_source_ranges() {
             vec![vec![4], vec![5, 6], vec![7, 8, 9]],
         ),
     ] {
-        let pool = Budget::new(64 * 1024).unwrap();
-        let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-        let mut job = LaceJob::new(source.clone(), 0..raw.len(), mode).unwrap();
-        let mut completed = false;
-        for _ in 0..1000 {
-            let mut work = WorkBudget::new(1);
-            match job
-                .step_descriptors(&mut work, &AtomicBool::new(false))
-                .unwrap()
-            {
-                ParseStep::Yield => (),
-                ParseStep::Event(_) => {
-                    completed = true;
-                    break;
-                }
-                _ => panic!("bounded known lace"),
-            }
-            assert!(work.spent() <= 1);
-        }
-        assert!(completed);
-        assert_eq!(job.frame_count(), Some(expected.len()));
-        for (index, bytes) in expected.into_iter().enumerate() {
-            let mut range = None;
+        for quantum in [1, u64::MAX] {
+            let pool = Budget::new(64 * 1024).unwrap();
+            let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
+            let mut job = LaceJob::new(source.clone(), 0..raw.len(), mode).unwrap();
+            let mut completed = false;
             for _ in 0..1000 {
-                let mut work = WorkBudget::new(1);
-                let step = job
-                    .frame_range(index, &mut work, &AtomicBool::new(false))
-                    .unwrap();
-                assert!(work.spent() <= 1);
-                if let Some(value) = step {
-                    range = Some(value);
-                    break;
+                let mut work = WorkBudget::new(quantum);
+                match job
+                    .step_descriptors(&mut work, &AtomicBool::new(false))
+                    .unwrap()
+                {
+                    ParseStep::Yield => (),
+                    ParseStep::Event(_) => {
+                        completed = true;
+                        break;
+                    }
+                    _ => panic!("bounded known lace"),
                 }
+                assert!(work.spent() <= quantum);
             }
-            assert_eq!(&source[range.unwrap()], bytes.as_slice());
+            assert!(completed);
+            assert_eq!(job.frame_count(), Some(expected.len()));
+            for (index, bytes) in expected.iter().enumerate() {
+                assert_eq!(job.frame(), index);
+                let mut range = None;
+                for _ in 0..1000 {
+                    let mut work = WorkBudget::new(quantum);
+                    let step = job.frame_range(&mut work, &AtomicBool::new(false)).unwrap();
+                    assert!(work.spent() <= quantum);
+                    if let Some(value) = step {
+                        range = Some(value);
+                        break;
+                    }
+                }
+                assert_eq!(&source[range.unwrap()], bytes.as_slice());
+                job.advance_frame();
+            }
         }
     }
 }

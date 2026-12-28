@@ -1,10 +1,9 @@
 use super::*;
+use crate::feed::ProgramTrack;
+use crate::pes_fixture::{self, PesFixture};
+use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::stream_type;
-use triergon_mpegts::transport::parse_transport;
-use triergon_mpegts::{
-    AssemblyStep, PacketFormat, ParseLimits, SourceEpochs,
-    compat::pes::{DemuxClock, DemuxObserver, DemuxScope, SourceContext},
-};
+use triergon_mpegts::{AssemblyStep, SourceEpochs, compat::pes::DemuxScope};
 
 const DELIMITER: &[u8] = &[0, 0, 0, 1, 9, 0xf0];
 // RBSP prefixes from the authored bframes-multislice fixture.
@@ -18,10 +17,7 @@ const IDR: &[u8] = &[0, 0, 1, 0x65, 0x88, 0x84];
 fn fixture() -> (Budget, AvcTsReader) {
     let pool = Budget::new(64 * 1024).unwrap();
     let config = AdmittedCarriage {
-        track: TrackKey::Ts {
-            program: 31,
-            pid: 256,
-        },
+        track: ProgramTrack::new(31, 256),
         configuration_epoch: 1,
         carriage: Carriage::Registered(RegisteredCarriage::Avc),
     };
@@ -48,80 +44,22 @@ const EPOCHS: SourceEpochs = SourceEpochs {
 /// as it needs, through a transport observer and `push`. The PES header applies no
 /// timestamps, so the reader's clock anchors stay as the test sets them.
 fn push_span(reader: &mut AvcTsReader, bytes: &[u8]) {
-    let mut observer = DemuxObserver::new_registered(
-        DemuxScope {
-            program: 31,
-            pid: 256,
-            stream_type: stream_type::H264,
-            stream_id: stream_id::VIDEO_FIRST,
-            entity: SOURCE,
-            epochs: EPOCHS,
-        },
-        RegisteredCarriage::Avc,
-        reader.pool.clone(),
-        ParseLimits::default(),
-    )
-    .unwrap();
-    let length = u16::try_from(3 + bytes.len()).unwrap().to_be_bytes();
-    let pes = [&[0, 0, 1, 0xe0, length[0], length[1], 0x80, 0, 0], bytes].concat();
-    let cancel = AtomicBool::new(false);
-    let mut work = WorkBudget::new(1 << 20);
-    for (index, payload) in pes.chunks(184).enumerate() {
-        let mut raw = [0xff; 188];
-        raw[..4].copy_from_slice(&[
-            0x47,
-            if index == 0 { 0x41 } else { 1 },
-            0,
-            0x10 | (index as u8 & 15),
-        ]);
-        if payload.len() < 184 {
-            raw[3] |= 0x20;
-            raw[4] = (183 - payload.len()) as u8;
-            raw[5] = 0;
-        }
-        raw[188 - payload.len()..].copy_from_slice(payload);
-        let mut carrier = parse_transport(
-            Bytes::copy_from_slice(&reader.pool, &raw).unwrap(),
-            PacketFormat::Ts188,
-            index as u64 * 188,
-        )
-        .unwrap();
-        carrier.source_id = Some(SOURCE);
-        observer
-            .push(
-                carrier,
-                SourceContext {
-                    source_event_ordinal: index as u64,
-                    epochs: EPOCHS,
-                    byte_run_epoch: None,
-                },
-            )
-            .unwrap();
-        if let AssemblyStep::Output(mut packet) = observer.poll(&mut work, &cancel).unwrap() {
-            packet.time_header_applies = false;
-            let clock = DemuxClock::new(31)
-                .unwrap()
-                .project_header(256, EPOCHS, None, &mut work, &cancel)
-                .unwrap()
-                .unwrap();
-            assert!(reader.push(&mut Some(packet), clock).unwrap());
-            return;
-        }
-    }
-    panic!("the fixture PES did not complete");
+    let scope = DemuxScope {
+        program: 31,
+        pid: 256,
+        stream_type: stream_type::H264,
+        stream_id: stream_id::VIDEO_FIRST,
+        entity: SOURCE,
+        epochs: EPOCHS,
+    };
+    let (mut packet, clock) =
+        PesFixture::registered(reader.pool.clone(), scope, RegisteredCarriage::Avc)
+            .packet(bytes, None, None);
+    assert!(reader.push(&mut packet, &clock).unwrap());
 }
 
 fn drain(reader: &mut AvcTsReader, out: &mut Vec<AvcTsAccessUnit>) {
-    loop {
-        match reader
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            AvcTsStep::Yield => {}
-            AvcTsStep::Ready(unit) => out.push(unit),
-            AvcTsStep::End | AvcTsStep::NeedInput => return,
-        }
-    }
+    pes_fixture::drain(out, 1 << 20, |work, cancel| reader.step(work, cancel)).unwrap();
 }
 
 #[test]
@@ -136,8 +74,13 @@ fn progressive_keeps_startup_sei_and_requires_the_delimiter_in_that_pes() {
         serial: 1,
         clock: clock(9000),
     };
-    let mut progressive =
-        AvcTsReader::new_progressive(&pool, strict.config, strict.limits).unwrap();
+    let mut progressive = AvcTsReader::with_startup(
+        &pool,
+        strict.config,
+        strict.limits,
+        StartupSei::AllowSamePes,
+    )
+    .unwrap();
     strict.remember_clock(anchor.clock).unwrap();
     push_span(&mut strict, &first);
     assert!(matches!(
@@ -160,7 +103,13 @@ fn progressive_keeps_startup_sei_and_requires_the_delimiter_in_that_pes() {
     assert_eq!(units[0].clock, Some(anchor.clock));
     assert_eq!(units[0].source_bytes().as_ref(), first);
 
-    let mut split = AvcTsReader::new_progressive(&pool, strict.config, strict.limits).unwrap();
+    let mut split = AvcTsReader::with_startup(
+        &pool,
+        strict.config,
+        strict.limits,
+        StartupSei::AllowSamePes,
+    )
+    .unwrap();
     split.remember_clock(anchor.clock).unwrap();
     push_span(&mut split, &leading_sei);
     drain(&mut split, &mut Vec::new());
@@ -295,8 +244,8 @@ fn repeated_in_band_sets_keep_complete_units_clocks_and_work() {
             let step = reader.step(&mut work, &AtomicBool::new(false)).unwrap();
             spent += work.spent();
             match step {
-                AvcTsStep::Yield => {}
-                AvcTsStep::Ready(output) => {
+                AssemblyStep::Yield => {}
+                AssemblyStep::Output(output) => {
                     let current = (
                         reader.sps.as_slice()[0].bytes.storage_address(),
                         reader.pps.as_slice()[0].bytes.storage_address(),
@@ -308,8 +257,8 @@ fn repeated_in_band_sets_keep_complete_units_clocks_and_work() {
                     }
                     units.push(output);
                 }
-                AvcTsStep::End => break,
-                AvcTsStep::NeedInput => panic!("the complete segment was provided"),
+                AssemblyStep::Finished => break,
+                AssemblyStep::NeedPayload => panic!("the complete segment was provided"),
             }
         }
         assert_eq!(units.len(), 3);
@@ -426,7 +375,7 @@ fn final_publication_leaves_room_to_record_the_unit() {
 
     let available = data.len() + Bytes::owner_overhead_bytes();
     let _pressure = pool.reserve(pool.available() - available).unwrap();
-    let AvcTsStep::Ready(unit) = reader
+    let AssemblyStep::Output(unit) = reader
         .step(&mut WorkBudget::new(4096), &AtomicBool::new(false))
         .unwrap()
     else {
@@ -455,11 +404,11 @@ fn a_one_unit_budget_publishes_by_transferring_the_buffer() {
         reader
             .step(&mut WorkBudget::new(1 + LOOKAHEAD as u64), &cancel)
             .unwrap(),
-        AvcTsStep::Yield
+        AssemblyStep::Yield
     ));
     let storage = reader.bytes.as_slice().as_ptr();
     let mut publication_work = WorkBudget::new(1);
-    let AvcTsStep::Ready(unit) = reader.step(&mut publication_work, &cancel).unwrap() else {
+    let AssemblyStep::Output(unit) = reader.step(&mut publication_work, &cancel).unwrap() else {
         panic!("expected the pending access unit");
     };
     assert_eq!(publication_work.spent(), 1);
@@ -496,30 +445,40 @@ fn eof_publication_retries_after_pressure_and_a_partial_next_nal_fails() {
     ));
 }
 
+fn read_through_long_delimiter(
+    zeroes: usize,
+    mut next_pts: impl FnMut(usize) -> Option<u64>,
+) -> (Vec<AvcTsAccessUnit>, usize) {
+    let (_pool, mut reader) = fixture();
+    let first = [DELIMITER, PREFIX, SPS, PREFIX, PPS, IDR].concat();
+    let delimiter = [vec![0; zeroes], vec![1, 9, 0xf0]].concat();
+    let next = [delimiter.as_slice(), IDR].concat();
+    let raw = [first.as_slice(), &next, DELIMITER, IDR].concat();
+    let mut units = Vec::new();
+    reader.remember_clock(clock(9000)).unwrap();
+    for (offset, byte) in raw.iter().enumerate() {
+        if let Some(relative) = offset.checked_sub(first.len())
+            && let Some(pts) = next_pts(relative)
+        {
+            reader.remember_clock(clock(pts)).unwrap();
+        }
+        push_span(&mut reader, std::slice::from_ref(byte));
+        drain(&mut reader, &mut units);
+    }
+    reader.finish();
+    drain(&mut reader, &mut units);
+    assert_eq!(units.len(), 3);
+    assert_eq!(units[0].clock, Some(clock(9000)));
+    (units, next.len())
+}
+
 #[test]
 fn prefix_anchor_ring_preserves_clocks_for_short_and_long_zero_runs() {
     for zeroes in 2_usize..=9 {
         for switch in 0..=zeroes {
-            let (_pool, mut reader) = fixture();
-            let first = [DELIMITER, PREFIX, SPS, PREFIX, PPS, IDR].concat();
-            let delimiter = [vec![0; zeroes], vec![1, 9, 0xf0]].concat();
-            let next = [delimiter.as_slice(), IDR].concat();
-            let last = [DELIMITER, IDR].concat();
-            let raw = [first.as_slice(), &next, &last].concat();
-            let mut units = Vec::new();
-            reader.remember_clock(clock(9000)).unwrap();
-            for (offset, byte) in raw.iter().enumerate() {
-                if offset == first.len() + switch {
-                    reader.remember_clock(clock(12000)).unwrap();
-                }
-                push_span(&mut reader, std::slice::from_ref(byte));
-                drain(&mut reader, &mut units);
-            }
-            reader.finish();
-            drain(&mut reader, &mut units);
+            let (units, _) =
+                read_through_long_delimiter(zeroes, |offset| (offset == switch).then_some(12000));
             let second_has_new_anchor = switch <= zeroes.saturating_sub(3);
-            assert_eq!(units.len(), 3);
-            assert_eq!(units[0].clock, Some(clock(9000)));
             assert_eq!(units[1].clock, second_has_new_anchor.then(|| clock(12000)));
             assert_eq!(
                 units[2].clock,
@@ -532,34 +491,13 @@ fn prefix_anchor_ring_preserves_clocks_for_short_and_long_zero_runs() {
 #[test]
 fn prefix_clock_history_survives_a_new_pes_on_every_byte() {
     for zeroes in 2_usize..=9 {
-        let (_pool, mut reader) = fixture();
-        let first = [DELIMITER, PREFIX, SPS, PREFIX, PPS, IDR].concat();
-        let delimiter = [vec![0; zeroes], vec![1, 9, 0xf0]].concat();
-        let next = [delimiter.as_slice(), IDR].concat();
-        let last = [DELIMITER, IDR].concat();
-        let raw = [first.as_slice(), &next, &last].concat();
-        let mut units = Vec::new();
-        reader.remember_clock(clock(9000)).unwrap();
-        for (offset, byte) in raw.iter().enumerate() {
-            if offset >= first.len() {
-                let pts = 12_000 + (offset - first.len()) as u64 * 3000;
-                reader.remember_clock(clock(pts)).unwrap();
-            }
-            push_span(&mut reader, std::slice::from_ref(byte));
-            drain(&mut reader, &mut units);
-        }
-        reader.finish();
-        drain(&mut reader, &mut units);
-        assert_eq!(units.len(), 3);
-        assert_eq!(units[0].clock, Some(clock(9000)));
+        let (units, next) =
+            read_through_long_delimiter(zeroes, |offset| Some(12_000 + offset as u64 * 3000));
         assert_eq!(
             units[1].clock,
             Some(clock(12_000 + zeroes.saturating_sub(3) as u64 * 3000))
         );
-        assert_eq!(
-            units[2].clock,
-            Some(clock(12_000 + next.len() as u64 * 3000))
-        );
+        assert_eq!(units[2].clock, Some(clock(12_000 + next as u64 * 3000)));
     }
 }
 
@@ -584,7 +522,7 @@ fn pes_extent_hint_preserves_packed_and_split_units_under_pressure() {
         let mut prefix_work = WorkBudget::new((1 + headers.len() - 2 + 4) as u64);
         assert!(matches!(
             reader.step(&mut prefix_work, &cancel).unwrap(),
-            AvcTsStep::Yield
+            AssemblyStep::Yield
         ));
         let mut pressure = headroom.map(|free| pool.reserve(pool.available() - free).unwrap());
         if headroom == Some(0) {
@@ -596,7 +534,7 @@ fn pes_extent_hint_preserves_packed_and_split_units_under_pressure() {
             assert_eq!(retry_work.spent(), 0);
             drop(pressure.take());
         }
-        let AvcTsStep::Ready(unit) = reader.step(&mut WorkBudget::new(4096), &cancel).unwrap()
+        let AssemblyStep::Output(unit) = reader.step(&mut WorkBudget::new(4096), &cancel).unwrap()
         else {
             panic!("the first picture should be ready");
         };
@@ -683,10 +621,11 @@ fn publish_before_next(reader: &mut AvcTsReader, unit: &[u8]) -> AvcTsAccessUnit
         reader
             .step(&mut WorkBudget::new(1 + LOOKAHEAD as u64), &cancel)
             .unwrap(),
-        AvcTsStep::Yield
+        AssemblyStep::Yield
     ));
     let mut publication_work = WorkBudget::new(1);
-    let AvcTsStep::Ready(published) = reader.step(&mut publication_work, &cancel).unwrap() else {
+    let AssemblyStep::Output(published) = reader.step(&mut publication_work, &cancel).unwrap()
+    else {
         panic!("expected the pending access unit");
     };
     assert_eq!(publication_work.spent(), 1);
@@ -751,7 +690,7 @@ fn a_reused_buffer_leaves_room_to_record_the_final_unit() {
     // Publication adds only the shared-owner header to the buffer's charge.
     let available = Bytes::owner_overhead_bytes() + size_of::<AvcTsAccessUnit>();
     let _pressure = pool.reserve(pool.available() - available).unwrap();
-    let AvcTsStep::Ready(unit) = reader
+    let AssemblyStep::Output(unit) = reader
         .step(&mut WorkBudget::new(4096), &AtomicBool::new(false))
         .unwrap()
     else {

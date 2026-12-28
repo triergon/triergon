@@ -236,7 +236,8 @@ impl<'a, W: Window> Reader<'a, W> {
         ((1u64 << zeros) - 1 + ((high << low_bits) | low)).min(u64::from(u32::MAX)) as u32
     }
 
-    /// se(v), over the code numbers of [`Reader::ue`].
+    /// se(v), over the code numbers of [`Reader::ue`]; its saturated `u32::MAX`
+    /// reads as `i32::MIN`.
     #[inline(always)]
     pub fn se(&mut self) -> i32 {
         let code = i64::from(self.ue());
@@ -251,14 +252,25 @@ impl<'a, W: Window> Reader<'a, W> {
     /// [`Reader::end`] bits is still unread.
     #[must_use]
     pub fn more_rbsp_data(&self) -> bool {
-        let bytes = self.data.get(..self.end / 8).unwrap_or(self.data);
+        let full = self.end / 8;
+        let remainder = self.end % 8;
+        if remainder != 0
+            && let Some(&byte) = self.data.get(full)
+        {
+            let tail = byte & (u8::MAX << (8 - remainder));
+            if tail != 0 {
+                return self.position < full * 8 + (7 - tail.trailing_zeros() as usize);
+            }
+        }
+        let bytes = self.data.get(..full).unwrap_or(self.data);
         let Some(last) = bytes.iter().rposition(|&byte| byte != 0) else {
             return false;
         };
         self.position < last * 8 + (7 - bytes[last].trailing_zeros() as usize)
     }
 
-    /// Passes over `count` bits.
+    /// Passes over `count` bits. The caller bounds `count`: the position must not
+    /// overflow `usize`.
     #[inline(always)]
     pub fn skip(&mut self, count: usize) {
         self.position += count;
@@ -469,6 +481,19 @@ mod tests {
         reader.skip(10);
         assert!(!reader.more_rbsp_data());
         assert!(!CachedBitReader::new(&[0, 0]).more_rbsp_data());
+    }
+
+    #[test]
+    fn more_rbsp_data_honours_a_partial_final_byte() {
+        let mut reader = CachedBitReader::with_end(&[0, 0b1011_1111], 11);
+        reader.seek(9);
+        assert!(reader.more_rbsp_data());
+        reader.seek(10);
+        assert!(!reader.more_rbsp_data());
+
+        let mut reader = CachedBitReader::with_end(&[1, 0b0001_1111], 11);
+        reader.seek(7);
+        assert!(!reader.more_rbsp_data());
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::inline_storage::InlineStorage;
 use crate::retryable;
 use crate::{
     BuildStep, SlotProgress,
+    hevc::{PPS, PREFIX_SEI, SUFFIX_SEI, VPS},
     nal::{Codec, LengthSize, NalHeader},
 };
 use std::{
@@ -166,6 +167,11 @@ pub fn inspect_config_prefix(raw: &[u8]) -> Result<HvcConfigFields> {
             .map_err(|_| Error::Truncated)?,
     })
 }
+/// Whether an array declaring NAL unit type `t` belongs in a decoder's configuration:
+/// a VPS, SPS, PPS or SEI.
+pub(crate) const fn decoder_configuration_type(t: u8) -> bool {
+    matches!(t, VPS..=PPS | PREFIX_SEI | SUFFIX_SEI)
+}
 #[derive(Clone, Copy)]
 enum ScanPhase {
     Array,
@@ -281,7 +287,7 @@ enum Phase {
 }
 
 /// The record and its descriptor tables, held until they are published.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Record {
     arrays: DescriptorStorage<HvcArrayDescriptor>,
     nals: DescriptorStorage<HvcNalDescriptor>,
@@ -307,12 +313,10 @@ type DescriptorStorage<T> = InlineStorage<T, INLINE_DESCRIPTORS>;
 /// heap storage. Source bytes, including unknown NAL bodies, all arrays and any
 /// suffix, are retained without rewriting. Fixed-header validity is distinct from
 /// array/type/reserved-pattern issues and from decoder validity.
-// The phase's tag first, where the compiler had the niche before the state was
-// typed.
-#[repr(C)]
+// Keep the phase tag in the first byte on 64-bit targets.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct HvcConfigParser {
     phase: Phase,
-    first_unsupported_array: Option<(u8, u8)>,
     filter_acceptance: bool,
     // None once published or failed: the output takes it and a failure drops it,
     // so no spare pool handle or empty replacement storage is kept for either.
@@ -382,15 +386,14 @@ impl HvcConfigParser {
             scan: Scan::new(0),
             total: 0,
             understood_end: 0,
-            first_unsupported_array: None,
             failure: None,
             filter_acceptance: false,
         })
     }
 
-    // Crate-private: only the separately typed observed-record wrapper can
+    // Crate-private: only the filter-compatible record wrapper can
     // publish this result. The ordinary source constructor remains strict.
-    pub(crate) fn new_observed_width(
+    pub(crate) fn with_filter_acceptance(
         pool: &Budget,
         source: HvcConfigSource,
         raw: Bytes,
@@ -401,14 +404,12 @@ impl HvcConfigParser {
         Ok(parser)
     }
 
-    /// Fails when `cancel` is set; when `configurationVersion` is not 1 or the sample
-    /// length field is three bytes; when the record ends inside its fixed bytes, an
-    /// array header, a length field or a NAL unit; when a NAL unit is empty, shorter
-    /// than its two-byte header, or has `forbidden_zero_bit` set or
-    /// `nuh_temporal_id_plus1` zero; when a limit is exceeded, the pool's own by the
-    /// record with its descriptors included. Every later call returns the same error. A
-    /// pool that lacks the room only until other storage is released is `Backpressure`
-    /// or `Allocation` instead, and the call can be repeated.
+    /// Fails if the walk is cancelled, `configurationVersion` differs from 1, the
+    /// sample length field is three bytes, or a field or NAL unit is truncated.
+    /// Each NAL unit must contain its two-byte header with `forbidden_zero_bit`
+    /// clear and `nuh_temporal_id_plus1` nonzero. The record and its descriptors
+    /// must fit the configured limits and the pool's capacity. Errors persist
+    /// except for `Backpressure` or `Allocation`, which allow another call.
     pub fn step(
         &mut self,
         work: &mut WorkBudget,
@@ -459,7 +460,6 @@ impl HvcConfigParser {
                         arrays,
                         nals,
                         understood_end: self.understood_end,
-                        first_unsupported_array: self.first_unsupported_array,
                     }));
                     SlotProgress::Ready
                 }
@@ -501,7 +501,11 @@ impl HvcConfigParser {
                         return Err(Error::Unsupported("hvcC three-byte sample length"));
                     }
                     let count = fields.array_count();
-                    check_limit(usize::from(count), self.limits.maximum_arrays)?;
+                    crate::check_count(
+                        usize::from(count),
+                        self.limits.maximum_arrays,
+                        "HEVC configuration array count",
+                    )?;
                     self.scan = Scan::new(count);
                     self.phase = Phase::Count(fields);
                 }
@@ -520,14 +524,12 @@ impl HvcConfigParser {
                             } else {
                                 let first = self.total;
                                 let total = first.checked_add(count).ok_or(Error::Overflow)?;
-                                check_limit(total, self.limits.maximum_nals)?;
+                                crate::check_count(
+                                    total,
+                                    self.limits.maximum_nals,
+                                    "HEVC configuration NAL unit count",
+                                )?;
                                 self.total = total;
-                                if !matches!(next.declared_type, 32 | 33 | 34 | 39 | 40)
-                                    && self.first_unsupported_array.is_none()
-                                {
-                                    self.first_unsupported_array =
-                                        Some((next.index, next.declared_type));
-                                }
                                 first
                             };
                             if filling || tables_fit_inline(self.scan.array_count, self.total) {
@@ -736,7 +738,6 @@ pub struct HvcConfiguration {
     arrays: DescriptorStorage<HvcArrayDescriptor>,
     nals: DescriptorStorage<HvcNalDescriptor>,
     understood_end: usize,
-    first_unsupported_array: Option<(u8, u8)>,
 }
 impl HvcConfiguration {
     /// The whole record as it was given to the parser, any suffix included.
@@ -761,9 +762,13 @@ impl HvcConfiguration {
     pub const fn understood_end(&self) -> usize {
         self.understood_end
     }
-    /// First array the Annex B receiver declines, independently of wire validity.
-    pub(crate) const fn first_unsupported_array(&self) -> Option<(u8, u8)> {
-        self.first_unsupported_array
+    /// Index and declared type of the first array that is not one of
+    /// [`decoder_configuration_type`], independently of wire validity.
+    pub(crate) fn first_unsupported_array(&self) -> Option<(u8, u8)> {
+        (0..=u8::MAX)
+            .zip(self.arrays())
+            .map(|(index, array)| (index, array.declared_nal_type()))
+            .find(|&(_, declared)| !decoder_configuration_type(declared))
     }
     /// Number of NAL units in the record, over all its arrays.
     pub fn nal_count(&self) -> usize {
@@ -954,7 +959,7 @@ impl<'a> HvcConfigNal<'a> {
     /// Require matching array and header types when either names a VPS, SPS or PPS.
     /// Fails when the two types differ and either is 32, 33 or 34.
     pub fn check_parameter_set_declaration(&self) -> Result<()> {
-        if ((32..=34).contains(&self.declared_nal_type())
+        if ((VPS..=PPS).contains(&self.declared_nal_type())
             || self.header().parameter_set_kind().is_some())
             && !self.type_matches_declaration()
         {
@@ -1029,6 +1034,42 @@ mod descriptor_guards {
     #[test]
     fn nal_descriptor_uses_one_word_and_eight_bytes() {
         assert_eq!(size_of::<HvcNalDescriptor>(), PACKED_NAL_BYTES);
+    }
+
+    #[test]
+    fn the_first_array_outside_a_decoder_configuration_is_named_with_its_index() {
+        let parse = |arrays: &[u8]| {
+            let mut record = vec![
+                1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120, 240, 0, 252, 253, 248, 248, 0, 0, 15,
+            ];
+            record.push((arrays.len() / 3) as u8);
+            record.extend_from_slice(arrays);
+            let pool = Budget::new(1 << 16).unwrap();
+            let source = HvcConfigSource {
+                source: SourceId(1),
+                generation: 0,
+                offset: 0,
+            };
+            let limits = HvcConfigLimits {
+                maximum_record_bytes: 64,
+                maximum_arrays: 4,
+                maximum_nals: 4,
+                maximum_nal_bytes: 8,
+            };
+            let raw = Bytes::copy_from_slice(&pool, &record).unwrap();
+            let mut parser = HvcConfigParser::new(&pool, source, raw, limits).unwrap();
+            let step = parser.step(&mut WorkBudget::new(1024), &AtomicBool::new(false));
+            let Ok(BuildStep::Ready(view)) = step else {
+                panic!("expected a configuration");
+            };
+            view.first_unsupported_array()
+        };
+        // Empty arrays declaring a VPS, a prefix SEI, an AUD and an end of sequence.
+        assert_eq!(
+            parse(&[32, 0, 0, 39, 0, 0, 35, 0, 0, 36, 0, 0]),
+            Some((2, 35))
+        );
+        assert_eq!(parse(&[32, 0, 0, 33, 0, 0, 34, 0, 0, 40, 0, 0]), None);
     }
 
     #[test]

@@ -17,8 +17,8 @@
   "minimum_pairs": 30,
   "confidence": 0.95,
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["avc-fixed", "avc-no-timing", "avc-reconfigure", "hevc-no-timing", "hevc-proportional", "hevc-ordinary"], "cause": "The SPS syntax comparison does not time a corresponding workload."},
-    {"bound": "heap", "cases": ["avc-fixed", "avc-no-timing", "avc-reconfigure", "hevc-no-timing", "hevc-proportional", "hevc-ordinary"], "cause": "The SPS syntax comparison does not measure the two heaps."},
-    {"bound": "total_rss", "cases": ["avc-fixed", "avc-no-timing", "avc-reconfigure", "hevc-no-timing", "hevc-proportional", "hevc-ordinary"], "cause": "The SPS syntax comparison does not measure the two processes' resident memory."}
+    {"bound": "runtime", "cause": "The SPS syntax comparison does not time a corresponding workload."},
+    {"bound": "heap", "cause": "The SPS syntax comparison does not measure the two heaps."},
+    {"bound": "total_rss", "cause": "The SPS syntax comparison does not measure the two processes' resident memory."}
   ]
 }

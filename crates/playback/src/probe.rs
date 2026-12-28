@@ -3,15 +3,19 @@
 use crate::{Format, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::signature::{
-    self, Container, Selection,
-    TransportSync::{M2ts192, Ts188},
-    TransportTie,
+    self, CAPTURE_SIGNATURE_BYTES, Container, TransportSync::M2ts192, TransportTie,
 };
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities,
     SourceId, Step, WorkBudget,
 };
+use triergon_framing::nal::{Codec, RawAnnexBLimits};
+use triergon_raw_video::{
+    InputSignature, ProbeReplay, ProbeStep, RawVideoProbeLimits, RawVideoSource, SignatureProbe,
+    SignatureStep, detect_container_signature,
+};
+
 /// An input whose container format is known, with its source.
 #[derive(Debug)]
 pub struct SelectedInput<S: Source> {
@@ -22,29 +26,29 @@ pub struct SelectedInput<S: Source> {
     /// The container format the prefix selected.
     pub format: Format,
 }
-/// One step of a [`Probe`].
+/// One step of a [`Probe`]: once the format is detected, call `finish`.
+pub type ProbeProgress = ProbeStep<Format>;
 #[derive(Debug)]
-pub enum ProbeProgress {
-    /// The work budget ran out: advance again.
-    Yield,
-    /// The source is pending on this request: advance again once it can reply.
-    NeedInput(InputRequest),
-    /// The format is known: call `finish`.
+enum ProbeState {
+    Reading,
+    Waiting {
+        request: InputRequest,
+        reply: Option<SourceReply>,
+    },
     Selected(Format),
+    Failed,
 }
+
 /// Selects the container format of a source from its first bytes alone, within
 /// work budgets. Three sync bytes one packet apart tell TS188 from M2TS192; a source
-/// that ends first is decided by the bytes it holds ([`detect_container_whole`]).
+/// that ends first is decided by the bytes it holds.
 #[derive(Debug)]
 pub struct Probe<S: Source> {
-    input: Option<InputCursor>,
-    source: Option<SourceOwner<S>>,
-    prefix: [u8; 580],
+    input: InputCursor,
+    source: SourceOwner<S>,
+    prefix: [u8; MAXIMUM_CACHED_PREFIX_BYTES],
     used: usize,
-    request: Option<InputRequest>,
-    pending_reply: Option<SourceReply>,
-    chosen: Option<Format>,
-    failed: bool,
+    state: ProbeState,
     window: usize,
     cache: BudgetVec<CachedWindow>,
 }
@@ -53,83 +57,61 @@ impl<S: Source> Probe<S> {
     pub fn new(
         pool: &Budget,
         id: SourceId,
-        caps: SourceCapabilities,
+        capabilities: SourceCapabilities,
         window: usize,
         source: S,
     ) -> Result<Self> {
-        let owner = SourceOwner::new(source);
-        let input = InputCursor::new(pool, id, caps, window)?;
+        let source = SourceOwner::new(source);
+        let input = InputCursor::new(pool, id, capabilities, window)?;
         Ok(Self {
-            input: Some(input),
-            source: Some(owner),
-            prefix: [0; 580],
+            input,
+            source,
+            prefix: [0; MAXIMUM_CACHED_PREFIX_BYTES],
             used: 0,
-            request: None,
-            pending_reply: None,
-            chosen: None,
-            failed: false,
+            state: ProbeState::Reading,
             window,
             cache: BudgetVec::new(pool),
         })
     }
-    /// Reads and checks the prefix within `w`. Fails with `Unsupported` when no
+    /// Reads and checks the prefix within `work`. Fails with `Unsupported` when no
     /// signature matches and with `Invalid` when both TS packet sizes match. A failure
     /// other than backpressure closes the source and is final.
-    pub fn advance(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<ProbeProgress> {
-        if self.failed {
+    pub fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ProbeProgress> {
+        if matches!(self.state, ProbeState::Failed) {
             return Err(Error::Closed);
         }
-        let result = self.advance_inner(w, c);
+        let result = self.advance_inner(work, cancel);
         if result.is_err() && !matches!(&result, Err(Error::Backpressure { .. })) {
-            self.failed = true;
-            if let Some(source) = self.source.as_mut() {
-                source.close();
-            }
+            self.state = ProbeState::Failed;
+            self.source.close();
         }
         result
     }
-    fn advance_inner(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<ProbeProgress> {
-        if c.load(Ordering::Relaxed) {
-            self.source
-                .as_mut()
-                .ok_or(Error::Invalid("closed probe"))?
-                .close();
+    fn advance_inner(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ProbeProgress> {
+        if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if let Some(f) = self.chosen {
-            return Ok(ProbeProgress::Selected(f));
+        if let ProbeState::Selected(format) = self.state {
+            return Ok(ProbeProgress::Detected(format));
         }
-        if w.remaining() == 0 {
+        if work.remaining() == 0 {
             return Ok(ProbeProgress::Yield);
         }
-        let input = self
-            .input
-            .as_mut()
-            .ok_or(Error::Invalid("finished probe"))?;
-        if let Some(r) = self.request.clone() {
-            // A transport reply has already consumed the producer operation.
-            // Keep its exact owner/request across retryable cache pressure.
-            if self.pending_reply.is_none() {
-                self.pending_reply = Some(
-                    self.source
-                        .as_mut()
-                        .ok_or(Error::Invalid("closed probe"))?
-                        .poll(&r, w, c)?,
-                );
-            }
-            let reply = self
-                .pending_reply
-                .as_ref()
-                .ok_or(Error::Invalid("missing probe reply"))?;
-            if let SourceReply::Data(window) = reply
+        let input = &mut self.input;
+        if let ProbeState::Waiting { request, reply } = &mut self.state {
+            // Retain the exact producer reply across retryable cache pressure.
+            let next = match reply {
+                Some(next) => next,
+                None => reply.insert(self.source.poll(request, work, cancel)?),
+            };
+            if let SourceReply::Data(window) = next
                 && !window.bytes().is_empty()
             {
-                if self.cache.len() >= 581 {
-                    return Err(Error::Limit {
-                        requested: self.cache.len() + 1,
-                        maximum: 581,
-                    });
-                }
+                // Each new retained window supplies at least one byte of the bounded prefix.
                 self.cache
                     .try_push(CachedWindow {
                         offset: window.offset,
@@ -137,15 +119,24 @@ impl<S: Source> Probe<S> {
                     })
                     .map_err(|e| e.error)?;
             }
-            if reply.provide_to(input)? {
-                self.request = None;
+            if next.provide_to(input)? {
+                self.state = ProbeState::Reading;
+            } else {
+                *reply = None;
             }
-            self.pending_reply = None;
             return Ok(ProbeProgress::Yield);
         }
-        if let Some(f) = detect_container(&self.prefix[..self.used])? {
-            self.chosen = Some(f);
-            return Ok(ProbeProgress::Selected(f));
+        // Only these boundaries can decide a new signature. A large ISO BMFF
+        // box may become conclusive at any read that supplies its full header.
+        if (matches!(
+            self.used,
+            4 | 8 | CONTAINER_SIGNATURE_BYTES | CAPTURE_SIGNATURE_BYTES
+        ) || ((16..CONTAINER_SIGNATURE_BYTES).contains(&self.used)
+            && self.prefix.starts_with(b"\0\0\0\x01")))
+            && let Some(f) = detect_container(&self.prefix[..self.used])?
+        {
+            self.state = ProbeState::Selected(f);
+            return Ok(ProbeProgress::Detected(f));
         }
         if self.used == self.prefix.len() {
             return Err(Error::Unsupported(
@@ -162,20 +153,27 @@ impl<S: Source> Probe<S> {
         } else {
             self.prefix.len()
         };
-        match input.read_into(&mut self.prefix[self.used..end], w, c)? {
+        match input.read_into(&mut self.prefix[self.used..end], work, cancel)? {
             Step::Ready(n) => {
                 self.used += n;
                 Ok(ProbeProgress::Yield)
             }
             Step::NeedInput(r) => {
-                self.request = Some(r.clone());
+                self.state = ProbeState::Waiting {
+                    request: r.clone(),
+                    reply: None,
+                };
                 Ok(ProbeProgress::NeedInput(r))
             }
             Step::Yield => Ok(ProbeProgress::Yield),
-            Step::End(_) => match detect_container_whole(&self.prefix[..self.used])? {
+            Step::End(_) => match if self.used < MINIMUM_TRANSPORT_SIGNATURE_BYTES {
+                None
+            } else {
+                detect_container_whole(&self.prefix[..self.used])?
+            } {
                 Some(f) => {
-                    self.chosen = Some(f);
-                    Ok(ProbeProgress::Selected(f))
+                    self.state = ProbeState::Selected(f);
+                    Ok(ProbeProgress::Detected(f))
                 }
                 None => Err(Error::Unsupported(
                     "short or unknown source signature; explicit format required",
@@ -186,21 +184,24 @@ impl<S: Source> Probe<S> {
     /// The selected input, replaying the probed prefix. Fails with `Closed` after a
     /// failure and with `Invalid` before selection.
     pub fn finish(mut self) -> Result<SelectedInput<ReplaySource<S>>> {
-        if self.failed {
-            return Err(Error::Closed);
-        }
-        let format = self.chosen.ok_or(Error::Invalid("format not selected"))?;
-        let old = self.input.take().ok_or(Error::Invalid("probe consumed"))?;
-        let input = InputCursor::new(old.budget(), old.source(), old.capabilities(), self.window)?;
-        let mut source = self
-            .source
-            .take()
-            .ok_or(Error::Invalid("probe source consumed"))?;
-        source.invalidate();
+        let format = match self.state {
+            ProbeState::Selected(format) => format,
+            ProbeState::Reading | ProbeState::Waiting { .. } => {
+                return Err(Error::Invalid("format not selected"));
+            }
+            ProbeState::Failed => return Err(Error::Closed),
+        };
+        let input = InputCursor::new(
+            self.input.budget(),
+            self.input.source(),
+            self.input.capabilities(),
+            self.window,
+        )?;
+        self.source.invalidate();
         let source = SourceOwner::new(ReplaySource {
             source: input.source(),
-            inner: source,
-            cache: std::mem::replace(&mut self.cache, BudgetVec::new(input.budget())),
+            inner: self.source,
+            cache: self.cache,
         });
         Ok(SelectedInput {
             input,
@@ -209,8 +210,14 @@ impl<S: Source> Probe<S> {
         })
     }
 }
-/// Prefix bytes [`detect_container`] needs for a conclusive answer.
+// The cache also retains windows read beyond the decisive signature.
+const MAXIMUM_CACHED_PREFIX_BYTES: usize = CAPTURE_SIGNATURE_BYTES;
+
+/// Prefix bytes needed to decide the aligned container signatures.
 pub const CONTAINER_SIGNATURE_BYTES: usize = M2ts192.prefix_len();
+
+/// Shortest whole source that can hold the first two transport sync bytes.
+pub const MINIMUM_TRANSPORT_SIGNATURE_BYTES: usize = 189;
 
 /// What playback selects where the signatures leave a choice. An MP4 or QuickTime
 /// file opens with `ftyp`, `styp`, `moov`, `free`, `wide` or `mdat`; a `moof`,
@@ -226,39 +233,136 @@ pub const SELECTION: signature::Policy = signature::Policy {
 };
 
 /// The container format a prefix starts with under [`SELECTION`]; `None` when it
-/// matches none or is too short to say. Fails with `Invalid` for a prefix that fits
-/// both transport packet sizes.
-// Out of line: a probe calls it for its first few windows only, and inlined into
-// the raw video probe's loop it cost that loop 0.07 to 0.10% of its instructions.
-#[inline(never)]
-pub fn detect_container(prefix: &[u8]) -> Result<Option<Format>> {
-    format(signature::select(prefix, &SELECTION))
+/// matches none or is too short to say. If none match after 580 bytes, check for
+/// a displaced transport grid. Fails with `Invalid` if both transport spacings fit.
+pub(crate) fn detect_container(prefix: &[u8]) -> Result<Option<Format>> {
+    Ok(detect_container_signature(prefix, &SELECTION, false)?.and_then(format))
 }
 
 /// [`detect_container`] for a whole source, which no more bytes follow: a cut-short
 /// signature is none, and a transport packet size is chosen from the sync bytes the
 /// source holds, two at least (one packet and all or part of a second). Fails with
-/// `Invalid` for a source both packet sizes fit.
-#[inline(never)]
-pub fn detect_container_whole(source: &[u8]) -> Result<Option<Format>> {
-    format(signature::select_whole(source, &SELECTION))
+/// `Invalid` for a source both packet sizes fit. A displaced grid is checked
+/// after the aligned signatures fail.
+pub(crate) fn detect_container_whole(source: &[u8]) -> Result<Option<Format>> {
+    Ok(detect_container_signature(source, &SELECTION, true)?.and_then(format))
 }
 
-#[inline(always)]
-fn format(selection: Selection) -> Result<Option<Format>> {
-    match selection {
-        Selection::Container(Container::Matroska) => Ok(Some(Format::Matroska)),
-        Selection::Container(Container::Isobmff) => Ok(Some(Format::Mp4)),
-        Selection::Container(Container::Transport(Ts188)) => {
-            Ok(Some(Format::Ts(triergon_mpegts::PacketFormat::Ts188)))
+fn format(container: Container) -> Option<Format> {
+    match container {
+        Container::Matroska => Some(Format::Matroska),
+        Container::Isobmff => Some(Format::Mp4),
+        Container::Transport(spacing) => Some(Format::Ts(spacing)),
+        Container::Ogg => None,
+    }
+}
+
+/// The kind of input a [`PlaybackProbe`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackInputKind {
+    /// A Matroska, MP4 or transport stream container.
+    Container(Format),
+    /// Raw Annex B video of this codec.
+    RawVideo(Codec),
+}
+
+/// One step of a [`PlaybackProbe`].
+pub type PlaybackProbeStep = ProbeStep<PlaybackInputKind>;
+
+/// The selected input. It replays the probed prefix, then reads on from the source.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the selected reader is held inline: boxing it adds an uncharged allocation"
+)]
+#[derive(Debug)]
+pub enum PlaybackInput<S: Source> {
+    /// A container input for the playback engine.
+    Container(SelectedInput<ProbeReplay<S>>),
+    /// A raw Annex B input.
+    RawVideo {
+        /// The codec its first parameter sets and slice belong to.
+        codec: Codec,
+        /// The raw source, from byte zero.
+        source: RawVideoSource<ProbeReplay<S>>,
+    },
+}
+
+/// Detects container or Annex B input within a retained prefix.
+#[derive(Debug)]
+pub struct PlaybackProbe<S: Source> {
+    driver: SignatureProbe<S>,
+}
+
+impl<S: Source> PlaybackProbe<S> {
+    /// A probe over `source`; `window` is the input window of a selected container
+    /// input. Fails with `Invalid` when a limit is zero or `limits.maximum_bytes` is
+    /// below `CONTAINER_SIGNATURE_BYTES`.
+    pub fn new(
+        pool: &Budget,
+        id: SourceId,
+        capabilities: SourceCapabilities,
+        window: usize,
+        source: S,
+        limits: RawVideoProbeLimits,
+    ) -> Result<Self> {
+        Ok(Self {
+            driver: SignatureProbe::new(
+                pool,
+                id,
+                capabilities,
+                window,
+                source,
+                limits,
+                Some(&SELECTION),
+            )?,
+        })
+    }
+
+    /// Reads and scans the prefix within `work`: container signatures first, then raw
+    /// Annex B parameter sets. Fails as [`RawVideoProbe::advance`](triergon_raw_video::RawVideoProbe::advance) does.
+    pub fn advance(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<PlaybackProbeStep> {
+        Ok(match self.driver.advance(work, cancel)? {
+            SignatureStep::Yield => PlaybackProbeStep::Yield,
+            SignatureStep::NeedInput(request) => PlaybackProbeStep::NeedInput(request),
+            SignatureStep::Detected(input) => PlaybackProbeStep::Detected(playback_kind(input)?),
+        })
+    }
+
+    /// Hands over the source with the probed prefix replayed, as a container input or
+    /// as a raw source read with `raw_limits`. Fails with `Invalid` before detection
+    /// and with `Closed` after a failure or an earlier `finish`.
+    pub fn finish(&mut self, raw_limits: RawAnnexBLimits) -> Result<PlaybackInput<S>> {
+        let selection = self
+            .driver
+            .detected()?
+            .ok_or(Error::Invalid("playback probe not ready"))?;
+        match playback_kind(selection)? {
+            PlaybackInputKind::Container(format) => {
+                let (input, source) = self.driver.finish_container()?;
+                Ok(PlaybackInput::Container(SelectedInput {
+                    input,
+                    source: SourceOwner::new(source),
+                    format,
+                }))
+            }
+            PlaybackInputKind::RawVideo(codec) => Ok(PlaybackInput::RawVideo {
+                codec,
+                source: self.driver.finish_raw(raw_limits)?,
+            }),
         }
-        Selection::Container(Container::Transport(M2ts192)) => {
-            Ok(Some(Format::Ts(triergon_mpegts::PacketFormat::M2ts192)))
-        }
-        Selection::Ambiguous => Err(Error::Invalid("ambiguous transport signature")),
-        Selection::Container(Container::Ogg) | Selection::Need(_) | Selection::Unrecognised => {
-            Ok(None)
-        }
+    }
+}
+
+fn playback_kind(input: InputSignature) -> Result<PlaybackInputKind> {
+    match input {
+        InputSignature::RawVideo(codec) => Ok(PlaybackInputKind::RawVideo(codec)),
+        InputSignature::Container(container) => format(container)
+            .map(PlaybackInputKind::Container)
+            .ok_or(Error::Unsupported("playback container format")),
     }
 }
 
@@ -308,7 +412,7 @@ impl<S: Source> Source for ReplaySource<S> {
                 let n = (cached.bytes.len() - offset).min(r.maximum);
                 return Ok(SourceReply::Data(InputWindow::new(
                     r.source,
-                    r.token.clone(),
+                    r.token,
                     r.offset,
                     cached.bytes.slice(offset..offset + n)?,
                 )?));

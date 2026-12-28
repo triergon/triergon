@@ -24,7 +24,8 @@ that documentation of software using FreeType code credit it. Software that incl
 “following” identifies an independent implementation of documented or observed behaviour.
 Each translated module names its source in its documentation. Implementations outside
 the translated modules and generated tables use specifications, public documentation
-and reference output (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+and reference output. New contributions use independent implementations under the
+[specification-first rule](../CONTRIBUTING.md#ground-rules).
 
 ## triergon-font
 
@@ -32,18 +33,18 @@ Translated from FreeType 2.15.0:
 
 | Module | FreeType source |
 | --- | --- |
-| `cff/hint.rs`, `cff/path.rs` | the CFF hinter: `psaux/psblues.c`, `psaux/pshints.c` |
-| `cff/mod.rs`, `cff/charstring.rs` | `psaux/psfont.c`, `psaux/psft.c`, parts of `psaux/psintrp.c`; the variation handling of `cff/cffload.c` and `cff/cffobjs.c` |
+| `cff/hint/`, `cff/path.rs` | the CFF hinter: `psaux/psblues.c`, `psaux/pshints.c` |
+| `cff/mod.rs`, `cff/charset.rs`, `cff/charstring.rs`, `cff/select.rs`, `cff/variation.rs`, `type2.rs` | `psaux/psfont.c`, `psaux/psft.c`, parts of `psaux/psintrp.c`; the variation handling of `cff/cffload.c` and `cff/cffobjs.c` |
 | `cff/dict.rs`, `cff/number.rs` | `cff/cffparse.c`, `cff/cffload.c`, `cff/cfftoken.h` |
 | `cff/matrix.rs` | `FT_Matrix_Check` (`base/ftcalc.c`) |
-| `autofit/hints.rs` | `autofit/afhints.c` |
+| `autofit/hints/` | `autofit/afhints.c` |
 | `autofit/latin/` | `autofit/aflatin.c`, `autofit/afadjust.c` |
-| `autofit/cjk/` | `autofit/afcjk.c`, the CJK writing system |
+| `autofit/cjk/` | `autofit/afcjk.c`, the CJK writing system. This translation is the sole exception made under the specification-first rule. |
 | `autofit/style.rs`, `autofit/mod.rs` | `autofit/afglobal.c`, `afshaper.c`, `afloader.c`, `afmodule.c`, `afdummy.c` |
 | `fixed.rs`, `fixed/wrap32.rs` | `base/ftcalc.c`, `base/fttrigon.c` |
 | `synthesis.rs` | `base/ftoutln.c`, `base/ftsynth.c` |
 | `postscript/mod.rs` | `psnames/psmodule.c` |
-| `sized.rs` | the load-flag handling of `FT_Load_Glyph` (`base/ftobjs.c`) |
+| `hinting.rs`, `sized.rs` | the load-flag handling of `FT_Load_Glyph` (`base/ftobjs.c`) |
 | `sfnt.rs` | the `fvar` header check of `sfnt/sfobjs.c` |
 
 Generated from FreeType 2.15.0's source files by `cargo xtask fonts tables`:
@@ -53,16 +54,16 @@ Generated from FreeType 2.15.0's source files by `cargo xtask fonts tables`:
 | `autofit/tables.rs` | `autofit/afscript.h`, `afstyles.h`, `afranges.c`, `afblue.h`, `afblue.c` (the latin and CJK blue strings), `afadjust.h`, `afadjust.c` |
 | `postscript/tables.rs` | `psnames/pstables.h`; the standard and expert charsets and encodings of `cff/cffload.c` |
 
-Following FreeType 2.15.0's reading of the font formats: `cmap.rs`, `glyf.rs`, `kern.rs`,
-`lib.rs`, `metrics.rs`, `name.rs`, `outline.rs` and the rest of `sfnt.rs`. They reproduce
-FreeType's reading of the tables, including its repairs of malformed data.
+Following FreeType 2.15.0's reading of the font formats: `cmap/`, `glyf.rs`, `kern.rs`,
+`lib.rs`, `load.rs`, `metrics.rs`, `name.rs`, `outline.rs` and the rest of `sfnt.rs`. They
+reproduce FreeType's reading of the tables, including its repairs of malformed data.
 
 Following libass 0.17.5: `compat/libass.rs` (the face metrics and size request, the text
 charmap selection and lookup, the choice and strength of synthetic styles, the decoration
 bands) and the face scoring of `compat/libass/matching.rs`.
 
 Following HarfBuzz 14.6.0: the binary search in `read.rs` and the variation sequence
-lookup in `cmap.rs`.
+lookup in `cmap/variations.rs`.
 
 ## triergon-shape
 
@@ -97,7 +98,7 @@ Translated from libass 0.17.5, module by module:
 | Module | libass |
 | --- | --- |
 | `script/`, `scan.rs`, `strings.rs` | the track reader: `ass_read_memory`, `ass_process_data`, `ass_process_chunk`, `process_style`, `process_event_tail`, `process_info_line`, `process_fonts_line`, `ass_process_force_style` |
-| `tags.rs`, `evaluate.rs`, `effect.rs` | `ass_parse_tags`, the render context (`ass_reset_render_context`, `ass_update_font`), `ass_apply_transition_effects` |
+| `tags.rs`, `evaluate.rs`, `evaluate/`, `effect.rs` | `ass_parse_tags`, the render context (`ass_reset_render_context`, `ass_update_font`), `ass_apply_transition_effects` |
 | `text.rs`, `number.rs`, `c_long.rs` | `ass_utf8_get_char`, `ass_get_next_char`, `ass_strtod`, `mystrtoi32`, `parse_int_header` |
 | `drawing.rs` | `ass_drawing.c` |
 | `karaoke.rs` | `ass_process_karaoke_effects` |
@@ -118,6 +119,13 @@ Translated from libass 0.17.5, stage by stage:
 
 ## Elsewhere
 
+- The AAC QMF modulation equations are verified against decoded output by the
+  [mute-payload probe](../harness/codecs/aac/tools/qmffit.py). The AAC lookup
+  tables follow ISO/IEC 14496-3 Annex 4.A. Reconstructed codewords in the first
+  codebook and the SBR balance tables are checked against decoder output.
+  The [Parametric Stereo probes](../harness/codecs/aac/ps/README.md) cover syntax,
+  codebooks, envelope memory, phase weights, and the decorrelator's lead delay,
+  taper, lattice state and transient attenuation.
 - `triergon-subtitles` carries Unicode and Microsoft mapping data, a GNU Big5 mapping and
   tables of the WHATWG Encoding Standard's indexes, with their notices in
   [crates/subtitles/LICENSE](../crates/subtitles/LICENSE). The strict Big5 and GBK

@@ -17,11 +17,7 @@ pub(super) fn fixtures(dir: &Path) -> Result<(), String> {
             carrier[6..12].copy_from_slice(&pcr.to_be_bytes()[2..]);
         }
     }
-    let mut m2ts = Vec::new();
-    for (index, carrier) in baseline.chunks_exact(188).enumerate() {
-        m2ts.extend((0xa0c00000 + index as u32).to_be_bytes());
-        m2ts.extend(carrier);
-    }
+    let m2ts = crate::fixtures::ts::m2ts(&baseline, |index| 0xa0c00000 + index);
     write(dir, "pcr-anchored.m2ts", &m2ts)?;
     let offset = 12 * plain.len();
     for (name, change) in [

@@ -3,10 +3,10 @@
 //! reorder limit and the timing of the VPS and of the SPS's VUI (H.265 07/2024
 //! §§7.3.2, 7.3.3, 7.3.6.1, Table 6-1, Annex E.2.1).
 //!
-//! Every reader takes the payload after the two-byte NAL header and refuses
-//! `00 00 00` to `00 00 02` inside it.
+//! Each reader takes the payload after the two-byte NAL header and checks
+//! emulation prevention in the bytes it reads.
 
-use crate::nal::{Codec, skip_hevc_profile_tier_level, skip_vui_to_timing};
+use crate::nal::{Codec, skip_hevc_profile_tier_level, syntax::skip_vui_to_timing};
 use triergon_bitstream::{BitError, BitSource};
 use triergon_core::{Error, Result};
 
@@ -18,6 +18,7 @@ pub struct HevcSpsPrefix {
     /// Identifier of the referenced VPS, 0 to 15.
     pub vps_id: u8,
     max_sub_layers_minus1: u8,
+    separate_colour_plane: bool,
     /// Width of the conformance window in luma samples, above 0.
     pub width: u32,
     /// Height of the conformance window in luma samples, above 0.
@@ -33,37 +34,50 @@ pub fn read_vps_id(payload: &[u8]) -> Result<u8> {
 /// the SPS is cut short, a field is out of range, the conformance window exceeds the
 /// coded picture or the raster is empty.
 pub fn read_sps_prefix(payload: &[u8]) -> Result<HevcSpsPrefix> {
-    sps_prefix(&mut Rbsp::new(payload))
+    sps_prefix::<false>(&mut Rbsp::new(payload))
 }
 
-fn sps_prefix(bits: &mut Rbsp<'_>) -> Result<HevcSpsPrefix> {
+fn sps_prefix<const LENIENT: bool>(bits: &mut Rbsp<'_>) -> Result<HevcSpsPrefix> {
     let vps_id = bits.fixed(4)? as u8;
     let max_sub_layers_minus1 = bits.fixed(3)? as u8;
     if max_sub_layers_minus1 > 6 {
         return Err(Error::Invalid("HEVC SPS sublayer count"));
     }
     bits.fixed(1)?; // sps_temporal_id_nesting_flag
-    skip_profile_tier_level(bits, max_sub_layers_minus1)?;
-    let id = bits.id(15)?;
-    let chroma = bits.id(3)?;
-    if chroma == 3 {
-        bits.fixed(1)?; // separate_colour_plane_flag
+    if LENIENT {
+        skip_hevc_profile_tier_level(&mut bits.0, max_sub_layers_minus1).map_err(rbsp_error)?;
+    } else {
+        skip_profile_tier_level(bits, max_sub_layers_minus1)?;
     }
+    let id = bits.id(15)?;
+    let chroma = if LENIENT {
+        bits.ue()?
+    } else {
+        bits.bounded(3)?
+    };
+    let separate_colour_plane = chroma == 3 && bits.flag()?;
     let mut width = bits.ue()?;
     let mut height = bits.ue()?;
     if bits.fixed(1)? != 0 {
         let horizontal = if matches!(chroma, 1 | 2) { 2 } else { 1 };
         let vertical = if chroma == 1 { 2 } else { 1 };
-        width = cropped(width, bits.ue()?, bits.ue()?, horizontal)?;
-        height = cropped(height, bits.ue()?, bits.ue()?, vertical)?;
+        if LENIENT {
+            for _ in 0..4 {
+                bits.ue()?;
+            }
+        } else {
+            width = cropped(width, bits.ue()?, bits.ue()?, horizontal)?;
+            height = cropped(height, bits.ue()?, bits.ue()?, vertical)?;
+        }
     }
-    if width == 0 || height == 0 {
+    if !LENIENT && (width == 0 || height == 0) {
         return Err(Error::Invalid("empty HEVC display raster"));
     }
     Ok(HevcSpsPrefix {
         id,
         vps_id,
         max_sub_layers_minus1,
+        separate_colour_plane,
         width,
         height,
     })
@@ -175,7 +189,7 @@ fn skip_vps_hrd(bits: &mut Rbsp<'_>) -> Result<()> {
 /// `Unsupported`.
 pub fn read_sps_reorder(payload: &[u8]) -> Result<(u8, u8, u8)> {
     let mut bits = Rbsp::new(payload);
-    let sps = sps_prefix(&mut bits)?;
+    let sps = sps_prefix::<false>(&mut bits)?;
     if sps.max_sub_layers_minus1 != 0 {
         return Err(Error::Unsupported("HEVC discovery temporal sublayers"));
     }
@@ -207,8 +221,8 @@ pub struct HevcVuiTiming {
 /// the raster and the timing is cut short or out of range.
 pub fn read_sps_timing(payload: &[u8]) -> Result<Option<HevcVuiTiming>> {
     let mut bits = Rbsp::new(payload);
-    let sps = sps_prefix(&mut bits)?;
-    skip_sps_to_vui(&mut bits, sps.max_sub_layers_minus1)?;
+    let sps = sps_prefix::<false>(&mut bits)?;
+    sps_before_vui::<false, 78>(&mut bits, sps, |_| Ok(()))?;
     let timing = if bits.flag()? {
         vui_timing(&mut bits)?
     } else {
@@ -222,22 +236,48 @@ pub fn read_sps_timing(payload: &[u8]) -> Result<Option<HevcVuiTiming>> {
     Ok(timing)
 }
 
-fn skip_sps_to_vui(bits: &mut Rbsp<'_>, sublayers: u8) -> Result<()> {
+fn sps_before_vui<const LENIENT: bool, const SET_CAPACITY: usize>(
+    bits: &mut Rbsp<'_>,
+    sps: HevcSpsPrefix,
+    mut visit: impl FnMut(HevcReferenceSet<'_>) -> Result<()>,
+) -> Result<PictureSyntax> {
     bits.ue()?; // Luma bit depth minus eight.
     bits.ue()?; // Chroma bit depth minus eight.
-    let poc_width = bits.bounded(12)? as u8 + 4;
+    let poc_width = if LENIENT {
+        match bits.ue()? {
+            width @ 0..=12 => width as u8 + 4,
+            0xffff_fffe => 2,
+            _ => return Err(Error::Invalid("HEVC picture order count width")),
+        }
+    } else {
+        bits.bounded(12)? as u8 + 4
+    };
+    let sublayers = sps.max_sub_layers_minus1;
     let first_layer = if bits.flag()? { 0 } else { sublayers };
     let mut max_references = 0;
+    let mut reorder = 0;
+    let mut latency = 0;
     for _ in first_layer..=sublayers {
-        max_references = bits.bounded(15)?; // MaxDpbSize minus one, Annex A.4.
-        bits.ue()?; // Reorder limit.
-        bits.ue()?; // Latency limit.
+        if LENIENT {
+            let buffering = bits.ue()?;
+            reorder = bits.ue()?;
+            latency = bits.ue()?;
+            max_references = buffering.max(reorder);
+            if max_references > 15 {
+                return Err(Error::Invalid("HEVC decoded picture buffer size"));
+            }
+        } else {
+            max_references = bits.bounded(15)?;
+            // §7.4.3.2.1 bounds it by the buffer size; the HEVC decoder reads more too.
+            reorder = bits.bounded(15)?;
+            latency = bits.bounded(u32::MAX - 1)?;
+        }
     }
     for _ in 0..6 {
         bits.ue()?; // Coding/transform block sizes and hierarchy depths.
     }
     if bits.flag()? && bits.flag()? {
-        skip_scaling_lists(bits)?;
+        skip_scaling_lists::<LENIENT>(bits)?;
     }
     bits.skip(2)?; // AMP and SAO.
     if bits.flag()? {
@@ -246,26 +286,55 @@ fn skip_sps_to_vui(bits: &mut Rbsp<'_>, sublayers: u8) -> Result<()> {
         bits.ue()?; // PCM coding block size difference.
         bits.bit()?; // PCM loop filter.
     }
-    skip_short_term_sets(bits, max_references)?;
-    if bits.flag()? {
-        for _ in 0..bits.bounded(32)? {
-            bits.skip(poc_width + 1)?; // Long-term POC and used flag.
+    read_short_term_sets::<LENIENT, SET_CAPACITY>(bits, max_references, &mut visit)?;
+    let long_term = bits.flag()?;
+    if long_term {
+        let count = bits.bounded(32)? as usize;
+        if LENIENT {
+            visit(HevcReferenceSet::LongTermCount(count))?;
+        }
+        for _ in 0..count {
+            if LENIENT {
+                let lsb = bits.fixed(poc_width)?;
+                bits.flag()?;
+                visit(HevcReferenceSet::LongTermLsb(lsb))?;
+            } else {
+                bits.skip(poc_width + 1)?;
+            }
         }
     }
-    bits.skip(2) // Temporal motion-vector prediction and intra smoothing.
+    bits.skip(2)?; // Temporal motion-vector prediction and intra smoothing.
+    Ok(PictureSyntax {
+        log2_max_lsb: u32::from(poc_width),
+        buffering: max_references,
+        reorder,
+        latency,
+        long_term,
+    })
 }
 
-fn skip_scaling_lists(bits: &mut Rbsp<'_>) -> Result<()> {
+#[derive(Clone, Copy, Debug)]
+struct PictureSyntax {
+    log2_max_lsb: u32,
+    buffering: u32,
+    reorder: u32,
+    latency: u32,
+    long_term: bool,
+}
+
+fn skip_scaling_lists<const LENIENT: bool>(bits: &mut Rbsp<'_>) -> Result<()> {
     for size_id in 0..4 {
         let matrices = if size_id == 3 { 2 } else { 6 };
         for matrix in 0..matrices {
             if bits.flag()? {
                 if size_id > 1 {
-                    bits.ue()?; // Codeword for signed DC coefficient.
+                    bits.scaling_field::<LENIENT>(-7, 247)?; // scaling_list_dc_coef_minus8
                 }
                 for _ in 0..if size_id == 0 { 16 } else { 64 } {
-                    bits.ue()?; // Codeword for signed coefficient delta.
+                    bits.scaling_field::<LENIENT>(-128, 127)?; // scaling_list_delta_coef
                 }
+            } else if LENIENT {
+                bits.ue()?;
             } else {
                 bits.bounded(matrix)?;
             }
@@ -274,44 +343,87 @@ fn skip_scaling_lists(bits: &mut Rbsp<'_>) -> Result<()> {
     Ok(())
 }
 
-fn skip_short_term_sets(bits: &mut Rbsp<'_>, max_references: u32) -> Result<()> {
-    let sets = bits.bounded(64)?;
-    // An explicit set has at most 15 entries. Within an SPS each prediction
-    // uses the preceding set and can add at most one entry.
-    let mut previous = [0i32; 15 + 63];
+fn read_short_term_sets<const LENIENT: bool, const CAPACITY: usize>(
+    bits: &mut Rbsp<'_>,
+    max_references: u32,
+    visit: &mut impl FnMut(HevcReferenceSet<'_>) -> Result<()>,
+) -> Result<()> {
+    let count = bits.bounded(64)? as usize;
+    if LENIENT {
+        visit(HevcReferenceSet::ShortTermCount(count))?;
+    }
+    let mut previous = [0; CAPACITY];
     let mut len = 0;
-    for index in 0..sets {
-        if index != 0 && bits.flag()? {
-            let sign = if bits.flag()? { -1 } else { 1 };
-            let shift = sign * (bits.bounded(32767)? as i32 + 1);
-            let mut next = [0; 15 + 63];
-            let mut kept = 0;
-            for delta in previous[..len].iter().copied().chain([0]) {
-                let use_delta = bits.flag()? || bits.flag()?;
-                let shifted = delta + shift;
-                if use_delta && shifted != 0 {
-                    next[kept] = shifted;
-                    kept += 1;
-                }
-            }
-            order_deltas(&mut next[..kept]);
-            previous = next;
-            len = kept;
+    for index in 0..count {
+        let mut next = [0; CAPACITY];
+        len = short_term_set::<LENIENT>(bits, &mut next, index, count, max_references, |_| {
+            Some(&previous[..len])
+        })?;
+        if LENIENT {
+            visit(HevcReferenceSet::ShortTermDeltas(&next[..len]))?;
+        }
+        previous = next;
+    }
+    Ok(())
+}
+
+fn short_term_set<'a, const LENIENT: bool>(
+    bits: &mut Rbsp<'_>,
+    out: &mut [i32],
+    index: usize,
+    count: usize,
+    max_references: u32,
+    reference: impl FnOnce(usize) -> Option<&'a [i32]>,
+) -> Result<usize> {
+    if index != 0 && bits.flag()? {
+        let distance = if index == count {
+            usize::try_from(u64::from(bits.ue()?) + 1).ok()
         } else {
-            let negative = bits.bounded(max_references)? as usize;
-            let positive = bits.bounded(max_references - negative as u32)? as usize;
-            len = negative + positive;
-            let (negative, positive) = previous[..len].split_at_mut(negative);
-            for (deltas, sign) in [(negative, -1), (positive, 1)] {
-                let mut delta = 0;
-                for entry in deltas {
-                    delta += sign * (bits.bounded(32767)? as i32 + 1);
-                    *entry = delta;
-                    bits.bit()?; // Used by current picture.
-                }
+            Some(1)
+        };
+        let sign = if bits.flag()? { -1 } else { 1 };
+        let maximum = if LENIENT { u32::MAX } else { 32767 };
+        let shift = sign * (i64::from(bits.bounded(maximum)?) + 1);
+        let mut len = 0;
+        let reference = distance
+            .and_then(|distance| index.checked_sub(distance))
+            .and_then(reference)
+            .ok_or(Error::Invalid("HEVC reference picture set index"))?;
+        for delta in reference.iter().copied().chain([0]) {
+            let use_delta = bits.flag()? || bits.flag()?;
+            let shifted = i64::from(delta) + shift;
+            if use_delta && shifted != 0 {
+                push_delta(out, &mut len, shifted)?;
             }
         }
+        order_deltas(&mut out[..len]);
+        return Ok(len);
     }
+    let negative = bits.bounded(if LENIENT { 16 } else { max_references })? as usize;
+    let positive = bits.bounded(if LENIENT {
+        16
+    } else {
+        max_references - negative as u32
+    })? as usize;
+    let maximum = if LENIENT { u32::MAX } else { 32767 };
+    let mut len = 0;
+    for (count, sign) in [(negative, -1), (positive, 1)] {
+        let mut delta = 0;
+        for _ in 0..count {
+            delta += sign * (i64::from(bits.bounded(maximum)?) + 1);
+            bits.flag()?; // Used by current picture.
+            push_delta(out, &mut len, delta)?;
+        }
+    }
+    Ok(len)
+}
+
+fn push_delta(out: &mut [i32], len: &mut usize, delta: i64) -> Result<()> {
+    let slot = out
+        .get_mut(*len)
+        .ok_or(Error::Invalid("HEVC reference picture set size"))?;
+    *slot = i32::try_from(delta).map_err(|_| Error::Invalid("HEVC reference picture delta"))?;
+    *len += 1;
     Ok(())
 }
 
@@ -327,6 +439,97 @@ fn order_deltas(deltas: &mut [i32]) {
             at -= 1;
         }
     }
+}
+
+/// A reference set encountered while reading an SPS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HevcReferenceSet<'a> {
+    /// Count of short-term sets, delivered before any of their entries.
+    ShortTermCount(usize),
+    /// One short-term set in syntax order: negative deltas nearest first,
+    /// then positive deltas nearest first, in picture order count units.
+    ShortTermDeltas(&'a [i32]),
+    /// Count of long-term entries, present when long-term references are enabled.
+    LongTermCount(usize),
+    /// The low picture order count bits of one long-term entry.
+    LongTermLsb(u32),
+}
+
+/// The HEVC SPS fields used to determine picture order and output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HevcPictureSps {
+    /// SPS identifier, 0 to 15.
+    pub id: u8,
+    /// Whether slices carry a colour-plane identifier.
+    pub separate_colour_plane: bool,
+    /// Width of the coded picture order count LSB, at most 16 bits.
+    pub log2_max_lsb: u32,
+    /// Highest sub-layer's decoded-picture buffer capacity, 1 to 16 pictures.
+    pub max_dec_pic_buffering: u32,
+    /// Highest sub-layer's reorder and latency limits.
+    pub limits: crate::picture_output::HevcLimits,
+    /// Whether slices may refer to long-term pictures.
+    pub long_term: bool,
+    /// Positive VUI clock units per tick and per second, if available.
+    pub timing: Option<(u32, u32)>,
+}
+
+/// Reads picture-order fields from an SPS payload after the two-byte NAL header.
+/// Tolerates reserved profile fields, optional VUI truncation and unescaped zeros.
+/// The compatibility code `0xfffffffe` denotes a two-bit picture order count.
+/// Reference sets go to `visit` in coded order. The callback's error is returned
+/// as given. Earlier visits may have occurred if the SPS ends inside a field
+/// or exceeds a picture-order bound.
+pub fn read_hevc_picture_sps(
+    payload: &[u8],
+    visit: impl FnMut(HevcReferenceSet<'_>) -> Result<()>,
+) -> Result<HevcPictureSps> {
+    let mut bits = Rbsp(triergon_bitstream::Rbsp::lenient(payload));
+    let sps = sps_prefix::<true>(&mut bits)?;
+    let syntax = sps_before_vui::<true, 32>(&mut bits, sps, visit)?;
+    let timing = if bits.flag()? {
+        let mut read = || -> Result<_> {
+            if !skip_vui_to_timing(&mut bits.0, Codec::Hevc).map_err(rbsp_error)? {
+                return Ok(None);
+            }
+            let tick = bits.fixed(32)?;
+            let scale = bits.fixed(32)?;
+            Ok((tick > 0 && scale > 0).then_some((tick, scale)))
+        };
+        read().ok().flatten()
+    } else {
+        None
+    };
+    Ok(HevcPictureSps {
+        id: sps.id,
+        separate_colour_plane: sps.separate_colour_plane,
+        log2_max_lsb: syntax.log2_max_lsb,
+        max_dec_pic_buffering: syntax.buffering + 1,
+        limits: crate::picture_output::HevcLimits::from_sps(
+            syntax.buffering,
+            syntax.reorder,
+            syntax.latency,
+        ),
+        long_term: syntax.long_term,
+        timing,
+    })
+}
+
+/// Reads a slice's inline short-term reference set, with the reader positioned
+/// at its prediction flag or reference counts. `reference` retrieves an SPS
+/// set by index. Returns the delta count stored in `out`, negative nearest
+/// first and positive nearest first. Fails on a missing set, cut-short field,
+/// more than 16 deltas of either sign in a coded set or a delta outside i32.
+pub fn read_hevc_slice_reference_set<'a>(
+    bits: &mut triergon_bitstream::Rbsp<'_>,
+    set_count: usize,
+    out: &mut [i32; 32],
+    reference: impl FnOnce(usize) -> Option<&'a [i32]>,
+) -> Result<usize> {
+    let mut reader = Rbsp(*bits);
+    let result = short_term_set::<true>(&mut reader, out, set_count, set_count, 0, reference);
+    *bits = reader.0;
+    result
 }
 
 fn vui_timing(bits: &mut Rbsp<'_>) -> Result<Option<HevcVuiTiming>> {
@@ -376,14 +579,20 @@ fn pps_ids(bits: &mut Rbsp<'_>) -> Result<(u8, u8)> {
     Ok((bits.id(63)?, bits.id(15)?))
 }
 
-/// Checks the syntax of a single-layer parameter-set chain further than its
-/// identifiers: the VPS through its trailing bits, the SPS through its VUI timing and
-/// the PPS through its extension flags. Fails when a payload is cut short or a field is
-/// out of range, and `Unsupported` for a VPS with more than one layer or layer set.
+/// Checks a single-layer parameter-set chain: the VPS through its trailing bits, the
+/// SPS through its VUI timing, the PPS through its extension flags, and that the PPS
+/// names the SPS and the SPS the VPS. Fails when a payload is cut short, a field is out
+/// of range or an identifier names another set, and `Unsupported` for a VPS with more
+/// than one layer or layer set.
 pub fn check_parameter_sets(vps: &[u8], sps: &[u8], pps: &[u8]) -> Result<()> {
     check_vps(vps)?;
     read_sps_timing(sps)?;
-    check_pps_prefix(pps)
+    check_pps_prefix(pps)?;
+    let named = read_sps_prefix(sps)?;
+    if read_vps_id(vps)? != named.vps_id || read_pps_ids(pps)?.1 != named.id {
+        return Err(Error::Invalid("HEVC parameter-set reference"));
+    }
+    Ok(())
 }
 
 /// H.265 §7.3.2.3.1 through the base PPS syntax and extension flags.
@@ -422,7 +631,7 @@ fn check_pps_prefix(payload: &[u8]) -> Result<()> {
         }
     }
     if bits.flag()? {
-        skip_scaling_lists(&mut bits)?;
+        skip_scaling_lists::<false>(&mut bits)?;
     }
     bits.skip(1)?; // Reference-list modification.
     bits.ue()?; // Parallel merge level.
@@ -442,7 +651,7 @@ fn check_pps_prefix(payload: &[u8]) -> Result<()> {
 pub fn read_slice_prefix(payload: &[u8], nal_type: u8) -> Result<(bool, u8)> {
     let mut bits = Rbsp::new(payload);
     let first = bits.flag()?;
-    if (16..=23).contains(&nal_type) {
+    if super::is_irap(nal_type) {
         bits.fixed(1)?; // no_output_of_prior_pics_flag
     }
     Ok((first, bits.id(63)?))
@@ -493,6 +702,26 @@ impl<'a> Rbsp<'a> {
         Ok(value)
     }
 
+    /// Skips a signed scaling-list field. The strict reading refuses a value outside
+    /// `minimum..=maximum` (H.265 §7.4.5).
+    fn scaling_field<const LENIENT: bool>(&mut self, minimum: i64, maximum: i64) -> Result<()> {
+        if LENIENT {
+            self.0.se().map_err(rbsp_error)?;
+            return Ok(());
+        }
+        // Code 2k - 1 is k and code 2k is -k (H.265 §9.2.2).
+        let code = i64::from(self.ue()?);
+        let value = if code & 1 == 1 {
+            (code + 1) / 2
+        } else {
+            -(code / 2)
+        };
+        if value < minimum || value > maximum {
+            return Err(Error::Invalid("HEVC scaling list coefficient"));
+        }
+        Ok(())
+    }
+
     fn id(&mut self, maximum: u32) -> Result<u8> {
         Ok(self.bounded(maximum)? as u8)
     }
@@ -501,6 +730,116 @@ impl<'a> Rbsp<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatibility_picture_order_widths_are_explicit() {
+        let prefix = [
+            0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00,
+            0x03, 0x00, 0x5d, 0xa0, 0x20, 0x81, 0x05,
+        ];
+        let read = |tail: &[u8]| {
+            read_hevc_picture_sps(&[&prefix, tail].concat(), |_| Ok(())).map(|sps| sps.log2_max_lsb)
+        };
+        assert_eq!(read(&[0xe5, 0xff, 0x08, 0x40]), Ok(4));
+        assert_eq!(read(&[0x8d, 0x97, 0xfc, 0x21]), Ok(16));
+        let special = [
+            0x80, 0x00, 0x00, 0x03, 0x00, 0xff, 0xff, 0xff, 0xff, 0x97, 0xfc, 0x21,
+        ];
+        assert_eq!(read(&special), Ok(2));
+        assert_eq!(
+            read_sps_timing(&[&prefix, special.as_slice()].concat()),
+            Err(Error::Invalid("HEVC configuration field out of range"))
+        );
+        assert_eq!(
+            read(&[
+                0x80, 0x00, 0x00, 0x03, 0x00, 0xff, 0xff, 0xff, 0xfe, 0x97, 0xfc, 0x21
+            ]),
+            Err(Error::Invalid("HEVC picture order count width"))
+        );
+    }
+
+    #[test]
+    fn a_predicted_set_of_more_than_32_pictures_is_refused() {
+        // Explicit deltas -1 to -16 and 2 to 17, then a prediction of all 33
+        // pictures with deltaRps -1 (7-61 and 7-62).
+        let bytes = [
+            0x08, 0x84, 0x7f, 0xff, 0xff, 0xff, 0xd7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff,
+        ];
+        let mut bits = Rbsp(triergon_bitstream::Rbsp::lenient(&bytes));
+        let mut first = [0; 32];
+        let len = short_term_set::<true>(&mut bits, &mut first, 0, 2, 0, |_| None).unwrap();
+        assert_eq!((first.partition_point(|&delta| delta < 0), len), (16, 32));
+        let mut second = [0; 32];
+        assert_eq!(
+            short_term_set::<true>(&mut bits, &mut second, 1, 2, 0, |_| Some(&first)),
+            Err(Error::Invalid("HEVC reference picture set size"))
+        );
+    }
+
+    #[test]
+    fn a_chain_is_refused_when_an_identifier_names_another_set() {
+        let vps = [
+            0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03,
+            0x00, 0x00, 0x03, 0x00, 0x1e, 0xba, 0x02, 0x40,
+        ];
+        let sps = [
+            0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+            0x00, 0x1e, 0xa0, 0x20, 0x83, 0x16, 0x5b, 0xa4, 0xa4, 0xc2, 0xf0, 0x16, 0x80, 0x80,
+            0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x0c, 0x04,
+        ];
+        let pps = [0xc0, 0x73, 0xc0, 0x89];
+        assert_eq!(check_parameter_sets(&vps, &sps, &pps), Ok(()));
+
+        let refused = Err(Error::Invalid("HEVC parameter-set reference"));
+        let mut other_vps = vps;
+        other_vps[0] = 0x1c; // vps_video_parameter_set_id 1
+        assert_eq!(check_parameter_sets(&other_vps, &sps, &pps), refused);
+        // The same PPS with pps_seq_parameter_set_id 1.
+        let other_sps = [0xa0, 0x1c, 0xf0, 0x22, 0x40];
+        assert_eq!(read_pps_ids(&other_sps), Ok((0, 1)));
+        assert_eq!(check_parameter_sets(&vps, &sps, &other_sps), refused);
+    }
+
+    #[test]
+    fn a_strict_sps_reads_a_reorder_count_above_its_buffer_size() {
+        let sps = HevcSpsPrefix {
+            id: 0,
+            vps_id: 0,
+            max_sub_layers_minus1: 0,
+            separate_colour_plane: false,
+            width: 16,
+            height: 16,
+        };
+        // Bit depths and order count width 0, ordering info present, then
+        // sps_max_dec_pic_buffering_minus1 0 and sps_max_num_reorder_pics 1; of what
+        // follows, no scaling list, PCM or reference picture set.
+        let mut bits = Rbsp::new(&[0xfa, 0xfe, 0x10]);
+        let read = sps_before_vui::<false, 78>(&mut bits, sps, |_| Ok(()));
+        assert_eq!(read.map(|read| (read.buffering, read.reorder)), Ok((0, 1)));
+    }
+
+    #[test]
+    fn a_strict_scaling_list_refuses_coefficients_outside_their_ranges() {
+        // One bit selects an explicit 4x4 list; its first delta follows.
+        let list = |code: &[u8]| {
+            let mut bytes = [0xff; 40];
+            bytes[..code.len()].copy_from_slice(code);
+            bytes
+        };
+        // 1, then ue 256 (se -128): 0000 0000 1 0000 0001.
+        let lowest = list(&[0x80, 0x40, 0x7f]);
+        // 1, then ue 257 (se 129): 0000 0000 1 0000 0010.
+        let above = list(&[0x80, 0x40, 0xbf]);
+        let skip = |bytes: &[u8]| skip_scaling_lists::<false>(&mut Rbsp::new(bytes));
+        let refused = Err(Error::Invalid("HEVC scaling list coefficient"));
+        assert_ne!(skip(&lowest), refused);
+        assert_eq!(skip(&above), refused);
+        assert_ne!(
+            skip_scaling_lists::<true>(&mut Rbsp(triergon_bitstream::Rbsp::lenient(&above))),
+            refused
+        );
+    }
 
     #[test]
     fn repeated_vps_checks_the_timed_suffix_and_hrd() {

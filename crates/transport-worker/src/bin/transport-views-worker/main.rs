@@ -4,6 +4,7 @@
 
 mod catalogue;
 mod facts;
+mod input;
 mod mux;
 mod packets;
 mod reader;

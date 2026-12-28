@@ -24,10 +24,7 @@ pub struct WaveObservation {
     /// The `wave` box.
     pub raw: BoxView,
     pub(crate) format: Option<BoxView>,
-    pub(crate) marker: Option<BoxView>,
     pub(crate) terminator: Option<BoxView>,
-    pub(crate) format_count: u32,
-    pub(crate) configuration_count: u32,
     pub(crate) child_count: u32,
     /// Number of faults read past.
     pub fault_count: u32,
@@ -39,10 +36,7 @@ impl WaveObservation {
         Self {
             raw,
             format: None,
-            marker: None,
             terminator: None,
-            format_count: 0,
-            configuration_count: 0,
             child_count: 0,
             fault_count: 0,
             first_default_profile_fault: None,

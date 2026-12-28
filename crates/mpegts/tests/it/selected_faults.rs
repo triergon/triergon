@@ -6,13 +6,9 @@ use triergon_core::{
     Step, WorkBudget,
 };
 use triergon_mpegts::compat::pes::{
-    DemuxClock, DemuxScope, PesFaultKind, PesFaultPacket, RegisteredCarriage, SourceContext,
+    DemuxClock, DemuxScope, PesFaultKind, PesFaultPacket, SourceContext,
 };
-use triergon_mpegts::pes::stream_id;
-use triergon_mpegts::psi::stream_type;
-use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, RecoveryObserver, RejectedPolicy,
-};
+use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
 use triergon_mpegts::stream::{TraceEvent, TraceFault, TransportStream};
 use triergon_mpegts::transport::{TransportInspection, TransportInspector};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
@@ -52,21 +48,10 @@ fn bytes(id: &str) -> &'static [u8] {
     }
 }
 fn scope() -> DemuxScope {
-    DemuxScope {
-        program: 1,
-        pid: 256,
-        stream_type: stream_type::H264,
-        stream_id: stream_id::VIDEO_FIRST,
-        entity: SourceId(1),
-        epochs: EPOCHS,
-    }
+    super::support::avc_scope(EPOCHS)
 }
-fn context(n: u64) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: n,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+fn context(ordinal: u64) -> SourceContext {
+    super::support::context(ordinal, EPOCHS)
 }
 fn observer(b: &Budget) -> RecoveryObserver {
     RecoveryObserver::new_selected_avc_faults(scope(), b.clone(), ParseLimits::default())
@@ -148,19 +133,7 @@ fn feed(o: &mut RecoveryObserver, event: &TraceEvent, c: SourceContext) {
     }
 }
 fn drain(o: &mut RecoveryObserver) -> Vec<DemuxObservation> {
-    let mut results = Vec::new();
-    for _ in 0..2048 {
-        let mut w = WorkBudget::new(1);
-        let step = o.poll(&mut w, &AtomicBool::new(false)).unwrap();
-        assert!(w.spent() <= 1);
-        match step {
-            AssemblyStep::Yield => {}
-            AssemblyStep::Output(p) => results.push(p),
-            AssemblyStep::NeedPayload => return results,
-            other @ AssemblyStep::Finished => panic!("unexpected {other:?}"),
-        }
-    }
-    panic!("bounded PES assembly failed to progress");
+    super::support::drain(2048, Some(false), |work, stop| o.poll(work, stop)).unwrap()
 }
 fn diagnostic(id: &str, expected: PesFaultKind, raw: Option<u64>) {
     let b = Budget::new(1 << 20).unwrap();
@@ -768,14 +741,7 @@ fn plain_observer_still_refuses_damaged_transport() {
     let TraceEvent::Transport(p) = &e[8].0 else {
         panic!()
     };
-    let mut o = RecoveryObserver::new(
-        scope(),
-        RegisteredCarriage::Avc,
-        RejectedPolicy::OpcrWithoutPcr,
-        b,
-        ParseLimits::default(),
-    )
-    .unwrap();
+    let mut o = RecoveryObserver::new_avc(scope(), b, ParseLimits::default()).unwrap();
     assert!(o.push_accepted(p.clone(), context(8)).is_err());
 }
 #[test]

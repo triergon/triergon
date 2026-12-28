@@ -20,13 +20,6 @@ const HEADER_BYTES: usize = 4 * size_of::<u32>();
 const PLANE_BYTES: usize = 1024 * size_of::<f32>();
 const MAX_PACKET: usize = 64 << 10;
 
-fn string<'a>(object: &'a Value, key: &str) -> Result<&'a str, String> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing {key}"))
-}
-
 fn number(object: &Value, key: &str) -> Result<u32, String> {
     object
         .get(key)
@@ -47,44 +40,44 @@ impl Comparison {
     fn load(root: &Path, paths: Option<(&Path, &Path)>) -> Result<Self, String> {
         let contract_path = root.join(FEATURE).join("contract.json");
         let contract = json::read(&contract_path)?;
-        if string(&contract, "operation")? != OPERATION {
+        if contract.text("operation")? != OPERATION {
             return Err("invalid AAC worker operation".into());
         }
         let identity = json::read(&root.join("target/harness/identity.json"))?;
-        let candidate_name = string(&contract, "candidate")?;
+        let candidate_name = contract.text("candidate")?;
         let candidate_record = identity
             .get("additional_candidates")
             .and_then(|workers| workers.get(candidate_name))
             .ok_or_else(|| format!("build {candidate_name} before comparing AAC access units"))?;
         let reference_record =
-            harness::comparison::reference_named(&identity, string(&contract, "reference")?)?;
+            harness::comparison::reference_named(&identity, contract.text("reference")?)?;
         let profile = reference_record
             .get("reference_build")
             .ok_or("missing AAC reference build")?;
-        if string(profile, "profile")? != "decode"
-            || string(profile, "release")? != prepare::RELEASE
-            || string(profile, "archive_sha256")? != prepare::RELEASE_SHA256
+        if profile.text("profile")? != "decode"
+            || profile.text("release")? != prepare::RELEASE
+            || profile.text("archive_sha256")? != prepare::RELEASE_SHA256
         {
             return Err("AAC reference must use the pinned decode profile".into());
         }
         let (candidate, reference) = match paths {
             Some((candidate, reference)) => (candidate.to_path_buf(), reference.to_path_buf()),
             None => (
-                root.join(string(candidate_record, "path")?),
-                root.join(string(&reference_record, "path")?),
+                root.join(candidate_record.text("path")?),
+                root.join(reference_record.text("path")?),
             ),
         };
         let ffprobe = root.join(".research/reference-decode").join(FFPROBE);
         let candidate_sha = crate::files::sha256(&candidate)?;
         let reference_sha = crate::files::sha256(&reference)?;
         let probe_sha = crate::files::sha256(&ffprobe)?;
-        if candidate_sha != string(candidate_record, "sha256")?
-            || reference_sha != string(&reference_record, "sha256")?
+        if candidate_sha != candidate_record.text("sha256")?
+            || reference_sha != reference_record.text("sha256")?
             || probe_sha
-                != string(
-                    profile.get("installed").ok_or("missing decode tools")?,
-                    FFPROBE,
-                )?
+                != profile
+                    .get("installed")
+                    .ok_or("missing decode tools")?
+                    .text(FFPROBE)?
         {
             return Err("AAC comparison tools differ from the recorded build".into());
         }
@@ -136,13 +129,10 @@ pub(super) fn measurement_parity(
     inputs: &Path,
     manifest: &Value,
 ) -> Result<Option<MeasurementParity>, String> {
-    let cases = manifest
-        .get("workloads")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let cases = json::items(manifest, "workloads");
     if !cases.iter().any(|case| {
         matches!(
-            case.get("operation").and_then(Value::as_str),
+            json::string_field(case, "operation"),
             Some(OPERATION | COMPAT_OPERATION)
         )
     }) {
@@ -157,14 +147,11 @@ pub(super) fn measurement_parity(
     let parity = json::parse(std::str::from_utf8(&bytes).map_err(|error| error.to_string())?)
         .map_err(|error| format!("{}: {error}", parity_path.display()))?;
     if parity.get("comparison") != Some(&comparison.binding)
-        || string(&parity, "workloads_sha256")? != crate::files::sha256(workload_path)?
+        || parity.text("workloads_sha256")? != crate::files::sha256(workload_path)?
     {
         return Err("AAC parity inputs, tools or rules changed".into());
     }
-    let rows = parity
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing AAC parity cases")?;
+    let rows = parity.list("cases")?;
     if rows.len() != cases.len()
         || rows.iter().zip(cases).any(|(row, case)| {
             row.get("pass") != Some(&Value::Bool(true))
@@ -179,11 +166,11 @@ pub(super) fn measurement_parity(
         workers: Value::object([
             (
                 "candidate",
-                Value::str(string(&comparison.binding, "candidate_sha256")?),
+                Value::str(comparison.binding.text("candidate_sha256")?),
             ),
             (
                 "reference",
-                Value::str(string(&comparison.binding, "reference_sha256")?),
+                Value::str(comparison.binding.text("reference_sha256")?),
             ),
         ]),
     }))
@@ -193,20 +180,17 @@ fn access_units(source: &[u8], probe: &Value) -> Result<(Vec<u8>, u32, u32, u32)
     let Some([stream]) = probe.get("streams").and_then(Value::as_array) else {
         return Err("expected one AAC stream".into());
     };
-    if string(stream, "codec_name")? != "aac" || string(stream, "profile")? != "LC" {
+    if stream.text("codec_name")? != "aac" || stream.text("profile")? != "LC" {
         return Err("expected an AAC-LC stream".into());
     }
     let rate = number(stream, "sample_rate")?;
     let channels = number(stream, "channels")?;
-    let packets = probe
-        .get("packets")
-        .and_then(Value::as_array)
-        .ok_or("missing AAC packets")?;
+    let packets = probe.list("packets")?;
     let count = u32::try_from(packets.len()).map_err(|error| error.to_string())?;
     if rate == 0 || !(1..=8).contains(&channels) || count == 0 {
         return Err("AAC stream shape".into());
     }
-    let config = crate::ffprobe::data_bytes(string(stream, "extradata")?)?;
+    let config = crate::ffprobe::data_bytes(stream.text("extradata")?)?;
     if !(2..=MAX_PACKET).contains(&config.len()) {
         return Err("AAC configuration bounds".into());
     }
@@ -334,7 +318,7 @@ pub fn run(root: &Path, out: &Path, record: bool) -> Result<(), String> {
     let comparison = Comparison::load(root, None)?;
     let mut accepted = true;
     for (vector, operation) in sources {
-        let name = string(vector, "name")?;
+        let name = vector.text("name")?;
         let id = name
             .strip_suffix(".mov")
             .filter(|id| {
@@ -342,12 +326,12 @@ pub fn run(root: &Path, out: &Path, record: bool) -> Result<(), String> {
             })
             .ok_or("invalid AAC source name")?;
         let source_path = if operation == OPERATION {
-            root.join(string(vector, "path")?)
+            root.join(vector.text("path")?)
         } else {
             feature.join("inputs").join(name)
         };
         let source = read(&source_path)?;
-        let source_sha = string(vector, "sha256")?;
+        let source_sha = vector.text("sha256")?;
         if sha256::hex(&source) != source_sha {
             return Err(format!(
                 "{}: AAC source hash differs",

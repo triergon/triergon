@@ -257,7 +257,7 @@ impl<'a> Hdr10Plus<'a> {
     pub(crate) fn cost(raw: &[u8]) -> Result<u64> {
         let body = raw
             .strip_prefix(&T35_HEADER)
-            .ok_or(Error::Invalid("HDR10+ terminal code"))?;
+            .ok_or(Error::Invalid("HDR10+ ITU-T T.35 header"))?;
         crate::step::check_byte_limit(body.len(), MAX_BODY)?;
         Ok((raw.len() as u64) * 8)
     }
@@ -265,7 +265,7 @@ impl<'a> Hdr10Plus<'a> {
     pub(crate) fn decode(raw: &'a [u8], cancel: &AtomicBool) -> Result<Self> {
         let mut bits = Bits(BitCursor::new(
             raw.strip_prefix(&T35_HEADER)
-                .ok_or(Error::Invalid("HDR10+ terminal code"))?,
+                .ok_or(Error::Invalid("HDR10+ ITU-T T.35 header"))?,
         ));
         let application_version = bits.read(8)? as u8;
         let window_count = bits.read(2)? as u8;

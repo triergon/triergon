@@ -8,7 +8,7 @@ pub enum DecodeError {
     Unsupported(&'static str),
     /// Malformed data.
     Invalid(&'static str),
-    /// The frame's CRC-16 does not match (only with [`CrcPolicy::Reject`](crate::compat::ffmpeg::CrcPolicy::Reject)).
+    /// The frame's CRC-16 does not match (only with [`CrcPolicy::Reject`](crate::CrcPolicy::Reject)).
     CrcMismatch,
     /// The storage budget refused an allocation.
     Budget(Error),
@@ -36,8 +36,8 @@ impl From<DecodeError> for Error {
 impl core::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            DecodeError::Unsupported(what) => write!(f, "unsupported: {what}"),
-            DecodeError::Invalid(what) => write!(f, "invalid data: {what}"),
+            DecodeError::Unsupported(what) => Error::Unsupported(what).fmt(f),
+            DecodeError::Invalid(what) => Error::Invalid(what).fmt(f),
             DecodeError::CrcMismatch => write!(f, "frame CRC-16 mismatch"),
             DecodeError::Budget(error) => write!(f, "storage budget: {error}"),
         }

@@ -217,10 +217,10 @@ fn player(
     id: SourceId,
     case: &gold::Case,
     policy: PlayerPolicy,
-) -> (Player<Transport>, Arc<Signals>) {
+) -> (QueuedPlayer<Transport>, Arc<Signals>) {
     let (opened, plan, signals) = prepared(b, id, case, View::Source);
     (
-        Player::new(
+        QueuedPlayer::new_queued(
             Engine::mp4(opened.input, plan, 1 << 20).unwrap(),
             opened.source,
             Selection::All,
@@ -242,7 +242,7 @@ fn candidate(
         signals,
     )
 }
-fn first_packet(p: &mut Player<Transport>) -> Output {
+fn first_packet(p: &mut QueuedPlayer<Transport>) -> Output {
     for _ in 0..200_000 {
         p.advance(&mut WorkBudget::new(1), &off()).unwrap();
         while let Some(value) = p.pop() {
@@ -253,7 +253,7 @@ fn first_packet(p: &mut Player<Transport>) -> Output {
     }
     panic!("bounded fixture produced no packet");
 }
-fn fill(p: &mut Player<Transport>, count: usize) {
+fn fill(p: &mut QueuedPlayer<Transport>, count: usize) {
     for _ in 0..200_000 {
         if p.queued() == count {
             return;
@@ -262,6 +262,60 @@ fn fill(p: &mut Player<Transport>, count: usize) {
     }
     panic!("fixture queue did not fill");
 }
+
+#[test]
+fn seek_retires_the_fifo_only_after_the_seek_applies() {
+    let pool = Budget::new(4 << 20).unwrap();
+    let (mut player, _) = player(
+        &pool,
+        SourceId(8200),
+        &gold::CASES[0],
+        PlayerPolicy::default(),
+    );
+    let retained = first_packet(&mut player);
+    fill(&mut player, 2);
+    let track = retained.event().track().unwrap();
+    let target = Time::new(0, 1).unwrap();
+
+    assert!(
+        !player
+            .seek_and_select(
+                track,
+                target,
+                Selection::All,
+                &mut WorkBudget::new(0),
+                &off()
+            )
+            .unwrap()
+    );
+    assert_eq!(player.queued(), 2);
+    assert!(player.current(&retained));
+
+    assert!(
+        player
+            .seek_and_select(
+                track,
+                target,
+                Selection::All,
+                &mut WorkBudget::new(1),
+                &off()
+            )
+            .unwrap()
+    );
+    assert!(player.pop().is_none());
+    assert_eq!(player.queued(), 0);
+    assert!(!player.current(&retained));
+    assert!(matches!(
+        player
+            .advance_ready(&mut WorkBudget::new(1), &off())
+            .unwrap(),
+        Progress::Queued
+    ));
+    let boundary = player.pop().unwrap();
+    assert!(matches!(boundary.event(), Event::Seek(_)));
+    assert!(player.current(&boundary));
+}
+
 use crate::support::golds::catalogue_roots as root_facts;
 fn physical_fold(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325, |h, b| {
@@ -581,7 +635,7 @@ fn catalogue_identity_selection_and_foreign_pool_refusals_are_non_destructive() 
 }
 
 #[test]
-fn catalogue_selection_storage_pressure_retries_before_retiring_any_owner() {
+fn catalogue_selection_reuses_track_facts_when_the_pool_is_full() {
     let b = Budget::new(64 << 20).unwrap();
     let (mut p, old) = player(&b, SourceId(8701), &gold::CASES[0], PlayerPolicy::default());
     let (mut next, new) = candidate(&b, SourceId(8702), &gold::CASES[0], View::Source);
@@ -591,17 +645,15 @@ fn catalogue_selection_storage_pressure_retries_before_retiring_any_owner() {
         subtitle: None,
     };
     let hold = b.reserve(b.available()).unwrap();
-    assert!(matches!(
-        p.replace_mp4_catalogue(&mut next, selected, &mut WorkBudget::new(1), &off()),
-        Err(C::Backpressure { .. })
-    ));
-    untouched(&old);
-    untouched(&new);
-    assert!(next.is_some());
-    drop(hold);
-    p.replace_mp4_catalogue(&mut next, selected, &mut WorkBudget::new(1), &off())
+    let retired = p
+        .replace_mp4_catalogue(&mut next, selected, &mut WorkBudget::new(1), &off())
         .unwrap()
         .unwrap();
+    assert_eq!(retired.queued(), 0);
+    assert!(next.is_none());
+    once(&old);
+    untouched(&new);
+    drop(hold);
     check_outputs(
         &collect(&mut p, 1).unwrap(),
         &gold::CASES[0],
@@ -767,17 +819,14 @@ fn catalogue_replacement_does_not_reset_cumulative_event_limit() {
     }
     assert!(matches!(
         error,
-        Some(C::Limit {
-            requested: 3,
-            maximum: 2
-        })
+        Some(C::Policy("playback source event count"))
     ));
     assert_eq!(retired.queued(), 2);
     once(&old);
 }
 
 #[test]
-fn catalogue_explicit_native_projection_keeps_literal_source_and_clock_view() {
+fn catalogue_explicit_demux_projection_keeps_literal_source_and_clock_view() {
     let b = Budget::new(64 << 20).unwrap();
     let (mut p, _) = player(&b, SourceId(9301), &gold::CASES[0], PlayerPolicy::default());
     p.set_clock_view(ClockChoice::Demux).unwrap();
@@ -920,7 +969,7 @@ fn progressive_candidate(
 }
 
 #[test]
-fn catalogue_replacement_selects_native_terminal_and_waits_for_source_end() {
+fn catalogue_replacement_selects_demux_terminal_and_waits_for_source_end() {
     let b = Budget::new(64 << 20).unwrap();
     let case = gold::CASES
         .iter()
@@ -1244,7 +1293,7 @@ fn catalogue_pump_blocked_and_accepted_owners_must_retire_before_commit() {
     let old_token = pump.pending().unwrap().token().clone();
     assert!(matches!(
         pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off()),
-        Err(C::Backpressure { .. })
+        Ok(pump::CatalogueStep::InFlight { count: 1 })
     ));
     assert_eq!(pump.pending().unwrap().token(), &old_token);
     untouched(&old);
@@ -1259,7 +1308,7 @@ fn catalogue_pump_blocked_and_accepted_owners_must_retire_before_commit() {
     assert_eq!(pump.in_flight(), 1);
     assert!(matches!(
         pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off()),
-        Err(C::Backpressure { .. })
+        Ok(pump::CatalogueStep::InFlight { count: 1 })
     ));
     assert!(next.is_some());
     pump.sink_mut()
@@ -1268,9 +1317,10 @@ fn catalogue_pump_blocked_and_accepted_owners_must_retire_before_commit() {
         .push_back(old_token.clone());
     pump.step(&mut WorkBudget::new(1), &off()).unwrap();
     assert_eq!(pump.in_flight(), 0);
-    pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off())
-        .unwrap()
-        .unwrap();
+    assert!(matches!(
+        pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off()),
+        Ok(pump::CatalogueStep::Committed(_))
+    ));
     once(&old);
     assert_eq!(
         pump.sink().unwrap().held[0].output().source_id(),
@@ -1318,11 +1368,10 @@ fn catalogue_pump_sink_preparation_refusal_and_pause_are_transactional() {
     .unwrap();
     let (mut next, new) = candidate(&b, SourceId(10002), &gold::CASES[4], View::Source);
     let before = b.used();
-    assert!(
-        pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(0), &off())
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(
+        pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(0), &off()),
+        Ok(pump::CatalogueStep::Yield)
+    ));
     assert_eq!(b.used(), before);
     assert!(matches!(
         pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off()),
@@ -1337,10 +1386,11 @@ fn catalogue_pump_sink_preparation_refusal_and_pause_are_transactional() {
     untouched(&new);
     pump.pause(true).unwrap();
     pump.sink_mut().unwrap().refuse = false;
-    pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off())
-        .unwrap()
-        .unwrap();
-    assert_eq!(pump.player().unwrap().state(), State::Paused);
+    assert!(matches!(
+        pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off()),
+        Ok(pump::CatalogueStep::Committed(_))
+    ));
+    assert_eq!(pump.player().state(), State::Paused);
     assert!(pump.sink().unwrap().paused);
     assert_eq!(
         pump.step(&mut WorkBudget::new(1), &off()).unwrap(),
@@ -1385,10 +1435,7 @@ fn catalogue_pump_cancel_during_sink_preparation_abandons_without_source_swap() 
         Err(C::Cancelled)
     ));
     assert!(next.is_some());
-    assert_eq!(
-        pump.player().unwrap().engine().unwrap().source(),
-        SourceId(10101)
-    );
+    assert_eq!(pump.player().engine().unwrap().source(), SourceId(10101));
     assert_eq!(pump.sink().unwrap().abandoned, 1);
     assert!(!pump.sink().unwrap().prepared);
     assert!(pump.sink().unwrap().boundaries.is_empty());
@@ -1397,9 +1444,10 @@ fn catalogue_pump_cancel_during_sink_preparation_abandons_without_source_swap() 
     untouched(&new);
     cancel.store(false, Ordering::Relaxed);
     pump.sink_mut().unwrap().cancel_during_prepare = None;
-    pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &cancel)
-        .unwrap()
-        .unwrap();
+    assert!(matches!(
+        pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &cancel),
+        Ok(pump::CatalogueStep::Committed(_))
+    ));
     once(&old);
 }
 
@@ -1476,7 +1524,7 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
         mp4::ProgressiveLimits::default(),
     )
     .unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         front.source,
         Selection::All,
@@ -1548,16 +1596,15 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
         1,
     )
     .unwrap();
-    assert!(
-        pump.apply_mp4_progressive_sync_seek(&mut next, &command, &mut WorkBudget::new(0), &off())
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(
+        pump.apply_mp4_progressive_sync_seek(&mut next, &command, &mut WorkBudget::new(0), &off()),
+        Ok(pump::CatalogueStep::Yield)
+    ));
     assert!(matches!(
         pump.apply_mp4_progressive_sync_seek(&mut next, &command, &mut WorkBudget::new(1), &off()),
         Err(C::Backpressure { .. })
     ));
-    assert!(pump.player().unwrap().current(&old_output));
+    assert!(pump.player().current(&old_output));
     assert_eq!(
         next.as_ref().unwrap().engine().generation(),
         original_candidate_generation
@@ -1567,17 +1614,19 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
 
     pump.pause(true).unwrap();
     pump.sink_mut().unwrap().refuse = false;
-    let mut retired = pump
+    let pump::CatalogueStep::Committed(mut retired) = pump
         .apply_mp4_progressive_sync_seek(&mut next, &command, &mut WorkBudget::new(1), &off())
         .unwrap()
-        .unwrap();
+    else {
+        panic!("catalogue switch did not complete");
+    };
     assert!(next.is_none());
     once(&old);
     untouched(&new);
     assert_eq!(retired.queued(), 1);
     assert!(retired.pop().is_some());
-    assert!(!pump.player().unwrap().current(&old_output));
-    assert_eq!(pump.player().unwrap().state(), State::Paused);
+    assert!(!pump.player().current(&old_output));
+    assert_eq!(pump.player().state(), State::Paused);
     let boundary = pump.sink().unwrap().boundaries[0];
     assert_eq!(boundary.source, id);
     assert_ne!(boundary.input_generation, original_candidate_generation);
@@ -1598,7 +1647,7 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
     let mut first_read = None;
     for _ in 0..200_000 {
         let step = pump.step(&mut WorkBudget::new(1), &off()).unwrap();
-        if let Some(request) = pump.player().unwrap().pending_request() {
+        if let Some(request) = pump.player().pending_request() {
             first_read.get_or_insert(request.offset);
         }
         if let Some(feed) = pump.sink_mut().unwrap().held.pop() {
@@ -1643,7 +1692,7 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
 }
 
 #[test]
-fn progressive_native_seek_matches_pinned_fragment_replay_after_reopening_ranges() {
+fn progressive_demux_seek_matches_pinned_fragment_replay_after_reopening_ranges() {
     let b = Budget::new(64 << 20).unwrap();
     let id = SourceId(10402);
     let raw = include_bytes!("../fixtures/mp4/f-multitrack.mp4");
@@ -1658,7 +1707,7 @@ fn progressive_native_seek_matches_pinned_fragment_replay_after_reopening_ranges
         mp4::ProgressiveLimits::default(),
     )
     .unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         front.source,
         Selection::All,
@@ -1695,10 +1744,12 @@ fn progressive_native_seek_matches_pinned_fragment_replay_after_reopening_ranges
     assert!(p.current(&before));
     p.pause(true).unwrap();
     let mut pump = pump::Pump::new(p, Consumer::default(), 1).unwrap();
-    let retired = pump
+    let pump::CatalogueStep::Committed(retired) = pump
         .apply_mp4_progressive_demux_seek(&mut next, &command, &mut WorkBudget::new(1), &cancel)
         .unwrap()
-        .unwrap();
+    else {
+        panic!("catalogue switch did not complete");
+    };
     assert!(next.is_none());
     once(&old);
     untouched(&new);
@@ -1707,8 +1758,8 @@ fn progressive_native_seek_matches_pinned_fragment_replay_after_reopening_ranges
     assert_eq!(seek.clock, ClockChoice::Demux);
     assert_eq!(seek.target, Time::new(7, 2).unwrap());
     assert!(!seek.replay_from_start);
-    assert_eq!(pump.player().unwrap().state(), State::Paused);
-    assert!(!pump.player().unwrap().current(&before));
+    assert_eq!(pump.player().state(), State::Paused);
+    assert!(!pump.player().current(&before));
     pump.pause(false).unwrap();
 
     let mut packets = Vec::new();
@@ -1716,7 +1767,7 @@ fn progressive_native_seek_matches_pinned_fragment_replay_after_reopening_ranges
     let mut finished = false;
     for _ in 0..200_000 {
         let step = pump.step(&mut WorkBudget::new(1), &cancel).unwrap();
-        if let Some(request) = pump.player().unwrap().pending_request() {
+        if let Some(request) = pump.player().pending_request() {
             first_request.get_or_insert(request.offset);
         }
         if let Some(feed) = pump.sink_mut().unwrap().held.pop() {

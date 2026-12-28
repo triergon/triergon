@@ -1,11 +1,17 @@
-//! QuickTime version 0 sound descriptions and their PCM samples. [`SoundDescriptionV0`]
-//! reads a description's fields, [`PcmLayout`] names a supported PCM format, and
+//! QuickTime sound descriptions and PCM samples. [`SoundDescriptionV0`] reads the
+//! version 0 fields, [`PcmDescription`] holds a PCM layout from versions 0 to 2, and
 //! [`PcmSampleReader`] reads one sample as whole PCM frames. FFmpeg's grouping of samples
 //! into packets is in [`compat::mov::pcm`](crate::compat::mov::pcm).
 //!
 //! Specification: Apple QuickTime File Format (sound sample descriptions, sound data).
+mod pcm;
+
+pub use pcm::PcmDescription;
+
 use crate::{
-    Sample, fields,
+    Sample,
+    boxes::BoxView,
+    fields,
     movie::{SampleDescription, TrackHeader},
     payload::{SampleReader, SourcePacket},
 };
@@ -28,6 +34,104 @@ pub struct SoundDescriptionV0 {
     packet_size: u16,
     sample_rate_16_16: u32,
 }
+/// The four fields a QuickTime sound description version 1 adds, as stored. They
+/// describe the codec's packets and never replace the sample table's durations,
+/// timescale, sizes or sample boundaries.
+#[derive(Clone, Debug)]
+pub struct SoundV1Source {
+    raw: BoxView,
+    /// Uncompressed frames per compressed packet (`samplesPerPacket`).
+    pub samples_per_packet: u32,
+    /// Bytes per packet for a single channel (`bytesPerPacket`).
+    pub bytes_per_packet: u32,
+    /// Bytes per frame across all channels (`bytesPerFrame`).
+    pub bytes_per_frame: u32,
+    /// Bytes of one uncompressed sample (`bytesPerSample`).
+    pub bytes_per_sample: u32,
+}
+impl SoundV1Source {
+    pub(crate) fn parse(entry: &SampleDescription) -> Result<Self> {
+        let b = sound_v1_payload(entry)?;
+        Ok(Self {
+            samples_per_packet: fields::u32_at(b, 28)?,
+            bytes_per_packet: fields::u32_at(b, 32)?,
+            bytes_per_frame: fields::u32_at(b, 36)?,
+            bytes_per_sample: fields::u32_at(b, 40)?,
+            raw: entry.raw().clone(),
+        })
+    }
+
+    pub(crate) fn compression_id(&self) -> i16 {
+        let b = self.raw.payload();
+        i16::from_be_bytes([b[20], b[21]])
+    }
+}
+
+pub(crate) const SOUND_V1_BYTES: usize = 44;
+
+pub(crate) fn sound_v1_payload(entry: &SampleDescription) -> Result<&[u8]> {
+    let body = entry.raw().payload();
+    if fields::u16_at(body, 8)? != 1 {
+        return Err(Error::Invalid("not sound description version1"));
+    }
+    fields::slice(body, 0, SOUND_V1_BYTES)
+}
+
+pub(crate) fn sound_v2_extensions(entry: &SampleDescription) -> Result<usize> {
+    let raw = entry.raw();
+    let body = raw.payload();
+    fields::slice(body, 0, 64)?;
+    // The version-2 sizeOfStructOnly includes the sample entry's box header.
+    let extensions = usize::try_from(fields::u32_at(body, 28)?).map_err(|_| Error::Overflow)?;
+    let offset = extensions
+        .checked_sub(usize::from(raw.header().header_size))
+        .filter(|&offset| offset >= 64)
+        .ok_or(Error::Invalid("QuickTime sound extension offset"))?;
+    fields::slice(body, 0, offset)?;
+    let sample_rate = f64::from_bits(fields::u64_at(body, 32)?);
+    if fields::u32_at(body, 16)? != 0x0003_0010
+        || fields::u32_at(body, 20)? != 0xfffe_0000
+        || fields::u32_at(body, 24)? != 65_536
+        || fields::u32_at(body, 44)? != 0x7f00_0000
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || fields::u32_at(body, 40)? == 0
+    {
+        return Err(Error::Invalid("QuickTime version-2 sound description"));
+    }
+    Ok(offset)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WaveChild {
+    Format(Option<[u8; 4]>),
+    Marker { zero: bool },
+    Terminator { empty: bool },
+    Other([u8; 4]),
+}
+
+impl WaveChild {
+    pub(crate) fn read(raw: &BoxView) -> Self {
+        match raw.header().kind {
+            kind if kind == *b"frma" => Self::Format(raw.payload().try_into().ok()),
+            kind if kind == *b"mp4a" => Self::Marker {
+                zero: raw.payload() == [0; 4],
+            },
+            [0, 0, 0, 0] => Self::Terminator {
+                empty: raw.payload().is_empty(),
+            },
+            kind => Self::Other(kind),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct WaveFields {
+    pub(crate) format: bool,
+    pub(crate) marker: bool,
+    pub(crate) terminator: bool,
+}
+
 /// A PCM sample format that [`PcmLayout`] supports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PcmEncoding {
@@ -215,6 +319,7 @@ impl PcmSourcePacket {
 /// failure other than backpressure is kept for later polls.
 #[derive(Debug)]
 pub struct PcmSampleReader {
+    // A single read-state enum adds 0.138% on subtitle input.
     inner: Option<SampleReader>,
     description: Option<SoundDescriptionV0>,
     layout: PcmLayout,
@@ -298,28 +403,14 @@ impl PcmSampleReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<PcmSourcePacket>> {
-        if !input.budget().same_pool(&self.pool) {
-            return Err(Error::ForeignPool);
-        }
-        if input.source() != self.source {
-            return Err(Error::SourceMismatch);
-        }
-        let token = input.token();
-        if token.generation() != self.token.generation() {
-            return Err(Error::StaleGeneration {
-                expected: self.token.generation(),
-                received: token.generation(),
-            });
-        }
-        if token != self.token {
-            return Err(Error::StaleRequest {
-                expected: self.token.request(),
-                received: token.request(),
-            });
-        }
-        if input.position() != self.position {
-            return Err(Error::Invalid("QT PCM input moved outside reader"));
-        }
+        crate::require_bound_input(
+            input,
+            &self.pool,
+            self.source,
+            &self.token,
+            self.position,
+            "QT PCM input moved outside reader",
+        )?;
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }

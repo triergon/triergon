@@ -20,40 +20,31 @@ use super::outlines::KeptOutline;
 use super::shaping::Shaped;
 use super::text::{Char, GlyphStyle, Text};
 use crate::{
-    EventState, HAlign, Karaoke, Margins, Placement as EventPlacement, Rgba, ScrollDirection,
-    VAlign,
+    Alignment, BorderStyle, Colours, EventState, HAlign, Karaoke, Margins,
+    Placement as EventPlacement, Rgba, ScrollDirection, VAlign,
 };
 
-/// A glyph placed in a run: glyph `glyph` of [`Layout::glyphs`], of
-/// character `char`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PlacedGlyph {
     char: usize,
     glyph: usize,
 }
 
-/// A run of glyphs composited together, before drawing, as the glyph that
-/// starts it sets it.
+/// The first drawn glyph supplies each run's style.
 #[derive(Debug)]
 pub(super) struct PlacedRun {
-    /// The colours, faded.
-    pub(super) colours: [Rgba; 4],
+    pub(super) colours: Colours,
     pub(super) effect: Option<Karaoke>,
     /// For a syllable, its boundary from the first glyph's pen, pre-aspect
     /// 26.6.
     effect_timing: i32,
-    /// The effects the run is composited with.
     pub(super) effects: Effects,
-    /// Its glyphs in [`Runs`].
     glyphs: Range<usize>,
 }
 
 impl PlacedRun {
-    /// The run's karaoke timing as it is drawn: for `\kf`, the frame column
-    /// the fill gives way at, its boundary stretched by `pixel_aspect` from
-    /// `leftmost_x`, the least x of its `\kf` glyphs' outlines in the frame
-    /// ([`GlyphDrawing::leftmost_x`]), 26.6; for the other kinds the
-    /// boundary.
+    /// The frame split for `\kf`, in 26.6 from the leftmost outline after
+    /// aspect correction. Other effects keep the syllable boundary.
     pub(super) fn effect_timing(&self, leftmost_x: i32, pixel_aspect: f64) -> i32 {
         if self.effect == Some(Karaoke::Fill) {
             (from_26_6(leftmost_x) + from_26_6(self.effect_timing) * pixel_aspect).round() as i32
@@ -63,8 +54,7 @@ impl PlacedRun {
     }
 }
 
-/// An event's drawn glyphs in the runs that are composited together, in
-/// text order. Placed again for each event, into the same storage.
+/// Text-order runs with reusable glyph storage.
 #[derive(Debug)]
 pub(super) struct Runs {
     runs: BudgetVec<PlacedRun>,
@@ -79,17 +69,14 @@ impl Runs {
         }
     }
 
-    /// Each run with its glyphs.
     pub(super) fn iter(&self) -> impl Iterator<Item = (&PlacedRun, &[PlacedGlyph])> {
         self.runs
             .iter()
             .map(|run| (run, &self.glyphs[run.glyphs.clone()]))
     }
 
-    /// Groups the drawn glyphs of a laid-out event into runs: a run starts
-    /// at a character that starts one and is set by the first drawn
-    /// character after it. A glyph without an outline, and the glyph of a
-    /// `\n` or a drawing's placeholder, joins none.
+    /// Starts each run at its first drawable glyph. Placeholders and
+    /// glyphs without outlines contribute nothing.
     pub(super) fn place(&mut self, text: &Text, shaped: &Shaped, layout: &Layout) -> Result<()> {
         self.runs.clear();
         self.glyphs.clear();
@@ -108,15 +95,19 @@ impl Runs {
                 let style = text.style(c);
                 let colours = laid.karaoke.colours(style.colours);
                 let start = self.glyphs.len();
-                self.runs
-                    .try_push(PlacedRun {
-                        colours: colours.map(|colour| apply_fade(colour, c.fade)),
-                        effect: laid.karaoke.effect,
-                        effect_timing: laid.karaoke.timing,
-                        effects: effects(style, &colours, c.fade, laid.karaoke.effect),
-                        glyphs: start..start,
-                    })
-                    .map_err(|e| e.error)?;
+                let fade = |colour| apply_fade(colour, c.fade);
+                self.runs.try_push(PlacedRun {
+                    colours: Colours {
+                        primary: fade(colours.primary),
+                        secondary: fade(colours.secondary),
+                        outline: fade(colours.outline),
+                        back: fade(colours.back),
+                    },
+                    effect: laid.karaoke.effect,
+                    effect_timing: laid.karaoke.timing,
+                    effects: effects(style, &colours, c.fade, laid.karaoke.effect),
+                    glyphs: start..start,
+                })?;
                 new_run = false;
             }
             if c.symbol == u32::from(b'\n') || c.symbol == 0 {
@@ -124,9 +115,7 @@ impl Runs {
             }
             for glyph in cluster.glyphs.clone() {
                 if layout.glyphs[glyph].outline.is_some() {
-                    self.glyphs
-                        .try_push(PlacedGlyph { char, glyph })
-                        .map_err(|e| e.error)?;
+                    self.glyphs.try_push(PlacedGlyph { char, glyph })?;
                 }
             }
             if let Some(run) = self.runs.as_mut_slice().last_mut() {
@@ -148,9 +137,7 @@ pub(super) struct Anchor {
 }
 
 impl Anchor {
-    /// The event's position by `\pos` or `\move`, by a scroll, or by its
-    /// alignment and margins, and its rotation origin, `\org` or the
-    /// alignment point.
+    /// The rotation origin defaults to the alignment point.
     pub(super) fn new(
         geometry: &Geometry<'_>,
         state: &EventState<'_>,
@@ -161,24 +148,17 @@ impl Anchor {
         let origin = if let Some((ox, oy)) = state.origin {
             (geometry.x_pos(ox), geometry.y_pos(oy))
         } else {
-            let (bx, by) = base_point(
-                &layout.text_box,
-                state.alignment.horizontal,
-                state.alignment.vertical,
-            );
+            let (bx, by) = base_point(&layout.text_box, state.alignment);
             (x + bx, y + by)
         };
         Self { x, y, origin }
     }
 
-    /// The event's box for collision handling, in frame pixels: its lines
-    /// and their borders, with VSFilter's biased roundings. The border on
-    /// both sides is doubled in wrapping `int` arithmetic, as libass doubles
-    /// it, so a border beyond 2^30 pixels gives the box libass gives where
-    /// `int` overflow wraps.
+    /// The collision box in frame pixels uses biased rounding and a
+    /// border doubled in wrapping 32-bit arithmetic.
     pub(super) fn event_box(&self, layout: &Layout, par: f64) -> collisions::Rect {
         let (lines, text_box) = (&layout.lines, &layout.text_box);
-        let top = (self.y - lines.first().asc - f64::from(lines.border_top)) as i32;
+        let top = (self.y - lines.lines[0].asc - f64::from(lines.border_top)) as i32;
         let height =
             (lines.height + f64::from(lines.border_bottom) + f64::from(lines.border_top)) as i32;
         let left = ((self.x + text_box.x_min) * par - f64::from(lines.border_x) + 0.5) as i32;
@@ -188,15 +168,15 @@ impl Anchor {
     }
 }
 
-/// The point of the box the alignment anchors.
-fn base_point(bbox: &TextBox, halign: HAlign, valign: VAlign) -> (f64, f64) {
-    let x = match halign {
+/// The point of the text box that `alignment` anchors.
+fn base_point(bbox: &TextBox, alignment: Alignment) -> (f64, f64) {
+    let x = match alignment.horizontal {
         HAlign::Left => bbox.x_min,
         HAlign::Center => (bbox.x_max + bbox.x_min) / 2.0,
         HAlign::Right => bbox.x_max,
         HAlign::None => 0.0,
     };
-    let y = match valign {
+    let y = match alignment.vertical {
         VAlign::Top => bbox.y_min,
         VAlign::Middle => (bbox.y_max + bbox.y_min) / 2.0,
         VAlign::Bottom => bbox.y_max,
@@ -217,7 +197,7 @@ fn position(
     let (mut x, mut y) = (0.0, 0.0);
     let positioned = match state.placement {
         EventPlacement::Positioned(px, py) => {
-            let (bx, by) = base_point(bbox, state.alignment.horizontal, state.alignment.vertical);
+            let (bx, by) = base_point(bbox, state.alignment);
             x = geometry.x_pos(px) - bx;
             y = geometry.y_pos(py) - by;
             true
@@ -235,18 +215,21 @@ fn position(
         _ if !positioned => x = geometry.x_left(f64::from(margins.left), explicit),
         _ => {}
     }
-    let first_asc = lines.first().asc;
+    let first_asc = lines.lines[0].asc;
     match state.scroll.and_then(|s| s.band.map(|band| (s, band))) {
         Some((s, (y0, _))) if s.direction == ScrollDirection::TopToBottom => {
-            y = geometry.y_mid(f64::from(y0) + s.shift, explicit) - bbox.y_max;
+            y = geometry.y_aligned(f64::from(y0) + s.shift, explicit, VAlign::Middle) - bbox.y_max;
         }
         Some((s, (_, y1))) if s.direction == ScrollDirection::BottomToTop => {
-            y = geometry.y_mid(f64::from(y1) - s.shift, explicit) - bbox.y_min;
+            y = geometry.y_aligned(f64::from(y1) - s.shift, explicit, VAlign::Middle) - bbox.y_min;
         }
         _ if !positioned => match state.alignment.vertical {
-            VAlign::Top => y = geometry.y_top(f64::from(margins.vertical), explicit) + first_asc,
+            VAlign::Top => {
+                y = geometry.y_aligned(f64::from(margins.vertical), explicit, VAlign::Top)
+                    + first_asc;
+            }
             VAlign::Middle => {
-                let scr_y = geometry.y_mid(f64::from(play_y) / 2.0, explicit);
+                let scr_y = geometry.y_aligned(f64::from(play_y) / 2.0, explicit, VAlign::Middle);
                 y = scr_y - (bbox.y_max + bbox.y_min) / 2.0;
             }
             VAlign::Bottom | VAlign::TopAndMiddle => {
@@ -255,9 +238,12 @@ fn position(
                 } else {
                     geometry.canvas.settings.line_position
                 };
-                let bottom =
-                    geometry.y_sub(f64::from(play_y.wrapping_sub(margins.vertical)), explicit);
-                let top = geometry.y_top(0.0, explicit);
+                let bottom = geometry.y_aligned(
+                    f64::from(play_y.wrapping_sub(margins.vertical)),
+                    explicit,
+                    VAlign::Bottom,
+                );
+                let top = geometry.y_aligned(0.0, explicit, VAlign::Top);
                 y = bottom + (top - bottom) * line_pos / 100.0;
                 y -= lines.height;
                 y += first_asc;
@@ -278,18 +264,16 @@ pub(super) fn apply_fade(colour: Rgba, fade: i32) -> Rgba {
         return colour;
     }
     let a = u64::from(colour.0 & 0xff);
-    let fade = u64::from(fade.unsigned_abs());
-    let faded = a - (a * fade + 0x7f) / 0xff + fade;
+    let fade = u64::from(fade.cast_unsigned());
+    // A fade above 255 takes more than `a`: add it before subtracting.
+    let faded = a + fade - (a * fade + 0x7f) / 0xff;
     Rgba((colour.0 & 0xffff_ff00) | (faded as u32 & 0xff))
 }
 
-/// The effects a glyph is drawn with, as its state sets them (libass's
-/// filter flags, which it takes per glyph): its border and opaque box, and,
-/// for the glyph that starts a run, the run's composite.
-fn effects(style: &GlyphStyle, colours: &[Rgba; 4], fade: i32, effect: Option<Karaoke>) -> Effects {
+/// The glyph's filter, also used for the composite when it starts a run.
+fn effects(style: &GlyphStyle, colours: &Colours, fade: i32, effect: Option<Karaoke>) -> Effects {
     let stroked = style.border[0] != 0.0 || style.border[1] != 0.0;
-    let alpha = |c: Rgba| c.0 & 0xff;
-    let border = if style.border_style.0 == 3 {
+    let border = if style.border_style == BorderStyle::OPAQUE_BOX {
         Border::OpaqueBox {
             size: style.border,
             shown: stroked,
@@ -297,7 +281,7 @@ fn effects(style: &GlyphStyle, colours: &[Rgba; 4], fade: i32, effect: Option<Ka
     } else if stroked {
         Border::Outline {
             size: style.border,
-            keeps_fill: alpha(colours[0]) == 0 && alpha(colours[1]) == 0 && fade == 0,
+            keeps_fill: colours.primary.a() == 0 && colours.secondary.a() == 0 && fade == 0,
         }
     } else {
         Border::None
@@ -307,7 +291,7 @@ fn effects(style: &GlyphStyle, colours: &[Rgba; 4], fade: i32, effect: Option<Ka
         shadow: Shadow {
             offset: style.shadow,
             keeps_fill: matches!(effect, Some(Karaoke::Fill | Karaoke::Outline))
-                || alpha(colours[0]) != 0xff,
+                || colours.primary.a() != 0xff,
         },
         blur: style.blur,
         be: u32::from(style.be),
@@ -324,7 +308,6 @@ fn timing(c: &Char, laid: &LaidChar, first: bool) -> Timing {
     }
 }
 
-/// What a placed glyph is drawn with.
 #[derive(Debug)]
 pub(super) struct GlyphDrawing<'a> {
     pub(super) outline: &'a KeptOutline,
@@ -335,15 +318,11 @@ pub(super) struct GlyphDrawing<'a> {
 }
 
 impl GlyphDrawing<'_> {
-    /// What [`Run::render_with`](triergon_raster::compat::libass::Run::render_with)
-    /// draws.
     pub(super) fn request<'s>(&'s self, frame: &'s FrameScale) -> GlyphRequest<'s> {
         GlyphRequest::new(&self.outline.shape, &self.placement, frame, &self.effects)
     }
 
-    /// The least of `leftmost_x` and, for a `\kf` glyph, the x of its
-    /// outline under `request`'s transform, 26.6: what its run's `\kf` fill
-    /// is timed from.
+    /// Includes the transformed 26.6 left edge of a `\kf` glyph.
     pub(super) fn leftmost_x(&self, request: &GlyphRequest<'_>, leftmost_x: i32) -> i32 {
         if self.karaoke {
             karaoke_leftmost_x(request, leftmost_x)
@@ -360,7 +339,6 @@ fn karaoke_leftmost_x(request: &GlyphRequest<'_>, leftmost_x: i32) -> i32 {
     request.shape().outlines()[0].min_transformed_x(request.matrix(), leftmost_x)
 }
 
-/// What places an event's glyphs in the frame as they are drawn.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Placer<'a> {
     text: &'a Text,
@@ -398,9 +376,7 @@ impl<'a> Placer<'a> {
         }
     }
 
-    /// What `placed` is drawn with: its outline, its position in the frame
-    /// and offset from the rotation origin displaced by its shadow, and the
-    /// effects its state gives it.
+    /// Shadows displace the glyph from its rotation origin.
     pub(super) fn glyph(&self, placed: &PlacedGlyph) -> Option<GlyphDrawing<'a>> {
         let c = &self.text.chars()[placed.char];
         let style = self.text.style(c);

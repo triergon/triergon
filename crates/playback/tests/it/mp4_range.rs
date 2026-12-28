@@ -73,12 +73,41 @@ fn observed_mp4_open(bytes: &[u8]) -> (mp4::OpenedMp4<Observed>, Calls, Budget) 
     .unwrap()
 }
 
-fn native_range_player(bytes: &[u8]) -> (Player<Observed>, mp4::Movie, Calls, Budget) {
+#[test]
+fn mp4_seek_preparation_rejects_the_other_clock() {
+    let data = include_bytes!("../fixtures/mp4/r-description-change.mov");
+    let (source, _) = mp4(data, View::Source, 7, 1).unwrap();
+    let (opened, _) = open(data, 7, 1).unwrap();
+    let request = Mp4DemuxSeekRequest {
+        video: 1,
+        timestamp: 0,
+        limits: triergon_isobmff::compat::mov::seek::SeekLimits::default(),
+    };
+    assert!(matches!(
+        source.prepare_mp4_demux_seek(&opened.movie, request, Selection::All),
+        Err(C::Invalid("demux seek requires the demux clock"))
+    ));
+    let (mut demux, _) = mp4(data, View::Demux, 7, 1).unwrap();
+    demux.set_clock_view(ClockChoice::Demux).unwrap();
+    let zero = Time::new(0, 1).unwrap();
+    let request = mp4::Mp4SyncSeekRequest {
+        video: 1,
+        source_time: zero,
+        audio_preroll: zero,
+        maximum_scanned_rows: 1000,
+    };
+    assert!(matches!(
+        demux.prepare_mp4_sync_seek(request, Selection::All),
+        Err(C::Invalid("indexed seek requires the source clock"))
+    ));
+}
+
+fn demux_range_player(bytes: &[u8]) -> (QueuedPlayer<Observed>, mp4::Movie, Calls, Budget) {
     let (opened, calls, pool) = observed_mp4_open(bytes);
     let mut job = compat::mov::index(&opened.movie, PlanLimits::default()).unwrap();
     assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(17), &off()).unwrap()));
     let engine = Engine::mp4(opened.input, job.finish().unwrap(), 1 << 20).unwrap();
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         opened.source,
         Selection::All,
@@ -86,10 +115,10 @@ fn native_range_player(bytes: &[u8]) -> (Player<Observed>, mp4::Movie, Calls, Bu
     )
     .unwrap();
     player.set_clock_view(ClockChoice::Demux).unwrap();
-    (player, opened.movie, calls, pool)
+    (player, opened.movie.into_source(), calls, pool)
 }
 
-fn native_seek_cases() -> [(&'static [u8], i64, i64, &'static str); 5] {
+fn demux_seek_cases() -> [(&'static [u8], i64, i64, &'static str); 5] {
     [
         (
             include_bytes!("../fixtures/mp4/r-multitrack.mov").as_slice(),
@@ -125,9 +154,9 @@ fn native_seek_cases() -> [(&'static [u8], i64, i64, &'static str); 5] {
 }
 
 #[test]
-fn native_range_seek_matches_ffprobe_packet_order_bytes_and_clocks() {
-    for (bytes, target, selected, expected) in native_seek_cases() {
-        let (mut player, movie, calls, pool) = native_range_player(bytes);
+fn demux_range_seek_matches_reference_packet_order_bytes_and_clocks() {
+    for (bytes, target, selected, expected) in demux_seek_cases() {
+        let (mut player, movie, calls, pool) = demux_range_player(bytes);
         let old = first_packet(&mut player);
         calls.lock().unwrap().clear();
         let request = Mp4DemuxSeekRequest {
@@ -165,7 +194,7 @@ fn native_range_seek_matches_ffprobe_packet_order_bytes_and_clocks() {
         ));
 
         let events = collect(&mut player, 1).unwrap();
-        assert_native_seek_packets(bytes, expected, &events, |event| player.current(event));
+        assert_demux_seek_packets(bytes, expected, &events, |event| player.current(event));
         let first_read = calls.lock().unwrap().iter().find_map(|call| match call {
             Call::Poll(offset) => Some(*offset),
             _ => None,
@@ -181,7 +210,7 @@ fn native_range_seek_matches_ffprobe_packet_order_bytes_and_clocks() {
     }
 }
 
-fn assert_native_seek_packets(
+fn assert_demux_seek_packets(
     bytes: &[u8],
     expected: &str,
     events: &[Output],
@@ -339,7 +368,9 @@ fn bounded_timing_range_playback_preserves_packets_and_seeks() {
             })
             .unwrap();
         assert!((0..100_000).any(|_| seek.poll(&mut WorkBudget::new(3), &off()).unwrap()));
-        let mut seek = seek.finish().unwrap();
+        let seek = seek.finish().unwrap();
+        let start = seek.start_offset();
+        let mut seek = Some(seek);
         assert!(calls.lock().unwrap().is_empty());
         assert!(
             player
@@ -353,12 +384,7 @@ fn bounded_timing_range_playback_preserves_packets_and_seeks() {
             packets[0].occurrence.as_ref().unwrap().demux.dts,
             Some(3000)
         );
-        assert!(
-            calls
-                .lock()
-                .unwrap()
-                .contains(&Call::Poll(seek.start_offset()))
-        );
+        assert!(calls.lock().unwrap().contains(&Call::Poll(start)));
         drop(packets);
         drop((resumed, seek, events, player));
         drop(opened.movie);
@@ -407,7 +433,7 @@ fn range_playback_derives_duration_when_the_movie_header_is_unknown() {
 }
 
 #[test]
-fn native_range_packet_reclaims_optional_seek_state_under_pool_pressure() {
+fn demux_range_packet_reclaims_optional_seek_state_under_pool_pressure() {
     let bytes = include_bytes!("../fixtures/mp4/r-front-stco.mov");
     let (opened, _, pool) = observed_mp4_open(bytes);
     let mut job = Mp4RangeOpen::new(&opened.movie, None, PlanLimits::default()).unwrap();
@@ -430,8 +456,8 @@ fn native_range_packet_reclaims_optional_seek_state_under_pool_pressure() {
 }
 
 #[test]
-fn native_range_cursor_matches_ffprobe_and_preserves_seek_lifecycle() {
-    for (bytes, target, selected, expected) in native_seek_cases() {
+fn demux_range_cursor_matches_reference_and_preserves_seek_lifecycle() {
+    for (bytes, target, selected, expected) in demux_seek_cases() {
         let (opened, calls, pool) = observed_mp4_open(bytes);
         let mut job = Mp4RangeOpen::new(&opened.movie, None, PlanLimits::default()).unwrap();
         assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(1), &off()).unwrap()));
@@ -449,17 +475,22 @@ fn native_range_cursor_matches_ffprobe_and_preserves_seek_lifecycle() {
             .unwrap();
         player.pause(true).unwrap();
         calls.lock().unwrap().clear();
-        let mut job = player
-            .prepare_seek(Mp4DemuxSeekRequest {
-                video: 1,
-                timestamp: target,
-                limits: triergon_isobmff::compat::mov::seek::SeekLimits::default(),
-            })
-            .unwrap();
-        assert!(!job.poll(&mut WorkBudget::new(0), &off()).unwrap());
-        assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(1), &off()).unwrap()));
-        let mut command = job.finish().unwrap();
+        let request = Mp4DemuxSeekRequest {
+            video: 1,
+            timestamp: target,
+            limits: triergon_isobmff::compat::mov::seek::SeekLimits::default(),
+        };
+        let plan = || {
+            let mut job = player.prepare_seek(request).unwrap();
+            assert!(!job.poll(&mut WorkBudget::new(0), &off()).unwrap());
+            assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(1), &off()).unwrap()));
+            job.finish().unwrap()
+        };
+        let command = plan();
+        let mut stale = Some(plan());
         assert_eq!(command.receipt().selected.timestamp, selected);
+        let start = command.start_offset();
+        let mut command = Some(command);
         assert!(calls.lock().unwrap().is_empty());
         assert!(
             !player
@@ -467,16 +498,23 @@ fn native_range_cursor_matches_ffprobe_and_preserves_seek_lifecycle() {
                 .unwrap()
         );
         assert!(player.current(&old));
+        assert!(command.is_some());
         assert!(
             player
                 .apply_seek(&mut command, &mut WorkBudget::new(1), &off())
                 .unwrap()
         );
         assert!(!player.current(&old));
+        assert!(command.is_none());
         assert!(matches!(
             player.apply_seek(&mut command, &mut WorkBudget::new(1), &off()),
+            Err(C::Invalid("MP4 range seek command missing"))
+        ));
+        assert!(matches!(
+            player.apply_seek(&mut stale, &mut WorkBudget::new(1), &off()),
             Err(C::StaleGeneration { .. })
         ));
+        assert!(stale.is_some());
         assert!(matches!(
             player
                 .read_output(&mut None, &mut WorkBudget::new(10), &off())
@@ -485,14 +523,14 @@ fn native_range_cursor_matches_ffprobe_and_preserves_seek_lifecycle() {
         ));
         player.pause(false).unwrap();
         let events: Vec<_> = std::iter::from_fn(|| next_range_output(&mut player)).collect();
-        assert_native_seek_packets(bytes, expected, &events, |event| player.current(event));
+        assert_demux_seek_packets(bytes, expected, &events, |event| player.current(event));
         let first_read = calls.lock().unwrap().iter().find_map(|call| match call {
             Call::Poll(offset) => Some(*offset),
             _ => None,
         });
-        assert_eq!(first_read, Some(command.start_offset()));
-        assert!(command.start_offset() > 0);
-        drop((command, events, old, player));
+        assert_eq!(first_read, Some(start));
+        assert!(start > 0);
+        drop((command, stale, events, old, player));
         drop(opened.movie);
         assert_eq!(pool.used(), Budget::control_storage_bytes());
     }
@@ -539,7 +577,7 @@ fn repeated_range_seek_preserves_catalogue_order_with_video_second() {
             })
             .unwrap();
         assert!((0..1000).any(|_| seek.poll(&mut WorkBudget::new(4096), &off()).unwrap()));
-        let mut command = seek.finish().unwrap();
+        let mut command = Some(seek.finish().unwrap());
         assert!(
             player
                 .apply_seek(&mut command, &mut WorkBudget::new(1), &off())
@@ -556,14 +594,14 @@ fn repeated_range_seek_preserves_catalogue_order_with_video_second() {
 }
 
 #[test]
-fn native_range_cursor_checks_all_extents_and_replays_after_duration_scan() {
+fn demux_range_cursor_checks_all_extents_and_replays_after_duration_scan() {
     use triergon_core::{Rounding, TimeBase};
 
     let mut raw = include_bytes!("../fixtures/mp4/f-multitrack.mp4").to_vec();
     let at = raw.windows(4).position(|kind| kind == b"mvhd").unwrap() + 4;
     assert_eq!(raw[at], 0);
     raw[at + 16..at + 20].fill(0);
-    let (mut indexed, _, _, _) = native_range_player(&raw);
+    let (mut indexed, _, _, _) = demux_range_player(&raw);
     let expected = collect(&mut indexed, 4096).unwrap();
     let expected = mp4_packets(&expected);
     let (opened, _, _) = observed_mp4_open(&raw);
@@ -581,7 +619,7 @@ fn native_range_cursor_checks_all_extents_and_replays_after_duration_scan() {
         Ok(false) => None,
         result => Some(result),
     });
-    assert!(matches!(refusal, Some(Err(C::Limit { maximum: 1, .. }))));
+    assert_eq!(refusal, Some(Err(C::Policy("packet source sample count"))));
     drop(limited);
     let mut job = Mp4RangeOpen::new(&opened.movie, None, PlanLimits::default()).unwrap();
     while !job.poll(&mut WorkBudget::new(4096), &off()).unwrap() {}
@@ -629,7 +667,7 @@ fn native_range_cursor_checks_all_extents_and_replays_after_duration_scan() {
 #[test]
 fn range_preflight_limits_occurrences_across_tracks() {
     let bytes = include_bytes!("../fixtures/mp4/encoded-avc-aac-native-seek.mp4");
-    let (mut indexed, _, _, _) = native_range_player(bytes);
+    let (mut indexed, _, _, _) = demux_range_player(bytes);
     let outputs = collect(&mut indexed, 4096).unwrap();
     let mut counts = std::collections::BTreeMap::new();
     for packet in mp4_packets(&outputs) {
@@ -655,18 +693,12 @@ fn range_preflight_limits_occurrences_across_tracks() {
         Ok(false) => None,
         result => Some(result),
     });
-    assert_eq!(
-        result,
-        Some(Err(C::Limit {
-            requested: maximum + 1,
-            maximum
-        }))
-    );
+    assert_eq!(result, Some(Err(C::Policy("packet occurrence count"))));
     assert!(calls.lock().unwrap().is_empty());
 }
 
 #[test]
-fn native_range_open_refuses_late_unprojectable_metadata_before_playback() {
+fn demux_range_open_refuses_late_unprojectable_metadata_before_playback() {
     let mut raw = include_bytes!("../fixtures/mp4/encoded-avc-aac-native-seek.mp4").to_vec();
     let at = raw.windows(4).position(|kind| kind == b"stss").unwrap();
     assert_eq!(&raw[at + 12..at + 16], &1u32.to_be_bytes());
@@ -701,8 +733,8 @@ fn encoded_range_open(
 const RTP_HINTS: &[u8] = include_bytes!("../fixtures/mp4/avc-aac-rtp-hints.mp4");
 
 #[test]
-fn native_range_seek_keeps_rtp_hints_and_their_final_zero_delta() {
-    let (mut player, movie, _, _) = native_range_player(RTP_HINTS);
+fn demux_range_seek_keeps_rtp_hints_and_their_final_zero_delta() {
+    let (mut player, movie, _, _) = demux_range_player(RTP_HINTS);
     first_packet(&mut player);
     let mut seek = player
         .prepare_mp4_demux_seek(
@@ -820,9 +852,10 @@ fn range_media_projection_keeps_packets_and_both_seek_paths() {
             })
             .unwrap();
         assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(3), &off()).unwrap()));
-        let mut command = job.finish().unwrap();
-        assert_eq!(command.landing().selected.occurrence.track_id, 1);
-        assert_eq!(command.landing().selected.timestamp, 25_600);
+        let command = job.finish().unwrap();
+        assert_eq!(command.receipt().selected.occurrence.track_id, 1);
+        assert_eq!(command.receipt().selected.timestamp, 25_600);
+        let mut command = Some(command);
         assert!(
             player
                 .apply_seek(&mut command, &mut WorkBudget::new(1), &off())
@@ -839,10 +872,7 @@ fn range_media_projection_keeps_packets_and_both_seek_paths() {
                 timestamp: 26_880,
                 limits,
             }),
-            Err(C::Limit {
-                requested: 4,
-                maximum: 2,
-            })
+            Err(C::Policy("MP4 seek track count"))
         ));
     };
     require_source_track_limit(&player);
@@ -862,7 +892,7 @@ fn range_media_projection_keeps_packets_and_both_seek_paths() {
         assert_eq!(left_row.track_id, right_row.track_id);
         assert_eq!(left_row.demux, right_row.demux);
         assert_eq!(left_row.source, right_row.source);
-        assert_eq!(left.encoded_skip_samples, right.encoded_skip_samples);
+        assert_eq!(left.sample_trim, right.sample_trim);
         assert_eq!(left.source.payload.as_ref(), right.source.payload.as_ref());
     }
 }
@@ -894,9 +924,10 @@ fn range_projection_does_not_admit_a_demux_clock_for_data_tracks() {
         })
         .unwrap();
     assert!((0..100_000).any(|_| seek.poll(&mut WorkBudget::new(3), &off()).unwrap()));
-    let mut command = seek.finish().unwrap();
-    assert_eq!(command.landing().selected.occurrence.track_id, 1);
-    assert_eq!(command.landing().selected.timestamp, 25_600);
+    let command = seek.finish().unwrap();
+    assert_eq!(command.receipt().selected.occurrence.track_id, 1);
+    assert_eq!(command.receipt().selected.timestamp, 25_600);
+    let mut command = Some(command);
     assert!(
         player
             .apply_seek(&mut command, &mut WorkBudget::new(1), &off())
@@ -935,7 +966,7 @@ fn range_media_projection_checks_excluded_sample_extents() {
     assert_eq!(refusal, Some(C::Invalid("sample outside media extent")));
 }
 
-fn encoded_range_player(raw: &[u8]) -> (Player<ByteSource>, mp4::Movie) {
+fn encoded_range_player(raw: &[u8]) -> (QueuedPlayer<ByteSource>, mp4::Movie) {
     let (opened, plans) = encoded_range_open(raw);
     let cancel = off();
     let mut index =
@@ -944,7 +975,7 @@ fn encoded_range_player(raw: &[u8]) -> (Player<ByteSource>, mp4::Movie) {
     let plan = index.finish().unwrap();
     drop(plans);
     let engine = Engine::mp4(opened.input, plan, 1 << 20).unwrap();
-    let mut player = Player::new_direct(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         opened.source,
         Selection::All,
@@ -952,7 +983,7 @@ fn encoded_range_player(raw: &[u8]) -> (Player<ByteSource>, mp4::Movie) {
     )
     .unwrap();
     player.set_clock_view(ClockChoice::Demux).unwrap();
-    (player, opened.movie)
+    (player, opened.movie.into_source())
 }
 
 fn edited_visual_description_fixture(
@@ -1008,7 +1039,7 @@ fn edited_visual_description_fixture(
 }
 
 #[test]
-fn native_range_cursor_keeps_edited_av1_and_vp9_description_transitions() {
+fn demux_range_cursor_keeps_edited_av1_and_vp9_description_transitions() {
     use triergon_isobmff::{
         Limits, Next,
         compat::mov::{
@@ -1152,7 +1183,7 @@ fn native_range_cursor_keeps_edited_av1_and_vp9_description_transitions() {
                 (clock.pts, clock.dts, clock.duration, clock.flags),
                 (Some(pts), Some(pts), 40, flags)
             );
-            assert_eq!(packet.encoded_skip_samples, None);
+            assert_eq!(packet.sample_trim, None);
         }
     }
 }
@@ -1298,7 +1329,7 @@ fn range_player_keeps_the_active_seek_while_planning_opus_recovery() {
                 panic!("Opus recovery did not finish");
             })();
             assert!(player.current(&first));
-            let mut command = if recovers {
+            let command = if recovers {
                 let command = recovery.unwrap();
                 let landing = command.receipt().opus_recovery.unwrap();
                 assert_eq!(landing.track_id, audio);
@@ -1313,6 +1344,7 @@ fn range_player_keeps_the_active_seek_while_planning_opus_recovery() {
                 );
                 ordinary.finish().unwrap()
             };
+            let mut command = Some(command);
             assert!(
                 player
                     .apply_seek(&mut command, &mut WorkBudget::new(4096), &cancel)
@@ -1325,7 +1357,7 @@ fn range_player_keeps_the_active_seek_while_planning_opus_recovery() {
 }
 
 #[test]
-fn native_range_cursor_keeps_encoded_source_clocks_and_trim() {
+fn demux_range_cursor_keeps_encoded_source_clocks_and_trim() {
     let original = include_bytes!("../../../isobmff/tests/fixtures/encoded-edit/original.mp4");
     let mut variable = original.to_vec();
     let audio_timing = variable
@@ -1367,7 +1399,7 @@ fn native_range_cursor_keeps_encoded_source_clocks_and_trim() {
         for (a, e) in actual.into_iter().zip(expected) {
             assert_eq!(a.source.sample, e.source.sample);
             assert_eq!(a.source.payload.as_ref(), e.source.payload.as_ref());
-            assert_eq!(a.encoded_skip_samples, e.encoded_skip_samples);
+            assert_eq!(a.sample_trim, e.sample_trim);
             assert_eq!(
                 a.configuration.track.track_id,
                 e.configuration.track.track_id
@@ -1390,7 +1422,7 @@ fn native_range_cursor_keeps_encoded_source_clocks_and_trim() {
 }
 
 #[test]
-fn native_range_player_carries_dolby_leading_trim() {
+fn demux_range_player_carries_dolby_leading_trim() {
     let fixtures: [&[u8]; 2] = [
         include_bytes!("../../../isobmff/tests/fixtures/range-encoded-edits/leading-ac3.mp4"),
         include_bytes!("../../../isobmff/tests/fixtures/range-encoded-edits/leading-eac3.mp4"),
@@ -1407,31 +1439,30 @@ fn native_range_player_carries_dolby_leading_trim() {
             .collect();
         assert_eq!(packets.len(), 6);
         assert_eq!(
-            packets[0].encoded_skip_samples,
-            Some([0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+            packets[0].sample_trim,
+            Some(mp4::SampleTrim { start: 256, end: 0 }),
         );
         assert_eq!(packets[0].source.payload.as_ref(), &raw[48..432]);
-        assert!(
-            packets[1..]
-                .iter()
-                .all(|p| p.encoded_skip_samples.is_none())
-        );
+        assert!(packets[1..].iter().all(|p| p.sample_trim.is_none()));
     }
 }
 
 #[test]
-fn native_range_seek_replays_the_encoded_edit_occurrences() {
+fn demux_range_seek_replays_the_encoded_edit_occurrences() {
     let raw = include_bytes!("../../../isobmff/tests/fixtures/encoded-edit/original.mp4");
     let (mut player, movie) = encoded_range_player(raw);
     let cancel = off();
-    let leading = [0xf0, 3, 0, 0, 0, 0, 0, 0, 0, 0];
-    let trailing = [0, 0, 0, 0, 0xf0, 1, 0, 0, 0, 0];
+    let leading = mp4::SampleTrim {
+        start: 1008,
+        end: 0,
+    };
+    let trailing = mp4::SampleTrim { start: 0, end: 496 };
     let linear = collect(&mut player, 4096).unwrap();
     let audio_trim: Vec<_> = linear
         .iter()
         .filter_map(|output| match output.event() {
             Event::Mp4(Mp4Event::Packet(packet)) if packet.configuration.track.track_id == 2 => {
-                packet.encoded_skip_samples
+                packet.sample_trim
             }
             _ => None,
         })
@@ -1482,7 +1513,7 @@ fn native_range_seek_replays_the_encoded_edit_occurrences() {
     assert_eq!(
         packets
             .iter()
-            .filter_map(|packet| packet.encoded_skip_samples)
+            .filter_map(|packet| packet.sample_trim)
             .collect::<Vec<_>>(),
         [trailing],
     );
@@ -1494,15 +1525,18 @@ fn demux_index_applies_the_encoded_edits_of_a_complete_movie() {
     // the demux view trims both (ISO/IEC 14496-12 §8.6.6); its seek replays the edit
     // from the selected video key on.
     let raw = include_bytes!("../../../isobmff/tests/fixtures/encoded-edit/original.mp4");
-    let (mut player, movie, _, _) = native_range_player(raw);
+    let (mut player, movie, _, _) = demux_range_player(raw);
     let cancel = off();
-    let leading = [0xf0, 3, 0, 0, 0, 0, 0, 0, 0, 0];
-    let trailing = [0, 0, 0, 0, 0xf0, 1, 0, 0, 0, 0];
+    let leading = mp4::SampleTrim {
+        start: 1008,
+        end: 0,
+    };
+    let trailing = mp4::SampleTrim { start: 0, end: 496 };
     let trims = |output: &[Output]| {
         output
             .iter()
             .filter_map(|output| match output.event() {
-                Event::Mp4(Mp4Event::Packet(packet)) => packet.encoded_skip_samples,
+                Event::Mp4(Mp4Event::Packet(packet)) => packet.sample_trim,
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -1553,7 +1587,7 @@ fn movie_time_seek_starts_each_track_at_its_demux_landing() {
     // time (ISO/IEC 14496-12 section 8.6.6), not at the priming packet that precedes
     // the video landing in the file.
     let raw = include_bytes!("../fixtures/mp4/forward-avc-empty-edit.mp4");
-    let (mut player, movie, _, _) = native_range_player(raw);
+    let (mut player, movie, _, _) = demux_range_player(raw);
     let cancel = off();
     let old = first_packet(&mut player);
     let request = {
@@ -1608,9 +1642,9 @@ fn movie_time_seek_starts_each_track_at_its_demux_landing() {
 }
 
 #[test]
-fn native_range_seek_refusals_leave_the_current_player_untouched() {
+fn demux_range_seek_refusals_leave_the_current_player_untouched() {
     let (mut player, movie, calls, _) =
-        native_range_player(include_bytes!("../fixtures/mp4/r-edits-repeat.mov"));
+        demux_range_player(include_bytes!("../fixtures/mp4/r-edits-repeat.mov"));
     let current = first_packet(&mut player);
     calls.lock().unwrap().clear();
     let mut limits = triergon_isobmff::compat::mov::seek::SeekLimits::default();
@@ -1623,10 +1657,10 @@ fn native_range_seek_refusals_leave_the_current_player_untouched() {
     let mut job = player
         .prepare_mp4_demux_seek(&movie, request, Selection::All)
         .unwrap();
-    assert!(matches!(
+    assert_eq!(
         job.poll(&mut WorkBudget::new(10_000), &off()),
-        Err(C::Limit { .. })
-    ));
+        Err(C::Policy("MOV index entry count"))
+    );
     drop(job);
     assert!(player.current(&current));
     assert!(calls.lock().unwrap().is_empty());
@@ -1651,7 +1685,7 @@ fn direct_read_exposes_pending_input_after_one_transport_poll() {
         )
         .unwrap(),
     );
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(source),
         Selection::All,

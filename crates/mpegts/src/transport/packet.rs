@@ -1,6 +1,5 @@
 //! Transport packets and their adaptation fields (H.222.0 (08/2023) §§2.4.3.1 to 2.4.3.5).
-use super::SYNC;
-use crate::compat::pes::PcrPolicy;
+use super::carrier::TS188_BYTES;
 use std::ops::Range;
 use triergon_core::{Bytes, Error, Result, SourceId, Time};
 
@@ -13,39 +12,17 @@ pub(crate) const TRANSPORT_ERROR_INDICATOR: &str = "TS transport error indicator
 /// A PCR whose reserved bits are not all set or whose extension exceeds 299.
 pub(crate) const PCR_ENCODING: &str = "PCR reserved bits/extension";
 
-/// Transport packet size on the wire.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PacketFormat {
-    /// Plain 188-byte transport packets.
-    Ts188,
-    /// 192-byte M2TS packets: an opaque 4-byte prefix before each 188-byte transport packet.
-    M2ts192,
-}
-impl PacketFormat {
-    /// Bytes per packet on the wire, prefix included: 188 or 192.
-    pub fn bytes(self) -> usize {
-        match self {
-            Self::Ts188 => 188,
-            Self::M2ts192 => 192,
-        }
-    }
-    /// Bytes before the sync byte of each packet: 0 for TS, 4 for M2TS.
-    pub fn prefix_bytes(self) -> usize {
-        self.bytes() - 188
-    }
-    /// The format whose sync bytes the start of an input repeats at
-    /// three successive packets, as far as `head` reaches: 188-byte packets
-    /// first, then 192-byte packets after their 4-byte prefix.
-    pub fn detect(head: &[u8]) -> Option<Self> {
-        [Self::Ts188, Self::M2ts192].into_iter().find(|format| {
-            let sync = format.prefix_bytes();
-            head.len() > sync
-                && (0..3).all(|n| {
-                    head.get(sync + n * format.bytes())
-                        .is_none_or(|&b| b == SYNC)
-                })
-        })
-    }
+pub use triergon_core::signature::TransportSync as PacketFormat;
+
+/// How to handle the reserved bits of a program clock reference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PcrPolicy {
+    /// Reject a PCR whose reserved bits are not all set or whose extension exceeds 299.
+    #[default]
+    Strict,
+    /// Retain the original bits while accepting a valid PCR base and
+    /// extension. Other adaptation-field checks still apply.
+    IgnoreReservedBits,
 }
 
 /// A program clock reference (PCR or OPCR) as encoded in an adaptation field.
@@ -57,14 +34,14 @@ pub struct Pcr {
     pub extension: u16,
 }
 impl Pcr {
-    /// The clock count in 27 MHz ticks, `base` × 300 + `extension`, as encoded: not unwrapped.
-    pub fn ticks_27mhz(self) -> u64 {
-        self.base * 300 + u64::from(self.extension)
+    /// The clock count in 27 MHz ticks, `base` × 300 + `extension`, without unwrapping.
+    /// The result also represents any caller-supplied base and extension exactly.
+    pub fn ticks_27mhz(self) -> u128 {
+        u128::from(self.base) * 300 + u128::from(self.extension)
     }
-    /// The clock count as an exact time of 27 MHz ticks; never fails, as the rate is fixed and
-    /// nonzero.
-    pub fn raw_time(self) -> Result<Time> {
-        Time::new(i128::from(self.ticks_27mhz()), 27_000_000)
+    /// The raw clock count as exact time in the 27 MHz clock, without unwrapping.
+    pub fn raw_time(self) -> Time {
+        crate::clock::raw_time::<27_000_000>(self.ticks_27mhz() as i128)
     }
 }
 
@@ -145,7 +122,7 @@ impl TransportPacket {
         self.pid == super::pid::NULL
     }
     pub(crate) fn ts_bytes(&self) -> &[u8] {
-        &self.source.as_ref()[self.sync..self.sync + 188]
+        &self.source.as_ref()[self.sync..self.sync + TS188_BYTES]
     }
 }
 
@@ -190,6 +167,6 @@ pub fn parse_transport(
         crate::AssemblyStep::Output(crate::transport::TransportInspection::Rejected(rejected)) => {
             Err(rejected.error())
         }
-        _ => Err(Error::Invalid("detached transport inspection incomplete")),
+        _ => Err(Error::Internal("detached transport inspection incomplete")),
     }
 }

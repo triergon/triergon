@@ -1,13 +1,9 @@
 //! Open and index an MP4 or MOV input, then fold every track's native packets
 //! through the end of the source.
 //!
-//! A `regular` input is seekable and plays through the checked range index. A `progressive`
-//! input is a forward-only front-`moov` file: its native front plan
-//! (`Mp4IndexJob::new_native_terminal_v1`) plays through
-//! `Engine::mp4_native_terminal_v1`, the progressive engine with native MOV
-//! attachment, which continues through later `moof`/`mdat` pairs and ends only at
-//! the source's actual end. Times are in the track's media time base; the flags are
-//! the native packet flags.
+//! A `regular` input uses the checked range index. A forward-only `progressive`
+//! input uses the MOV front index and continues through later `moof` and `mdat`
+//! pairs until the source's actual end. The fold reads projected MOV clocks and flags.
 //! The progressive-edited operation also folds source offsets, time bases and sample trim.
 
 use crate::packet_fold::{Packet, Work, drive};
@@ -82,16 +78,12 @@ fn fold<const INCLUDE_TRIM: bool>(work: &mut Work, event: &Mp4Event) -> Result<(
                 .occurrence
                 .as_ref()
                 .ok_or("source packet without a demux occurrence")?;
-            (
-                native,
-                packet.source.payload.as_ref(),
-                packet.encoded_skip_samples,
-            )
+            (native, packet.source.payload.as_ref(), packet.sample_trim)
         }
         Mp4Event::ShortPacket(short) => (
             &short.occurrence,
             short.prefix.payload.as_ref(),
-            short.encoded_skip_samples,
+            short.sample_trim,
         ),
         Mp4Event::EmptyPacket(_) | Mp4Event::MissingSample(_) => {
             return Err("demux packet without a track".into());
@@ -223,7 +215,7 @@ fn progressive(
         MAX_PACKET,
         ProgressiveLimits::default(),
     )?;
-    let mut player = Player::new_direct(engine, source, Selection::All, PlayerPolicy::default())?;
+    let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default())?;
     let read = |pending: &mut Option<Output>| {
         player.read_output(pending, &mut WorkBudget::new(WORK), cancel)
     };
@@ -254,12 +246,16 @@ pub fn run(args: &[String]) -> Result<()> {
 
 /// One operation on a preloaded input with the case argument.
 pub fn operate(pool: &Budget, raw: &Bytes, argument: &str, work: Work) -> Result<Work> {
-    let layout = match argument {
-        "regular" => Layout::Regular,
-        "progressive" => Layout::Progressive,
-        "progressive-edited" => Layout::ProgressiveEdited,
-        "progressive-edited-recovery" => Layout::ProgressiveEditedRecovery,
-        _ => return Err("expected regular, progressive or progressive-edited".into()),
-    };
+    let layout =
+        match argument {
+            "regular" => Layout::Regular,
+            "progressive" => Layout::Progressive,
+            "progressive-edited" => Layout::ProgressiveEdited,
+            "progressive-edited-recovery" => Layout::ProgressiveEditedRecovery,
+            _ => return Err(
+                "expected regular, progressive, progressive-edited or progressive-edited-recovery"
+                    .into(),
+            ),
+        };
     operation(pool, raw, layout, work)
 }

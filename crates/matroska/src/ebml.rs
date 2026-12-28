@@ -1,7 +1,7 @@
 //! EBML primitives from RFC 8794: variable-size integers, element headers,
 //! fixed-width integers and the children of a master element held in memory.
 //! Every reader of this crate decodes an element header through this module.
-use crate::step::{ParseStep, check};
+use crate::step::check;
 use crate::{Error, Result};
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::WorkBudget;
@@ -19,13 +19,11 @@ pub(crate) const fn vint_width(first: u8) -> usize {
 /// and the width is at most four, as an Element ID is read (§5).
 pub(crate) fn vint(data: &[u8], keep_marker: bool) -> Result<(u64, usize, bool)> {
     let first = *data.first().ok_or(Error::Truncated)?;
-    if first == 0 {
-        return Err(Error::Invalid("zero VINT marker"));
-    }
-    let width = vint_width(first);
-    if keep_marker && width > 4 {
-        return Err(Error::Invalid("element ID width"));
-    }
+    let width = if keep_marker {
+        id_width(first)?
+    } else {
+        size_width(first)?
+    };
     let bytes = data.get(..width).ok_or(Error::Truncated)?;
     let mask = (0xff_u64 >> width) as u8;
     let mut value = u64::from(if keep_marker { first } else { first & mask });
@@ -42,17 +40,14 @@ pub(crate) fn vint(data: &[u8], keep_marker: bool) -> Result<(u64, usize, bool)>
 /// Width of the Element ID that starts with `first`, at most four bytes.
 #[inline(always)]
 pub(crate) fn id_width(first: u8) -> Result<usize> {
-    if first == 0 {
-        return Err(Error::Invalid("zero VINT marker"));
-    }
-    let width = vint_width(first);
+    let width = size_width(first)?;
     if width > 4 {
         return Err(Error::Invalid("element ID width"));
     }
     Ok(width)
 }
 
-/// Width of the element data size that starts with `first`.
+/// Width of the variable-size integer, such as a data size, that starts with `first`.
 #[inline(always)]
 pub(crate) fn size_width(first: u8) -> Result<usize> {
     if first == 0 {
@@ -68,7 +63,7 @@ pub(crate) const fn id_len(id: u32) -> usize {
 }
 
 /// The data size held by the `width` bytes at `at` in `raw`: the size field of
-/// a header that was decoded and bounds-checked before.
+/// a header that was decoded before and whose payload was found to lie in `raw`.
 #[inline(always)]
 pub(crate) fn size_at(raw: &[u8], at: usize, width: usize) -> usize {
     let mut size = usize::from(raw[at] & (0xff_u64 >> width) as u8);
@@ -82,19 +77,8 @@ pub(crate) fn size_at(raw: &[u8], at: usize, width: usize) -> usize {
 /// wholly at the start of `bytes`; `None` when it is malformed or incomplete.
 #[inline]
 pub(crate) fn header_widths(bytes: &[u8]) -> Option<(usize, usize)> {
-    let first = *bytes.first()?;
-    if first == 0 {
-        return None;
-    }
-    let id_width = vint_width(first);
-    if id_width > 4 {
-        return None;
-    }
-    let size = *bytes.get(id_width)?;
-    if size == 0 {
-        return None;
-    }
-    let size_width = vint_width(size);
+    let id_width = id_width(*bytes.first()?).ok()?;
+    let size_width = size_width(*bytes.get(id_width)?).ok()?;
     (bytes.len() >= id_width + size_width).then_some((id_width, size_width))
 }
 
@@ -120,21 +104,50 @@ pub(crate) fn header(data: &[u8]) -> Result<Header> {
     })
 }
 
-/// A big-endian unsigned integer of zero to eight bytes (RFC 8794 §7.2).
-/// Whether this is the first occurrence of the child that owns `bit`. A child that
-/// may occur once is read at its first occurrence and passed over after it
-/// (RFC 8794 §12).
-#[inline(always)]
-pub(crate) fn once(seen: &mut u16, bit: u16) -> bool {
-    let first = *seen & (1 << bit) == 0;
-    *seen |= 1 << bit;
-    first
+/// Presence bits for children the schema identifies by field.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Occurrences<W = u16>(W);
+
+impl<W> Occurrences<W>
+where
+    W: Copy + Default + Eq + std::ops::BitAnd<Output = W> + std::ops::BitOrAssign,
+{
+    #[inline(always)]
+    pub(crate) fn contains_any(self, mask: W) -> bool {
+        self.0 & mask != W::default()
+    }
+
+    #[inline(always)]
+    pub(crate) fn insert(&mut self, mask: W) {
+        self.0 |= mask;
+    }
+
+    /// Marks a single-occurrence child. Only its first value is read (RFC 8794 §12).
+    #[inline(always)]
+    pub(crate) fn first(&mut self, mask: W) -> bool {
+        let first = !self.contains_any(mask);
+        self.insert(mask);
+        first
+    }
 }
+
+/// A big-endian unsigned integer of zero to eight bytes (RFC 8794 §7.2).
 pub(crate) fn uint(data: &[u8]) -> Result<u64> {
     if data.len() > 8 {
         return Err(Error::Invalid("integer width"));
     }
     Ok(data.iter().fold(0, |v, b| (v << 8) | u64::from(*b)))
+}
+
+/// A four- or eight-byte big-endian float, with the schema default for an empty value.
+pub(crate) fn float(data: &[u8], default: f64, width_error: &'static str) -> Result<f64> {
+    match data {
+        [] => Ok(default),
+        &[a, b, c, d] => Ok(f64::from(f32::from_be_bytes([a, b, c, d]))),
+        &[a, b, c, d, e, f, g, h] => Ok(f64::from_be_bytes([a, b, c, d, e, f, g, h])),
+        _ => Err(Error::Invalid(width_error)),
+    }
 }
 
 /// A big-endian two's-complement integer of zero to eight bytes (RFC 8794 §7.1).
@@ -156,6 +169,13 @@ pub(crate) struct Child {
     /// Range of the child's data in the source.
     pub payload: Range<usize>,
 }
+/// One visit to a bounded master element's children.
+pub(crate) enum ChildStep {
+    Child(Child),
+    End,
+    Yield,
+}
+
 /// Walks the children of one master element whose bytes are in memory, one
 /// child and one work unit per step. A child of unknown size is refused.
 #[derive(Clone, Copy, Debug)]
@@ -175,36 +195,34 @@ impl ChildCursor {
         raw: &[u8],
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<ParseStep<Option<Child>>> {
+    ) -> Result<ChildStep> {
         check(cancel)?;
         if self.at > self.end || self.end > raw.len() {
             return Err(Error::Truncated);
         }
         if self.at == self.end {
-            return Ok(ParseStep::Event(None));
+            return Ok(ChildStep::End);
         }
+        // For the header, at most twelve bytes; the payload is left to the caller.
         if !work.try_charge(1) {
-            return Ok(ParseStep::Yield);
+            return Ok(ChildStep::Yield);
         }
-        // At most twelve VINT bytes.
         let header = self.at;
         let head = self::header(&raw[header..self.end])?;
         let Some(size) = head.size else {
             return Err(Error::Invalid("unknown size inside metadata"));
         };
-        let start = header.checked_add(head.len).ok_or(Error::Overflow)?;
-        let end = start
-            .checked_add(usize::try_from(size).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        if end > self.end {
-            return Err(Error::Truncated);
+        let start = header + head.len;
+        if size > (self.end - start) as u64 {
+            return Err(Error::Invalid("element exceeds parent"));
         }
+        let end = start + size as usize;
         self.at = end;
-        Ok(ParseStep::Event(Some(Child {
+        Ok(ChildStep::Child(Child {
             id: head.id,
             header,
             payload: start..end,
-        })))
+        }))
     }
 }
 
@@ -232,6 +250,32 @@ mod tests {
         assert!(matches!(
             cursor.step(b"abc", &mut WorkBudget::new(1), &AtomicBool::new(false)),
             Err(Error::Truncated)
+        ));
+    }
+
+    #[test]
+    fn a_child_of_four_gib_exceeds_its_parent_at_any_pointer_width() {
+        let child = [0xec, 0x01, 0, 0, 1, 0, 0, 0, 0];
+        assert!(matches!(
+            ChildCursor::new(0..child.len()).step(
+                &child,
+                &mut WorkBudget::new(1),
+                &AtomicBool::new(false)
+            ),
+            Err(Error::Invalid("element exceeds parent"))
+        ));
+    }
+
+    #[test]
+    fn a_child_cannot_cross_a_complete_parent_boundary() {
+        let mut cursor = ChildCursor::new(0..3);
+        assert!(matches!(
+            cursor.step(
+                &[0xec, 0x82, 0],
+                &mut WorkBudget::new(1),
+                &AtomicBool::new(false)
+            ),
+            Err(Error::Invalid("element exceeds parent"))
         ));
     }
 }

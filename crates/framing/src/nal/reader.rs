@@ -160,19 +160,12 @@ impl<F: Copy> NalUnit<F> {
     /// The config parser fed this exact immutable source starting at offset
     /// zero. Rebind the validated NAL to that source span so a configuration
     /// does not retain one maximum-sized scratch allocation per parameter set.
-    pub(crate) fn configuration_view(mut self, pool: &Budget, source: &Bytes) -> Result<Self> {
-        if !self.bytes.belongs_to(pool) || !source.belongs_to(pool) {
-            return Err(Error::ForeignPool);
-        }
-        let start = usize::try_from(self.facts.payload_offset).map_err(|_| Error::Overflow)?;
-        let end = start
-            .checked_add(self.facts.payload_length)
-            .ok_or(Error::Overflow)?;
-        let bytes = source.slice(start..end)?;
-        if NalHeader::parse(self.facts.header.codec(), bytes.as_ref())? != self.facts.header {
-            return Err(Error::Invalid("configuration source/header mismatch"));
-        }
-        self.bytes = bytes;
+    pub(crate) fn configuration_view(mut self, source: &Bytes) -> Result<Self> {
+        self.bytes = crate::record_input::slice(
+            source,
+            self.facts.payload_offset,
+            self.facts.payload_length,
+        )?;
         Ok(self)
     }
 }
@@ -220,7 +213,8 @@ enum Framed {
 impl NalReader {
     /// A reader at offset zero of `source`. Its input windows and NAL units are charged
     /// to `pool`. Fails with [`Error::Invalid`] when a limit other than
-    /// `maximum_padding_bytes` is zero.
+    /// `maximum_padding_bytes` is zero, and [`Error::Overflow`] when
+    /// `maximum_padding_bytes` is within 3 of `usize::MAX`.
     pub fn new(
         pool: &Budget,
         codec: Codec,
@@ -329,12 +323,12 @@ impl NalReader {
     ///
     /// Fails with [`Error::Invalid`] for a length field of zero, anything but zero
     /// bytes before the first start code, a nonzero byte after `00 00 00`, an Annex B
-    /// unit of no bytes and a refused NAL header; [`Error::Truncated`] when the source
+    /// unit of no bytes and a refused NAL header. Returns [`Error::Truncated`] when the source
     /// ends inside a length field, a length-prefixed unit or the zeros before a first
     /// start code, when a length field declares more bytes than a source of known
-    /// length has left, and for a unit shorter than its header; [`Error::Limit`] past
-    /// `maximum_nal_bytes`, `maximum_padding_bytes` or `maximum_nal_units`;
-    /// [`Error::Cancelled`] when `cancel` is set.
+    /// length has left, and for a unit shorter than its header. Returns [`Error::Limit`]
+    /// past `maximum_nal_bytes` or `maximum_padding_bytes`, [`Error::Policy`] past
+    /// `maximum_nal_units`, and [`Error::Cancelled`] when `cancel` is set.
     pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Step<NalUnit>> {
         match &mut self.0 {
             Framed::Length(reader) => reader.step(work, cancel),

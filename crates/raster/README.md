@@ -81,12 +81,15 @@ stroked (`BorderStroke::stroke`, which returns the border in storage of exactly
 its size) and where the stroked outline is placed (`PlacedStroke::place`). The
 source hands out what it keeps and draws the rest (`Raster::draw`), held
 through a handle of its own (`GlyphSource::Bitmap`; `Run::render` uses
-`Arc<Bitmap>`), which the run and `Composite::new` hold them by. A bitmap is
+`Arc<Bitmap>`), which the run and `Composite::new` hold them by. A source bitmap
+with no pixels is omitted from the run. A bitmap is
 then keyed by its shape and its `BitmapTransform`, a stroked border by its
 glyph and its `BorderStroke`, and a composite by `Effects::key` and its glyphs'
 bitmaps and places in the run, whose origin `Composite::origin_of` gives before
-the composite exists, as libass keys them. Use `compat::libass::float_max`
-when applying the same style policy to a pair of floating-point values.
+the composite exists, as libass keys them.
+
+`Raster::blur` returns `Error::Overflow` when its scratch size cannot be
+represented on the target.
 
 ## Supported
 
@@ -104,6 +107,9 @@ when applying the same style policy to a pair of floating-point values.
 border in one pass over the source's contours, with libass's joins, round caps,
 spline fitting and error bounds, and matches libass point for point and segment
 for segment.
+
+`round_ties_even_i32` rounds a coordinate to the nearest saturating
+signed integer, with ties to even and NaN to zero.
 
 The arithmetic is libass's own: 26.6 integer subdivision with its rounding, the
 16-bit wrapping of the tile and blur engines, `lrint` rounding to even, and the
@@ -131,17 +137,20 @@ Every input-dependent allocation is charged to the `Budget` a value was created
 with: outlines, bitmaps and the rasteriser's, stroker's and blur's scratch, which
 a `Raster` keeps and reuses. Work is charged to the `WorkBudget` the caller
 passes to each stage, one per frame: subdivision steps, emitted points, polyline
-segments and 16×16 tiles filled, and every 16 pixels of a row a blur stage
-writes or a run's glyph bitmaps are summed into, charged before the stage
-allocates or runs. `Limits` bounds the points of a stroked outline
+segments, 16×16 tiles filled, the segments in each region the rasteriser splits
+or fills, and every 16 pixels of a row a blur stage writes or a run's glyph
+bitmaps are summed into, charged before the stage allocates or runs. `Limits` bounds the points of a stroked outline
 (`outline_points`, default 2²²) and the bytes of a bitmap (`bitmap_bytes`,
 default `MAX_BITMAP_BYTES`, libass's own bound just under 2³¹ bytes, so only the
 budget limits what libass draws). Running out of work or exceeding a limit is
 `Error::Policy`. A bitmap beyond libass's bound is not drawn, and a blur whose
 intermediate planes would pass it leaves the bitmap unblurred, as in libass.
+Shifting a bitmap without coverage updates only its origin. A refused stroke
+clears its destination shape. Rasterising a valid bitmap reports the budget's
+allocation errors when the pool runs out.
 
-Outline coordinates stay within ±(2²⁸ − 1); conversions and transforms that leave
-the range are `Error::Invalid`, and the glyph pipeline drops such outlines as
+Outline coordinates stay within ±(2²⁸ − 1); conversions, transforms and border
+joins that leave the range are `Error::Invalid`, and the glyph pipeline drops such outlines as
 libass does. Where libass's result depends on the target for values far out of
 range (conversions of doubles beyond the `long` range, shifts by 32 or more), the
 crate follows libass on 32-bit ARM hard-float with GCC on every target:

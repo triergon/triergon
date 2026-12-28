@@ -3,72 +3,86 @@ use super::*;
 
 #[test]
 fn hidden_parent_identity_packet_keeps_exact_seven_work_units_and_full_owner() {
+    hidden_identity_packet(false);
+}
+
+#[test]
+fn ready_slot_keeps_hidden_owner_and_exact_seven_units_until_synchronous_take() {
+    hidden_identity_packet(true);
+}
+
+fn hidden_identity_packet(ready_slot: bool) {
     for quantum in [1, 2, 7, 8192] {
         let pool = Budget::new(128 * 1024).unwrap();
         let baseline = pool.used();
         let config = seed_configuration(&pool, &[]);
-        let mut raw = Vec::with_capacity(2048);
-        raw.extend([0xa5; 32]);
-        raw.extend([0x81, 0xff, 0xfe, 0x80, b'V', b'P']);
-        raw.extend([0x5a; 64]);
-        let owner = Bytes::try_from_vec(&pool, raw).unwrap();
-        let source = SharedBytes::from_core(owner.slice(32..38).unwrap());
+        let source = hidden_packet_source(&pool);
         let pointer = source[4..].as_ptr();
         let capacity = source.retained_capacity();
-        drop(owner);
-        let before = pool.used();
-        let mut job = PacketBatchJob::new(
-            source,
-            true,
-            None,
-            5,
-            1_000_000,
-            config,
-            Limits::default(),
-            &pool,
-        )
-        .unwrap();
-        assert!(matches!(
-            job.step(&mut WorkBudget::new(0), &AtomicBool::new(false))
-                .unwrap(),
-            ParseStep::Yield
-        ));
+        let mut job = batch(source, true, 5, config, &pool);
+        let mut blocker = ready_slot.then(|| pool.reserve(pool.available()).unwrap());
+        let used = pool.used();
+        let cancel = AtomicBool::new(false);
         let mut spent = 0;
-        let mut result = None;
-        for _ in 0..100 {
-            let mut work = WorkBudget::new(quantum);
-            let step = job.step(&mut work, &AtomicBool::new(false)).unwrap();
+        let mut direct_packet = None;
+        let mut ready = false;
+        for turn in 0..100 {
+            let budget = if turn == 0 { 0 } else { quantum };
+            let mut work = WorkBudget::new(budget);
+            let step = if ready_slot {
+                job.step_ready(None, &mut work, &cancel).unwrap()
+            } else {
+                match job.step(&mut work, &cancel).unwrap() {
+                    ParseStep::Event(packet) => {
+                        direct_packet = Some(packet);
+                        ParseStep::Event(())
+                    }
+                    waiting => crate::step::pending(waiting).unwrap(),
+                }
+            };
             spent += work.spent();
-            assert!(work.spent() <= quantum);
-            assert_eq!(
-                pool.used(),
-                before,
-                "identity handoff cannot allocate or release its hidden owner"
-            );
+            assert!(work.spent() <= budget);
+            assert_eq!(pool.used(), used);
+            if turn == 0 {
+                assert!(matches!(step, ParseStep::Yield));
+            }
             match step {
-                ParseStep::Yield => assert_owners_visible(&job, &pool),
-                ParseStep::Event(packet) => {
-                    result = Some(packet);
+                ParseStep::Yield if !ready_slot => assert_owners_visible(&job, &pool),
+                ParseStep::Yield => (),
+                ParseStep::Event(()) => {
+                    ready = true;
                     break;
                 }
-                other => panic!("identity packet: {other:?}"),
+                other => panic!("identity handoff: {other:?}"),
             }
         }
-        assert_eq!(
-            spent, 7,
-            "all original header/track/lace/reserve/frame/store/publish admissions remain"
-        );
-        let packet = result.unwrap();
-        assert_eq!(packet.packet.data.as_ref(), b"VP");
+        assert!(ready);
+        assert_eq!(spent, 7);
+        let packet = if ready_slot {
+            // The ownership proof excludes the external reservation.
+            drop(blocker.take());
+            assert_owners_visible(&job, &pool);
+            blocker = Some(pool.reserve(pool.available()).unwrap());
+            let mut zero = WorkBudget::new(0);
+            assert!(matches!(
+                job.step_ready(None, &mut zero, &cancel).unwrap(),
+                ParseStep::Event(())
+            ));
+            assert_eq!(zero.spent(), 0);
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            job.take_ready().unwrap()
+        } else {
+            assert!(matches!(
+                job.step(&mut WorkBudget::new(0), &cancel).unwrap(),
+                ParseStep::Finished
+            ));
+            direct_packet.unwrap()
+        };
         assert_eq!(packet.packet.data.as_ptr(), pointer);
-        assert_eq!(packet.packet.data.storage.retained_capacity(), capacity);
+        assert_eq!(packet.packet.data.retained_capacity(), capacity);
         assert_eq!(packet.packet.pts_ns, Some(3_000_000));
-        assert!(matches!(
-            job.step(&mut WorkBudget::new(0), &AtomicBool::new(false))
-                .unwrap(),
-            ParseStep::Finished
-        ));
-        drop(job);
+        assert_eq!(pool.used(), used);
+        drop((job, blocker));
         assert_eq!(packet.packet.data.as_ref(), b"VP");
         assert!(pool.used() > baseline);
         drop(packet);
@@ -83,17 +97,7 @@ fn identity_publication_waits_for_its_work_unit_and_cancel_keeps_the_pending_own
     let config = seed_configuration(&pool, &[]);
     let source = SharedBytes::copy_from_slice(&pool, &[0x81, 0, 0, 0x80, b'V']).unwrap();
     let before = pool.used();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, true, 0, config, &pool);
     for _ in 0..6 {
         let mut work = WorkBudget::new(1);
         assert!(matches!(
@@ -116,43 +120,9 @@ fn identity_publication_waits_for_its_work_unit_and_cancel_keeps_the_pending_own
     assert_eq!(pool.used(), before);
     assert!(matches!(
         job.step(&mut WorkBudget::new(1), &AtomicBool::new(false)),
-        Err(Error::Invalid(
-            "packet batch requires replacement after error"
-        ))
+        Err(Error::Closed)
     ));
     drop(job);
-    assert_eq!(pool.used(), baseline);
-}
-
-#[test]
-fn identity_handoff_under_external_pressure_needs_no_new_output_allocation() {
-    let pool = Budget::new(128 * 1024).unwrap();
-    let baseline = pool.used();
-    let config = seed_configuration(&pool, &[]);
-    let source = SharedBytes::copy_from_slice(&pool, &[0x81, 0, 0, 0x80, b'V']).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
-    let blocker = pool.reserve(pool.available()).unwrap();
-    let before = pool.used();
-    let packet = match job
-        .step(&mut WorkBudget::new(7), &AtomicBool::new(false))
-        .unwrap()
-    {
-        ParseStep::Event(packet) => packet,
-        other => panic!("identity needs no free storage: {other:?}"),
-    };
-    assert_eq!(packet.packet.data.as_ref(), b"V");
-    assert_eq!(pool.used(), before);
-    drop((blocker, job, packet));
     assert_eq!(pool.used(), baseline);
 }
 
@@ -168,7 +138,7 @@ fn packet_timing_failure_retains_owned_frame_until_failed_job_is_replaced() {
         true,
         None,
         u64::MAX,
-        u64::MAX,
+        NonZeroU64::MAX,
         config,
         Limits::default(),
         &pool,
@@ -190,72 +160,64 @@ fn packet_timing_failure_retains_owned_frame_until_failed_job_is_replaced() {
 
 #[test]
 fn restored_laces_retry_real_pressure_and_keep_independent_decoded_capacity() {
-    let pool = Budget::new(128 * 1024).unwrap();
-    let baseline = pool.used();
-    let config = seed_configuration(&pool, &zlib_encoding(1));
-    let source = SharedBytes::copy_from_slice(&pool, &abc_laces(false)).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
-    let blocker = pool.reserve(pool.available()).unwrap();
-    let mut blocked = false;
-    for _ in 0..1000 {
-        match job
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::Backpressure { .. } => {
-                blocked = true;
-                break;
+    for capacity in [64 * 1024, 128 * 1024] {
+        let pool = Budget::new(capacity).unwrap();
+        let baseline = pool.used();
+        let config = seed_configuration(&pool, &zlib_encoding(1));
+        let source = SharedBytes::copy_from_slice(&pool, &abc_laces(false)).unwrap();
+        let mut job = batch(source, true, 0, config, &pool);
+        let blocker = pool.reserve(pool.available()).unwrap();
+        let mut blocked = false;
+        for _ in 0..1000 {
+            match job
+                .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
+                .unwrap()
+            {
+                ParseStep::Yield => (),
+                ParseStep::Backpressure(_) => {
+                    blocked = true;
+                    break;
+                }
+                other => panic!("real output admission must wait: {other:?}"),
             }
-            other => panic!("real output admission must wait: {other:?}"),
         }
-    }
-    assert!(blocked);
-    drop(blocker);
-    let mut packets = Vec::new();
-    let mut finished = false;
-    for _ in 0..20_000 {
-        let mut work = WorkBudget::new(1);
-        let step = job.step(&mut work, &AtomicBool::new(false)).unwrap();
-        assert!(work.spent() <= 1);
-        match step {
-            ParseStep::Yield if packets.is_empty() => assert_owners_visible(&job, &pool),
-            ParseStep::Yield => (),
-            ParseStep::Event(packet) => packets.push(packet),
-            ParseStep::Finished => {
-                finished = true;
-                break;
+        assert!(blocked);
+        drop(blocker);
+        let mut packets = Vec::new();
+        let mut finished = false;
+        for _ in 0..10_000 {
+            let mut work = WorkBudget::new(1);
+            let step = job.step(&mut work, &AtomicBool::new(false)).unwrap();
+            assert!(work.spent() <= 1);
+            match step {
+                ParseStep::Yield if packets.is_empty() => assert_owners_visible(&job, &pool),
+                ParseStep::Yield => (),
+                ParseStep::Event(packet) => packets.push(packet),
+                ParseStep::Finished => {
+                    finished = true;
+                    break;
+                }
+                other => panic!("restored batch retry: {other:?}"),
             }
-            other => panic!("restored batch retry: {other:?}"),
         }
+        assert!(finished);
+        assert_eq!(packets.len(), 2);
+        for packet in &packets {
+            assert_eq!(packet.packet.data.as_ref(), b"abc");
+            assert_eq!(packet.packet.data.storage.retained_capacity(), 3);
+        }
+        assert!(
+            !packets[0]
+                .packet
+                .data
+                .storage
+                .shares_storage_with(&packets[1].packet.data.storage)
+        );
+        drop(job);
+        assert!(pool.used() > baseline);
+        drop(packets);
+        assert_eq!(pool.used(), baseline);
     }
-    assert!(finished);
-    assert_eq!(packets.len(), 2);
-    for packet in &packets {
-        assert_eq!(packet.packet.data.as_ref(), b"abc");
-        assert_eq!(packet.packet.data.storage.retained_capacity(), 3);
-    }
-    assert!(
-        !packets[0]
-            .packet
-            .data
-            .storage
-            .shares_storage_with(&packets[1].packet.data.storage)
-    );
-    drop(job);
-    assert!(pool.used() > baseline);
-    drop(packets);
-    assert_eq!(pool.used(), baseline);
 }
 
 #[test]
@@ -268,17 +230,7 @@ fn plain_lace_keeps_exact_work_and_independent_frames_across_quanta() {
             SharedBytes::copy_from_slice(&pool, &[0x81, 0, 0, 0x84, 1, b'A', b'B', b'C', b'D'])
                 .unwrap();
         let original = source.clone();
-        let mut job = PacketBatchJob::new(
-            source,
-            true,
-            None,
-            5,
-            1_000_000,
-            config,
-            Limits::default(),
-            &pool,
-        )
-        .unwrap();
+        let mut job = batch(source, true, 5, config, &pool);
         let mut packets = Vec::new();
         let mut spent = 0;
         let cancel = AtomicBool::new(false);

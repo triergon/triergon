@@ -1,7 +1,7 @@
 [package]
 name = "triergon-harness-test-support"
 version = "0.0.0"
-description = "JSON corpus and SHA-256 input handling for tests and repository tooling"
+description = "JSON corpus, SHA-256, bit writers and repeatable mutation for tests and repository tooling"
 repository.workspace = true
 license.workspace = true
 edition.workspace = true

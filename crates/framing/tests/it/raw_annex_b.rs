@@ -1,4 +1,5 @@
 use std::sync::atomic::AtomicBool;
+use triergon_core::source::SourceReply;
 use triergon_core::{
     Budget, Bytes, Error, InputWindow, SourceCapabilities, SourceFailure, SourceId, Step,
     WorkBudget,
@@ -33,7 +34,10 @@ fn independent_resume_preserves_elementary_offsets_and_nal_limit() {
             stale.token.generation()
         );
         if maximum == 5 {
-            assert!(matches!(drive.next(1), Err(Error::Limit { .. })));
+            assert!(matches!(
+                drive.next(1),
+                Err(Error::Policy("Annex B NAL unit count"))
+            ));
         } else {
             let first = drive.next(1).unwrap().unwrap();
             assert_eq!(first.range, 13..19);
@@ -188,6 +192,79 @@ fn storage_audit_refuses_buffered_input() {
         drive.reader.input_wait_storage(),
         Err(Error::Invalid(_))
     ));
+}
+
+#[test]
+fn live_storage_accounts_for_a_published_table_and_buffered_lookahead() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let slice = [0, 0, 1, 0x28, 1, 0x80];
+    let source = Bytes::copy_from_slice(&pool, &slice.repeat(4)).unwrap();
+    let mut drive = Drive::new(
+        &pool,
+        Codec::Hevc,
+        &source,
+        source.len(),
+        true,
+        RawAnnexBLimits::default(),
+    );
+    let unit = drive.next(4096).unwrap().unwrap();
+    assert_eq!(unit.nals().len(), 1);
+    assert!(unit.nal_table_bytes() > size_of_val(unit.nals()));
+    let storage = drive.reader.live_storage();
+    assert_eq!(storage.backing(0).unwrap().as_ref(), &slice[3..]);
+    assert!(storage.backing(1).unwrap().shares_storage_with(&source));
+    assert!(storage.backing(2).is_none());
+    assert_eq!(
+        pool.used() - Budget::control_storage_bytes(),
+        unit.nal_table_bytes()
+            + unit.nals()[0].bytes().retained_storage_bytes()
+            + storage.capacity_bytes
+            + storage.backing(0).unwrap().retained_storage_bytes()
+            + source.retained_storage_bytes()
+    );
+}
+
+#[test]
+fn a_terminal_nal_error_releases_the_unread_input() {
+    use triergon_framing::nal::{Framing, LengthSize, NalReader};
+
+    for (framing, first_byte) in [
+        (Framing::AnnexB, 0x42),
+        (Framing::LengthPrefixed(LengthSize::new(1).unwrap()), 0),
+    ] {
+        let pool = Budget::new(1 << 20).unwrap();
+        let mut reader = NalReader::new(
+            &pool,
+            Codec::Avc,
+            framing,
+            ID,
+            SourceCapabilities {
+                length: Some(128),
+                random_access: false,
+            },
+            RawAnnexBLimits::default().nal,
+        )
+        .unwrap();
+        let base = pool.used();
+        let mut bytes = [0x42; 128];
+        bytes[0] = first_byte;
+        let source = Bytes::copy_from_slice(&pool, &bytes).unwrap();
+        let input = reader.request();
+        reader
+            .provide_owned(
+                InputWindow::new(input.source, input.token, input.offset, source).unwrap(),
+            )
+            .unwrap();
+
+        assert!(pool.used() > base);
+        let error = reader.step(&mut WorkBudget::new(64), &OFF).unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)));
+        assert_eq!(pool.used(), base, "{framing:?}");
+        assert_eq!(
+            reader.step(&mut WorkBudget::new(1), &OFF).unwrap_err(),
+            error
+        );
+    }
 }
 
 fn compare(codec: Codec, input: &[u8], expected: &str) {
@@ -373,10 +450,7 @@ fn starvation_transport_and_limits_never_publish_a_partial_access_unit() {
             ..RawAnnexBLimits::default()
         },
     );
-    let limit = Error::Limit {
-        requested: 5,
-        maximum: 4,
-    };
+    let limit = Error::Policy("raw Annex B access-unit NAL count");
     assert_eq!(drive.next(1).unwrap_err(), limit);
     assert_eq!(drive.next(1).unwrap_err(), limit);
     drop(drive);
@@ -398,13 +472,19 @@ fn starvation_transport_and_limits_never_publish_a_partial_access_unit() {
         Bytes::copy_from_slice(&pool, &[]).unwrap(),
     )
     .unwrap();
-    reader.provide(&empty).unwrap();
+    assert!(!SourceReply::Data(empty).provide_to(&mut reader).unwrap());
     let Step::NeedInput(request) = reader.step(&mut WorkBudget::new(9), &OFF).unwrap() else {
         panic!("empty transport window did not preserve starvation");
     };
-    reader
-        .fail(ID, request.token, SourceFailure::Transport)
-        .unwrap();
+    assert_eq!(
+        SourceReply::Failed {
+            source: ID,
+            token: request.token,
+            failure: SourceFailure::Transport,
+        }
+        .provide_to(&mut reader),
+        Err(Error::Transport),
+    );
     assert_eq!(
         reader.step(&mut WorkBudget::new(9), &OFF).unwrap_err(),
         Error::Transport
@@ -420,7 +500,12 @@ fn starvation_transport_and_limits_never_publish_a_partial_access_unit() {
     )
     .reader;
     assert_eq!(
-        reader.finish(ID, reader.request().token).unwrap_err(),
+        SourceReply::End {
+            source: ID,
+            token: reader.request().token,
+        }
+        .provide_to(&mut reader)
+        .unwrap_err(),
         Error::Truncated
     );
     assert_eq!(

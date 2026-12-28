@@ -1,5 +1,7 @@
 //! Packet-clock readiness for startup with one active AVC or HEVC chain.
 use super::super::video_clock::{avc_chain, picture_nal};
+use super::Observed;
+use crate::matroska::hevc_startup as hevc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_framing::{
@@ -13,7 +15,6 @@ use triergon_framing::{
 };
 use triergon_matroska::{Track, TypedPacket as Packet};
 use triergon_playback::Output;
-use triergon_raw_video::hevc_startup as hevc;
 
 #[derive(Clone, Copy, Debug)]
 enum TrackProbe {
@@ -83,12 +84,12 @@ impl VideoProbe {
         track: &Track,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Observed> {
         let index = packet.packet.track;
         if matches!(self.tracks[index], TrackProbe::Unseen) {
             if self.setup.is_none() {
                 if !work.try_charge(1) {
-                    return Ok(None);
+                    return Ok(Observed::Pending);
                 }
                 self.setup = match Setup::new(output, packet, track) {
                     Ok(setup) => setup,
@@ -98,7 +99,7 @@ impl VideoProbe {
             }
             let chain = if let Some(setup) = &mut self.setup {
                 match setup.poll(work, cancel) {
-                    Ok(BuildStep::Yield) => return Ok(None),
+                    Ok(BuildStep::Yield) => return Ok(Observed::Pending),
                     Ok(BuildStep::Ready(chain)) => Some(chain),
                     Ok(BuildStep::Complete) => None,
                     Err(error) if propagate(error) => return Err(error),
@@ -121,7 +122,7 @@ impl VideoProbe {
             last_pts,
         } = self.tracks[index]
         else {
-            return Ok(Some(false));
+            return Ok(Observed::NotReady);
         };
         let pts = triergon_matroska::compat::clock::packet_timing(packet.packet.timing)?
             .pts
@@ -131,11 +132,11 @@ impl VideoProbe {
         }) else {
             self.tracks[index] = TrackProbe::Unresolved;
             self.sample = Sample::default();
-            return Ok(Some(false));
+            return Ok(Observed::NotReady);
         };
         let ready = match self.sample.poll(packet, chain, pictures == 0, work, cancel) {
-            Ok(None) => return Ok(None),
-            Ok(Some(true)) => {
+            Ok(Observed::Pending) => return Ok(Observed::Pending),
+            Ok(Observed::Ready) => {
                 self.tracks[index] = TrackProbe::Watching {
                     chain,
                     pictures: pictures + 1,
@@ -143,7 +144,7 @@ impl VideoProbe {
                 };
                 pictures + 1 >= chain.minimum_pictures
             }
-            Ok(Some(false)) => {
+            Ok(Observed::NotReady) => {
                 self.tracks[index] = TrackProbe::Unresolved;
                 false
             }
@@ -154,7 +155,7 @@ impl VideoProbe {
             }
         };
         self.sample = Sample::default();
-        Ok(Some(ready))
+        Ok(Observed::decided(ready))
     }
 }
 
@@ -305,32 +306,35 @@ impl Sample {
         first_packet: bool,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Observed> {
         let raw = packet.packet.data.as_ref();
         while self.cursor != raw.len() {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             if self.nals == 128 {
-                return Ok(Some(false));
+                return Ok(Observed::NotReady);
             }
             if !work.try_charge(1) {
-                return Ok(None);
+                return Ok(Observed::Pending);
             }
             let (nal, consumed) = split_nal(&raw[self.cursor..], chain.length)?;
             if (self.picture || !self.repeats_parameter_set(&chain, packet, nal))
-                && let Some((first, random_access, pps)) =
-                    picture_nal(chain.codec, nal, chain.reorders)?
+                && let hevc::StartupNal::Picture {
+                    first,
+                    random_access,
+                    pps,
+                } = picture_nal(chain.codec, nal, chain.reorders)?
             {
                 if pps != chain.pps || first == self.picture || (first_packet && !random_access) {
-                    return Ok(Some(false));
+                    return Ok(Observed::NotReady);
                 }
                 self.picture = true;
             }
             self.cursor += consumed;
             self.nals += 1;
         }
-        Ok(Some(self.picture))
+        Ok(Observed::decided(self.picture))
     }
 }
 

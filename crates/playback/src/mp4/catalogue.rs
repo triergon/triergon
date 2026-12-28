@@ -2,11 +2,13 @@
 //! `moov` does not start a new catalogue: the caller opens the new entity and hands
 //! it over, and decides outside this crate which entity follows which.
 use crate::{
-    Engine, Event, Output, Player, Result, SeekIntent, Selection, Source, SourceOwner,
+    Engine, Output, Playback, Result, SeekIntent, Selection, Source, SourceOwner,
     engine::Mp4RangeLanding,
     engine::mp4::progressive::ProgressiveLimits,
     mp4::open::{Movie, OpenedMp4},
     mp4::plan::PreparedMp4,
+    player::PendingEvent,
+    queue::OutputBuffer,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Error, InputRequest, SourceId};
@@ -75,7 +77,7 @@ impl<S: Source> Mp4Catalogue<S> {
                 engine,
                 source: opened.source,
             },
-            opened.movie,
+            opened.movie.into_source(),
         ))
     }
     /// The candidate's engine.
@@ -97,12 +99,7 @@ pub struct RetiredCatalogue {
         not(feature = "reference-trace"),
         expect(dead_code, reason = "read only by the comparison accessor")
     )]
-    pub(crate) pending: Option<Event>,
-    #[cfg_attr(
-        not(feature = "reference-trace"),
-        expect(dead_code, reason = "read only by the comparison accessor")
-    )]
-    pub(crate) pending_source: Option<SourceId>,
+    pub(crate) pending: Option<PendingEvent>,
     pub(crate) request: Option<InputRequest>,
     pub(crate) seek: Option<SeekIntent>,
 }
@@ -132,13 +129,13 @@ impl RetiredCatalogue {
     }
     /// The event the retired engine produced but the player had not queued.
     #[cfg(feature = "reference-trace")]
-    pub fn pending_event(&self) -> Option<&Event> {
-        self.pending.as_ref()
+    pub fn pending_event(&self) -> Option<&crate::Event> {
+        self.pending.as_ref().map(|pending| &pending.event)
     }
     /// The source of the pending event.
     #[cfg(feature = "reference-trace")]
     pub fn pending_source(&self) -> Option<SourceId> {
-        self.pending_source
+        self.pending.as_ref().map(|pending| pending.source)
     }
     /// The input request the player was waiting on.
     pub fn pending_request(&self) -> Option<&InputRequest> {
@@ -161,11 +158,16 @@ pub(crate) struct RangeSeek<'a> {
     pub(crate) landing: Mp4RangeLanding<'a>,
 }
 
+pub(crate) enum CatalogueChange<'a> {
+    Replace(Selection),
+    ProgressiveSeek(RangeSeek<'a>),
+}
+
 /// Prepared reservations and exclusive borrows make commit allocation-free.
 /// Dropping this transaction leaves both player and candidate unchanged.
 #[derive(Debug)]
-pub struct CatalogueCommit<'a, S: Source> {
-    pub(crate) player: &'a mut Player<S>,
+pub struct CatalogueCommit<'a, S: Source, B: OutputBuffer = ()> {
+    pub(crate) player: &'a mut Playback<S, B>,
     pub(crate) next: &'a mut Option<Mp4Catalogue<S>>,
     pub(crate) selection: Selection,
     pub(crate) epoch: u64,
@@ -173,7 +175,7 @@ pub struct CatalogueCommit<'a, S: Source> {
     pub(crate) cancel: &'a AtomicBool,
     pub(crate) seek: Option<(SeekIntent, Mp4RangeLanding<'a>)>,
 }
-impl<S: Source> CatalogueCommit<'_, S> {
+impl<S: Source, B: OutputBuffer> CatalogueCommit<'_, S, B> {
     /// Where the replacement's outputs will begin. Fails with `Invalid` when the
     /// candidate is gone.
     pub fn boundary(&self) -> Result<CatalogueBoundary> {
@@ -193,7 +195,7 @@ impl<S: Source> CatalogueCommit<'_, S> {
             .engine)
     }
     /// Cancellation here cancels only the replacement attempt. Ordinary
-    /// Player::advance cancellation still tears down the active player.
+    /// playback cancellation still tears down the active player.
     pub fn commit(self) -> Result<RetiredCatalogue> {
         self.commit_with_boundary().map(|(retired, _)| retired)
     }
@@ -224,7 +226,7 @@ impl<S: Source> CatalogueCommit<'_, S> {
             .ok_or(Error::Invalid("validated replacement"))?;
         let retired =
             self.player
-                .commit_mp4_catalogue(next, self.selection, self.epoch, self.queue);
+                .commit_mp4_catalogue(next, self.selection, self.epoch, self.queue)?;
         if let Some(intent) = seek {
             self.player.stage_seek(boundary.source, intent);
         }

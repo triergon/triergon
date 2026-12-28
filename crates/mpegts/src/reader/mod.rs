@@ -10,15 +10,16 @@ use crate::stream::{CarrierObservation, TransportStream};
 use advance::{InFlight, LaneWork};
 use lane::{Lane, StorageScan};
 pub use limits::{
-    AudioEofPolicy, DvbSubtitleTailPolicy, ReaderLimits, UnframedAudioPolicy, UnframedVideo,
+    AudioEofPolicy, DvbSubtitleTailPolicy, ReaderConfig, UnframedAudioPolicy, UnframedVideoPolicy,
 };
-use model::Shared;
 pub use model::{
-    Ac3AccessUnit, AccessUnit, DtsAudioFrame, DtsExtensionFrame, DvbSubtitleUnit, IncompleteVideo,
-    LatmPes, LoasFrame, MpegAudioFrame, MpegPictureCoding, MpegVideoPicture, Packet, PacketClock,
-    PayloadSource, ReaderEvent, SourceEvent, Track, UnframedAudio,
+    Ac3AccessUnit, AccessUnit, DtsAudioFrame, DtsExtensionFrame, DvbSubtitleUnit, FramedSource,
+    LatmPes, LoasFrame, MpegAudioFrame, MpegPictureCoding, MpegVideoPicture, ObservationKind,
+    Packet, PacketClock, PayloadSource, PesSource, ReaderEvent, SourceEvent, SourceEventView,
+    Track, UnframedAudio, UnframedVideo, VideoAccessUnit,
 };
-pub use seek::SeekEntity;
+use model::{ProgramMapEvent, Shared};
+pub use seek::{SeekEntity, SeekOptions};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{ContainerReader, Event, ReaderStep, SeekRequest, TrackId};
 use triergon_core::{
@@ -58,7 +59,6 @@ enum Ending {
 enum PacketTracks {
     All,
     Selected(BudgetVec<u16>),
-    Closed,
 }
 
 /// The input and transport state the reader reads from.
@@ -98,17 +98,25 @@ impl Stream {
 /// event of the stream. It does no I/O. A stream with no framer is reported once
 /// ([`ReaderEvent::Unsupported`]); its PMT and PES still arrive as source events.
 pub struct Reader {
+    session: ReaderSession,
+    run: ReaderRun,
+}
+
+struct ReaderSession {
     pool: Budget,
+    window: usize,
+    limits: ReaderConfig,
+    packet_tracks: PacketTracks,
+}
+
+struct ReaderRun {
     source: SourceId,
     caps: SourceCapabilities,
-    window: usize,
-    limits: ReaderLimits,
-    packet_tracks: PacketTracks,
     transport: Transport,
     lanes: BudgetVec<Lane>,
     tracks: BudgetVec<Track>,
     staged_tracks: BudgetVec<Track>,
-    map: Option<SourceEvent>,
+    map: Option<Shared<ProgramMapEvent>>,
     flight: InFlight,
     lane_work: LaneWork,
     tsid: Option<u16>,
@@ -121,32 +129,12 @@ pub struct Reader {
     continued_entity: bool,
 }
 
-impl std::fmt::Debug for Reader {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Reader")
-            .field("source", &self.source)
-            .field("limits", &self.limits)
-            .field("tracks", &self.lanes.len())
-            .field("finished", &matches!(self.ending, Ending::Finished(_)))
-            .field("failure", &self.healthy().err())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Reader {
-    /// A reader of the transport stream in `source`, charging its state to `pool`, with an input
-    /// window of `input_window` bytes.
-    ///
-    /// Fails with `Invalid` when a count or byte limit in `limits` is zero, `program` is 0 or the
-    /// unlabelled DTS core selection names program 0 or a reserved PID, and when the transport
-    /// limits or the input window are invalid.
-    pub fn new(
-        pool: &Budget,
-        source: SourceId,
-        caps: SourceCapabilities,
-        limits: ReaderLimits,
-        input_window: usize,
-    ) -> Result<Self> {
+impl ReaderSession {
+    #[inline(always)]
+    fn open(&self, source: SourceId, caps: SourceCapabilities) -> Result<ReaderRun> {
+        let pool = &self.pool;
+        let limits = self.limits;
+        let input_window = self.window;
         if let Some(selection) = limits.unlabelled_dts_core
             && (selection.program == 0
                 || !crate::transport::pid::ELEMENTARY.contains(&selection.pid))
@@ -155,13 +143,14 @@ impl Reader {
         }
         if limits.maximum_audio_frame_bytes == 0
             || limits.maximum_dts_hd_pes_bytes == 0
-            || limits.maximum_access_units == 0
             || limits.maximum_pes_per_access_unit == 0
             || limits.elementary_input_window == 0
             || limits.program == Some(0)
         {
             return Err(Error::Invalid("MPEG-TS access-unit reader limits"));
         }
+        limits.transport.validate()?;
+        let input = InputCursor::new(pool, source, caps, input_window)?;
         let mut stream = TransportStream::new_with_program(
             pool.clone(),
             limits.format,
@@ -174,14 +163,9 @@ impl Reader {
         if limits.adts_pes_policy == adts::PesPolicy::ReportUnbounded {
             stream.allow_unbounded_adts();
         }
-        let input = InputCursor::new(pool, source, caps, input_window)?;
-        Ok(Self {
-            pool: pool.clone(),
+        Ok(ReaderRun {
             source,
             caps,
-            window: input_window,
-            limits,
-            packet_tracks: PacketTracks::All,
             transport: Transport::Reading {
                 input,
                 stream: Stream::Open(stream),
@@ -202,6 +186,63 @@ impl Reader {
             continued_entity: false,
         })
     }
+}
+
+impl ReaderRun {
+    fn input(&self) -> Result<&InputCursor> {
+        match &self.transport {
+            Transport::Reading { input, .. } => Ok(input),
+            Transport::Stopped(error) => Err(*error),
+        }
+    }
+
+    fn input_mut(&mut self) -> Result<&mut InputCursor> {
+        match &mut self.transport {
+            Transport::Reading { input, .. } => Ok(input),
+            Transport::Stopped(error) => Err(*error),
+        }
+    }
+
+    fn request(&self) -> Result<InputRequest> {
+        Ok(self.input()?.request())
+    }
+}
+
+impl std::fmt::Debug for Reader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reader")
+            .field("source", &self.run.source)
+            .field("limits", &self.session.limits)
+            .field("tracks", &self.run.lanes.len())
+            .field("finished", &matches!(self.run.ending, Ending::Finished(_)))
+            .field("failure", &self.healthy().err())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Reader {
+    /// A reader of the transport stream in `source`, charging its state to `pool`, with an input
+    /// window of `input_window` bytes.
+    ///
+    /// Fails with `Invalid` when a count or byte limit in `limits` is zero, `program` is 0 or the
+    /// unlabelled DTS core selection names program 0 or a reserved PID, and when the transport
+    /// limits or the input window are invalid.
+    pub fn new(
+        pool: &Budget,
+        source: SourceId,
+        caps: SourceCapabilities,
+        limits: ReaderConfig,
+        input_window: usize,
+    ) -> Result<Self> {
+        let session = ReaderSession {
+            pool: pool.clone(),
+            window: input_window,
+            limits,
+            packet_tracks: PacketTracks::All,
+        };
+        let run = session.open(source, caps)?;
+        Ok(Self { session, run })
+    }
     /// Frame access units only for the supplied elementary PIDs.
     ///
     /// All track metadata and original transport events remain available,
@@ -216,13 +257,13 @@ impl Reader {
         pool: &Budget,
         source: SourceId,
         caps: SourceCapabilities,
-        limits: ReaderLimits,
+        limits: ReaderConfig,
         input_window: usize,
         tracks: &[TrackId],
     ) -> Result<Self> {
         let mut reader = Self::new(pool, source, caps, limits, input_window)?;
         if tracks.len() > limits.transport.streams {
-            return Err(crate::limit(tracks.len(), limits.transport.streams));
+            return Err(Error::Policy("MPEG-TS stream count"));
         }
         let mut selection = BudgetVec::new(pool);
         selection.try_reserve_exact(tracks.len())?;
@@ -241,20 +282,20 @@ impl Reader {
         {
             return Err(Error::Invalid("MPEG-TS packet track selection"));
         }
-        reader.packet_tracks = PacketTracks::Selected(selection);
+        reader.session.packet_tracks = PacketTracks::Selected(selection);
         Ok(reader)
     }
 
     fn selected_track(&self, pid: u16) -> bool {
-        match &self.packet_tracks {
+        match &self.session.packet_tracks {
             PacketTracks::All => true,
             PacketTracks::Selected(selection) => selection.as_slice().binary_search(&pid).is_ok(),
-            PacketTracks::Closed => false,
         }
     }
 
     fn frames_track(&self, pid: u16) -> bool {
         if let Some(track) = self
+            .run
             .seek
             .as_slice()
             .first()
@@ -266,28 +307,22 @@ impl Reader {
     }
 
     pub(crate) fn continuity_source(&self) -> Option<(&InputCursor, Option<&TransportStream>)> {
-        match &self.transport {
+        match &self.run.transport {
             Transport::Reading { input, stream } => Some((input, stream.open())),
             Transport::Stopped(_) => None,
         }
     }
 
     fn input(&self) -> Result<&InputCursor> {
-        match &self.transport {
-            Transport::Reading { input, .. } => Ok(input),
-            Transport::Stopped(error) => Err(*error),
-        }
+        self.run.input()
     }
 
     fn input_mut(&mut self) -> Result<&mut InputCursor> {
-        match &mut self.transport {
-            Transport::Reading { input, .. } => Ok(input),
-            Transport::Stopped(error) => Err(*error),
-        }
+        self.run.input_mut()
     }
 
     fn stream(&self) -> Option<&TransportStream> {
-        match &self.transport {
+        match &self.run.transport {
             Transport::Reading { stream, .. } => stream.open(),
             Transport::Stopped(_) => None,
         }
@@ -295,13 +330,13 @@ impl Reader {
 
     /// Drops the finished transport's storage and keeps the input.
     fn release_transport(&mut self) {
-        if let Transport::Reading { stream, .. } = &mut self.transport {
+        if let Transport::Reading { stream, .. } = &mut self.run.transport {
             *stream = Stream::Released;
         }
     }
     /// Tracks in the active PMT’s stream order. The slice is empty until a map is accepted.
     pub fn tracks(&self) -> &[Track] {
-        self.tracks.as_slice()
+        self.run.tracks.as_slice()
     }
     /// The outstanding input entity, byte offset, length bound and reply token.
     ///
@@ -314,9 +349,9 @@ impl Reader {
     /// token and offset and use the reader’s byte pool.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.input_mut()?.provide(window)?;
-        if self.storage.is_some() && !window.bytes().is_empty() {
+        if self.run.storage.is_some() && !window.bytes().is_empty() {
             // An early reply can add backing storage while a growth audit yields.
-            self.storage = None;
+            self.run.storage = None;
         }
         Ok(())
     }
@@ -327,7 +362,12 @@ impl Reader {
     /// outstanding request. A `Truncated` result also stops the reader.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
         self.healthy()?;
-        if let Some(next) = self.seek_entities.as_deref().and_then(|plan| plan.next()) {
+        if let Some(next) = self
+            .run
+            .seek_entities
+            .as_deref()
+            .and_then(|plan| plan.next())
+        {
             self.queue_entity(
                 source,
                 token,
@@ -335,7 +375,7 @@ impl Reader {
                 next.capabilities(),
                 EntityTransition::Contiguous,
             )?;
-            if let Some(plan) = self.seek_entities.as_deref_mut() {
+            if let Some(plan) = self.run.seek_entities.as_deref_mut() {
                 plan.advance();
             }
             return Ok(());
@@ -346,7 +386,7 @@ impl Reader {
     fn finish_input(&mut self, source: SourceId, token: InputToken) -> Result<()> {
         let input = self.input_mut()?;
         let result = input.finish(source, token);
-        self.caps = input.capabilities();
+        self.run.caps = input.capabilities();
         if let Err(error) = result
             && error == Error::Truncated
         {
@@ -369,12 +409,12 @@ impl Reader {
         transition: EntityTransition,
     ) -> Result<()> {
         self.healthy()?;
-        if self.seek_entities.is_some() {
+        if self.run.seek_entities.is_some() {
             return Err(Error::Invalid(
                 "MPEG-TS entity continuation is managed by seek",
             ));
         }
-        if !self.seek.is_empty() {
+        if !self.run.seek.is_empty() {
             return Err(Error::Unsupported("MPEG-TS seek across entities"));
         }
         self.queue_entity(source, token, next, capabilities, transition)
@@ -388,24 +428,24 @@ impl Reader {
         capabilities: SourceCapabilities,
         transition: EntityTransition,
     ) -> Result<()> {
-        if !matches!(self.ending, Ending::Open) {
+        if !matches!(self.run.ending, Ending::Open) {
             return Err(Error::Invalid(
                 "MPEG-TS entity completion already specified",
             ));
         }
-        if self.source == next {
+        if self.run.source == next {
             return Err(Error::SourceMismatch);
         }
         token.request().checked_add(1).ok_or(Error::Overflow)?;
         self.finish_input(source, token)?;
-        self.ending = Ending::Continues(NextEntity {
+        self.run.ending = Ending::Continues(NextEntity {
             source: next,
             capabilities,
             transition,
         });
-        self.continued_entity = true;
-        if self.seek_entities.is_none() {
-            self.seek_index = None;
+        self.run.continued_entity = true;
+        if self.run.seek_entities.is_none() {
+            self.run.seek_index = None;
         }
         Ok(())
     }
@@ -426,48 +466,45 @@ impl Reader {
         });
         Ok(())
     }
-    /// Release reader-owned state, including the packet selection. Previously
-    /// returned packets and events remain valid.
+    /// Release reader-owned state, including the packet selection, and close the
+    /// reader permanently. Previously returned packets and events remain valid.
     pub fn close(&mut self) {
         self.stop(Error::Closed);
-        if matches!(self.packet_tracks, PacketTracks::Selected(_)) {
-            self.packet_tracks = PacketTracks::Closed;
-        }
+        self.session.packet_tracks = PacketTracks::All;
     }
     /// Restart the current entity with fresh transport state and a new generation.
-    /// A closed reader with an explicit packet selection cannot be reset.
+    /// A closed reader returns `Closed`.
     pub fn reset(&mut self) -> Result<InputRequest> {
-        if matches!(self.packet_tracks, PacketTracks::Closed) {
+        if matches!(self.run.transport, Transport::Stopped(Error::Closed)) {
             return Err(Error::Closed);
         }
-        let mut next = Self::new(&self.pool, self.source, self.caps, self.limits, self.window)?;
+        let next = self.session.open(self.run.source, self.run.caps)?;
         let request = next.request()?;
-        std::mem::swap(&mut next.packet_tracks, &mut self.packet_tracks);
-        *self = next;
+        self.run = next;
         Ok(request)
     }
     fn healthy(&self) -> Result<()> {
-        match self.transport {
+        match self.run.transport {
             Transport::Stopped(error) => Err(error),
             Transport::Reading { .. } => Ok(()),
         }
     }
     fn stop(&mut self, error: Error) {
-        self.transport = Transport::Stopped(error);
-        self.lanes = BudgetVec::new(&self.pool);
-        self.tracks = BudgetVec::new(&self.pool);
-        self.staged_tracks = BudgetVec::new(&self.pool);
-        self.flight = InFlight::Idle;
-        self.map = None;
-        self.lane_work = LaneWork::Idle;
-        self.boundary = None;
-        if let Ending::Continues(_) = self.ending {
-            self.ending = Ending::Open;
+        self.run.transport = Transport::Stopped(error);
+        self.run.lanes = BudgetVec::new(&self.session.pool);
+        self.run.tracks = BudgetVec::new(&self.session.pool);
+        self.run.staged_tracks = BudgetVec::new(&self.session.pool);
+        self.run.flight = InFlight::Idle;
+        self.run.map = None;
+        self.run.lane_work = LaneWork::Idle;
+        self.run.boundary = None;
+        if let Ending::Continues(_) = self.run.ending {
+            self.run.ending = Ending::Open;
         }
-        self.storage = None;
-        self.seek = BudgetVec::new(&self.pool);
-        self.seek_index = None;
-        self.seek_entities = None;
+        self.run.storage = None;
+        self.run.seek = BudgetVec::new(&self.session.pool);
+        self.run.seek_index = None;
+        self.run.seek_entities = None;
     }
     /// Advances within `work` to the next packet, other source event or progress step.
     ///
@@ -502,10 +539,7 @@ impl Reader {
     }
 }
 
-impl ContainerReader for Reader {
-    type Packet = Packet;
-    type Track = Track;
-    type Other = ReaderEvent;
+impl triergon_core::source::InputReceiver for Reader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         Self::provide(self, window)
     }
@@ -515,6 +549,13 @@ impl ContainerReader for Reader {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         Self::fail(self, source, token, failure)
     }
+}
+
+impl ContainerReader for Reader {
+    type Packet = Packet;
+    type Track = Track;
+    type Other = ReaderEvent;
+
     fn reset(&mut self) -> Result<InputRequest> {
         Self::reset(self)
     }
@@ -525,12 +566,12 @@ impl ContainerReader for Reader {
         Self::request_seek(self, request)
     }
     fn track_count(&self) -> usize {
-        self.tracks.len()
+        self.run.tracks.len()
     }
     fn track(&self, index: usize) -> Option<&Track> {
-        self.tracks.as_slice().get(index)
+        self.run.tracks.as_slice().get(index)
     }
     fn capabilities(&self) -> SourceCapabilities {
-        self.caps
+        self.run.caps
     }
 }

@@ -1,6 +1,9 @@
 //! Scalefactor bands: ISO/IEC 11172-3 Table B.8, ISO/IEC 13818-3 Table B.2 and the
 //! MPEG-2.5 extension to 11.025, 12 and 8 kHz.
 
+/// The lines a mixed block keeps long: its two lowest subbands.
+pub(crate) const MIXED_LONG_LINES: usize = 36;
+
 /// Scalefactor band boundaries of one sample rate, in spectral lines.
 #[derive(Debug)]
 pub(crate) struct Bands {
@@ -33,6 +36,20 @@ impl Bands {
     /// Lines of short band `b` within one window.
     pub(crate) fn short_band(&self, b: usize) -> core::ops::Range<usize> {
         usize::from(self.short[b])..usize::from(self.short[b + 1])
+    }
+
+    /// The first short band at or beyond the mixed block's long lines.
+    pub(crate) fn first_mixed_short_band(&self) -> usize {
+        (0..13)
+            .find(|&band| 3 * usize::from(self.short[band]) >= MIXED_LONG_LINES)
+            .unwrap_or(13)
+    }
+
+    /// Lines of short band `band` and `window` in the coded spectrum.
+    pub(crate) fn short_window(&self, band: usize, window: usize) -> core::ops::Range<usize> {
+        let lines = self.short_band(band);
+        let start = 3 * lines.start + window * lines.len();
+        start..start + lines.len()
     }
 }
 

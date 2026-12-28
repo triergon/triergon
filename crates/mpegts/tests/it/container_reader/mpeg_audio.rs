@@ -1,8 +1,9 @@
 use super::{
-    AccessUnit, CodecId, Drive, Error, Event, PID, PacketInfo, ReaderEvent, ReaderLimits,
-    TraceEvent, TrackInfo, Transport,
+    AccessUnit, CodecId, Drive, Error, Event, PID, PacketInfo, ReaderConfig, ReaderEvent,
+    TrackInfo, Transport,
 };
 use triergon_framing::mpeg_audio::{MpegLayer, MpegVersion};
+use triergon_mpegts::reader::SourceEventView;
 
 fn silence<const N: usize>(header: [u8; 4]) -> [u8; N] {
     let mut frame = [0; N];
@@ -53,7 +54,7 @@ fn frames_all_mpeg_audio_layers_and_preserves_source_bytes_and_clocks() {
             Some(93_000),
         );
         for (window, work) in [(1, 1), (4096, 4096)] {
-            let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), window, work);
+            let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), window, work);
             let mut index = 0;
             while let Some(event) = reader.next().unwrap() {
                 let Event::Packet(packet) = event else {
@@ -97,7 +98,7 @@ fn complete_frames_share_pes_backing() {
     let mut ts = Transport::new();
     ts.tables(&[(0x03, PID, &[])], 0);
     ts.pes(PID, 0xc0, &frame, Some(90_000), None);
-    let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), 4096, 4096);
+    let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), 4096, 4096);
     let packet = loop {
         match reader.next().unwrap() {
             Some(Event::Packet(packet)) => break packet,
@@ -105,7 +106,7 @@ fn complete_frames_share_pes_backing() {
             _ => panic!("expected an MPEG audio frame before EOF"),
         }
     };
-    let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+    let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
         panic!("expected original PES");
     };
     assert!(
@@ -121,7 +122,7 @@ fn fractional_sample_duration_remains_exact() {
     let mut ts = Transport::new();
     ts.tables(&[(0x03, PID, &[])], 0);
     ts.pes(PID, 0xc0, &frame, Some(90_000), None);
-    let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), 4096, 4096);
+    let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), 4096, 4096);
     let packet = loop {
         match reader.next().unwrap() {
             Some(Event::Packet(packet)) => break packet,
@@ -169,9 +170,9 @@ fn malformed_or_unsupported_input_cannot_produce_a_complete_frame() {
         let mut ts = Transport::new();
         ts.tables(&[(0x03, PID, &[])], 0);
         ts.pes(PID, stream_id, payload, Some(90_000), None);
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             maximum_audio_frame_bytes: 256,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let mut reader = Drive::new(&ts.bytes, limits, 1, 1);
         loop {
@@ -213,7 +214,7 @@ fn confirms_free_format_spacing_across_pes_and_preserves_padding_and_clocks() {
         (fourth.as_slice(), None),
     ];
     for (window, work) in [(1, 1), (4096, 4096)] {
-        let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), window, work);
+        let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), window, work);
         let mut index = 0;
         let mut offset = 0;
         while let Some(event) = reader.next().unwrap() {
@@ -264,7 +265,7 @@ fn free_format_layer_one_padding_uses_four_byte_slots() {
         None,
         None,
     );
-    let mut reader = Drive::new(&ts.bytes, ReaderLimits::default(), 8, 8);
+    let mut reader = Drive::new(&ts.bytes, ReaderConfig::default(), 8, 8);
     let mut lengths = Vec::new();
     while let Some(event) = reader.next().unwrap() {
         if let Event::Packet(packet) = event {
@@ -295,9 +296,9 @@ fn free_format_needs_two_spacings_and_reports_a_truncated_last_frame() {
         let mut ts = Transport::new();
         ts.tables(&[(0x03, PID, &[])], 0);
         ts.pes(PID, 0xc0, payload, None, None);
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             maximum_audio_frame_bytes: maximum,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let mut reader = Drive::new(&ts.bytes, limits, 1, 1);
         let mut count = 0;

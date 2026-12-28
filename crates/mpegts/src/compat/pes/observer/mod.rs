@@ -2,24 +2,25 @@
 //!
 //! Assembly uses actual carrier starts, declared lengths and logical EOF.
 //! Each packet retains those boundaries and the source extents of its payload.
-use crate::pes::{HEADER_MAX, PesHeader, stream_id};
+use crate::compat::check_cancel;
+use crate::pes::{HeaderBuffer, PesHeader, stream_id};
 use crate::psi::{ElementaryStream, stream_type};
 use crate::transport::TransportPacket;
 use crate::{AssemblyStep, ParseLimits, SourceEpochs, SourceRange, checked_pid};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::container::{CodecId, MediaKind, TrackInfo};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation, WorkBudget,
 };
 
-// Public option data in the reference's doc/demuxers.texi, not a parser
-// implementation. This operation leaves cap-boundary/split contexts unsupported
-// rather than changing the reference buffer or guessing their packet shape.
+/// The payload size at which the reference splits a PES by default, as its demuxer
+/// documentation gives it. A PES that would reach it is refused.
 const DEFAULT_PACKET_CAP: usize = 204_800;
 
 mod audio;
 mod body;
 mod compact;
+mod delivery;
 mod dvb;
 mod emit;
 mod header;
@@ -28,7 +29,9 @@ mod pes_list;
 mod ready;
 pub use audio::{PrivateAudioCarriage, PrivateAudioDescriptors};
 pub use compact::{CompactPayload, DemuxSpanView, DemuxSpanViews, PayloadCursor};
+pub use delivery::{CompactDemuxObserver, FeedObserver};
 pub use dvb::DvbSubtitlesDescriptors;
+pub(crate) use input::has_pcr_discontinuity;
 pub(crate) use pes_list::ListGrowth;
 use pes_list::PesList;
 
@@ -53,6 +56,23 @@ pub struct DemuxScope {
     pub epochs: SourceEpochs,
 }
 
+impl DemuxScope {
+    fn validate(self, limits: ParseLimits) -> Result<()> {
+        if self.program == 0 {
+            return Err(Error::Invalid(
+                "PES observer requires a nonzero program number",
+            ));
+        }
+        checked_pid(self.pid)?;
+        limits.validate().map(|_| ())
+    }
+    /// Whether the scope is AVC video on the first video stream ID, the only stream that
+    /// damaged carriers are recovered for.
+    pub(crate) fn is_avc(self) -> bool {
+        self.stream_type == stream_type::H264 && self.stream_id == stream_id::VIDEO_FIRST
+    }
+}
+
 /// A carriage `DemuxObserver::new_registered` cuts: one PMT stream type with one PES
 /// stream ID. It names the PES carriage only; the payload is not parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +95,14 @@ impl RegisteredCarriage {
     /// The PES stream ID this carriage requires: the first video or the first audio stream.
     pub fn stream_id(self) -> u8 {
         self.signature().1
+    }
+
+    /// The carriage of a PMT entry with `stream_type`, when that type alone names one.
+    #[inline]
+    pub(crate) fn from_stream_type(stream_type: u8) -> Option<Self> {
+        [Self::Avc, Self::Hevc, Self::AacAdts, Self::AacLatm]
+            .into_iter()
+            .find(|carriage| carriage.stream_type() == stream_type)
     }
 
     fn signature(self) -> (u8, u8) {
@@ -205,7 +233,7 @@ impl DemuxSpan {
 /// a validated `Pes` and not an access unit. `position` can name the carrier of the last
 /// PES start even when the payload begins in a later carrier.
 #[derive(Debug)]
-pub struct DemuxPacket {
+pub struct DemuxPacket<P = BudgetVec<DemuxSpan>> {
     /// The program number of the observed scope.
     pub program: u16,
     /// The 13-bit PID of the observed scope.
@@ -238,88 +266,48 @@ pub struct DemuxPacket {
     /// Total payload bytes across `spans`.
     pub payload_len: usize,
     /// The payload spans in stream order.
-    pub spans: BudgetVec<DemuxSpan>,
+    pub spans: P,
 }
 pub(super) const PES_CORRUPT: u32 = 2;
 
-impl DemuxPacket {
+impl<P> DemuxPacket<P> {
     /// Whether the demuxer marks the payload damaged or incomplete.
     #[inline]
     pub const fn is_corrupt(&self) -> bool {
         self.flags & PES_CORRUPT != 0
     }
 
-    /// The payload bytes, one slice per span, in stream order.
-    pub fn payload(&self) -> impl Iterator<Item = &[u8]> {
-        self.spans.as_slice().iter().map(AsRef::as_ref)
-    }
     /// The causal header when its timestamps apply to this payload.
     pub fn time_header(&self) -> Option<&PesHeader> {
         self.time_header_applies.then_some(&self.source_header)
     }
 }
 
-/// A [`DemuxPacket`] whose payload stores runs of whole TS188 carriers as one record each
-/// ([`CompactPayload`]); it reports the same header, spans and carrier facts.
-#[derive(Debug)]
-pub struct CompactDemuxPacket {
-    /// The program number of the observed scope.
-    pub program: u16,
-    /// The 13-bit PID of the observed scope.
-    pub pid: u16,
-    /// Where the carrier that started the packet begins in the source.
-    pub source_origin: SourceLocation,
-    /// The clock and configuration epochs of the observed scope.
-    pub source_epochs: SourceEpochs,
-    /// The demuxer's byte position of the packet: the carrier that started it, under the input's
-    /// position basis.
-    pub position: i64,
-    /// The demuxer's packet flags: 2 marks a corrupt or incomplete packet, otherwise 0.
-    pub flags: u32,
-    /// The demuxer's duration in 90 kHz ticks, or 0 when it reports none.
-    pub duration90_raw: i64,
-    /// The PES stream ID, kept on continuations.
-    pub stream_id: u8,
-    /// Why the packet ended.
-    pub boundary: DemuxBoundary,
-    /// What the payload holds.
-    pub payload_kind: DemuxPayloadKind,
-    /// The original causal PES header, kept even when its timestamps do not apply.
-    pub source_header: PesHeader,
-    /// Where the causal header's bytes lie in the source.
-    pub header_source_ranges: BudgetVec<SourceRange>,
-    /// Whether the timestamps of `source_header` apply to this payload; `false` for a headerless
-    /// continuation.
-    pub time_header_applies: bool,
-    /// Total payload bytes across `payload`.
-    pub payload_len: usize,
-    /// The payload spans as borrowed range views.
-    pub payload: CompactPayload,
+impl DemuxPacket {
+    /// The payload bytes, one slice per span, in stream order.
+    pub fn payload(&self) -> impl Iterator<Item = &[u8]> {
+        self.spans.as_slice().iter().map(AsRef::as_ref)
+    }
 }
 
-impl CompactDemuxPacket {
-    /// Original causal header when its time fields apply to this payload.
-    pub fn time_header(&self) -> Option<&PesHeader> {
-        self.time_header_applies.then_some(&self.source_header)
+/// A [`DemuxPacket`] whose payload stores runs of whole TS188 carriers as one record each
+/// ([`CompactPayload`]); it reports the same header, spans and carrier facts.
+pub type CompactDemuxPacket = DemuxPacket<CompactPayload>;
+
+pub(crate) trait PublishedPayload {
+    fn from_spans(spans: BudgetVec<DemuxSpan>, logical: usize, grouped: bool) -> Self;
+}
+
+impl PublishedPayload for BudgetVec<DemuxSpan> {
+    fn from_spans(spans: BudgetVec<DemuxSpan>, logical: usize, grouped: bool) -> Self {
+        debug_assert!(!grouped && spans.len() == logical);
+        spans
     }
-    fn into_owned(self) -> Result<DemuxPacket> {
-        Ok(DemuxPacket {
-            program: self.program,
-            pid: self.pid,
-            source_origin: self.source_origin,
-            source_epochs: self.source_epochs,
-            position: self.position,
-            flags: self.flags,
-            duration90_raw: self.duration90_raw,
-            stream_id: self.stream_id,
-            boundary: self.boundary,
-            payload_kind: self.payload_kind,
-            source_header: self.source_header,
-            header_source_ranges: self.header_source_ranges,
-            time_header_applies: self.time_header_applies,
-            payload_len: self.payload_len,
-            spans: self.payload.into_owned_spans()?,
-        })
+}
+
+impl PublishedPayload for CompactPayload {
+    fn from_spans(spans: BudgetVec<DemuxSpan>, logical: usize, grouped: bool) -> Self {
+        Self::new(spans, logical, grouped)
     }
 }
 
@@ -368,7 +356,7 @@ enum CarrierStep {
     Drained = 3,
 }
 
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 #[derive(Debug)]
 struct Pending {
     context: SourceContext,
@@ -380,6 +368,16 @@ struct Pending {
 }
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Pending>() == 136 && align_of::<Pending>() == 8);
+/// A step that needs the pushed carrier ran without one.
+const NO_PENDING: Error = Error::Internal("PES observer input missing");
+/// A step that needs the carrier's payload ran without one.
+const NO_PAYLOAD: Error = Error::Internal("PES observer payload missing");
+impl Pending {
+    #[inline]
+    fn payload(&self) -> Result<&Bytes> {
+        self.payload.as_ref().ok_or(NO_PAYLOAD)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Arena {
@@ -448,18 +446,14 @@ enum PayloadFormat {
 }
 
 // Owned and compact payloads and their nonempty spans are bounded by DEFAULT_PACKET_CAP.
-// Keep both counters in the ordinary byte-count word on 64-bit targets.
 #[derive(Debug, Default)]
 #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
 struct PayloadExtent {
-    #[cfg(target_pointer_width = "64")]
     bytes: u32,
-    #[cfg(target_pointer_width = "64")]
     spans: u32,
-    #[cfg(not(target_pointer_width = "64"))]
-    bytes: usize,
 }
-const _: () = assert!(size_of::<PayloadExtent>() == size_of::<usize>());
+const _: () = assert!(size_of::<PayloadExtent>() == 8);
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(align_of::<PayloadExtent>() == align_of::<usize>());
 const _: () = assert!(size_of::<PayloadFormat>() == size_of::<bool>());
 
@@ -476,7 +470,7 @@ pub struct DemuxObserver {
     last_input: Option<(u64, u64)>,
     origin: Option<SourceLocation>,
     declared_total: Option<usize>,
-    body_limit: Option<usize>,
+    body_remaining: Option<usize>,
     pending: Option<Pending>,
     header: Option<PesHeader>,
     demux_input: Option<crate::compat::input::InputBinding>,
@@ -491,9 +485,7 @@ pub struct DemuxObserver {
     limits: ParseLimits,
     media_position_base: u64,
     position: i64,
-    raw_header: [u8; HEADER_MAX],
-    header_used: usize,
-    header_target: usize,
+    raw_header: HeaderBuffer,
     payload_extent: PayloadExtent,
     previous_counter: Option<u8>,
     ended: bool,
@@ -511,50 +503,23 @@ pub struct DemuxObserver {
 const _: () = assert!(size_of::<DemuxObserver>() == 960 && align_of::<DemuxObserver>() == 8);
 impl DemuxObserver {
     fn payload_len(&self) -> usize {
-        #[cfg(target_pointer_width = "64")]
-        {
-            self.payload_extent.bytes as usize
-        }
-        #[cfg(not(target_pointer_width = "64"))]
-        {
-            self.payload_extent.bytes
-        }
+        self.payload_extent.bytes as usize
     }
     fn span_count(&self) -> usize {
-        #[cfg(target_pointer_width = "64")]
-        {
-            self.payload_extent.spans as usize
-        }
-        #[cfg(not(target_pointer_width = "64"))]
-        {
-            self.spans.len()
-        }
+        self.payload_extent.spans as usize
     }
     fn groups_payload_runs(&self) -> bool {
-        // Narrow targets keep ordinary storage rather than enlarge the
-        // charged observer or rescan records to recover the logical count.
-        cfg!(target_pointer_width = "64") && self.payload_format == PayloadFormat::Compact
+        self.payload_format == PayloadFormat::Compact
     }
-    fn set_payload_len(&mut self, bytes: usize) {
-        debug_assert!(bytes <= DEFAULT_PACKET_CAP);
-        #[cfg(target_pointer_width = "64")]
-        {
-            self.payload_extent.bytes = bytes as u32;
-        }
-        #[cfg(not(target_pointer_width = "64"))]
-        {
-            self.payload_extent.bytes = bytes;
+    fn append_payload_bytes(&mut self, count: usize) {
+        debug_assert!(self.payload_len() + count <= DEFAULT_PACKET_CAP);
+        self.payload_extent.bytes += count as u32;
+        if let Some(remaining) = &mut self.body_remaining {
+            *remaining -= count;
         }
     }
     fn add_spans(&mut self, count: usize) {
-        #[cfg(target_pointer_width = "64")]
-        {
-            self.payload_extent.spans += count as u32;
-        }
-        #[cfg(not(target_pointer_width = "64"))]
-        {
-            let _ = count;
-        }
+        self.payload_extent.spans += count as u32;
     }
     fn reset_payload_extent(&mut self) {
         self.payload_extent = PayloadExtent::default();
@@ -568,13 +533,7 @@ impl DemuxObserver {
         budget: Budget,
         limits: ParseLimits,
     ) -> Result<Self> {
-        if scope.program == 0 {
-            return Err(Error::Invalid(
-                "PES observer requires a nonzero program number",
-            ));
-        }
-        checked_pid(scope.pid)?;
-        limits.validate()?;
+        scope.validate(limits)?;
         let (stream_type, stream_id) = carriage.signature();
         if scope.stream_type != stream_type {
             return Err(Error::Invalid(
@@ -586,30 +545,11 @@ impl DemuxObserver {
                 "PES stream ID is unsupported for the registered carriage",
             ));
         }
-        Self::admitted(scope, budget, limits)
+        Ok(Self::admitted(scope, budget, limits))
     }
 
-    /// An observer of AVC video on the scope's PID: stream type 0x1B with stream ID 0xE0.
-    ///
-    /// Fails with `Invalid` for program 0, a PID above 0x1FFE or invalid `limits`, and with
-    /// `Unsupported` for another stream type or stream ID.
-    pub fn new(scope: DemuxScope, budget: Budget, limits: ParseLimits) -> Result<Self> {
-        if scope.program == 0 {
-            return Err(Error::Invalid(
-                "PES observer requires a nonzero program number",
-            ));
-        }
-        checked_pid(scope.pid)?;
-        if scope.stream_type != stream_type::H264 || scope.stream_id != stream_id::VIDEO_FIRST {
-            return Err(Error::Unsupported(
-                "AVC PES requires PMT stream type 0x1b and PES stream ID 0xe0",
-            ));
-        }
-        limits.validate()?;
-        Self::admitted(scope, budget, limits)
-    }
-    fn admitted(scope: DemuxScope, budget: Budget, limits: ParseLimits) -> Result<Self> {
-        Ok(Self {
+    fn admitted(scope: DemuxScope, budget: Budget, limits: ParseLimits) -> Self {
+        Self {
             scope,
             private_audio: None,
             demux_input: None,
@@ -630,19 +570,17 @@ impl DemuxObserver {
             time_base: TimeBase::Held,
             origin: None,
             position: 0,
-            raw_header: [0; HEADER_MAX],
-            header_used: 0,
-            header_target: 6,
+            raw_header: HeaderBuffer::new(),
             header: None,
             declared_total: None,
-            body_limit: None,
+            body_remaining: None,
             time_header_applies: false,
             corrupt: false,
             payload_extent: PayloadExtent::default(),
             growth: None,
             emission: None,
             fault: None,
-        })
+        }
     }
     /// Binds the observer to the cursor `context` was read from, once and before any carrier;
     /// every later push and poll then names that cursor ([`Self::push_with_input`],
@@ -730,8 +668,8 @@ impl DemuxObserver {
     /// is drained, `Yield` when `work` is spent, or `Finished` after logical EOF.
     ///
     /// Fails with `Invalid` when the observer is bound to an input (use
-    /// [`poll_with_input`](Self::poll_with_input)) or delivers compact payloads, with `Unsupported`
-    /// for a context outside the demuxer contract this observer reproduces, with `Limit` beyond
+    /// [`poll_with_input`](Self::poll_with_input)), with `Unsupported` for a context outside the
+    /// demuxer contract this observer reproduces, with `Limit` beyond
     /// its limits, and with `Cancelled` when `cancel` is set. Any error other than `Backpressure`,
     /// `Allocation` or `Cancelled` is returned by every later poll.
     pub fn poll(
@@ -739,7 +677,7 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxPacket>> {
-        self.poll_bound(work, cancel, None)
+        self.poll_payload_bound(work, cancel, None)
     }
     /// As [`poll`](Self::poll), for an observer bound to `input` with
     /// [`bind_input`](Self::bind_input).
@@ -751,23 +689,8 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxPacket>> {
-        self.poll_bound(work, cancel, Some(input))
+        self.poll_payload_bound(work, cancel, Some(input))
     }
-    pub(crate) fn poll_bound(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        input: Option<&triergon_core::InputCursor>,
-    ) -> Result<AssemblyStep<DemuxPacket>> {
-        let output = self.poll_payload_bound(work, cancel, input, false)?;
-        Ok(match output {
-            AssemblyStep::Output(packet) => AssemblyStep::Output(packet.into_owned()?),
-            AssemblyStep::NeedPayload => AssemblyStep::NeedPayload,
-            AssemblyStep::Yield => AssemblyStep::Yield,
-            AssemblyStep::Finished => AssemblyStep::Finished,
-        })
-    }
-
     /// Hands back the span list of a packet this observer emitted once its
     /// payload has been consumed ([`PayloadCursor::into_spans`]), so the next
     /// PES fills it without allocating. Admission, payload runs and growth
@@ -782,9 +705,7 @@ impl DemuxObserver {
     pub fn reuse_header_ranges(&mut self, ranges: BudgetVec<SourceRange>) {
         self.output_header.reuse(ranges);
     }
-    /// Select compact payload delivery on a fresh, inactive observer. Ordinary
-    /// polling remains the default; compact delivery uses the explicit methods below.
-    pub fn enable_compact_payloads(&mut self) -> Result<()> {
+    fn select_compact_payloads(&mut self) -> Result<()> {
         if self.active
             || self.last_input.is_some()
             || self.ended
@@ -804,46 +725,14 @@ impl DemuxObserver {
         Ok(())
     }
 
-    /// Whether delivery uses the explicit compact polling methods.
-    pub fn uses_compact_payloads(&self) -> bool {
-        self.payload_format == PayloadFormat::Compact
-    }
-
-    /// Poll after selecting compact delivery, with the ordinary work and
-    /// cancellation boundaries. A mismatched polling mode leaves state intact.
-    pub fn poll_compact_payload(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<CompactDemuxPacket>> {
-        self.poll_payload_bound(work, cancel, None, true)
-    }
-    /// Return the next compact packet or progress step within the supplied work grant.
-    /// Uses the compact polling mode and requires the bound source cursor. Mode or
-    /// cursor mismatches are refused before assembly advances.
-    pub fn poll_compact_payload_with_input(
-        &mut self,
-        input: &triergon_core::InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<CompactDemuxPacket>> {
-        self.poll_payload_bound(work, cancel, Some(input), true)
-    }
-
-    fn poll_payload_bound(
+    pub(crate) fn poll_payload_bound<P: PublishedPayload>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
         input: Option<&triergon_core::InputCursor>,
-        compact: bool,
-    ) -> Result<AssemblyStep<CompactDemuxPacket>> {
-        if compact != (self.payload_format == PayloadFormat::Compact) {
-            return Err(Error::Invalid("PES payload polling representation"));
-        }
+    ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         self.validate_input(input)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if let Some(error) = self.fault {
             return Err(error);
         }
@@ -854,22 +743,20 @@ impl DemuxObserver {
         result
     }
 
-    fn poll_inner(
+    fn poll_inner<P: PublishedPayload>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<CompactDemuxPacket>> {
+    ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if work.remaining() == 0 {
                 return Ok(AssemblyStep::Yield);
             }
-            if self.emission.is_some() {
-                return self.poll_emit(work, cancel);
+            if let Some(emission) = self.emission {
+                return self.poll_emit(emission, work, cancel);
             }
-            if self.active && self.header.is_some() && self.body_limit == Some(self.payload_len()) {
+            if self.active && self.header.is_some() && self.body_remaining == Some(0) {
                 if self.pending.as_ref().is_some_and(|pending| {
                     pending.step == CarrierStep::Drained
                         || pending
@@ -882,7 +769,7 @@ impl DemuxObserver {
                 self.schedule(DemuxBoundary::FiniteLength, false, false)?;
                 continue;
             }
-            if self.pending.is_none() {
+            let Some(pending) = &self.pending else {
                 if !self.ended {
                     return Ok(AssemblyStep::NeedPayload);
                 }
@@ -891,14 +778,8 @@ impl DemuxObserver {
                 }
                 self.schedule(DemuxBoundary::LogicalEof, false, false)?;
                 continue;
-            }
-            if self
-                .pending
-                .as_ref()
-                .ok_or(Error::Invalid("PES observer input missing"))?
-                .step
-                < CarrierStep::Started
-            {
+            };
+            if pending.step < CarrierStep::Started {
                 if !self.poll_start(work)? {
                     return Ok(AssemblyStep::Yield);
                 }
@@ -953,53 +834,15 @@ mod tests {
     }
 
     #[test]
-    fn compact_accounting_keeps_the_charged_observer_layout() {
-        #[expect(
-            dead_code,
-            reason = "field layout fixes the ordinary observer's charged inline footprint"
-        )]
-        struct OwnedObserverLayout {
-            scope: DemuxScope,
-            private_audio: Option<PrivateAudioCarriage>,
-            demux_input: Option<crate::compat::input::InputBinding>,
-            dvb_subtitles: bool,
-            budget: Budget,
-            limits: ParseLimits,
-            pending: Option<Pending>,
-            ended: bool,
-            last_input: Option<(u64, u64)>,
-            entity_first: bool,
-            media_position_base: u64,
-            previous_counter: Option<u8>,
-            active: bool,
-            follow: Follow,
-            time_base: TimeBase,
-            origin: Option<SourceLocation>,
-            position: i64,
-            raw_header: [u8; HEADER_MAX],
-            header_used: usize,
-            header_target: usize,
-            header: Option<PesHeader>,
-            declared_total: Option<usize>,
-            body_limit: Option<usize>,
-            time_header_applies: bool,
-            corrupt: bool,
-            payload_len: usize,
-            header_ranges: BudgetVec<SourceRange>,
-            spans: PesList<DemuxSpan>,
-            output_header: PesList<SourceRange>,
-            growth: Option<Growth>,
-            emission: Option<Emission>,
-            fault: Option<Error>,
-        }
-        assert_eq!(size_of::<DemuxObserver>(), size_of::<OwnedObserverLayout>());
-        assert_eq!(
-            align_of::<DemuxObserver>(),
-            align_of::<OwnedObserverLayout>()
-        );
+    fn compact_accounting_preserves_the_observer_alignment_and_niche() {
         assert_eq!(
             size_of::<Option<DemuxObserver>>(),
-            size_of::<Option<OwnedObserverLayout>>()
+            size_of::<DemuxObserver>()
+        );
+        #[cfg(all(target_arch = "arm", target_pointer_width = "32"))]
+        assert_eq!(
+            (size_of::<DemuxObserver>(), align_of::<DemuxObserver>()),
+            (776, 8)
         );
     }
 
@@ -1036,7 +879,7 @@ mod tests {
             configuration: 0,
             clock: 0,
         };
-        let observer = DemuxObserver::new(
+        let observer = DemuxObserver::new_registered(
             DemuxScope {
                 program: 1,
                 pid: 256,
@@ -1045,6 +888,7 @@ mod tests {
                 entity: SourceId(1),
                 epochs,
             },
+            RegisteredCarriage::Avc,
             pool.clone(),
             ParseLimits::default(),
         )
@@ -1088,7 +932,7 @@ mod tests {
                     let pool = Budget::new(8192).unwrap();
                     let (mut observer, context) = body_observer(&pool);
                     if compact {
-                        observer.enable_compact_payloads().unwrap();
+                        observer.select_compact_payloads().unwrap();
                     }
                     let mut packet = body_carrier(&pool, 178, 564, 0);
                     let prefix = if format == crate::PacketFormat::M2ts192 {
@@ -1108,11 +952,10 @@ mod tests {
                     let original = packet.source.clone();
                     observer.push(packet, context).unwrap();
                     assert!(matches!(
-                        observer.poll_payload_bound(
+                        observer.poll_payload_bound::<CompactPayload>(
                             &mut WorkBudget::new(0),
                             &AtomicBool::new(true),
                             None,
-                            compact,
                         ),
                         Err(Error::Cancelled)
                     ));
@@ -1126,11 +969,10 @@ mod tests {
                     );
                     assert!(matches!(
                         observer
-                            .poll_payload_bound(
+                            .poll_payload_bound::<CompactPayload>(
                                 &mut WorkBudget::new(0),
                                 &AtomicBool::new(false),
                                 None,
-                                compact,
                             )
                             .unwrap(),
                         AssemblyStep::Yield
@@ -1138,11 +980,10 @@ mod tests {
                     let mut output = None;
                     for _ in 0..4096 {
                         match observer
-                            .poll_payload_bound(
+                            .poll_payload_bound::<CompactPayload>(
                                 &mut WorkBudget::new(quantum),
                                 &AtomicBool::new(false),
                                 None,
-                                compact,
                             )
                             .unwrap()
                         {
@@ -1158,7 +999,7 @@ mod tests {
                     assert_eq!(packet.position, 564 + prefix as i64);
                     assert_eq!(packet.boundary, DemuxBoundary::FiniteLength);
                     assert_eq!(packet.payload_len, 175);
-                    let spans = packet.payload.spans().collect::<Vec<_>>();
+                    let spans = packet.spans.spans().collect::<Vec<_>>();
                     assert_eq!(spans.len(), 1);
                     assert_eq!(
                         spans[0].source,
@@ -1297,6 +1138,33 @@ mod tests {
         assert!(observer.spans.is_empty());
     }
 
+    fn assert_full_carrier_body(
+        span: &DemuxSpan,
+        payload: &Bytes,
+        context: SourceContext,
+        count: usize,
+    ) {
+        assert!(span.backing_bytes().shares_storage_with(payload));
+        assert_eq!(span.as_ref(), &payload.as_ref()[9..9 + count]);
+        assert_eq!(span.context, context);
+        assert_eq!(
+            span.source,
+            SourceRange {
+                entity: SourceId(1),
+                offset: 577,
+                bytes: count,
+            }
+        );
+        assert_eq!(
+            span.transport,
+            SourceRange {
+                entity: SourceId(1),
+                offset: 564,
+                bytes: TS188_BYTES,
+            }
+        );
+    }
+
     #[test]
     fn completed_body_moves_its_view_but_keeps_pending_until_the_same_poll_boundary() {
         let (mut observer, payload, context) = pending_body(0);
@@ -1326,26 +1194,8 @@ mod tests {
         let [span] = observer.spans.as_slice() else {
             panic!("expected one admitted span")
         };
-        assert!(span.backing_bytes().shares_storage_with(&payload));
+        assert_full_carrier_body(span, &payload, context, 175);
         assert_eq!(span.as_ref().as_ptr(), payload.as_ref()[9..].as_ptr());
-        assert_eq!(span.as_ref(), &payload.as_ref()[9..]);
-        assert_eq!(span.context, context);
-        assert_eq!(
-            span.source,
-            SourceRange {
-                entity: SourceId(1),
-                offset: 577,
-                bytes: 175
-            }
-        );
-        assert_eq!(
-            span.transport,
-            SourceRange {
-                entity: SourceId(1),
-                offset: 564,
-                bytes: TS188_BYTES
-            }
-        );
         assert!(matches!(
             observer.poll(&mut WorkBudget::new(0), &cancel).unwrap(),
             AssemblyStep::Yield
@@ -1483,25 +1333,7 @@ mod tests {
             let [span] = packet.spans.as_slice() else {
                 panic!("expected one finite body span")
             };
-            assert_eq!(span.as_ref(), &payload.as_ref()[9..9 + count]);
-            assert!(span.backing_bytes().shares_storage_with(&payload));
-            assert_eq!(
-                span.source,
-                SourceRange {
-                    entity: SourceId(1),
-                    offset: 577,
-                    bytes: count
-                }
-            );
-            assert_eq!(
-                span.transport,
-                SourceRange {
-                    entity: SourceId(1),
-                    offset: 564,
-                    bytes: TS188_BYTES
-                }
-            );
-            assert_eq!(span.context, context);
+            assert_full_carrier_body(span, &payload, context, count);
             assert!(observer.pending.is_none());
         }
     }
@@ -1509,44 +1341,11 @@ mod tests {
     #[test]
     fn finite_body_reserves_only_the_received_span() {
         let pool = Budget::new(8192).unwrap();
-        let entity = SourceId(1);
-        let epochs = SourceEpochs {
-            configuration: 0,
-            clock: 0,
-        };
-        let mut observer = DemuxObserver::new(
-            DemuxScope {
-                program: 1,
-                pid: 256,
-                stream_type: stream_type::H264,
-                stream_id: stream_id::VIDEO_FIRST,
-                entity,
-                epochs,
-            },
-            pool.clone(),
-            ParseLimits::default(),
-        )
-        .unwrap();
+        let (mut observer, mut context) = body_observer(&pool);
         let length = (3 + 5 * PLAIN_PAYLOAD_BYTES) as u16;
-        let [hi, lo] = length.to_be_bytes();
-        let mut raw = [0xff; TS188_BYTES];
-        raw[..13].copy_from_slice(&[0x47, 0x41, 0, 0x10, 0, 0, 1, 0xe0, hi, lo, 0x80, 0, 0]);
-        let mut carrier = crate::transport::parse_transport(
-            Bytes::copy_from_slice(&pool, &raw).unwrap(),
-            crate::PacketFormat::Ts188,
-            0,
-        )
-        .unwrap();
-        carrier.source_id = Some(entity);
+        context.source_event_ordinal = 0;
         observer
-            .push(
-                carrier,
-                SourceContext {
-                    source_event_ordinal: 0,
-                    epochs,
-                    byte_run_epoch: None,
-                },
-            )
+            .push(body_carrier(&pool, length, 0, 0), context)
             .unwrap();
         assert!(matches!(
             observer

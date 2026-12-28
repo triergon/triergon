@@ -1,0 +1,22 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "9299815651a24bf9ef5d04138c7af9f55e0f16a79fc21d8c99e91ae7cb76ddb0",
+  "pins": {
+    "lower-capital-54": {"expected": {"packets": 28, "bytes": 0, "digest": 7318514204751427090}},
+    "upper-capital-54": {"expected": {"packets": 28, "bytes": 0, "digest": 14065630458007653787}},
+    "advance-capital-54": {"expected": {"packets": 28, "bytes": 0, "digest": 13389663800433811965}},
+    "extents-capital-54": {"expected": {"packets": 28, "bytes": 0, "digest": 13795786865479103325}},
+    "lower-small-54": {"expected": {"packets": 28, "bytes": 0, "digest": 16086852203634435791}},
+    "upper-small-54": {"expected": {"packets": 28, "bytes": 0, "digest": 3010246215454583119}},
+    "advance-small-54": {"expected": {"packets": 28, "bytes": 0, "digest": 2933922124151930587}},
+    "extents-small-54": {"expected": {"packets": 28, "bytes": 0, "digest": 6730286211059421499}},
+    "lower-capital-81": {"expected": {"packets": 28, "bytes": 0, "digest": 5179592717616871122}},
+    "upper-capital-81": {"expected": {"packets": 28, "bytes": 0, "digest": 9270644773788884571}},
+    "advance-capital-81": {"expected": {"packets": 28, "bytes": 0, "digest": 193395561929135613}},
+    "extents-capital-81": {"expected": {"packets": 28, "bytes": 0, "digest": 5256582932430356701}},
+    "lower-small-81": {"expected": {"packets": 28, "bytes": 0, "digest": 2216510240433536591}},
+    "upper-small-81": {"expected": {"packets": 28, "bytes": 0, "digest": 2274519931794809039}},
+    "advance-small-81": {"expected": {"packets": 28, "bytes": 0, "digest": 14896905848353800923}},
+    "extents-small-81": {"expected": {"packets": 28, "bytes": 0, "digest": 2656654667329446971}}
+  }
+}

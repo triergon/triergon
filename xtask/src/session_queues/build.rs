@@ -104,7 +104,7 @@ pub(super) fn stage(root: &Path, tree: &Path, dest: &Path) -> Result<(), String>
     if !refusals.is_empty() {
         return Err(refusals.join(", "));
     }
-    if build.get("rustc").and_then(Value::as_str) != Some(&gate_build::compiler(root, None)?) {
+    if json::string_field(&build, "rustc") != Some(&gate_build::compiler(root, None)?) {
         return Err("worker checkout selects a different compiler".into());
     }
     let target = gate_build::worker_target()?;
@@ -137,8 +137,8 @@ pub(super) fn stage(root: &Path, tree: &Path, dest: &Path) -> Result<(), String>
 
 pub(super) fn verify(root: &Path, worker: &Path) -> Result<Value, String> {
     let identity = json::read(&identity_path(worker))?;
-    if identity.get("sha256").and_then(Value::as_str) != Some(&crate::files::sha256(worker)?)
-        || identity.get("target").and_then(Value::as_str) != Some(gate_build::worker_target()?)
+    if json::string_field(&identity, "sha256") != Some(&crate::files::sha256(worker)?)
+        || json::string_field(&identity, "target") != Some(gate_build::worker_target()?)
         || identity.get("overlay") != Some(&overlay(root)?)
     {
         return Err(format!(
@@ -147,18 +147,13 @@ pub(super) fn verify(root: &Path, worker: &Path) -> Result<Value, String> {
         ));
     }
     let build = identity.get("build").ok_or("missing build record")?;
-    let argv = identity
-        .get("argv")
-        .and_then(Value::as_array)
-        .ok_or("missing Cargo command")?;
+    let argv = identity.list("argv")?;
     let dir = argv
         .windows(2)
         .find(|pair| pair[0].as_str() == Some("--target-dir"))
         .and_then(|pair| pair[1].as_str())
         .ok_or("missing Cargo target directory")?;
-    let revision = identity
-        .get("revision")
-        .and_then(Value::as_str)
+    let revision = json::string_field(&identity, "revision")
         .filter(|r| r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or("missing library revision in worker build")?;
     if identity.get("argv") != Some(&Value::strings(cargo_command(Path::new(dir))?)) {
@@ -169,12 +164,10 @@ pub(super) fn verify(root: &Path, worker: &Path) -> Result<Value, String> {
         revision,
         identity.get("overlay").ok_or("missing workload overlay")?,
     );
-    if identity.get("build_dir").and_then(Value::as_str) != cache.to_str() {
+    if json::string_field(&identity, "build_dir") != cache.to_str() {
         return Err("intermediate build directory differs from the source identity".into());
     }
-    let artifact = identity
-        .get("artifact")
-        .and_then(Value::as_str)
+    let artifact = json::string_field(&identity, "artifact")
         .map(Path::new)
         .ok_or("missing linked artifact path")?;
     if !linked_name(artifact)

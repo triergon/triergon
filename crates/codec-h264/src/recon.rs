@@ -1,6 +1,6 @@
 //! Intra prediction (clause 8.3) and inverse transforms / scaling (clause 8.5) kernels.
 //!
-//! The scaling and transform arithmetic wraps, as FFmpeg's int arithmetic does: a
+//! The scaling and transform arithmetic wraps as 32-bit two's complement: a
 //! conforming stream keeps every value within 16 bits (8.5.12.1, 8.5.13.1), and a corrupt
 //! one's levels can take any i32.
 
@@ -214,144 +214,18 @@ fn avg3(a: i32, b: i32, c: i32) -> i32 {
 
 /// Intra_4x4 prediction (8.3.1.2) written to dst.
 pub(crate) fn pred4x4(mode: u8, e: &Edge<4, 8>, dst: &mut [u8], off: usize, stride: usize) {
-    let t = |x: i32| -> i32 {
-        if x < 0 {
-            e.tl as i32
-        } else {
-            e.top[x as usize] as i32
-        }
-    };
-    let l = |y: i32| -> i32 {
-        if y < 0 {
-            e.tl as i32
-        } else {
-            e.left[y as usize] as i32
-        }
-    };
-    let mut p = [0u8; 16];
-    match mode {
-        0 => {
-            for y in 0..4 {
-                p[y * 4..y * 4 + 4].copy_from_slice(&e.top[0..4]);
-            }
-        }
-        1 => {
-            for y in 0..4 {
-                p[y * 4..y * 4 + 4].fill(e.left[y]);
-            }
-        }
-        2 => {
-            let st: i32 = e.top[0..4].iter().map(|&v| v as i32).sum();
-            let sl: i32 = e.left.iter().map(|&v| v as i32).sum();
-            let v = if e.has_top && e.has_left {
-                (st + sl + 4) >> 3
-            } else if e.has_left {
-                (sl + 2) >> 2
-            } else if e.has_top {
-                (st + 2) >> 2
-            } else {
-                128
-            };
-            p.fill(v as u8);
-        }
-        3 => {
-            for y in 0..4i32 {
-                for x in 0..4i32 {
-                    let v = if x == 3 && y == 3 {
-                        (t(6) + 3 * t(7) + 2) >> 2
-                    } else {
-                        avg3(t(x + y), t(x + y + 1), t(x + y + 2))
-                    };
-                    p[(y * 4 + x) as usize] = v as u8;
-                }
-            }
-        }
-        4 => {
-            for y in 0..4i32 {
-                for x in 0..4i32 {
-                    let v = if x > y {
-                        avg3(t(x - y - 2), t(x - y - 1), t(x - y))
-                    } else if x < y {
-                        avg3(l(y - x - 2), l(y - x - 1), l(y - x))
-                    } else {
-                        avg3(t(0), e.tl as i32, l(0))
-                    };
-                    p[(y * 4 + x) as usize] = v as u8;
-                }
-            }
-        }
-        5 => {
-            for y in 0..4i32 {
-                for x in 0..4i32 {
-                    let z = 2 * x - y;
-                    let v = if z >= 0 && z & 1 == 0 {
-                        avg2(t(x - (y >> 1) - 1), t(x - (y >> 1)))
-                    } else if z >= 0 {
-                        avg3(t(x - (y >> 1) - 2), t(x - (y >> 1) - 1), t(x - (y >> 1)))
-                    } else if z == -1 {
-                        avg3(l(0), e.tl as i32, t(0))
-                    } else {
-                        avg3(l(y - 1), l(y - 2), l(y - 3))
-                    };
-                    p[(y * 4 + x) as usize] = v as u8;
-                }
-            }
-        }
-        6 => {
-            for y in 0..4i32 {
-                for x in 0..4i32 {
-                    let z = 2 * y - x;
-                    let v = if z >= 0 && z & 1 == 0 {
-                        avg2(l(y - (x >> 1) - 1), l(y - (x >> 1)))
-                    } else if z >= 0 {
-                        avg3(l(y - (x >> 1) - 2), l(y - (x >> 1) - 1), l(y - (x >> 1)))
-                    } else if z == -1 {
-                        avg3(l(0), e.tl as i32, t(0))
-                    } else {
-                        avg3(t(x - 1), t(x - 2), t(x - 3))
-                    };
-                    p[(y * 4 + x) as usize] = v as u8;
-                }
-            }
-        }
-        7 => {
-            for y in 0..4i32 {
-                for x in 0..4i32 {
-                    let i = x + (y >> 1);
-                    let v = if y & 1 == 0 {
-                        avg2(t(i), t(i + 1))
-                    } else {
-                        avg3(t(i), t(i + 1), t(i + 2))
-                    };
-                    p[(y * 4 + x) as usize] = v as u8;
-                }
-            }
-        }
-        _ => {
-            for y in 0..4i32 {
-                for x in 0..4i32 {
-                    let z = x + 2 * y;
-                    let i = y + (x >> 1);
-                    let v = if z > 5 {
-                        l(3)
-                    } else if z == 5 {
-                        (l(2) + 3 * l(3) + 2) >> 2
-                    } else if z & 1 == 0 {
-                        avg2(l(i), l(i + 1))
-                    } else {
-                        avg3(l(i), l(i + 1), l(i + 2))
-                    };
-                    p[(y * 4 + x) as usize] = v as u8;
-                }
-            }
-        }
-    }
-    for y in 0..4 {
-        dst[off + y * stride..off + y * stride + 4].copy_from_slice(&p[y * 4..y * 4 + 4]);
-    }
+    predict_small::<_, 4, 8, 16>(
+        mode,
+        &e.top,
+        &e.left,
+        e.tl.into(),
+        e.has_top,
+        e.has_left,
+        dst,
+        off,
+        stride,
+    );
 }
-
-// ---------------------------------------------------------------- intra 8x8
 
 /// Intra_8x8 prediction with reference sample filtering (8.3.2.2). `e.top` holds 16 samples
 /// (top-right already substituted when unavailable).
@@ -396,134 +270,174 @@ pub(crate) fn pred8x8(mode: u8, e: &Edge<8, 16>, dst: &mut [u8], off: usize, str
         }
         lp[7] = (l[6] + 3 * l[7] + 2) >> 2;
     }
-    let tt = |x: i32| -> i32 { if x < 0 { tlp } else { tp[x as usize] } };
-    let ll = |y: i32| -> i32 { if y < 0 { tlp } else { lp[y as usize] } };
-    let mut p = [0u8; 64];
+
+    predict_small::<_, 8, 16, 64>(mode, &tp, &lp, tlp, e.has_top, e.has_left, dst, off, stride);
+}
+
+/// The nine intra prediction modes with original 4x4 or filtered 8x8 references.
+#[inline(always)]
+fn predict_small<S: Copy + Into<i32>, const N: usize, const TOP: usize, const AREA: usize>(
+    mode: u8,
+    top: &[S; TOP],
+    left: &[S; N],
+    corner: i32,
+    has_top: bool,
+    has_left: bool,
+    dst: &mut [u8],
+    off: usize,
+    stride: usize,
+) {
+    let size = N as i32;
+    let shift = N.ilog2();
+    let last = size - 1;
+    let t = |x: i32| {
+        if x < 0 {
+            corner
+        } else {
+            top[x as usize].into()
+        }
+    };
+    let l = |y: i32| {
+        if y < 0 {
+            corner
+        } else {
+            left[y as usize].into()
+        }
+    };
+    let mut p = [0u8; AREA];
     match mode {
         0 => {
-            for y in 0..8 {
-                for x in 0..8 {
-                    p[y * 8 + x] = tp[x] as u8;
+            // Vertical
+            for y in 0..N {
+                for x in 0..N {
+                    p[y * N + x] = top[x].into() as u8;
                 }
             }
         }
         1 => {
-            for y in 0..8 {
-                p[y * 8..y * 8 + 8].fill(lp[y] as u8);
+            // Horizontal
+            for y in 0..N {
+                p[y * N..y * N + N].fill(left[y].into() as u8);
             }
         }
         2 => {
-            let st: i32 = tp[0..8].iter().sum();
-            let sl: i32 = lp.iter().sum();
-            let v = if e.has_top && e.has_left {
-                (st + sl + 8) >> 4
-            } else if e.has_left {
-                (sl + 4) >> 3
-            } else if e.has_top {
-                (st + 4) >> 3
+            // DC
+            let st: i32 = top[..N].iter().copied().map(Into::into).sum();
+            let sl: i32 = left.iter().copied().map(Into::into).sum();
+            let v = if has_top && has_left {
+                (st + sl + size) >> (shift + 1)
+            } else if has_left {
+                (sl + size / 2) >> shift
+            } else if has_top {
+                (st + size / 2) >> shift
             } else {
                 128
             };
             p.fill(v as u8);
         }
         3 => {
-            for y in 0..8i32 {
-                for x in 0..8i32 {
-                    let v = if x == 7 && y == 7 {
-                        (tt(14) + 3 * tt(15) + 2) >> 2
+            // Diagonal_Down_Left
+            for y in 0..size {
+                for x in 0..size {
+                    let v = if x == last && y == last {
+                        (t(2 * last) + 3 * t(2 * last + 1) + 2) >> 2
                     } else {
-                        avg3(tt(x + y), tt(x + y + 1), tt(x + y + 2))
+                        avg3(t(x + y), t(x + y + 1), t(x + y + 2))
                     };
-                    p[(y * 8 + x) as usize] = v as u8;
+                    p[(y * size + x) as usize] = v as u8;
                 }
             }
         }
         4 => {
-            for y in 0..8i32 {
-                for x in 0..8i32 {
+            // Diagonal_Down_Right
+            for y in 0..size {
+                for x in 0..size {
                     let v = if x > y {
-                        avg3(tt(x - y - 2), tt(x - y - 1), tt(x - y))
+                        avg3(t(x - y - 2), t(x - y - 1), t(x - y))
                     } else if x < y {
-                        avg3(ll(y - x - 2), ll(y - x - 1), ll(y - x))
+                        avg3(l(y - x - 2), l(y - x - 1), l(y - x))
                     } else {
-                        avg3(tt(0), tlp, ll(0))
+                        avg3(t(0), corner, l(0))
                     };
-                    p[(y * 8 + x) as usize] = v as u8;
+                    p[(y * size + x) as usize] = v as u8;
                 }
             }
         }
         5 => {
-            for y in 0..8i32 {
-                for x in 0..8i32 {
+            // Vertical_Right
+            for y in 0..size {
+                for x in 0..size {
                     let z = 2 * x - y;
                     let v = if z >= 0 && z & 1 == 0 {
-                        avg2(tt(x - (y >> 1) - 1), tt(x - (y >> 1)))
+                        avg2(t(x - (y >> 1) - 1), t(x - (y >> 1)))
                     } else if z >= 0 {
-                        avg3(tt(x - (y >> 1) - 2), tt(x - (y >> 1) - 1), tt(x - (y >> 1)))
+                        avg3(t(x - (y >> 1) - 2), t(x - (y >> 1) - 1), t(x - (y >> 1)))
                     } else if z == -1 {
-                        avg3(ll(0), tlp, tt(0))
+                        avg3(l(0), corner, t(0))
                     } else {
-                        avg3(ll(y - 2 * x - 1), ll(y - 2 * x - 2), ll(y - 2 * x - 3))
+                        avg3(l(y - 2 * x - 1), l(y - 2 * x - 2), l(y - 2 * x - 3))
                     };
-                    p[(y * 8 + x) as usize] = v as u8;
+                    p[(y * size + x) as usize] = v as u8;
                 }
             }
         }
         6 => {
-            for y in 0..8i32 {
-                for x in 0..8i32 {
+            // Horizontal_Down
+            for y in 0..size {
+                for x in 0..size {
                     let z = 2 * y - x;
                     let v = if z >= 0 && z & 1 == 0 {
-                        avg2(ll(y - (x >> 1) - 1), ll(y - (x >> 1)))
+                        avg2(l(y - (x >> 1) - 1), l(y - (x >> 1)))
                     } else if z >= 0 {
-                        avg3(ll(y - (x >> 1) - 2), ll(y - (x >> 1) - 1), ll(y - (x >> 1)))
+                        avg3(l(y - (x >> 1) - 2), l(y - (x >> 1) - 1), l(y - (x >> 1)))
                     } else if z == -1 {
-                        avg3(ll(0), tlp, tt(0))
+                        avg3(l(0), corner, t(0))
                     } else {
-                        avg3(tt(x - 2 * y - 1), tt(x - 2 * y - 2), tt(x - 2 * y - 3))
+                        avg3(t(x - 2 * y - 1), t(x - 2 * y - 2), t(x - 2 * y - 3))
                     };
-                    p[(y * 8 + x) as usize] = v as u8;
+                    p[(y * size + x) as usize] = v as u8;
                 }
             }
         }
         7 => {
-            for y in 0..8i32 {
-                for x in 0..8i32 {
+            // Vertical_Left
+            for y in 0..size {
+                for x in 0..size {
                     let i = x + (y >> 1);
                     let v = if y & 1 == 0 {
-                        avg2(tt(i), tt(i + 1))
+                        avg2(t(i), t(i + 1))
                     } else {
-                        avg3(tt(i), tt(i + 1), tt(i + 2))
+                        avg3(t(i), t(i + 1), t(i + 2))
                     };
-                    p[(y * 8 + x) as usize] = v as u8;
+                    p[(y * size + x) as usize] = v as u8;
                 }
             }
         }
         _ => {
-            for y in 0..8i32 {
-                for x in 0..8i32 {
+            // Horizontal_Up
+            for y in 0..size {
+                for x in 0..size {
                     let z = x + 2 * y;
                     let i = y + (x >> 1);
-                    let v = if z > 13 {
-                        ll(7)
-                    } else if z == 13 {
-                        (ll(6) + 3 * ll(7) + 2) >> 2
+                    let v = if z > 2 * last - 1 {
+                        l(last)
+                    } else if z == 2 * last - 1 {
+                        (l(last - 1) + 3 * l(last) + 2) >> 2
                     } else if z & 1 == 0 {
-                        avg2(ll(i), ll(i + 1))
+                        avg2(l(i), l(i + 1))
                     } else {
-                        avg3(ll(i), ll(i + 1), ll(i + 2))
+                        avg3(l(i), l(i + 1), l(i + 2))
                     };
-                    p[(y * 8 + x) as usize] = v as u8;
+                    p[(y * size + x) as usize] = v as u8;
                 }
             }
         }
     }
-    for y in 0..8 {
-        dst[off + y * stride..off + y * stride + 8].copy_from_slice(&p[y * 8..y * 8 + 8]);
+    for (y, row) in p.chunks_exact(N).enumerate() {
+        let start = off + y * stride;
+        dst[start..start + N].copy_from_slice(row);
     }
 }
-
-// ---------------------------------------------------------------- intra 16x16 / chroma
 
 /// Intra_16x16 prediction (8.3.3). `top` = p[0..15,-1], `left` = p[-1,0..15].
 pub(crate) fn pred16x16(
@@ -564,37 +478,36 @@ pub(crate) fn pred16x16(
                 dst[off + y * stride..off + y * stride + 16].fill(v as u8);
             }
         }
-        _ => {
-            let t = |x: i32| {
-                if x < 0 {
-                    tl as i32
-                } else {
-                    top[x as usize] as i32
-                }
-            };
-            let l = |y: i32| {
-                if y < 0 {
-                    tl as i32
-                } else {
-                    left[y as usize] as i32
-                }
-            };
-            let mut h = 0;
-            let mut v = 0;
-            for k in 0..8i32 {
-                h += (k + 1) * (t(8 + k) - t(6 - k));
-                v += (k + 1) * (l(8 + k) - l(6 - k));
-            }
-            let a = 16 * (l(15) + t(15));
-            let b = (5 * h + 32) >> 6;
-            let c = (5 * v + 32) >> 6;
-            for y in 0..16i32 {
-                let row = off + y as usize * stride;
-                let base = a + c * (y - 7) + 16;
-                for x in 0..16i32 {
-                    dst[row + x as usize] = clip1((base + b * (x - 7)) >> 5);
-                }
-            }
+        _ => plane::<16>(top, left, tl, dst, off, stride),
+    }
+}
+
+/// Intra_16x16 (N 16, 8.3.3.4) or chroma (N 8, 8.3.4.4) plane prediction.
+fn plane<const N: usize>(
+    top: &[u8; N],
+    left: &[u8; N],
+    tl: u8,
+    dst: &mut [u8],
+    off: usize,
+    stride: usize,
+) {
+    let half = N as i32 / 2;
+    let t = |x: i32| i32::from(if x < 0 { tl } else { top[x as usize] });
+    let l = |y: i32| i32::from(if y < 0 { tl } else { left[y as usize] });
+    let (mut h, mut v) = (0, 0);
+    for k in 0..half {
+        h += (k + 1) * (t(half + k) - t(half - 2 - k));
+        v += (k + 1) * (l(half + k) - l(half - 2 - k));
+    }
+    let scale = if N == 16 { 5 } else { 34 };
+    let a = 16 * (l(N as i32 - 1) + t(N as i32 - 1));
+    let b = (scale * h + 32) >> 6;
+    let c = (scale * v + 32) >> 6;
+    for y in 0..N as i32 {
+        let row = off + y as usize * stride;
+        let base = a + c * (y - (half - 1)) + 16;
+        for x in 0..N as i32 {
+            dst[row + x as usize] = clip1((base + b * (x - (half - 1))) >> 5);
         }
     }
 }
@@ -662,37 +575,7 @@ pub(crate) fn pred_chroma8(
                 dst[off + y * stride..off + y * stride + 8].copy_from_slice(top);
             }
         }
-        _ => {
-            let t = |x: i32| {
-                if x < 0 {
-                    tl as i32
-                } else {
-                    top[x as usize] as i32
-                }
-            };
-            let l = |y: i32| {
-                if y < 0 {
-                    tl as i32
-                } else {
-                    left[y as usize] as i32
-                }
-            };
-            let mut h = 0;
-            let mut v = 0;
-            for k in 0..4i32 {
-                h += (k + 1) * (t(4 + k) - t(2 - k));
-                v += (k + 1) * (l(4 + k) - l(2 - k));
-            }
-            let a = 16 * (l(7) + t(7));
-            let b = (34 * h + 32) >> 6;
-            let c = (34 * v + 32) >> 6;
-            for y in 0..8i32 {
-                let row = off + y as usize * stride;
-                for x in 0..8i32 {
-                    dst[row + x as usize] = clip1((a + b * (x - 3) + c * (y - 3) + 16) >> 5);
-                }
-            }
-        }
+        _ => plane::<8>(top, left, tl, dst, off, stride),
     }
 }
 

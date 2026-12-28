@@ -7,405 +7,18 @@
 //! vector, and [`Buffer::sync`] makes the output the new content.
 //! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
+mod info;
+
+pub(crate) use info::{
+    Attachment, CharFlag, GlyphClass, GlyphProps, Info, LigProps, Pos, ShaperProps, Substitution,
+    UnicodeProps,
+};
+pub use info::{Glyph, Position};
+
 use crate::ot::digest::Digest;
-use crate::shapers::{ArabicAction, Jamo};
-use crate::unicode::{GeneralCategory, IndicCategory, IndicPosition, UseCategory};
 use crate::work::{self, Limits};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 use triergon_font::GlyphId;
-
-/// One shaped glyph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Glyph {
-    /// The glyph's index in the face.
-    pub id: GlyphId,
-    /// The index in the text of the first character the glyph belongs to.
-    pub cluster: u32,
-}
-
-/// Where a glyph goes, in the units of the face's scale (font units by default).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Position {
-    /// How far the pen moves horizontally after the glyph.
-    pub x_advance: i32,
-    /// How far the pen moves vertically after the glyph (zero in horizontal
-    /// text).
-    pub y_advance: i32,
-    /// How far the glyph is drawn to the right of the pen.
-    pub x_offset: i32,
-    /// How far the glyph is drawn above the pen.
-    pub y_offset: i32,
-}
-
-/// What a glyph is attached to during positioning.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Attachment {
-    #[default]
-    None,
-    /// A mark attached to a base, ligature or mark this many glyphs away.
-    Mark(i16),
-    /// A cursive attachment to the glyph this many glyphs away.
-    Cursive(i16),
-}
-
-impl Attachment {
-    pub(crate) const fn chain(self) -> i16 {
-        match self {
-            Self::None => 0,
-            Self::Mark(d) | Self::Cursive(d) => d,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Pos {
-    pub(crate) position: Position,
-    pub(crate) attachment: Attachment,
-}
-
-/// What a glyph's character is beyond its general category.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u16)]
-pub(crate) enum CharFlag {
-    /// A default ignorable, hidden unless a lookup substitutes it.
-    Ignorable = 0x20,
-    /// An ignorable that is removed rather than shown as a space.
-    Hidden = 0x40,
-    /// A mark or other character that continues the grapheme before it.
-    Continuation = 0x80,
-    /// ZERO WIDTH JOINER.
-    Zwj = 0x100,
-    /// ZERO WIDTH NON-JOINER.
-    Zwnj = 0x200,
-    /// A variation selector the font could not combine with its base.
-    VariationSelector = 0x400,
-}
-
-/// Character properties a glyph keeps from its character, in HarfBuzz's two
-/// bytes: the general category and [`CharFlag`]s, and the modified combining
-/// class of a mark (or the fallback type of a space) in the high byte.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct UnicodeProps(u16);
-
-impl UnicodeProps {
-    const CATEGORY: u16 = 0x1f;
-
-    /// The properties of a character of `category` without flags.
-    pub(crate) const fn new(category: GeneralCategory) -> Self {
-        Self(category as u16)
-    }
-
-    pub(crate) fn category(self) -> GeneralCategory {
-        GeneralCategory::from_index(u8::try_from(self.0 & Self::CATEGORY).unwrap_or(0))
-    }
-
-    pub(crate) fn set_category(&mut self, category: GeneralCategory) {
-        self.0 = (self.0 & !Self::CATEGORY) | u16::from(category as u8);
-    }
-
-    pub(crate) const fn has(self, flag: CharFlag) -> bool {
-        self.0 & flag as u16 != 0
-    }
-
-    pub(crate) fn set(&mut self, flag: CharFlag, on: bool) {
-        if on {
-            self.0 |= flag as u16;
-        } else {
-            self.0 &= !(flag as u16);
-        }
-    }
-
-    /// The high byte: a mark's modified combining class or a space's fallback type.
-    pub(crate) const fn high(self) -> u8 {
-        (self.0 >> 8) as u8
-    }
-
-    pub(crate) fn set_high(&mut self, value: u8) {
-        self.0 = (u16::from(value) << 8) | (self.0 & 0xff);
-    }
-}
-
-/// A glyph's class, from GDEF or guessed when the font has no classes. Each
-/// class's discriminant is the lookup flag bit that skips it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum GlyphClass {
-    /// No class, or GDEF's component class, which no lookup flag skips.
-    #[default]
-    Unclassified = 0,
-    Base = 0x02,
-    Ligature = 0x04,
-    Mark = 0x08,
-}
-
-/// How a substitution produced a glyph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Substitution {
-    /// One glyph for another.
-    Single,
-    /// A ligature of several glyphs.
-    Ligature,
-    /// One of the glyphs a multiple substitution produced.
-    Component,
-}
-
-/// A glyph's class, a mark's attachment class and what substitutions made the
-/// glyph: HarfBuzz's glyph props, kept in its two bytes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GlyphProps(u16);
-
-impl GlyphProps {
-    const CLASS: u16 = 0x0e;
-    const SUBSTITUTED: u16 = 0x10;
-    const LIGATED: u16 = 0x20;
-    const MULTIPLIED: u16 = 0x40;
-    const HISTORY: u16 = Self::SUBSTITUTED | Self::LIGATED | Self::MULTIPLIED;
-
-    /// A glyph of `class` that no substitution has touched; marks carry their
-    /// attachment class.
-    pub(crate) const fn new(class: GlyphClass, mark_attachment_class: u8) -> Self {
-        let attachment = match class {
-            GlyphClass::Mark => (mark_attachment_class as u16) << 8,
-            _ => 0,
-        };
-        Self(class as u16 | attachment)
-    }
-
-    pub(crate) const fn class(self) -> GlyphClass {
-        match self.0 & Self::CLASS {
-            0x02 => GlyphClass::Base,
-            0x04 => GlyphClass::Ligature,
-            0x08 => GlyphClass::Mark,
-            _ => GlyphClass::Unclassified,
-        }
-    }
-
-    /// A mark's attachment class (GDEF's MarkAttachClassDef), zero otherwise.
-    pub(crate) const fn mark_attachment_class(self) -> u8 {
-        (self.0 >> 8) as u8
-    }
-
-    pub(crate) const fn substituted(self) -> bool {
-        self.0 & Self::SUBSTITUTED != 0
-    }
-
-    pub(crate) const fn ligated(self) -> bool {
-        self.0 & Self::LIGATED != 0
-    }
-
-    pub(crate) const fn multiplied(self) -> bool {
-        self.0 & Self::MULTIPLIED != 0
-    }
-
-    /// The props of what `how` makes of this glyph: its history extended,
-    /// with the class of `class` if given and its own otherwise.
-    #[must_use]
-    pub(crate) const fn substituted_by(self, how: Substitution, class: Option<Self>) -> Self {
-        let mut history = self.0 | Self::SUBSTITUTED;
-        match how {
-            Substitution::Single => {}
-            Substitution::Ligature => history = (history | Self::LIGATED) & !Self::MULTIPLIED,
-            Substitution::Component => history |= Self::MULTIPLIED,
-        }
-        match class {
-            Some(class) => Self((history & Self::HISTORY) | class.0),
-            None => Self(history),
-        }
-    }
-
-    /// The props without the record of any substitution.
-    #[must_use]
-    pub(crate) const fn without_substitution(self) -> Self {
-        Self(self.0 & !Self::SUBSTITUTED)
-    }
-
-    /// The props without the record of ligation and multiplication.
-    #[must_use]
-    pub(crate) const fn without_ligation(self) -> Self {
-        Self(self.0 & !(Self::LIGATED | Self::MULTIPLIED))
-    }
-}
-
-/// Ligature identity of a glyph: a ligature's id and component count, or for a
-/// mark or component the ligature id and which component it belongs to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct LigProps(u8);
-
-impl LigProps {
-    const IS_BASE: u8 = 0x10;
-    const COUNT: u8 = 0x0f;
-
-    pub(crate) const fn ligature(id: u8, components: u8) -> Self {
-        Self((id << 5) | Self::IS_BASE | (components & Self::COUNT))
-    }
-
-    pub(crate) const fn mark(id: u8, component: u8) -> Self {
-        Self((id << 5) | (component & Self::COUNT))
-    }
-
-    pub(crate) const fn id(self) -> u8 {
-        self.0 >> 5
-    }
-
-    const fn is_ligature_base(self) -> bool {
-        self.0 & Self::IS_BASE != 0
-    }
-
-    /// The component a mark or component glyph belongs to; zero for a ligature.
-    pub(crate) const fn component(self) -> u8 {
-        if self.is_ligature_base() {
-            0
-        } else {
-            self.0 & Self::COUNT
-        }
-    }
-
-    /// A ligature's component count, if this is a ligature's identity.
-    const fn components(self) -> Option<u8> {
-        if self.is_ligature_base() {
-            Some(self.0 & Self::COUNT)
-        } else {
-            None
-        }
-    }
-}
-
-/// A complex shaper's values for a glyph.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ShaperProps {
-    #[default]
-    None,
-    /// The Arabic shaper's joining action, also for the joining scripts of the
-    /// Universal Shaping Engine until their categories are set.
-    Arabic(ArabicAction),
-    Hangul(Jamo),
-    /// The Indic, Khmer and Myanmar shapers' category and position.
-    Indic(IndicCategory, IndicPosition),
-    /// The Universal Shaping Engine's category.
-    Use(UseCategory),
-}
-
-impl ShaperProps {
-    /// The category a syllabic shaper's grammar reads, as its discriminant.
-    pub(crate) const fn syllabic_category(self) -> u8 {
-        match self {
-            Self::Indic(category, _) => category as u8,
-            Self::Use(category) => category as u8,
-            _ => 0,
-        }
-    }
-}
-
-/// The working record of one glyph.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Info {
-    /// The character, and once glyphs are mapped the glyph index.
-    pub(crate) glyph: u32,
-    pub(crate) cluster: u32,
-    pub(crate) mask: u32,
-    pub(crate) unicode: UnicodeProps,
-    pub(crate) glyph_props: GlyphProps,
-    pub(crate) lig: LigProps,
-    pub(crate) syllable: u8,
-    /// The nominal glyph the normaliser found for the character.
-    pub(crate) normalized: u32,
-    /// A complex shaper's values.
-    pub(crate) shaper: ShaperProps,
-}
-
-// The record stays as compact as HarfBuzz's, whatever the shapers keep in it.
-const _: () = assert!(size_of::<Info>() == 24);
-
-impl Info {
-    pub(crate) fn category(&self) -> GeneralCategory {
-        self.unicode.category()
-    }
-
-    pub(crate) fn is_unicode_mark(&self) -> bool {
-        self.category().is_mark()
-    }
-
-    /// The modified combining class of a mark, zero otherwise.
-    pub(crate) fn combining_class(&self) -> u8 {
-        if self.is_unicode_mark() {
-            self.unicode.high()
-        } else {
-            0
-        }
-    }
-
-    pub(crate) fn set_combining_class(&mut self, class: u8) {
-        if self.is_unicode_mark() {
-            self.unicode.set_high(class);
-        }
-    }
-
-    pub(crate) fn is_default_ignorable(&self) -> bool {
-        self.unicode.has(CharFlag::Ignorable) && !self.substituted()
-    }
-
-    pub(crate) fn is_hidden(&self) -> bool {
-        self.unicode.has(CharFlag::Hidden)
-    }
-
-    pub(crate) fn is_continuation(&self) -> bool {
-        self.unicode.has(CharFlag::Continuation)
-    }
-
-    fn is_format(&self) -> bool {
-        self.category() == GeneralCategory::Format
-    }
-
-    pub(crate) fn is_zwnj(&self) -> bool {
-        self.is_format() && self.unicode.has(CharFlag::Zwnj)
-    }
-
-    pub(crate) fn is_zwj(&self) -> bool {
-        self.is_format() && self.unicode.has(CharFlag::Zwj)
-    }
-
-    pub(crate) const fn is_base_glyph(&self) -> bool {
-        matches!(self.glyph_props.class(), GlyphClass::Base)
-    }
-
-    pub(crate) const fn is_ligature(&self) -> bool {
-        matches!(self.glyph_props.class(), GlyphClass::Ligature)
-    }
-
-    pub(crate) const fn is_mark(&self) -> bool {
-        matches!(self.glyph_props.class(), GlyphClass::Mark)
-    }
-
-    pub(crate) const fn substituted(&self) -> bool {
-        self.glyph_props.substituted()
-    }
-
-    pub(crate) const fn ligated(&self) -> bool {
-        self.glyph_props.ligated()
-    }
-
-    pub(crate) const fn multiplied(&self) -> bool {
-        self.glyph_props.multiplied()
-    }
-
-    /// The component count of a ligature glyph, one for anything else.
-    pub(crate) const fn lig_components(&self) -> u8 {
-        match self.lig.components() {
-            Some(components) if self.is_ligature() => components,
-            _ => 1,
-        }
-    }
-
-    /// The components this glyph contributes to a new ligature: none for a
-    /// component of a multiple substitution after its first.
-    pub(crate) const fn lig_components_in_ligation(&self) -> u8 {
-        if self.multiplied() && self.lig.component() != 0 {
-            0
-        } else {
-            self.lig_components()
-        }
-    }
-}
 
 /// Flags the shaping steps raise to tell later steps what to look for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -442,10 +55,22 @@ impl Context {
     }
 }
 
+/// Where an output pass writes.
+#[derive(Debug, PartialEq, Eq)]
+enum Output {
+    /// No pass is running.
+    None,
+    /// Over the input already read.
+    InPlace,
+    /// Into `Buffer::out`, the output having overtaken the input.
+    Separate,
+}
+
 /// Reusable storage for shaping one item: its characters on input, its glyphs and
 /// positions on output. Capacity is charged to the [`Budget`] it was created with
 /// and kept across items; the work of each shaping call is bounded by its
-/// [`Limits`].
+/// [`Limits`], beyond what the font functions ([`Metrics`](crate::Metrics))
+/// spend of their own budget.
 #[derive(Debug)]
 pub struct Buffer {
     pub(crate) info: BudgetVec<Info>,
@@ -453,13 +78,12 @@ pub struct Buffer {
     pub(crate) pos: BudgetVec<Pos>,
     pub(crate) idx: usize,
     pub(crate) out_len: usize,
-    have_output: bool,
-    /// Whether the output lives in `out` rather than in place in `info`.
-    separate: bool,
+    output: Output,
     /// `[before, after]` the item.
     pub(crate) context: [Context; 2],
     pub(crate) scratch: Scratch,
-    serial: u32,
+    /// The last ligature id given out, zero before the first.
+    last_lig_id: u8,
     random_state: u32,
     limits: Limits,
     /// The work left before the current call stops with a policy error.
@@ -484,11 +108,10 @@ impl Buffer {
             pos: BudgetVec::new(budget),
             idx: 0,
             out_len: 0,
-            have_output: false,
-            separate: false,
+            output: Output::None,
             context: [Context::default(); 2],
             scratch: Scratch::default(),
-            serial: 0,
+            last_lig_id: 0,
             random_state: 1,
             limits,
             work: WorkBudget::new(0),
@@ -529,18 +152,21 @@ impl Buffer {
         let chars = text
             .get(item.clone())
             .ok_or(Error::Invalid("item outside the text"))?;
+        let max_glyphs = self.limits.max_glyphs(chars.len());
+        if chars.len() > max_glyphs {
+            return Err(Error::Policy("glyphs in the buffer"));
+        }
+        self.max_glyphs = max_glyphs;
         self.info.clear();
         self.out.clear();
         self.pos.clear();
         self.idx = 0;
         self.out_len = 0;
-        self.have_output = false;
-        self.separate = false;
+        self.output = Output::None;
         self.scratch = Scratch::default();
-        self.serial = 0;
+        self.last_lig_id = 0;
         self.random_state = 1;
         self.work = self.limits.budget(chars.len());
-        self.max_glyphs = self.limits.max_glyphs(chars.len());
         self.context = [Context::default(); 2];
         for &c in text[..item.start].iter().rev().take(Context::LENGTH) {
             self.context[0].push(u32::from(c));
@@ -607,9 +233,9 @@ impl Buffer {
         self.info.as_slice().get(self.idx + offset)
     }
 
-    /// The output glyph at `i`.
+    /// The output glyph at `i`, or the input glyph before an output pass.
     pub(crate) fn out_info(&self, i: usize) -> &Info {
-        if self.separate {
+        if self.output == Output::Separate {
             &self.out.as_slice()[i]
         } else {
             &self.info.as_slice()[i]
@@ -617,7 +243,7 @@ impl Buffer {
     }
 
     pub(crate) fn out_info_mut(&mut self, i: usize) -> &mut Info {
-        if self.separate {
+        if self.output == Output::Separate {
             &mut self.out.as_mut_slice()[i]
         } else {
             &mut self.info.as_mut_slice()[i]
@@ -627,7 +253,7 @@ impl Buffer {
     /// The output glyphs so far.
     pub(crate) fn out_infos_mut(&mut self) -> &mut [Info] {
         let len = self.out_len;
-        if self.separate {
+        if self.output == Output::Separate {
             &mut self.out.as_mut_slice()[..len]
         } else {
             &mut self.info.as_mut_slice()[..len]
@@ -642,29 +268,20 @@ impl Buffer {
     /// Glyphs before the current one: the output so far, or the input before
     /// `idx` when no output is being written.
     pub(crate) fn backtrack_len(&self) -> usize {
-        if self.have_output {
+        if self.output != Output::None {
             self.out_len
         } else {
             self.idx
         }
     }
 
-    pub(crate) fn lookahead_len(&self) -> usize {
-        self.len() - self.idx
-    }
-
-    /// The glyph `i` of the backtrack: the output when writing one, else the input.
-    pub(crate) fn backtrack_info(&self, i: usize) -> &Info {
-        if self.have_output {
-            self.out_info(i)
-        } else {
-            &self.info.as_slice()[i]
-        }
+    /// The output so far and the input that remains.
+    pub(crate) fn sequence_len(&self) -> usize {
+        self.backtrack_len() + (self.len() - self.idx)
     }
 
     pub(crate) fn clear_output(&mut self) {
-        self.have_output = true;
-        self.separate = false;
+        self.output = Output::InPlace;
         self.idx = 0;
         self.out_len = 0;
         self.out.clear();
@@ -680,8 +297,7 @@ impl Buffer {
 
     /// Prepares positions for every glyph, all zero.
     pub(crate) fn clear_positions(&mut self) -> Result<()> {
-        self.have_output = false;
-        self.separate = false;
+        self.output = Output::None;
         self.out_len = 0;
         self.pos.clear();
         self.pos.try_resize(self.len(), Pos::default())
@@ -690,16 +306,20 @@ impl Buffer {
     /// Copies the rest of the input to the output and makes the output the
     /// content.
     pub(crate) fn sync(&mut self) -> Result<()> {
-        debug_assert!(self.have_output);
-        self.next_glyphs(self.len() - self.idx)?;
-        if self.separate {
+        debug_assert_ne!(self.output, Output::None);
+        let remaining = self.len() - self.idx;
+        let separate = self.output == Output::Separate;
+        if separate {
+            self.check_glyphs(self.out_len + remaining)?;
+        }
+        self.next_glyphs(remaining)?;
+        if separate {
             std::mem::swap(&mut self.info, &mut self.out);
             self.out.clear();
         } else {
             self.info.try_resize(self.out_len, Info::default())?;
         }
-        self.have_output = false;
-        self.separate = false;
+        self.output = Output::None;
         self.out_len = 0;
         self.idx = 0;
         Ok(())
@@ -709,14 +329,14 @@ impl Buffer {
     /// in-place output once it would overtake the input.
     fn make_room_for(&mut self, num_in: usize, num_out: usize) -> Result<()> {
         self.check_glyphs(self.out_len + num_out)?;
-        if !self.separate && self.out_len + num_out > self.idx + num_in {
+        if self.output != Output::Separate && self.out_len + num_out > self.idx + num_in {
             self.out.clear();
             reserve(&mut self.out, self.out_len + num_out)?;
             self.out
                 .try_extend_from_slice(&self.info.as_slice()[..self.out_len])?;
-            self.separate = true;
+            self.output = Output::Separate;
         }
-        if self.separate {
+        if self.output == Output::Separate {
             reserve(&mut self.out, self.out_len + num_out)?;
         }
         Ok(())
@@ -724,7 +344,7 @@ impl Buffer {
 
     /// Writes `info` as the next output glyph; room must have been made.
     fn write_out(&mut self, info: Info) -> Result<()> {
-        if self.separate {
+        if self.output == Output::Separate {
             self.out.try_push(info).map_err(|e| e.error)?;
         } else {
             self.info.as_mut_slice()[self.out_len] = info;
@@ -735,9 +355,9 @@ impl Buffer {
 
     /// Moves the current glyph to the output.
     pub(crate) fn next_glyph(&mut self) -> Result<()> {
-        if self.have_output {
+        if self.output != Output::None {
             let info = self.info.as_slice()[self.idx];
-            if self.separate {
+            if self.output == Output::Separate {
                 self.out.try_push(info).map_err(|e| e.error)?;
             } else if self.out_len != self.idx {
                 self.info.as_mut_slice()[self.out_len] = info;
@@ -749,9 +369,9 @@ impl Buffer {
     }
 
     pub(crate) fn next_glyphs(&mut self, count: usize) -> Result<()> {
-        if self.have_output {
+        if self.output != Output::None {
             let range = self.idx..self.idx + count;
-            if self.separate {
+            if self.output == Output::Separate {
                 self.out
                     .try_extend_from_slice(&self.info.as_slice()[range])?;
             } else if self.out_len != self.idx {
@@ -766,7 +386,7 @@ impl Buffer {
     /// Drops the last output glyph.
     pub(crate) fn pop_out(&mut self) {
         self.out_len -= 1;
-        if self.separate {
+        if self.output == Output::Separate {
             self.out.pop();
         }
     }
@@ -803,7 +423,7 @@ impl Buffer {
     /// Moves the boundary between output and input so that the output holds `i`
     /// glyphs.
     pub(crate) fn move_to(&mut self, i: usize) -> Result<()> {
-        if !self.have_output {
+        if self.output == Output::None {
             self.idx = i;
             return Ok(());
         }
@@ -820,7 +440,7 @@ impl Buffer {
             }
             self.idx -= count;
             self.out_len -= count;
-            if self.separate {
+            if self.output == Output::Separate {
                 let start = self.idx;
                 let moved = &self.out.as_slice()[self.out_len..self.out_len + count];
                 self.info.as_mut_slice()[start..start + count].copy_from_slice(moved);
@@ -833,10 +453,12 @@ impl Buffer {
         Ok(())
     }
 
-    /// Opens a gap of `count` glyphs before the input (only with separate output).
+    /// Opens a gap of `count` glyphs before the input (only with separate output),
+    /// charging the input it moves.
     fn shift_forward(&mut self, count: usize) -> Result<()> {
         let len = self.len();
         self.check_glyphs(len + count)?;
+        self.charge(len - self.idx)?;
         reserve(&mut self.info, len + count)?;
         self.info.try_resize(len + count, Info::default())?;
         self.info
@@ -874,15 +496,26 @@ impl Buffer {
         }
         if self.idx == start && info[start].cluster != cluster {
             let old = info[start].cluster;
-            let mut i = self.out_len;
-            while i > 0 && self.out_info(i - 1).cluster == old {
-                self.charge(1)?;
-                self.out_info_mut(i - 1).cluster = cluster;
-                i -= 1;
-            }
+            self.rewrite_tail(self.out_len, old, cluster)?;
         }
         for info in &mut self.info.as_mut_slice()[start..end] {
             info.cluster = cluster;
+        }
+        Ok(())
+    }
+
+    fn rewrite_tail(&mut self, end: usize, from: u32, to: u32) -> Result<()> {
+        let infos = if self.output == Output::Separate {
+            &mut self.out
+        } else {
+            &mut self.info
+        };
+        for info in infos.as_mut_slice()[..end].iter_mut().rev() {
+            if info.cluster != from {
+                break;
+            }
+            work::charge(&mut self.work, 1)?;
+            info.cluster = to;
         }
         Ok(())
     }
@@ -932,12 +565,7 @@ impl Buffer {
             if self.out_len > 0 {
                 let old = self.prev().cluster;
                 if cluster < old {
-                    let mut i = self.out_len;
-                    while i > 0 && self.out_info(i - 1).cluster == old {
-                        self.charge(1)?;
-                        self.out_info_mut(i - 1).cluster = cluster;
-                        i -= 1;
-                    }
+                    self.rewrite_tail(self.out_len, old, cluster)?;
                 }
             } else if self.idx + 1 < self.len() {
                 self.merge_clusters(self.idx, self.idx + 2)?;
@@ -950,6 +578,7 @@ impl Buffer {
     /// Removes the glyphs `remove` selects, without an output pass, handing their
     /// clusters on as [`Self::delete_glyph`] does.
     pub(crate) fn delete_glyphs_inplace(&mut self, remove: impl Fn(&Info) -> bool) -> Result<()> {
+        debug_assert_eq!(self.output, Output::None);
         let count = self.len();
         let has_pos = self.pos.len() == count;
         let mut j = 0;
@@ -961,15 +590,9 @@ impl Buffer {
                     continue;
                 }
                 if j > 0 {
-                    let infos = self.info.as_mut_slice();
-                    let old = infos[j - 1].cluster;
+                    let old = self.info.as_slice()[j - 1].cluster;
                     if cluster < old {
-                        let mut k = j;
-                        while k > 0 && infos[k - 1].cluster == old {
-                            work::charge(&mut self.work, 1)?;
-                            infos[k - 1].cluster = cluster;
-                            k -= 1;
-                        }
+                        self.rewrite_tail(j, old, cluster)?;
                     }
                     continue;
                 }
@@ -1061,21 +684,11 @@ impl Buffer {
         end
     }
 
-    /// A new ligature id, never zero (three bits, as HarfBuzz allocates them).
+    /// The next ligature id: one to seven and around, the nonzero values of the
+    /// three bits a glyph has for it.
     pub(crate) fn allocate_lig_id(&mut self) -> u8 {
-        loop {
-            let serial = if self.serial == u32::MAX {
-                self.serial = 1;
-                1
-            } else {
-                self.serial += 1;
-                self.serial - 1
-            };
-            let id = (serial & 7) as u8;
-            if id != 0 {
-                return id;
-            }
-        }
+        self.last_lig_id = self.last_lig_id % 7 + 1;
+        self.last_lig_id
     }
 
     /// The next number of the minimal standard generator `rand` features use.
@@ -1100,15 +713,62 @@ mod tests {
     use super::{Buffer, Limits};
     use triergon_core::{Budget, Error};
 
+    fn limited(factor: usize, minimum: usize) -> Buffer {
+        Buffer::with_limits(
+            &Budget::new(1 << 20).unwrap(),
+            Limits {
+                glyphs_per_char: factor,
+                minimum_glyphs: minimum,
+                ..Limits::default()
+            },
+        )
+    }
+
+    #[test]
+    fn input_characters_count_against_the_glyph_limit() {
+        let mut buffer = limited(0, 1);
+        assert_eq!(
+            buffer.load(&['a', 'b'], 0..2),
+            Err(Error::Policy("glyphs in the buffer")),
+        );
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.load(&['a'], 0..1), Ok(()));
+    }
+
+    #[test]
+    fn synchronization_checks_the_output_with_its_unread_suffix() {
+        let mut buffer = limited(1, 0);
+        buffer.load(&['a', 'b'], 0..2).unwrap();
+        buffer.clear_output();
+        buffer.output_glyph(9).unwrap();
+        assert_eq!(buffer.sync(), Err(Error::Policy("glyphs in the buffer")),);
+        buffer.skip_glyph();
+        buffer.sync().unwrap();
+        assert_eq!(buffer.len(), 2);
+    }
+
+    #[test]
+    fn ligature_ids_run_from_one_to_seven_and_around() {
+        let mut buffer = limited(1, 0);
+        let ids: Vec<u8> = (0..9).map(|_| buffer.allocate_lig_id()).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 1, 2]);
+    }
+
+    #[test]
+    fn moving_back_past_the_start_charges_the_input_it_moves() {
+        let mut buffer = limited(4, 0);
+        buffer.load(&['a'; 100], 0..100).unwrap();
+        buffer.clear_output();
+        buffer.replace_glyphs(0, &[1, 2]).unwrap();
+        let before = buffer.work().remaining();
+        buffer.move_to(0).unwrap();
+        assert_eq!(before - buffer.work().remaining(), 2 + 100);
+        assert_eq!(buffer.len(), 102);
+    }
+
     #[test]
     fn the_buffer_holds_at_most_its_limit_of_glyphs() {
-        let budget = Budget::new(1 << 20).expect("budget");
-        let limits = Limits {
-            glyphs_per_char: 2,
-            minimum_glyphs: 0,
-            ..Limits::default()
-        };
-        let mut buffer = Buffer::with_limits(&budget, limits);
+        let mut buffer = limited(2, 0);
         buffer.load(&['a', 'b'], 0..2).expect("load");
         buffer.clear_output();
         for glyph in 0..4 {

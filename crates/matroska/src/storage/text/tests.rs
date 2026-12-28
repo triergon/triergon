@@ -3,10 +3,10 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, WorkBudget};
 
 #[test]
-fn bounded_text_keeps_terminator_utf8_ascii_error_precedence() {
+fn bounded_text_reports_errors_in_the_value_before_its_terminator() {
     for (raw, ascii, message) in [
-        (vec![0xff, 0, 1], true, "metadata string terminator"),
-        (vec![0xc2, 0, 1], false, "metadata string terminator"),
+        (vec![0xff, 0, 1], true, "UTF-8 metadata"),
+        (vec![0xc2, 0, 1], false, "UTF-8 metadata"),
         (vec![0xff], true, "UTF-8 metadata"),
         (vec![0xc2], false, "UTF-8 metadata"),
         (vec![1], true, "ASCII metadata"),
@@ -33,35 +33,9 @@ fn bounded_text_keeps_terminator_utf8_ascii_error_precedence() {
 
 #[test]
 fn bounded_text_keeps_the_exact_unicode_source_span_after_owner_drop() {
-    let pool = Budget::new(4096).unwrap();
-    let baseline = pool.used();
     let raw = "Aé😀\0\0".as_bytes();
-    let source = SharedBytes::copy_from_slice(&pool, raw).unwrap();
-    let pointer = source.as_ptr();
-    let mut job = TextJob::new(source, 0..raw.len(), false).unwrap();
-    let mut result = None;
-    for _ in 0..100 {
-        match job
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Event(value) => {
-                result = Some(value);
-                break;
-            }
-            ParseStep::Yield => (),
-            _ => panic!("bounded text"),
-        }
-    }
-    let result = result.unwrap();
-    assert_eq!(result.range, 0.."Aé😀".len());
-    let alias = result.text.clone();
-    drop((job, result));
-    assert_eq!(alias.as_str(), "Aé😀");
-    assert_eq!(alias.as_ptr(), pointer);
-    assert!(pool.used() > baseline);
-    drop(alias);
-    assert_eq!(pool.used(), baseline);
+    let (text, end, spent) = text_result(raw, false, 1).unwrap();
+    assert_eq!((text.as_str(), end, spent), ("Aé😀", 7, raw.len() as u64));
 }
 
 fn text_result(raw: &[u8], ascii: bool, quantum: u64) -> Result<(String, usize, u64)> {
@@ -93,6 +67,7 @@ fn text_result(raw: &[u8], ascii: bool, quantum: u64) -> Result<(String, usize, 
             Ok(ParseStep::Yield) => (),
             Ok(ParseStep::Event(value)) => {
                 assert_eq!(value.text.as_ptr(), pointer);
+                assert_eq!(value.range.start, 0);
                 let result = (value.text.as_str().to_owned(), value.range.end, spent);
                 drop(job);
                 assert!(
@@ -132,7 +107,18 @@ fn long_ascii_and_zero_suffix_keep_exact_work_owner_and_source_range() {
 }
 
 #[test]
-fn utf8_scalar_across_batch_boundary_keeps_ascii_and_terminator_error_precedence() {
+fn text_discards_all_bytes_after_its_first_nul() {
+    let raw = b"value\0\xff\x01";
+    for ascii in [false, true] {
+        for quantum in [1, 7, 8192] {
+            let (text, end, spent) = text_result(raw, ascii, quantum).unwrap();
+            assert_eq!((text.as_str(), end, spent), ("value", 5, raw.len() as u64));
+        }
+    }
+}
+
+#[test]
+fn utf8_scalar_across_batch_boundary_keeps_prefix_error_precedence() {
     for quantum in [1, 7, 256, 8192] {
         let mut unicode = vec![b'A'; 255];
         unicode.extend("😀é".as_bytes());
@@ -155,7 +141,7 @@ fn utf8_scalar_across_batch_boundary_keeps_ascii_and_terminator_error_precedence
         bad.push(1);
         assert!(matches!(
             text_result(&bad, true, quantum),
-            Err(Error::Invalid("metadata string terminator"))
+            Err(Error::Invalid("UTF-8 metadata"))
         ));
         let mut control = vec![b'A'; 255];
         control.push(0x1f);
@@ -186,7 +172,7 @@ fn text_cancel_after_prefix_preserves_no_partial_event_or_owner_escape() {
     assert_eq!(work.spent(), 0);
     assert!(matches!(
         job.step(&mut WorkBudget::new(8192), &AtomicBool::new(false)),
-        Err(Error::Invalid("text requires replacement after error"))
+        Err(Error::Closed)
     ));
     drop(job);
     assert_eq!(pool.used(), baseline);

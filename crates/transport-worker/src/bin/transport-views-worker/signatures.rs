@@ -4,7 +4,6 @@ use triergon_core::signature::{
     Container, Policy, Selection, TransportSync, TransportTie, ebml, ogg, opening_box, select,
 };
 
-use super::packets::record;
 use triergon_harness_runner::Operation;
 
 const BOX_SETS: [&[[u8; 4]]; 3] = [&[], &[*b"ftyp", *b"moof"], &[*b"wide", *b"\0foo", *b"uuid"]];
@@ -25,8 +24,7 @@ pub(super) fn operation<'a>(
             let observed = |value: Option<bool>| value.map_or(0, |seen| 1 + u64::from(seen));
             for size in 0..=input.len() {
                 let prefix = &input[..size];
-                record(
-                    work,
+                work.record_trace(
                     &mut trace,
                     3,
                     &[
@@ -66,8 +64,7 @@ pub(super) fn operation<'a>(
                                     TransportSync::M2ts192,
                                 )) => (7, 0),
                             };
-                            record(
-                                work,
+                            work.record_trace(
                                 &mut trace,
                                 4,
                                 &[boxes as u64, u64::from(allow_ogg), tie as u64, kind, need],

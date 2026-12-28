@@ -7184,7 +7184,17 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: unbounded non-video PES"
+          },
+          {
+            "class": "invalid",
+            "detail": "invalid data: unbounded non-video PES"
+          }
+        ]
       }
     },
     {

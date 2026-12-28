@@ -26,6 +26,12 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
+pub(crate) const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+
+pub(crate) fn is_break(byte: u8) -> bool {
+    matches!(byte, b'\r' | b'\n')
+}
+
 /// Which demuxer reads the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Syntax {
@@ -52,20 +58,21 @@ pub enum TimestampFieldWidth {
 pub struct Limits {
     /// Document bytes, and for a UTF-16 SubRip document its UTF-8
     /// conversion; 16 MiB by default.
-    pub document_bytes: usize,
-    /// Cues read from the document; 65536 by default.
-    pub cues: usize,
+    pub max_document_bytes: usize,
+    /// Cues read from the document; 65536 by default. An exceeded count
+    /// returns `Error::Policy`.
+    pub max_cues: usize,
     /// Bytes of SubRip cue text, which the reader assembles from its lines;
     /// 16 MiB by default.
-    pub text_bytes: usize,
+    pub max_text_bytes: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            document_bytes: 16 << 20,
-            cues: 1 << 16,
-            text_bytes: 16 << 20,
+            max_document_bytes: 16 << 20,
+            max_cues: 1 << 16,
+            max_text_bytes: 16 << 20,
         }
     }
 }
@@ -106,8 +113,8 @@ pub enum Status {
 struct Entry {
     start_ms: i64,
     duration_ms: i64,
-    /// Position in the document, which orders cues with the same start.
-    order: u32,
+    /// The cue's text; its start also orders cues of one time as the document
+    /// does.
     text: Range<usize>,
     identifier: Option<Range<usize>>,
     settings: Option<Range<usize>>,
@@ -133,16 +140,11 @@ struct Entries {
 }
 
 impl Entries {
-    fn push(&mut self, mut entry: Entry) -> Result<()> {
-        let count = self.entries.len();
-        if count == self.maximum {
-            return Err(Error::Limit {
-                requested: count + 1,
-                maximum: self.maximum,
-            });
+    fn push(&mut self, entry: Entry) -> Result<()> {
+        if self.entries.len() == self.maximum {
+            return Err(Error::Policy("document cue count"));
         }
-        entry.order = u32::try_from(count).map_err(|_| Error::Overflow)?;
-        self.entries.try_push(entry).map_err(|error| error.error)
+        Ok(self.entries.try_push(entry)?)
     }
 }
 
@@ -174,12 +176,13 @@ pub struct Reader {
     limits: Limits,
     syntax: Syntax,
     timestamp_width: TimestampFieldWidth,
-    /// The document as the parser reads it: the input, or its conversion.
+    /// The parser's source, then the bytes publication's cue ranges point into.
     source: Bytes,
     phase: Phase,
     entries: Entries,
-    /// The bytes cue ranges point into: SubRip text, or the source for WebVTT.
-    text: Option<Bytes>,
+    /// The source before SubRip cue text is assembled.
+    #[cfg(feature = "reference-trace")]
+    parsed_source: Option<Bytes>,
     /// A converted document's line ends ([`Reader::line_ends`]).
     #[cfg(feature = "reference-trace")]
     line_ends: Option<BudgetVec<(usize, usize)>>,
@@ -189,7 +192,7 @@ impl Reader {
     /// A reader of `document` that reads out-of-range time fields as FFmpeg
     /// on 32-bit ARMv7 does ([`TimestampFieldWidth::Bits32`]), on every
     /// target. `Error::Limit` when the document is longer than
-    /// `limits.document_bytes`.
+    /// `limits.max_document_bytes`.
     pub fn new(pool: &Budget, document: Bytes, syntax: Syntax, limits: Limits) -> Result<Self> {
         Self::with_timestamp_field_width(
             pool,
@@ -208,12 +211,7 @@ impl Reader {
         limits: Limits,
         timestamp_width: TimestampFieldWidth,
     ) -> Result<Self> {
-        if document.len() > limits.document_bytes {
-            return Err(Error::Limit {
-                requested: document.len(),
-                maximum: limits.document_bytes,
-            });
-        }
+        crate::bound_bytes(document.len(), limits.max_document_bytes)?;
         let phase = match utf16::Decoder::for_document(pool, &document, syntax, limits) {
             Some(decoder) => Phase::Decode(decoder),
             None => Self::parse_phase(pool, &document, syntax, limits),
@@ -227,9 +225,10 @@ impl Reader {
             phase,
             entries: Entries {
                 entries: BudgetVec::new(pool),
-                maximum: limits.cues,
+                maximum: limits.max_cues,
             },
-            text: None,
+            #[cfg(feature = "reference-trace")]
+            parsed_source: None,
             #[cfg(feature = "reference-trace")]
             line_ends: None,
         })
@@ -239,7 +238,7 @@ impl Reader {
     /// conversion.
     #[cfg(feature = "reference-trace")]
     pub(crate) fn source(&self) -> &Bytes {
-        &self.source
+        self.parsed_source.as_ref().unwrap_or(&self.source)
     }
 
     /// For a document converted from UTF-16, the offset after each LF in the
@@ -253,15 +252,16 @@ impl Reader {
         match syntax {
             Syntax::SubRip => Phase::SubRip(
                 Lines::new(source.as_ref()),
-                subrip::Parser::new(pool, limits.text_bytes),
+                subrip::Parser::new(pool, limits.max_text_bytes),
             ),
             Syntax::WebVtt => Phase::WebVtt(Blocks::new()),
         }
     }
 
     /// Advances by at most `work` units: one per document byte read or
-    /// converted, one per cue compared while sorting, one per cue published
-    /// or dropped and one per text byte compared with the cue before.
+    /// converted, which covers parsing its cue, one per cue compared while
+    /// sorting, one per cue published or dropped and one per text byte
+    /// compared with the cue before.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -286,34 +286,54 @@ impl Reader {
                         let Some(line) = lines.next(source, work) else {
                             return Ok(Status::Yield);
                         };
-                        parser.line(source, line, &mut self.entries, self.timestamp_width)?;
+                        if let Err(error) =
+                            parser.line(source, line, &mut self.entries, self.timestamp_width)
+                        {
+                            lines.retain(line);
+                            return Err(error);
+                        }
                         if line == Line::End {
                             break;
                         }
                     }
-                    if let Phase::SubRip(_, parser) =
-                        std::mem::replace(&mut self.phase, Phase::Sort { paid: 0 })
-                    {
-                        self.text = Some(parser.finish()?);
+                    if self.entries.entries.is_empty() {
+                        self.phase = Phase::Finished;
+                        continue;
                     }
+                    let text = parser.finish()?;
+                    #[cfg(feature = "reference-trace")]
+                    {
+                        self.parsed_source = Some(self.source.clone());
+                    }
+                    self.source = text;
+                    self.phase = Phase::Sort { paid: 0 };
                 }
                 Phase::WebVtt(blocks) => {
                     let source = self.source.as_ref();
                     loop {
                         match blocks.next(source, work) {
                             None => return Ok(Status::Yield),
-                            Some(Block::Text(span))
-                                if webvtt::block(
-                                    source,
-                                    span,
-                                    &mut self.entries,
-                                    self.timestamp_width,
-                                )? => {}
-                            Some(_) => break,
+                            Some(Block::End) => break,
+                            Some(Block::Text(span)) => match webvtt::block(
+                                source,
+                                span,
+                                &mut self.entries,
+                                self.timestamp_width,
+                            ) {
+                                Ok(true) => {}
+                                Ok(false) => break,
+                                Err(error) => {
+                                    blocks.repeat(span);
+                                    return Err(error);
+                                }
+                            },
                         }
                     }
-                    self.text = Some(self.source.clone());
-                    self.phase = Phase::Sort { paid: 0 };
+                    self.phase = if self.entries.entries.is_empty() {
+                        Phase::Finished
+                    } else {
+                        Phase::Sort { paid: 0 }
+                    };
                 }
                 Phase::Sort { paid } => {
                     let entries = self.entries.entries.as_mut_slice();
@@ -323,7 +343,7 @@ impl Reader {
                     if *paid < cost {
                         return Ok(Status::Yield);
                     }
-                    entries.sort_unstable_by_key(|entry| (entry.start_ms, entry.order));
+                    entries.sort_unstable_by_key(|entry| (entry.start_ms, entry.text.start));
                     // A cue that ends before it starts lasts until the next.
                     for at in 1..entries.len() {
                         let next = entries[at].start_ms;
@@ -340,7 +360,7 @@ impl Reader {
                         self.phase = Phase::Finished;
                         continue;
                     };
-                    let text = self.text.as_ref().ok_or(Error::Invalid("cue text"))?;
+                    let text = &self.source;
                     let before = next.checked_sub(1).map(|before| &entries[before]);
                     let repeat = before.filter(|before| before.may_repeat(entry));
                     let cost = 1 + repeat.map_or(0, |_| entry.text.len() as u64);

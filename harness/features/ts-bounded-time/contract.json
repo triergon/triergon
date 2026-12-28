@@ -27,29 +27,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "source-wrap",
-        "access-unit-wrap",
-        "linear"
-      ],
       "cause": "The bounded source lift and the demux clock implement different policies."
     },
     {
       "bound": "heap",
-      "cases": [
-        "source-wrap",
-        "access-unit-wrap",
-        "linear"
-      ],
       "cause": "The bounded source lift and the demux clock implement different policies."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "source-wrap",
-        "access-unit-wrap",
-        "linear"
-      ],
       "cause": "The bounded source lift and the demux clock implement different policies."
     }
   ]

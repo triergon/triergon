@@ -7,6 +7,9 @@ plain values, so a caller chooses its own error type and text.
 
 ## Decode loops
 
+`nonzero_prefix_len` counts the bytes before the first zero byte of a slice,
+the step a start-code scan repeats.
+
 [`BitReader`] and [`CachedBitReader`] read MSB-first bits of a slice and yield zeros past
 what they can reach, so a decoder polls [`Reader::overrun`] at syntax boundaries instead
 of branching on every field. They share every method and differ in how they reach the
@@ -37,15 +40,23 @@ read leaves the reader at the start of that code. A decoder validating a whole
 partition can use [`RiceReader::rice_in_partition`] and call [`RiceReader::past_end`]
 once before accepting any of its values.
 
-[`LsbReader`] reads LSB-first bits, as Vorbis I packs them, and also yields zeros past
-the end ([`LsbReader::overrun`]). [`LsbWindow`] lends its next 32 bits to a run of short
-reads, such as consecutive codewords, which then cost a shift and a mask each.
+[`LsbReader`] reads LSB-first fields, as Vorbis I packs them. A read of an
+incomplete field returns zero and sets [`LsbReader::overrun`]; a field of more than 32
+bits that ends in its high word keeps its low one. [`LsbWindow`] lends its next 32 bits
+to a run of short reads, such as consecutive codewords, which then cost a shift and a
+mask each.
+Position and remaining-bit counts saturate at `usize::MAX`.
+
+`Reader::more_rbsp_data` looks for the stop bit within the reader's logical end,
+including the valid high bits of a partial final byte.
 
 ## Checked reads
 
 [`BitCursor`] reads MSB-first bits of a slice and fails at its end. Headers and parameter
-sets use it, or [`bits_at`] where a parser keeps its own position. The [`BitSource`] trait
-adds Exp-Golomb codes over any such source.
+sets use it, or [`bits_at`] where a parser keeps its own position. Reads and skips
+cannot advance beyond the largest representable bit position. Alignment stops at that
+limit if the next byte boundary is beyond it. The [`BitSource`] trait adds Exp-Golomb
+codes over any such source.
 
 ```rust
 use triergon_bitstream::{BitCursor, BitError, BitSource};
@@ -101,17 +112,19 @@ assert_eq!(Engine::<WithHeadroom>::new(&[0xff, 0x80], 0).err(), Some(InvalidOffs
 
 ## Checksums
 
-[`crc`] holds the four checksums the workspace uses. Each function continues from a
-register value, so a message can arrive in pieces.
+[`crc`] holds the A/52, FLAC, MPEG-2, EBML and CRC-16/CCITT (DTS-HD header)
+checksums. A register accepts a whole message with `of` or
+successive slices with `update`. CRC-8, A/52 and CCITT also accept a custom
+initial value with `from_register` or `of_seeded`.
 
 ```rust
-use triergon_bitstream::crc::{Crc32Ieee, Crc32Mpeg, crc16_a52};
+use triergon_bitstream::crc::{Crc16A52, Crc32Ieee, Crc32Mpeg};
 
 // ATSC A/52 frames: a message followed by its CRC leaves a zero register.
 let mut frame = b"payload".to_vec();
-let crc = crc16_a52(0, &frame);
+let crc = Crc16A52::of(&frame);
 frame.extend_from_slice(&crc.to_be_bytes());
-assert_eq!(crc16_a52(0, &frame), 0);
+assert_eq!(Crc16A52::of(&frame), 0);
 
 // MPEG-2 PSI sections, whole or byte by byte.
 assert_eq!(Crc32Mpeg::of(b"123456789"), 0x0376_e6e7);

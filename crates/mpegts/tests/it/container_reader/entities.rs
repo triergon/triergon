@@ -1,13 +1,16 @@
 use super::{ID, OFF, PID, Transport, adts};
 use triergon_core::container::{ContainerReader, Event, PacketInfo, TrackId};
+use triergon_core::source::InputReceiver;
 use triergon_core::{
     Budget, Bytes, Error, InputToken, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
 };
 use triergon_mpegts::compat::annex_b::{ContinuityEvent, ContinuityReader};
-use triergon_mpegts::reader::UnframedVideo;
+use triergon_mpegts::reader::ObservationKind;
+use triergon_mpegts::reader::SourceEventView;
+use triergon_mpegts::reader::UnframedVideoPolicy;
 use triergon_mpegts::reader::{AudioEofPolicy, EntityTransition};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
-use triergon_mpegts::{Packet, Reader, ReaderEvent, ReaderLimits};
+use triergon_mpegts::{Packet, Reader, ReaderConfig, ReaderEvent};
 
 struct Entity<'a> {
     source: SourceId,
@@ -27,9 +30,9 @@ impl Entity<'_> {
 fn read(entities: &[Entity<'_>]) -> Vec<Event<Packet, ReaderEvent>> {
     read_with_limits(
         entities,
-        ReaderLimits {
-            audio_eof_policy: AudioEofPolicy::ReportIncomplete,
-            ..ReaderLimits::default()
+        ReaderConfig {
+            audio_eof_policy: AudioEofPolicy::Report,
+            ..ReaderConfig::default()
         },
         None,
     )
@@ -37,7 +40,7 @@ fn read(entities: &[Entity<'_>]) -> Vec<Event<Packet, ReaderEvent>> {
 
 fn read_with_limits(
     entities: &[Entity<'_>],
-    limits: ReaderLimits,
+    limits: ReaderConfig,
     tracks: Option<&[TrackId]>,
 ) -> Vec<Event<Packet, ReaderEvent>> {
     let pool = Budget::new(1 << 20).unwrap();
@@ -64,13 +67,15 @@ fn read_with_limits(
             Step::Ready(event) => {
                 if let Event::Other(ReaderEvent::Source(source)) = &event {
                     match source.event() {
-                        TraceEvent::ProgramMap {
+                        SourceEventView::ProgramMap {
                             map, active: true, ..
                         } => {
                             catalogue = map.streams.len();
                         }
-                        TraceEvent::Discontinuity { .. } => catalogue = 0,
-                        TraceEvent::Finished => assert_eq!(index, entities.len() - 1),
+                        SourceEventView::Other(TraceEvent::Discontinuity { .. }) => catalogue = 0,
+                        SourceEventView::Other(TraceEvent::Finished) => {
+                            assert_eq!(index, entities.len() - 1);
+                        }
                         _ => (),
                     }
                 }
@@ -94,13 +99,8 @@ fn read_with_limits(
                 let data = Bytes::copy_from_slice(&pool, &entity.raw[at..end]).unwrap();
                 reader
                     .provide(
-                        &InputWindow::new(
-                            request.source,
-                            request.token.clone(),
-                            request.offset,
-                            data,
-                        )
-                        .unwrap(),
+                        &InputWindow::new(request.source, request.token, request.offset, data)
+                            .unwrap(),
                     )
                     .unwrap();
                 if end == entity.raw.len() {
@@ -108,7 +108,7 @@ fn read_with_limits(
                         reader
                             .finish_entity(
                                 request.source,
-                                request.token.clone(),
+                                request.token,
                                 next.source,
                                 next.capabilities(),
                                 next.transition,
@@ -173,7 +173,7 @@ fn initialization_and_partial_pes_continue_across_entities() {
     let packet = packets.next().unwrap();
     assert!(packets.next().is_none());
     assert_eq!(packet.payload(), frame);
-    let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+    let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
         panic!("packet has no PES provenance");
     };
     assert_eq!(pes.header.pts_raw33, Some(90_000));
@@ -217,7 +217,7 @@ fn packet_selection_keeps_unselected_pes_and_faults_across_a_discontinuity() {
                 transition: EntityTransition::Discontinuity,
             },
         ],
-        ReaderLimits::default(),
+        ReaderConfig::default(),
         Some(&[TrackId(PID.into())]),
     );
     let mut packets = Vec::new();
@@ -231,14 +231,14 @@ fn packet_selection_keeps_unselected_pes_and_faults_across_a_discontinuity() {
                 packets.push(packet.payload());
             }
             Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                TraceEvent::Pes(pes) => source_pids.push(pes.pid),
-                TraceEvent::Diagnostic(diagnostic) => {
+                SourceEventView::Pes(pes) => source_pids.push(pes.pid),
+                SourceEventView::Other(TraceEvent::Diagnostic(diagnostic)) => {
                     assert_eq!(diagnostic.kind, FaultKind::Transport);
                     assert_eq!(diagnostic.pid, Some(OTHER));
                     assert_eq!(diagnostic.location.source, SourceId(90));
                     fault += 1;
                 }
-                TraceEvent::Discontinuity { .. } => boundaries += 1,
+                SourceEventView::Other(TraceEvent::Discontinuity { .. }) => boundaries += 1,
                 _ => (),
             },
             _ => (),
@@ -283,23 +283,30 @@ fn a_discontinuity_interrupts_partial_audio_and_rebuilds_tracks() {
             }) => {
                 assert_eq!(track.stream().pid, PID);
                 assert_eq!(elementary_range, 0..9);
-                assert!(matches!(cause.event(), TraceEvent::Discontinuity { .. }));
+                assert!(matches!(
+                    cause.event(),
+                    SourceEventView::Other(TraceEvent::Discontinuity { .. })
+                ));
                 interrupted += 1;
             }
             Event::Other(ReaderEvent::Source(source)) => {
-                if let TraceEvent::Discontinuity { epochs } = source.event() {
+                if let SourceEventView::Other(TraceEvent::Discontinuity { epochs }) = source.event()
+                {
                     assert_eq!(epochs.clock, 1);
                     discontinuities += 1;
                 }
             }
-            Event::Other(ReaderEvent::IncompleteAudio(_)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::IncompleteAudio,
+                source: _,
+            }) => {
                 panic!("entity transition drained audio")
             }
             Event::Packet(packet) => {
                 assert_eq!(discontinuities, 1);
                 assert_eq!(packet.track_info().stream().pid, PID + 1);
                 assert_eq!(packet.payload(), frame);
-                let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+                let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                     panic!("packet has no PES provenance");
                 };
                 assert_eq!(pes.header.pts_raw33, Some(10));
@@ -345,7 +352,7 @@ fn adding_an_audio_route_keeps_video_pes_open_across_contiguous_entities() {
             Event::Packet(packet) => {
                 payload.extend_from_slice(packet.payload());
                 crossing |= packet.sources().iter().any(|source| {
-                    let TraceEvent::Pes(pes) = source.pes.event() else {
+                    let SourceEventView::Pes(pes) = source.pes.event() else {
                         return false;
                     };
                     pes.header_source_ranges[0].entity == ID
@@ -413,12 +420,12 @@ fn open_pes_at_pmt_boundary(signal_drop: bool) {
     for event in events {
         match event {
             Event::Other(ReaderEvent::InterruptedPes { source, boundary }) => {
-                let TraceEvent::Pes(pes) = source.event() else {
+                let SourceEventView::Pes(pes) = source.event() else {
                     panic!("missing source PES")
                 };
                 assert_eq!(pes.header_source_ranges.as_slice()[0].entity, ID);
                 assert!(
-                    matches!(boundary.event(), TraceEvent::ProgramMap { map, .. } if map.header.version == 1)
+                    matches!(boundary.event(), SourceEventView::ProgramMap { map, .. } if map.header.version == 1)
                 );
                 interrupted += 1;
             }
@@ -428,7 +435,7 @@ fn open_pes_at_pmt_boundary(signal_drop: bool) {
                 packets += 1;
             }
             Event::Other(ReaderEvent::Source(source)) => {
-                if matches!(source.event(), TraceEvent::Diagnostic(fault)
+                if matches!(source.event(), SourceEventView::Other(TraceEvent::Diagnostic(fault))
                     if fault.error == Error::Invalid("PCR discontinuity signal dropped"))
                 {
                     quarantines += 1;
@@ -443,9 +450,9 @@ fn open_pes_at_pmt_boundary(signal_drop: bool) {
 
 #[test]
 fn opaque_video_waits_across_continuation_and_discards_on_discontinuity() {
-    let limits = ReaderLimits {
-        unframed_video_policy: UnframedVideo::Report,
-        ..ReaderLimits::default()
+    let limits = ReaderConfig {
+        unframed_video_policy: UnframedVideoPolicy::Report,
+        ..ReaderConfig::default()
     };
     let mut transport = Transport::new();
     transport.tables(&[(0x1b, PID, &[])], 0);
@@ -492,11 +499,11 @@ fn opaque_video_waits_across_continuation_and_discards_on_discontinuity() {
         for event in events {
             match event {
                 Event::Other(ReaderEvent::Source(source))
-                    if matches!(source.event(), TraceEvent::Pes(_)) =>
+                    if matches!(source.event(), SourceEventView::Pes(_)) =>
                 {
                     pes += 1;
                 }
-                Event::Other(ReaderEvent::IncompleteVideo(video)) => {
+                Event::Other(ReaderEvent::UnframedVideo(video)) => {
                     observations += 1;
                     assert_eq!(pes, 2);
                     assert_eq!(video.bytes().as_ref(), expected);
@@ -506,7 +513,7 @@ fn opaque_video_waits_across_continuation_and_discards_on_discontinuity() {
                         .sources()
                         .iter()
                         .map(|origin| {
-                            let TraceEvent::Pes(pes) = origin.pes.event() else {
+                            let SourceEventView::Pes(pes) = origin.pes.event() else {
                                 panic!("missing original PES");
                             };
                             pes.header_source_ranges.as_slice()[0].entity
@@ -525,7 +532,10 @@ fn opaque_video_waits_across_continuation_and_discards_on_discontinuity() {
                     ..
                 }) => {
                     interrupted += 1;
-                    assert!(matches!(cause.event(), TraceEvent::Discontinuity { .. }));
+                    assert!(matches!(
+                        cause.event(),
+                        SourceEventView::Other(TraceEvent::Discontinuity { .. })
+                    ));
                     assert_eq!(elementary_range, 0..3);
                 }
                 Event::Other(
@@ -559,7 +569,7 @@ fn continuity_catalogue_is_atomic_with_unit_work() {
                 length: Some(raw.len() as u64),
                 random_access: false,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             64,
         )
         .unwrap();
@@ -572,7 +582,7 @@ fn continuity_catalogue_is_atomic_with_unit_work() {
                     ReaderEvent::Transport(_) | ReaderEvent::Continuity { .. },
                 ))) => (),
                 Step::Ready(Event::Other(ContinuityEvent::Source(ReaderEvent::Source(source)))) => {
-                    if let TraceEvent::ProgramMap {
+                    if let SourceEventView::ProgramMap {
                         map, active: true, ..
                     } = source.event()
                     {

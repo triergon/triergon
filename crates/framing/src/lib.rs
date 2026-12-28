@@ -12,7 +12,6 @@
 
 pub mod aac;
 pub mod ac3;
-pub mod access;
 pub mod av1;
 pub mod avc;
 pub mod compat;
@@ -33,8 +32,8 @@ mod inline_storage;
 mod record_input;
 
 use triergon_core::{
-    Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, Result, SourceFailure,
-    SourceId,
+    Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
+    SourceFailure, SourceId, WorkBudget,
 };
 
 /// Whether a job may be stepped again after `error`: the pool refused storage it
@@ -49,6 +48,16 @@ pub(crate) const fn retryable(error: Error) -> bool {
 pub(crate) fn check_limit(requested: usize, maximum: usize) -> Result<()> {
     if requested > maximum {
         Err(Error::Limit { requested, maximum })
+    } else {
+        Ok(())
+    }
+}
+
+/// A named count bound, distinguished from a byte capacity.
+#[inline]
+pub(crate) fn check_count(requested: usize, maximum: usize, name: &'static str) -> Result<()> {
+    if requested > maximum {
+        Err(Error::Policy(name))
     } else {
         Ok(())
     }
@@ -144,21 +153,51 @@ impl ReaderInput {
     pub(crate) fn token(&self) -> InputToken {
         match self {
             Self::Open(cursor) => cursor.token(),
-            Self::Failed { request, .. } => request.token.clone(),
+            Self::Failed { request, .. } => request.token,
         }
     }
+    pub(crate) fn provide(&mut self, window: &InputWindow) -> Result<()> {
+        self.cursor()?.provide(window)
+    }
+
+    pub(crate) fn provide_owned(&mut self, window: InputWindow) -> Result<()> {
+        self.cursor()?.provide_owned(window)
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        source: SourceId,
+        token: InputToken,
+        release: impl FnOnce(),
+    ) -> Result<()> {
+        let result = self.cursor()?.finish(source, token);
+        if matches!(result, Err(Error::Truncated)) {
+            self.stop(Error::Truncated, release);
+        }
+        result
+    }
+
+    pub(crate) fn fail(
+        &mut self,
+        source: SourceId,
+        token: InputToken,
+        failure: SourceFailure,
+        release: impl FnOnce(),
+    ) -> Result<()> {
+        self.cursor()?.fail(source, token, failure)?;
+        self.stop(failure.into(), release);
+        Ok(())
+    }
+
+    pub(crate) fn stop(&mut self, error: Error, release: impl FnOnce()) {
+        self.fail_with(error);
+        release();
+    }
+
     /// Ends the input with `error`, keeping the request that is open.
     pub(crate) fn fail_with(&mut self, error: Error) {
         let request = self.request();
         *self = Self::Failed { request, error };
-    }
-    /// [`fail_with`](Self::fail_with), failing the cursor with
-    /// [`SourceFailure::Cancelled`] first when `error` is [`Error::Cancelled`].
-    pub(crate) fn cancel_and_fail_with(&mut self, error: Error) {
-        if let (Error::Cancelled, Self::Open(cursor)) = (error, &mut *self) {
-            let _ = cursor.fail(cursor.source(), cursor.token(), SourceFailure::Cancelled);
-        }
-        self.fail_with(error);
     }
 }
 
@@ -176,6 +215,30 @@ pub enum BuildStep<T> {
     Complete,
 }
 
+impl<T> BuildStep<T> {
+    fn map<U>(self, ready: impl FnOnce(T) -> U) -> BuildStep<U> {
+        match self {
+            Self::Ready(value) => BuildStep::Ready(ready(value)),
+            Self::Yield => BuildStep::Yield,
+            Self::Complete => BuildStep::Complete,
+        }
+    }
+}
+
+/// Drives a framing job to its next output, supplying 1,048,576 work units per
+/// poll. Returns `None` on completion and propagates the job's errors.
+pub fn run_build<T>(
+    mut step: impl FnMut(&mut WorkBudget) -> Result<BuildStep<T>>,
+) -> Result<Option<T>> {
+    loop {
+        match step(&mut WorkBudget::new(1 << 20))? {
+            BuildStep::Yield => {}
+            BuildStep::Ready(value) => return Ok(Some(value)),
+            BuildStep::Complete => return Ok(None),
+        }
+    }
+}
+
 /// Progress of a job that publishes its output into a caller-provided slot
 /// (`step_into` of the AVC and HEVC record parsers and of [`compat::nal::NalPacketJob`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,7 +251,7 @@ pub enum SlotProgress {
     Complete,
 }
 
-// Typed publication via an output trait measured +0.36% on AVC packet framing.
+// A typed output added 0.36% on AVC packet framing. Direct BuildStep added 8,095 instructions on empty unknown HEVC configuration.
 impl SlotProgress {
     /// The [`BuildStep`] of a job that published into `ready`: the value the slot
     /// received, or the progress without one.

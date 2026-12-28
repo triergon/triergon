@@ -1,5 +1,4 @@
-//! One finite metadata range on the reader's EXISTING InputCursor. No owned I/O.
-use crate::step::Required;
+//! Reads one finite metadata range through the reader's input cursor.
 use crate::{Error, Result, ebml, element::ElementHeader, step::ParseStep, storage::SharedBytes};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
@@ -34,11 +33,10 @@ pub(crate) struct RangeLeafJob {
     header: ElementHeader,
     phase: Phase,
     size: usize,
-    // Plain buffer and result slots cost up to 0.069% more instructions on late-metadata views.
-    buffer: Option<BudgetVec<u8>>,
+    buffer: BudgetVec<u8>,
     span: Option<Bytes>,
     copied: usize,
-    result: Option<SharedBytes>,
+    result: SharedBytes,
     failed: bool,
     header_only: bool,
     read_left: Option<u64>,
@@ -76,10 +74,10 @@ impl RangeLeafJob {
             },
             phase: Phase::Header,
             size: 0,
-            buffer: Some(BudgetVec::new(input.budget())),
+            buffer: BudgetVec::new(input.budget()),
             span: None,
             copied: 0,
-            result: None,
+            result: SharedBytes::default(),
             failed: false,
             header_only: false,
             read_left: None,
@@ -128,24 +126,7 @@ impl RangeLeafJob {
     ) -> Result<ParseStep<RangeLeaf>> {
         self.identity(input)?;
         input.read_into(&mut [], work, cancel)?;
-        if self.failed {
-            return Err(Error::Invalid("range requires replacement after error"));
-        }
-        let result = self.advance(input, work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(input, work, cancel))
     }
     fn advance(
         &mut self,
@@ -157,103 +138,15 @@ impl RangeLeafJob {
             input.read_into(&mut [], work, cancel)?;
             match self.phase {
                 Phase::Header => {
-                    if self.have < self.target {
-                        let maximum = self.read_left.map_or(self.target - self.have, |left| {
-                            (self.target - self.have)
-                                .min(usize::try_from(left).unwrap_or(usize::MAX))
-                        });
-                        if maximum == 0 {
-                            return Err(Error::Policy("operation read bytes"));
-                        }
-                        match input.read_into(
-                            &mut self.bytes[self.have..self.have + maximum],
-                            work,
-                            cancel,
-                        )? {
-                            Step::Ready(count) => {
-                                self.have += count;
-                                if let Some(left) = &mut self.read_left {
-                                    *left =
-                                        left.checked_sub(count as u64).ok_or(Error::Overflow)?;
-                                }
-                            }
-                            Step::Yield => return Ok(ParseStep::Yield),
-                            Step::NeedInput(mut request) => {
-                                request.maximum = request.maximum.min(maximum);
-                                return Ok(ParseStep::NeedInput(request));
-                            }
-                            Step::End(_) => return Err(Error::Truncated),
-                        }
-                        if self.have < self.target {
-                            continue;
-                        }
+                    if let Some(step) = self.step_header(input, work, cancel)? {
+                        return Ok(step);
                     }
-                    if self.id_width == 0 {
-                        self.id_width = ebml::id_width(self.bytes[0])?;
-                        self.target = self.id_width + 1;
-                        continue;
-                    }
-                    if self.target == self.id_width + 1 {
-                        let target = self.id_width + ebml::size_width(self.bytes[self.id_width])?;
-                        if target != self.target {
-                            self.target = target;
-                            continue;
-                        }
-                    }
-                    if !work.try_charge(1) {
-                        return Ok(ParseStep::Yield);
-                    }
-                    let (id, _, _) = ebml::vint(&self.bytes[..self.id_width], true)?;
-                    let (size, _, unknown) =
-                        ebml::vint(&self.bytes[self.id_width..self.target], false)?;
-                    if id != self.expected {
-                        return Err(Error::Invalid("SeekID disagrees with target"));
-                    }
-                    if self.header_only {
-                        if self.parent_end.is_some_and(|end| input.position() > end) {
-                            return Err(Error::Invalid("element exceeds parent"));
-                        }
-                        if !unknown
-                            && self.parent_end.is_some_and(|end| {
-                                input
-                                    .position()
-                                    .checked_add(size)
-                                    .is_none_or(|value| value > end)
-                            })
-                        {
-                            return Err(Error::Invalid("element exceeds parent"));
-                        }
-                        self.header.id = id;
-                        self.header.size = (!unknown).then_some(size);
-                        self.header.data = input.position();
-                        self.result = Some(SharedBytes::default());
-                        self.phase = Phase::Done;
-                        continue;
-                    }
-                    if unknown {
-                        return Err(Error::Invalid("unknown metadata size"));
-                    }
-                    let end = input.position().checked_add(size).ok_or(Error::Overflow)?;
-                    if self.parent_end.is_some_and(|parent| end > parent) {
-                        return Err(Error::Invalid("element exceeds parent"));
-                    }
-                    self.size = usize::try_from(size).map_err(|_| Error::Overflow)?;
-                    if self.size > self.limit {
-                        return Err(Error::Policy("element bytes"));
-                    }
-                    self.header.id = id;
-                    self.header.size = Some(size);
-                    self.header.data = input.position();
-                    self.phase = Phase::Reserve;
                 }
                 Phase::Reserve => {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    self.buffer
-                        .as_mut()
-                        .required("missing range buffer")?
-                        .try_reserve_exact(self.size)?;
+                    self.buffer.try_reserve_exact(self.size)?;
                     self.phase = Phase::Body;
                 }
                 Phase::Body => {
@@ -263,8 +156,6 @@ impl RangeLeafJob {
                             return Ok(ParseStep::Yield);
                         }
                         self.buffer
-                            .as_mut()
-                            .required("missing range buffer")?
                             .try_extend_from_slice(&span[self.copied..self.copied + count])?;
                         self.copied += count;
                         if self.copied == span.len() {
@@ -273,7 +164,7 @@ impl RangeLeafJob {
                         }
                         continue;
                     }
-                    let have = self.buffer.as_ref().required("missing range buffer")?.len();
+                    let have = self.buffer.len();
                     if have == self.size {
                         self.phase = Phase::Freeze;
                         continue;
@@ -282,7 +173,10 @@ impl RangeLeafJob {
                         (self.size - have).min(usize::try_from(left).unwrap_or(usize::MAX))
                     });
                     if maximum == 0 {
-                        return Err(Error::Policy("operation read bytes"));
+                        return Err(Error::Limit {
+                            requested: self.size - have,
+                            maximum: 0,
+                        });
                     }
                     match input.read_span(maximum, work, cancel)? {
                         Step::Ready(span) => {
@@ -304,14 +198,14 @@ impl RangeLeafJob {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    let buffer = self.buffer.take().required("missing range buffer")?;
+                    let buffer = std::mem::replace(&mut self.buffer, BudgetVec::new(&self.pool));
                     match buffer.freeze() {
                         Ok(bytes) => {
-                            self.result = Some(SharedBytes::from_core(bytes));
+                            self.result = SharedBytes::from_core(bytes);
                             self.phase = Phase::Done;
                         }
                         Err(error) => {
-                            self.buffer = Some(error.value);
+                            self.buffer = error.value;
                             return Err(error.error);
                         }
                     }
@@ -319,15 +213,109 @@ impl RangeLeafJob {
                 Phase::Done => {
                     return Ok(ParseStep::Event(RangeLeaf {
                         header: self.header,
-                        data: self
-                            .result
-                            .as_ref()
-                            .required("missing range result")?
-                            .clone(),
+                        data: self.result.clone(),
                     }));
                 }
             }
         }
+    }
+    // Keep header decoding out of the range-body copy loop.
+    #[inline(never)]
+    fn step_header(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<ParseStep<RangeLeaf>>> {
+        if self.have < self.target {
+            let maximum = self.read_left.map_or(self.target - self.have, |left| {
+                (self.target - self.have).min(usize::try_from(left).unwrap_or(usize::MAX))
+            });
+            if maximum == 0 {
+                return Err(Error::Limit {
+                    requested: self.target - self.have,
+                    maximum: 0,
+                });
+            }
+            match input.read_into(
+                &mut self.bytes[self.have..self.have + maximum],
+                work,
+                cancel,
+            )? {
+                Step::Ready(count) => {
+                    self.have += count;
+                    if let Some(left) = &mut self.read_left {
+                        *left = left.checked_sub(count as u64).ok_or(Error::Overflow)?;
+                    }
+                }
+                Step::Yield => return Ok(Some(ParseStep::Yield)),
+                Step::NeedInput(mut request) => {
+                    request.maximum = request.maximum.min(maximum);
+                    return Ok(Some(ParseStep::NeedInput(request)));
+                }
+                Step::End(_) => return Err(Error::Truncated),
+            }
+            if self.have < self.target {
+                return Ok(None);
+            }
+        }
+        if self.id_width == 0 {
+            self.id_width = ebml::id_width(self.bytes[0])?;
+            self.target = self.id_width + 1;
+            return Ok(None);
+        }
+        if self.target == self.id_width + 1 {
+            let target = self.id_width + ebml::size_width(self.bytes[self.id_width])?;
+            if target != self.target {
+                self.target = target;
+                return Ok(None);
+            }
+        }
+        if !work.try_charge(1) {
+            return Ok(Some(ParseStep::Yield));
+        }
+        let (id, _, _) = ebml::vint(&self.bytes[..self.id_width], true)?;
+        let (size, _, unknown) = ebml::vint(&self.bytes[self.id_width..self.target], false)?;
+        if id != self.expected {
+            return Err(Error::Invalid("SeekID disagrees with target"));
+        }
+        if self.header_only {
+            if self.parent_end.is_some_and(|end| input.position() > end) {
+                return Err(Error::Invalid("element exceeds parent"));
+            }
+            if !unknown
+                && self.parent_end.is_some_and(|end| {
+                    input
+                        .position()
+                        .checked_add(size)
+                        .is_none_or(|value| value > end)
+                })
+            {
+                return Err(Error::Invalid("element exceeds parent"));
+            }
+            self.header.id = id;
+            self.header.size = (!unknown).then_some(size);
+            self.header.data = input.position();
+            self.result = SharedBytes::default();
+            self.phase = Phase::Done;
+            return Ok(None);
+        }
+        if unknown {
+            return Err(Error::Invalid("unknown metadata size"));
+        }
+        let end = input.position().checked_add(size).ok_or(Error::Overflow)?;
+        if self.parent_end.is_some_and(|parent| end > parent) {
+            return Err(Error::Invalid("element exceeds parent"));
+        }
+        if size > self.limit as u64 {
+            return Err(crate::step::byte_limit_error(size, self.limit));
+        }
+        self.size = size as usize;
+        self.header.id = id;
+        self.header.size = Some(size);
+        self.header.data = input.position();
+        self.phase = Phase::Reserve;
+        Ok(None)
     }
 }
 

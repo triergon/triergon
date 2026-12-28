@@ -1,9 +1,8 @@
 //! Bounded admission for a private-audio PES with no syncframe start.
-use super::Track;
-use crate::compat::pes::{PrivateAudioCarriage, PrivateAudioDescriptors};
+use super::{SpanCursor, Track};
 use crate::pes::{Pes, stream_id};
-use crate::psi::{DescriptorNamespace, stream_type};
-use crate::reader::{ReaderLimits, UnframedAudioPolicy};
+use crate::psi::{DescriptorNamespace, PrivateAudioCarriage, PrivateAudioDescriptors, stream_type};
+use crate::reader::{ReaderConfig, UnframedAudioPolicy};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
 
@@ -12,13 +11,12 @@ const SYNC: Error = Error::Unsupported("unframed audio contains a syncframe star
 
 pub(super) struct Scan {
     pub(super) carriage: PrivateAudioCarriage,
-    span: usize,
-    offset: usize,
+    cursor: SpanCursor,
     sync_prefix: bool,
 }
 
 impl Scan {
-    pub(super) fn for_track(track: &Track, limits: ReaderLimits) -> Result<Option<Self>> {
+    pub(super) fn for_track(track: &Track, limits: ReaderConfig) -> Result<Option<Self>> {
         let stream = track.stream();
         if limits.unframed_audio_policy == UnframedAudioPolicy::Refuse
             || stream.descriptor_namespace() != DescriptorNamespace::Unspecified
@@ -40,8 +38,7 @@ impl Scan {
         ) {
             Ok(carriage) => Ok(Some(Self {
                 carriage,
-                span: 0,
-                offset: 0,
+                cursor: SpanCursor::default(),
                 sync_prefix: false,
             })),
             Err(Error::Unsupported(_) | Error::Invalid(_) | Error::Truncated) => Ok(None),
@@ -69,27 +66,21 @@ impl Scan {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        while let Some(span) = pes.spans().get(self.span) {
+        while let Some(span) = pes.spans().get(self.cursor.span) {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             let bytes = span.as_ref();
-            let count = work.take((bytes.len() - self.offset).min(4096) as u64) as usize;
-            if count == 0 {
+            let Some(part) = self.cursor.take(bytes, 4096, work) else {
                 return Ok(false);
-            }
-            let end = self.offset + count;
-            for &byte in &bytes[self.offset..end] {
+            };
+            for &byte in part {
                 if self.sync_prefix && byte == 0x77 {
                     return Err(SYNC);
                 }
                 self.sync_prefix = byte == 0x0b;
             }
-            self.offset = end;
-            if end == bytes.len() {
-                self.span += 1;
-                self.offset = 0;
-            }
+            self.cursor.advance(part.len(), bytes.len());
         }
         if self.sync_prefix {
             return Err(SYNC);

@@ -32,12 +32,6 @@ pub(crate) struct Plan {
     pub(crate) q: u32,
     /// Unrounded model quantiser; rows mix its two neighbours.
     pub(crate) q_exact: f64,
-    /// Complete picture target, including the headers already emitted.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the tests read the whole target")
-    )]
-    pub(crate) target: f64,
     /// Remaining target after those actual headers; never negative.
     pub(crate) texture_target: f64,
     /// Of `texture_target`, the bits planned for what no quantiser changes.
@@ -45,6 +39,13 @@ pub(crate) struct Plan {
     /// Physical VBV occupancy available for this picture. Any emitted
     /// overshoot is still reported by `end`, never converted into credit.
     pub(crate) hard_limit: f64,
+}
+
+/// Quantiser and VBV guard for the next row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowPlan {
+    pub(crate) q: u32,
+    pub(crate) past_guard: bool,
 }
 
 /// The rate controller of one sequence.
@@ -78,7 +79,7 @@ pub(crate) struct RateControl {
     intra_q: Option<f64>,
 }
 
-/// TM5 K_p, expressed as FFmpeg's default I/P quantiser ratio 1/0.8.
+/// P-to-I quantiser ratio of 1/0.8 for the encoder's chosen I/P balance (TM5 uses 1.0).
 const KP: f64 = 1.25;
 /// Largest share of the current VBV occupancy one picture may plan for; the
 /// rest absorbs model error before the in-picture guard escalates.
@@ -117,7 +118,6 @@ impl RateControl {
             plan: Plan {
                 q: 8,
                 q_exact: 8.0,
-                target: 0.0,
                 texture_target: 0.0,
                 side_bits: 0.0,
                 hard_limit: 0.0,
@@ -162,34 +162,8 @@ impl RateControl {
         if kind == PictureType::Intra {
             self.left_p = self.gop - 1;
         }
-        // TM5's remaining GOP budget R: carry-over plus the pictures still due.
-        let pictures = self.left_p as f64 + (kind == PictureType::Intra) as u32 as f64;
-        let remaining = self.bank + pictures * self.frame_bits;
-        let target = match kind {
-            // TM5 shares out what a quantiser can trade; the side bits are paid
-            // at any quantiser.
-            PictureType::Intra => {
-                self.side_i
-                    + (remaining - self.side_i).max(0.0)
-                        / (1.0 + self.left_p as f64 * self.x_p / (self.x_i * KP))
-            }
-            PictureType::Predicted => {
-                let share = remaining / self.left_p.max(1) as f64;
-                if repeated {
-                    // A repeated picture only refines the reference, and the rest
-                    // of the GOP keeps what it refines while the scene stays: it
-                    // is planned as the I picture of the rest of the GOP.
-                    let rest = self.left_p.saturating_sub(1) as f64;
-                    share.max(remaining / (1.0 + rest * self.x_p / (self.x_i * KP)))
-                } else {
-                    share
-                }
-            }
-        };
         let hard_limit = self.fullness;
-        let target = target
-            .max(self.frame_bits / 8.0)
-            .min(TARGET_VBV_SHARE * hard_limit);
+        let target = self.picture_target(kind, repeated);
         let texture_target = (target - header_bits as f64).max(0.0);
         let activity = activity.max(1.0);
         let (alpha, side_bits) = match kind {
@@ -224,12 +198,43 @@ impl RateControl {
         self.plan = Plan {
             q,
             q_exact,
-            target,
             texture_target,
             side_bits,
             hard_limit,
         };
         self.plan
+    }
+
+    /// The whole picture allocation, capped by the VBV before accounting for headers.
+    #[inline]
+    fn picture_target(&self, kind: PictureType, repeated: bool) -> f64 {
+        // TM5's remaining GOP budget R: carry-over plus the pictures still due.
+        let pictures = self.left_p as f64 + (kind == PictureType::Intra) as u32 as f64;
+        let remaining = self.bank + pictures * self.frame_bits;
+        let target = match kind {
+            // TM5 shares out what a quantiser can trade; the side bits are paid
+            // at any quantiser.
+            PictureType::Intra => {
+                self.side_i
+                    + (remaining - self.side_i).max(0.0)
+                        / (1.0 + self.left_p as f64 * self.x_p / (self.x_i * KP))
+            }
+            PictureType::Predicted => {
+                let share = remaining / self.left_p.max(1) as f64;
+                if repeated {
+                    // A repeated picture only refines the reference, and the rest
+                    // of the GOP keeps what it refines while the scene stays: it
+                    // is planned as the I picture of the rest of the GOP.
+                    let rest = self.left_p.saturating_sub(1) as f64;
+                    share.max(remaining / (1.0 + rest * self.x_p / (self.x_i * KP)))
+                } else {
+                    share
+                }
+            }
+        };
+        target
+            .max(self.frame_bits / 8.0)
+            .min(TARGET_VBV_SHARE * self.fullness)
     }
 
     /// The texture bits planned for the rows coded so far: `rows_done` of the
@@ -275,7 +280,7 @@ impl RateControl {
         floor: f64,
         rows_done: f64,
         activity_done: f64,
-    ) -> (u32, bool) {
+    ) -> RowPlan {
         let mut q = self.row_q((written - header_bits) as f64, rows_done, activity_done);
         let side = self.plan.side_bits;
         let planned_rest = side * (1.0 - rows_done)
@@ -284,7 +289,10 @@ impl RateControl {
         if written + floor.max(planned_rest) > self.plan.hard_limit * ESCALATION_SHARE {
             q = q.max(self.plan.q + 4).min(31);
         }
-        (q, written + floor > self.plan.hard_limit - VBV_GUARD_BITS)
+        RowPlan {
+            q,
+            past_guard: written + floor > self.plan.hard_limit - VBV_GUARD_BITS,
+        }
     }
 
     /// Record a coded picture of `bits`, of which `texture_bits` code its
@@ -293,30 +301,25 @@ impl RateControl {
     /// real observation (or stays unknown). The bits and any underflow are debited
     /// either way.
     pub(crate) fn end(&mut self, bits: f64, texture_bits: Option<f64>, mean_q: f64) {
-        if let Some(texture_bits) = texture_bits {
-            let complexity = bits * mean_q;
-            // An I picture's coefficients cost what its side bits leave.
-            let modelled = match self.kind {
-                PictureType::Intra => texture_bits - self.side_i,
-                PictureType::Predicted => texture_bits,
-            };
-            let measured = modelled.max(1.0) * mean_q / self.activity;
-            let smooth =
-                |old: Option<f64>| Some(old.map_or(measured, |o| 0.5 * o + 0.5 * measured));
-            match self.kind {
-                PictureType::Intra => {
-                    self.x_i = complexity;
-                    self.alpha_i = smooth(self.alpha_i);
-                }
-                PictureType::Predicted => {
-                    self.x_p = complexity;
-                    self.alpha_p = smooth(self.alpha_p);
-                }
-            }
-        }
+        let activity = self.activity;
+        let learn = |modelled: f64, old: Option<f64>| {
+            let measured = modelled.max(1.0) * mean_q / activity;
+            Some(old.map_or(measured, |o| 0.5 * o + 0.5 * measured))
+        };
         match self.kind {
-            PictureType::Intra => self.intra_q = Some(mean_q),
+            PictureType::Intra => {
+                if let Some(texture_bits) = texture_bits {
+                    self.x_i = bits * mean_q;
+                    // An I picture's coefficients cost what its side bits leave.
+                    self.alpha_i = learn(texture_bits - self.side_i, self.alpha_i);
+                }
+                self.intra_q = Some(mean_q);
+            }
             PictureType::Predicted => {
+                if let Some(texture_bits) = texture_bits {
+                    self.x_p = bits * mean_q;
+                    self.alpha_p = learn(texture_bits, self.alpha_p);
+                }
                 self.intra_q = None;
                 self.left_p = self.left_p.saturating_sub(1);
             }

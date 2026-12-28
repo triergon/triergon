@@ -75,6 +75,32 @@ fn limits() -> InflateLimits {
     }
 }
 
+fn inflater(pool: &Budget, input: &[u8], limits: InflateLimits) -> Inflater {
+    let source = SharedBytes::copy_from_slice(pool, input).unwrap();
+    Inflater::new(source, limits, pool).unwrap()
+}
+
+fn drive(
+    decoder: &mut Inflater,
+    schedule: impl IntoIterator<Item = u64>,
+) -> (Result<SharedBytes, Error>, u64) {
+    let cancel = AtomicBool::new(false);
+    let mut spent = 0;
+    for units in schedule {
+        let mut work = WorkBudget::new(units);
+        let event = decoder.step(&mut work, &cancel);
+        assert!(work.spent() <= units);
+        spent += work.spent();
+        match event {
+            Ok(ParseStep::Yield) => (),
+            Ok(ParseStep::Event(bytes)) => return (Ok(bytes), spent),
+            Err(error) => return (Err(error), spent),
+            other => panic!("unexpected inflater progress {other:?}"),
+        }
+    }
+    panic!("inflater did not finish within the supplied work schedule")
+}
+
 fn multiple_stored() -> (Vec<u8>, Vec<u8>) {
     let expected: Vec<u8> = (0..12_000).map(|n| (n % 251) as u8).collect();
     let mut raw = Vec::new();
@@ -152,38 +178,19 @@ fn dynamic_distance_alphabet_keeps_fifteen_bit_codes_under_all_work_schedules() 
     for units in [1, 2, 7, 8192] {
         for policy in [258, 259] {
             let pool = Budget::new(64 * 1024).unwrap();
-            let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
-            let mut decoder = Inflater::new(
-                source,
+            let mut decoder = inflater(
+                &pool,
+                &input,
                 InflateLimits {
                     work: policy,
                     ..limits()
                 },
-                &pool,
-            )
-            .unwrap();
-            let mut outcome = None;
-            for _ in 0..50_000 {
-                let mut work = WorkBudget::new(units);
-                let event = decoder.step(&mut work, &AtomicBool::new(false));
-                assert!(work.spent() <= units);
-                match event {
-                    Ok(ParseStep::Yield) => (),
-                    Ok(ParseStep::Event(bytes)) => {
-                        outcome = Some(Ok(bytes));
-                        break;
-                    }
-                    Err(error) => {
-                        outcome = Some(Err(error));
-                        break;
-                    }
-                    _ => panic!("bounded complete dynamic stream with ample pool"),
-                }
-            }
+            );
+            let (result, _) = drive(&mut decoder, std::iter::repeat_n(units, 50_000));
             if policy == 259 {
-                assert_eq!(outcome.unwrap().unwrap().as_ref(), expected.as_slice());
+                assert_eq!(result.unwrap().as_ref(), expected.as_slice());
             } else {
-                assert!(matches!(outcome, Some(Err(Error::Policy("inflate work")))));
+                assert_eq!(result.unwrap_err(), Error::Policy("inflate work"));
             }
         }
     }
@@ -192,49 +199,22 @@ fn dynamic_distance_alphabet_keeps_fifteen_bit_codes_under_all_work_schedules() 
 #[test]
 fn long_match_stream_stays_within_its_decode_and_checksum_work_bound() {
     const REPEATS: usize = 128;
-    let mut bits = Bits::new();
-    bits.put(1, 1);
-    bits.put(1, 2);
-    bits.fixed(u32::from(b'a'));
-    for _ in 0..REPEATS {
-        bits.fixed(285);
-        bits.put(0, 5); // 258 bytes from distance one
-    }
-    bits.fixed(256);
-    let expected = vec![b'a'; 1 + 258 * REPEATS];
-    let input = wrap(bits.data, &expected);
+    let (input, expected) = repeated(REPEATS);
     // One unit per materialized byte and checksum byte, two per encoded
     // match (length/distance), plus a fixed allowance for stream boundaries.
     let bound = (2 * expected.len() + 2 * REPEATS + 64) as u64;
     for units in [1, 7, 8192] {
         let pool = Budget::new(256 * 1024).unwrap();
-        let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
-        let mut decoder = Inflater::new(
-            source,
+        let mut decoder = inflater(
+            &pool,
+            &input,
             InflateLimits {
                 output_bytes: expected.len(),
                 work: (3 + 259 * REPEATS) as u64,
                 ..limits()
             },
-            &pool,
-        )
-        .unwrap();
-        let mut spent = 0;
-        let mut result = None;
-        for _ in 0..200_000 {
-            let mut work = WorkBudget::new(units);
-            let event = decoder.step(&mut work, &AtomicBool::new(false)).unwrap();
-            assert!(work.spent() <= units);
-            spent += work.spent();
-            match event {
-                ParseStep::Yield => (),
-                ParseStep::Event(bytes) => {
-                    result = Some(bytes);
-                    break;
-                }
-                _ => panic!("complete fixed stream with ample pooled storage"),
-            }
-        }
+        );
+        let (result, spent) = drive(&mut decoder, std::iter::repeat_n(units, 200_000));
         assert_eq!(result.unwrap().as_ref(), expected.as_slice());
         assert!(
             spent <= bound,
@@ -254,49 +234,28 @@ fn successive_dynamic_blocks_replace_code_lengths_literals_and_empty_distance_ta
     for units in [1, 3, 17, 8192] {
         for policy in [13, 14] {
             let pool = Budget::new(64 * 1024).unwrap();
-            let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
-            let mut decoder = Inflater::new(
-                source,
+            let mut decoder = inflater(
+                &pool,
+                &input,
                 InflateLimits {
                     work: policy,
                     ..limits()
                 },
-                &pool,
-            )
-            .unwrap();
-            let mut outcome = None;
-            for _ in 0..50_000 {
-                let mut work = WorkBudget::new(units);
-                let event = decoder.step(&mut work, &AtomicBool::new(false));
-                assert!(work.spent() <= units);
-                match event {
-                    Ok(ParseStep::Yield) => (),
-                    Ok(ParseStep::Event(bytes)) => {
-                        outcome = Some(Ok(bytes));
-                        break;
-                    }
-                    Err(error) => {
-                        outcome = Some(Err(error));
-                        break;
-                    }
-                    _ => {
-                        panic!("complete dynamic blocks must finish or report the permanent policy")
-                    }
-                }
-            }
+            );
+            let (result, _) = drive(&mut decoder, std::iter::repeat_n(units, 50_000));
             if policy == 14 {
-                assert_eq!(outcome.unwrap().unwrap().as_ref(), b"aabaab");
+                assert_eq!(result.unwrap().as_ref(), b"aabaab");
             } else {
-                assert!(matches!(outcome, Some(Err(Error::Policy("inflate work")))));
+                assert_eq!(result.unwrap_err(), Error::Policy("inflate work"));
             }
         }
     }
 }
 
 #[test]
-fn literal_backpressure_under_larger_steps_keeps_exact_permanent_work_and_cancel_state() {
+fn literal_backpressure_keeps_exact_work_and_cancel_state() {
     let (input, expected) = repeated(1);
-    for units in [2, 3, 7, 8192] {
+    for units in [1, 2, 3, 7, 8192] {
         let pool = Budget::new(64 * 1024).unwrap();
         let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
         let mut decoder = Inflater::new(
@@ -316,7 +275,7 @@ fn literal_backpressure_under_larger_steps_keeps_exact_permanent_work_and_cancel
             assert!(work.spent() <= units);
             match event {
                 ParseStep::Yield => (),
-                ParseStep::Backpressure { .. } => {
+                ParseStep::Backpressure(_) => {
                     blocked = true;
                     break;
                 }
@@ -326,20 +285,7 @@ fn literal_backpressure_under_larger_steps_keeps_exact_permanent_work_and_cancel
         assert!(blocked);
         assert_eq!(decoder.output_len(), 0);
         drop(occupied);
-        let mut result = None;
-        for _ in 0..20_000 {
-            let mut work = WorkBudget::new(units);
-            let event = decoder.step(&mut work, &AtomicBool::new(false)).unwrap();
-            assert!(work.spent() <= units);
-            match event {
-                ParseStep::Yield => (),
-                ParseStep::Event(bytes) => {
-                    result = Some(bytes);
-                    break;
-                }
-                _ => panic!("released storage must finish within the exact permanent policy"),
-            }
-        }
+        let (result, _) = drive(&mut decoder, std::iter::repeat_n(units, 20_000));
         assert_eq!(result.unwrap().as_ref(), expected.as_slice());
         assert!(matches!(
             decoder.step(&mut WorkBudget::new(units), &AtomicBool::new(true)),
@@ -374,23 +320,8 @@ fn mixed_dynamic_fixed_and_stored_blocks_keep_bit_state_across_uneven_yields() {
     let input = wrap(bits.data, b"abcdef");
     for schedule in [[1, 1, 1, 1], [0, 2, 7, 3], [17, 257, 4, 8192]] {
         let pool = Budget::new(64 * 1024).unwrap();
-        let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
-        let mut decoder = Inflater::new(source, limits(), &pool).unwrap();
-        let mut result = None;
-        for step in 0..20_000 {
-            let units = schedule[step % schedule.len()];
-            let mut work = WorkBudget::new(units);
-            let event = decoder.step(&mut work, &AtomicBool::new(false)).unwrap();
-            assert!(work.spent() <= units);
-            match event {
-                ParseStep::Yield => (),
-                ParseStep::Event(bytes) => {
-                    result = Some(bytes);
-                    break;
-                }
-                _ => panic!("complete mixed stream must retain the same bit position"),
-            }
-        }
+        let mut decoder = inflater(&pool, &input, limits());
+        let (result, _) = drive(&mut decoder, schedule.into_iter().cycle().take(20_000));
         assert_eq!(result.unwrap().as_ref(), b"abcdef");
     }
 }
@@ -411,19 +342,7 @@ fn multi_stored_batches_and_checksum_boundaries_preserve_exact_bytes_and_work_po
             &pool,
         )
         .unwrap();
-        let mut result = None;
-        for _ in 0..100_000 {
-            let mut work = WorkBudget::new(units);
-            match decoder.step(&mut work, &AtomicBool::new(false)).unwrap() {
-                ParseStep::Yield => (),
-                ParseStep::Event(bytes) => {
-                    result = Some(bytes);
-                    break;
-                }
-                _ => panic!("bounded complete input with ample storage"),
-            }
-            assert!(work.spent() <= units);
-        }
+        let (result, _) = drive(&mut decoder, std::iter::repeat_n(units, 100_000));
         assert_eq!(result.unwrap().as_ref(), expected.as_slice());
     }
 }
@@ -451,24 +370,11 @@ fn history_copy_retry_keeps_the_middle_of_an_overlapping_match() {
         decoder
             .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap(),
-        ParseStep::Backpressure { .. }
+        ParseStep::Backpressure(_)
     ));
     assert_eq!(decoder.output_len(), 256);
     drop(occupied);
-    let mut result = None;
-    for _ in 0..20_000 {
-        match decoder
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::Event(bytes) => {
-                result = Some(bytes);
-                break;
-            }
-            _ => panic!("released storage must resume the same match"),
-        }
-    }
+    let (result, _) = drive(&mut decoder, std::iter::repeat_n(1, 20_000));
     assert_eq!(result.unwrap().as_ref(), expected.as_slice());
 }
 
@@ -489,19 +395,7 @@ fn overlapping_three_byte_history_keeps_its_phase_across_work_schedules() {
         let pool = Budget::new(64 * 1024).unwrap();
         let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
         let mut decoder = Inflater::new(source, limits(), &pool).unwrap();
-        let mut result = None;
-        for _ in 0..20_000 {
-            let mut work = WorkBudget::new(units);
-            match decoder.step(&mut work, &AtomicBool::new(false)).unwrap() {
-                ParseStep::Yield => (),
-                ParseStep::Event(bytes) => {
-                    result = Some(bytes);
-                    break;
-                }
-                _ => panic!("valid overlapping history must progress"),
-            }
-            assert!(work.spent() <= units);
-        }
+        let (result, _) = drive(&mut decoder, std::iter::repeat_n(units, 20_000));
         assert_eq!(result.unwrap().as_ref(), expected.as_slice());
     }
 }
@@ -513,20 +407,7 @@ fn empty_decoded_event_after_checksum_needs_no_empty_storage_owner() {
     let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
     let before = pool.used();
     let mut decoder = Inflater::new(source, limits(), &pool).unwrap();
-    let mut result = None;
-    for _ in 0..4096 {
-        match decoder
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::Event(bytes) => {
-                result = Some(bytes);
-                break;
-            }
-            _ => panic!("empty valid stream must still publish an event"),
-        }
-    }
+    let (result, _) = drive(&mut decoder, std::iter::repeat_n(1, 4096));
     assert!(result.unwrap().is_empty());
     assert_eq!(pool.used(), before);
     let mut corrupt = input;
@@ -546,21 +427,8 @@ fn all_deflate_block_types_progress_with_one_unit_and_keep_output_private_until_
     for (input, expected) in [(stored, b"abc".to_vec()), repeated(1), dynamic()] {
         let pool = Budget::new(1024 * 1024).unwrap();
         let baseline = pool.used();
-        let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
-        let mut inflater = Inflater::new(source, limits(), &pool).unwrap();
-        let mut result = None;
-        for _ in 0..20_000 {
-            let mut work = WorkBudget::new(1);
-            match inflater.step(&mut work, &AtomicBool::new(false)).unwrap() {
-                ParseStep::Yield => (),
-                ParseStep::Event(output) => {
-                    result = Some(output);
-                    break;
-                }
-                _ => panic!("unexpected inflater transition"),
-            }
-            assert!(work.spent() <= 1);
-        }
+        let mut inflater = inflater(&pool, &input, limits());
+        let (result, _) = drive(&mut inflater, std::iter::repeat_n(1, 20_000));
         let result = result.expect("one-unit work must not deadlock");
         assert_eq!(result.as_ref(), expected);
         let before = pool.used();
@@ -572,46 +440,6 @@ fn all_deflate_block_types_progress_with_one_unit_and_keep_output_private_until_
         drop((alias, result));
         assert_eq!(pool.used(), baseline);
     }
-}
-
-#[test]
-fn inflate_backpressure_preserves_literal_or_match_state_for_retry() {
-    let (input, expected) = repeated(1);
-    let pool = Budget::new(64 * 1024).unwrap();
-    let source = SharedBytes::copy_from_slice(&pool, &input).unwrap();
-    let mut inflater = Inflater::new(source, limits(), &pool).unwrap();
-    let occupied = pool.reserve(pool.available()).unwrap();
-    let mut blocked = false;
-    for _ in 0..20_000 {
-        match inflater
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Backpressure { .. } => {
-                blocked = true;
-                break;
-            }
-            ParseStep::Yield => (),
-            _ => panic!("output must wait for storage"),
-        }
-    }
-    assert!(blocked);
-    drop(occupied);
-    let mut result = None;
-    for _ in 0..20_000 {
-        match inflater
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Event(output) => {
-                result = Some(output);
-                break;
-            }
-            ParseStep::Yield => (),
-            _ => panic!("released output must unblock"),
-        }
-    }
-    assert_eq!(result.unwrap().as_ref(), expected);
 }
 
 #[test]
@@ -638,20 +466,17 @@ fn corrupt_checksum_cancellation_and_permanent_limits_never_publish_partial_outp
             &pool,
         )
         .unwrap();
-        let mut error = None;
-        for _ in 0..20_000 {
-            match inflater.step(&mut WorkBudget::new(1), &AtomicBool::new(false)) {
-                Ok(ParseStep::Yield) => (),
-                Err(value) => {
-                    error = Some(value);
-                    break;
+        let (result, _) = drive(&mut inflater, std::iter::repeat_n(1, 20_000));
+        assert_eq!(
+            result.unwrap_err(),
+            if corrupt {
+                Error::Invalid("Adler-32 mismatch")
+            } else {
+                Error::Limit {
+                    requested: 101,
+                    maximum: 100,
                 }
-                _ => panic!("invalid/over-policy packet must not be emitted"),
             }
-        }
-        assert!(
-            matches!(error, Some(Error::Invalid("Adler-32 mismatch")))
-                || !corrupt && matches!(error, Some(Error::Policy(_)))
         );
     }
     let pool = Budget::new(64 * 1024).unwrap();
@@ -766,7 +591,7 @@ fn cancelling_an_incomplete_growth_releases_both_capacities_without_a_partial_ev
     assert_eq!(work.spent(), 0);
     assert!(matches!(
         decoder.step(&mut WorkBudget::new(1), &cancel),
-        Err(Error::Invalid(_))
+        Err(Error::Closed)
     ));
     drop(decoder);
     assert_eq!(pool.used(), baseline);

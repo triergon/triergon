@@ -10,24 +10,16 @@ fn only_publication_finishes_without_work_and_retains_configuration_after_job_dr
     let generation = config.generation();
     let revision = config.revision();
     let source = SharedBytes::copy_from_slice(&pool, &[0x81, 0, 0, 0x80, b'V']).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, true, 0, config, &pool);
     let blocker = pool.reserve(pool.available()).unwrap();
+    let reserved = pool.used();
     let mut work = WorkBudget::new(7);
     let packet = match job.step(&mut work, &AtomicBool::new(false)).unwrap() {
         ParseStep::Event(packet) => packet,
         other => panic!("one complete identity frame: {other:?}"),
     };
     assert_eq!(work.spent(), 7);
+    assert_eq!(pool.used(), reserved);
     assert_eq!(packet.configuration.generation(), generation);
     assert_eq!(packet.configuration.revision(), revision);
     assert!(packet.configuration.belongs_to(&pool));
@@ -52,6 +44,15 @@ fn only_publication_finishes_without_work_and_retains_configuration_after_job_dr
 
 #[test]
 fn final_laced_group_keeps_configuration_state_and_raw_source_after_earlier_packet_drop() {
+    laced_publication(false, b"opaque source extension");
+}
+
+#[test]
+fn ready_laces_observe_configuration_change_before_any_publication_and_keep_last_group() {
+    laced_publication(true, b"opaque");
+}
+
+fn laced_publication(ready_slot: bool, extension: &[u8]) {
     let pool = Budget::new(128 * 1024).unwrap();
     let baseline = pool.used();
     let config = seed_configuration(&pool, &[]);
@@ -59,21 +60,11 @@ fn final_laced_group_keeps_configuration_state_and_raw_source_after_earlier_pack
     let raw = [
         element(0xa1, &[0x81, 0, 0, 0x04, 1, b'A', b'B']),
         element(0xa4, b"state"),
-        element(0xec, b"opaque source extension"),
+        element(0xec, extension),
     ]
     .concat();
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        false,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, false, 0, config, &pool);
     let (mut packets, mut changed) = (Vec::new(), None);
     let mut done = false;
     for _ in 0..20_000 {
@@ -85,11 +76,27 @@ fn final_laced_group_keeps_configuration_state_and_raw_source_after_earlier_pack
             assert!(changed.replace(configuration).is_none());
         }
         let mut work = WorkBudget::new(1);
-        let step = job.step(&mut work, &AtomicBool::new(false)).unwrap();
+        let cancel = AtomicBool::new(false);
+        let step = if ready_slot {
+            match job.step_ready(None, &mut work, &cancel).unwrap() {
+                ParseStep::Event(()) => {
+                    if packets.is_empty() {
+                        assert_owners_visible(&job, &pool);
+                    }
+                    ParseStep::Event(job.take_ready().unwrap())
+                }
+                waiting => crate::step::pending(waiting).unwrap(),
+            }
+        } else {
+            job.step(&mut work, &cancel).unwrap()
+        };
         assert!(work.spent() <= 1);
         match step {
             ParseStep::Yield => (),
-            ParseStep::Event(packet) => packets.push(packet),
+            ParseStep::Event(packet) => {
+                assert!(changed.is_some());
+                packets.push(packet);
+            }
             ParseStep::Finished => {
                 done = true;
                 break;
@@ -135,7 +142,7 @@ fn final_laced_group_keeps_configuration_state_and_raw_source_after_earlier_pack
 }
 
 #[test]
-fn constructor_keeps_foreign_pool_rejection_and_pending_publication_cancel_ownership() {
+fn constructor_rejects_a_foreign_pool_and_releases_configuration() {
     let pool = Budget::new(128 * 1024).unwrap();
     let foreign = Budget::new(128 * 1024).unwrap();
     let baseline = pool.used();
@@ -147,41 +154,12 @@ fn constructor_keeps_foreign_pool_rejection_and_pending_publication_cancel_owner
             true,
             None,
             0,
-            1_000_000,
+            NonZeroU64::new(1_000_000).unwrap(),
             config,
             Limits::default(),
             &pool
         ),
         Err(Error::ForeignPool)
     ));
-    assert_eq!(pool.used(), baseline);
-    let config = seed_configuration(&pool, &[]);
-    let source = SharedBytes::copy_from_slice(&pool, &[0x81, 0, 0, 0x80, b'V']).unwrap();
-    let before = pool.used();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
-    for _ in 0..6 {
-        assert!(matches!(
-            job.step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-                .unwrap(),
-            ParseStep::Yield
-        ));
-    }
-    assert_eq!(pool.used(), before);
-    assert!(matches!(
-        job.step(&mut WorkBudget::new(0), &AtomicBool::new(true)),
-        Err(Error::Cancelled)
-    ));
-    assert_eq!(pool.used(), before);
-    drop(job);
     assert_eq!(pool.used(), baseline);
 }

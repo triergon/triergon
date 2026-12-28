@@ -13,20 +13,17 @@ use crate::transform::BitmapTransform;
 
 /// The stroker, the rasteriser and the blur with the scratch they reuse: the
 /// rasteriser's segment buffers, transformed and stroked shapes and the
-/// blur's planes, all charged to one [`Budget`]. Every operation takes the [`WorkBudget`] of the
-/// frame it belongs to; running out of it, or a size beyond [`Limits`], is
-/// `Error::Policy`.
+/// blur's planes, all charged to one [`Budget`]. Every operation takes the
+/// [`WorkBudget`] of the frame it belongs to; running out of it, or a size
+/// beyond [`Limits`], is `Error::Policy`.
 #[derive(Debug)]
 pub struct Raster {
     pub(crate) budget: Budget,
     pub(crate) limits: Limits,
     pub(crate) rasterizer: Rasterizer,
     pub(crate) transformed: Shape,
-    /// The border being stroked, grown as the stroker goes.
     pub(crate) stroked: Shape,
     pub(crate) blur: Blur,
-    /// The unit square every opaque box is drawn from, once one is.
-    pub(crate) unit_box: Option<Shape>,
 }
 
 impl Raster {
@@ -39,7 +36,6 @@ impl Raster {
             transformed: Shape::new(budget),
             stroked: Shape::new(budget),
             blur: Blur::new(budget),
-            unit_box: None,
         }
     }
 
@@ -114,8 +110,9 @@ impl Raster {
     ///
     /// # Errors
     ///
-    /// `Policy` when `work` or the limits run out, and the budget's errors; the
-    /// bitmap is then unchanged or blurred by the Gaussian only.
+    /// `Policy` when `work` or the limits run out, `Overflow` when the blur's
+    /// scratch size is unrepresentable, and the budget's errors. The bitmap
+    /// is then unchanged or blurred by the Gaussian only.
     pub fn blur(
         &mut self,
         bitmap: &mut Bitmap,
@@ -124,5 +121,51 @@ impl Raster {
         work: &mut WorkBudget,
     ) -> Result<()> {
         self.blur.apply(bitmap, be, variance, &self.limits, work)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{OUTLINE_MAX, Vector};
+    use crate::outline::SegmentKind;
+
+    #[test]
+    fn invalid_pen_clears_the_previous_border() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut raster = Raster::new(&budget, Limits::default());
+        let mut border = Shape::unit_box(&budget).unwrap();
+        let outline = Outline::new(&budget);
+        let pen = Pen {
+            width: Vector::new(0, 0),
+            tolerance: 1,
+        };
+        let result = raster.stroke(&outline, &pen, &mut border, &mut WorkBudget::new(1024));
+        assert_eq!(result, Err(Error::Invalid("border size out of range")));
+        assert!(border.is_empty());
+    }
+
+    #[test]
+    fn a_closing_join_cannot_move_a_border_point_out_of_range() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut raster = Raster::new(&budget, Limits::default());
+        let mut border = Shape::new(&budget);
+        let mut outline = Outline::new(&budget);
+        let x = OUTLINE_MAX - 100;
+        for point in [
+            Vector::new(x, 0),
+            Vector::new(x - 300, 1500),
+            Vector::new(x - 300, -1500),
+        ] {
+            outline.push_segment(SegmentKind::Line, &[point]).unwrap();
+        }
+        outline.close_contour();
+        let pen = Pen {
+            width: Vector::new(100, 100),
+            tolerance: 10,
+        };
+        let result = raster.stroke(&outline, &pen, &mut border, &mut WorkBudget::new(1024));
+        assert_eq!(result, Err(Error::Invalid("outline point out of range")));
+        assert!(border.is_empty());
     }
 }

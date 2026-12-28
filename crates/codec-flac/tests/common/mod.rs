@@ -1,26 +1,16 @@
 //! Hand-built FLAC streams for the tests.
-#![allow(dead_code, reason = "each test binary uses part of the streams")]
 
-use triergon_bitstream::crc::{crc8, crc16_a52};
+use triergon_bitstream::crc::{Crc8, Crc16A52};
+use triergon_harness_test_support::bits::BitWriter;
 
 /// MSB-first bit writer.
 #[derive(Default)]
-pub struct Bits {
-    bytes: Vec<u8>,
-    used: u32,
-}
+pub struct Bits(BitWriter);
 
 impl Bits {
     /// The low `width` bits of `value`.
     pub fn put(&mut self, value: i64, width: u32) -> &mut Self {
-        for bit in (0..width).rev() {
-            if self.used == 0 {
-                self.bytes.push(0);
-            }
-            let last = self.bytes.last_mut().unwrap();
-            *last |= (((value >> bit) & 1) as u8) << (7 - self.used);
-            self.used = (self.used + 1) % 8;
-        }
+        self.0.put(value as u64, width);
         self
     }
 
@@ -39,7 +29,7 @@ impl Bits {
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+        self.0.into_bytes()
     }
 }
 
@@ -59,11 +49,11 @@ pub fn frame(block_size: u32, assignment: u8, size_code: u8, body: Body<'_>) -> 
         .put(0, 8)
         .put(i64::from(block_size - 1), 16);
     let mut bytes = bits.into_bytes();
-    bytes.push(crc8(0, &bytes));
+    bytes.push(Crc8::of(&bytes));
     let mut body_bits = Bits::default();
     body(&mut body_bits);
     bytes.extend(body_bits.into_bytes());
-    let crc = crc16_a52(0, &bytes);
+    let crc = Crc16A52::of(&bytes);
     bytes.extend(crc.to_be_bytes());
     bytes
 }

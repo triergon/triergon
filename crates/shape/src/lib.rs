@@ -10,6 +10,7 @@
     clippy::expect_used
 )]
 
+// Unit and integration tests share fixtures that import this crate by name.
 #[cfg(test)]
 extern crate self as triergon_shape;
 

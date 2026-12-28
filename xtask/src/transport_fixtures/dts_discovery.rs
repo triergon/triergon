@@ -27,16 +27,13 @@ pub(crate) fn prepared_inputs(root: &Path) -> R<Vec<(String, String)>> {
     let seed = contract
         .get("prepare_from")
         .ok_or("missing DTS preparation seed")?;
-    if seed.get("file").and_then(Value::as_str) != Some(FATE_FILE)
-        || seed.get("sha256").and_then(Value::as_str) != Some(FATE_SHA)
+    if json::string_field(seed, "file") != Some(FATE_FILE)
+        || json::string_field(seed, "sha256") != Some(FATE_SHA)
     {
         return Err("DTS preparation seed differs from the registered fixture source".into());
     }
     let manifest = json::read(&directory.join("corpus.json"))?;
-    let cases = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing DTS discovery cases")?;
+    let cases = manifest.list("cases")?;
     let names = ["fate"].into_iter().chain(AUTHORED).chain(REFUSALS);
     if cases.len() != 1 + AUTHORED.len() + REFUSALS.len() {
         return Err("unexpected DTS discovery fixture count".into());
@@ -45,15 +42,12 @@ pub(crate) fn prepared_inputs(root: &Path) -> R<Vec<(String, String)>> {
         .zip(cases)
         .map(|(name, case)| {
             let file = format!("{DIRECTORY}/{name}.ts");
-            if case.get("id").and_then(Value::as_str) != Some(name)
-                || case.get("file").and_then(Value::as_str) != Some(&file)
+            if json::string_field(case, "id") != Some(name)
+                || json::string_field(case, "file") != Some(&file)
             {
                 return Err(format!("unexpected DTS discovery input for {name}"));
             }
-            let hash = case
-                .get("sha256")
-                .and_then(Value::as_str)
-                .ok_or("DTS discovery case without a hash")?;
+            let hash = case.text("sha256")?;
             Ok((file, hash.to_owned()))
         })
         .collect()
@@ -64,22 +58,6 @@ pub(crate) fn prepare(root: &Path) -> R<()> {
         generate(root, &root.join(FATE_FILE), None)?;
     }
     Ok(())
-}
-
-fn crc(bytes: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for byte in bytes {
-        crc ^= u32::from(*byte) << 24;
-        for _ in 0..8 {
-            crc = (crc << 1)
-                ^ if crc & 0x8000_0000 != 0 {
-                    0x04c1_1db7
-                } else {
-                    0
-                };
-        }
-    }
-    crc
 }
 
 fn controls(bytes: &[u8]) -> R<Vec<(&'static str, Vec<u8>)>> {
@@ -134,7 +112,7 @@ fn controls(bytes: &[u8]) -> R<Vec<(&'static str, Vec<u8>)>> {
         let mut section = ts[at..at + length - 4].to_vec();
         section.extend_from_slice(&[6, 0xe1, 1, 0xf0, 0]);
         section[2] += 5;
-        section.extend_from_slice(&crc(&section).to_be_bytes());
+        section.extend_from_slice(&crate::fixtures::crc32_mpeg(&section).to_be_bytes());
         ts[at..at + section.len()].copy_from_slice(&section);
     }
     result.push(("ambiguous", edited));
@@ -213,7 +191,7 @@ fn generate(root: &Path, fate: &Path, reference: Option<&Path>) -> R<()> {
                 .and_then(Value::as_array)
                 .and_then(|rows| {
                     rows.iter()
-                        .find(|row| row.get("id").and_then(Value::as_str) == Some(name))
+                        .find(|row| json::string_field(row, "id") == Some(name))
                 })
                 .and_then(|row| row.get("expected"))
                 .cloned()
@@ -248,11 +226,7 @@ fn generate(root: &Path, fate: &Path, reference: Option<&Path>) -> R<()> {
             ("expected", Value::Object(expected)),
         ]));
     }
-    let manifest = Value::object([
-        ("schema", Value::int(1)),
-        ("directory", Value::str(".")),
-        ("cases", Value::Array(rows)),
-    ]);
+    let manifest = crate::fixtures::Rows::from(rows).manifest(".");
     if let Some(previous) = previous {
         if previous != manifest {
             return Err("generated discovery inputs differ from their pins".into());
@@ -264,9 +238,8 @@ fn generate(root: &Path, fate: &Path, reference: Option<&Path>) -> R<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[test]
     fn crc_matches_mpeg_check_value() {
-        assert_eq!(crc(b"123456789"), 0x0376_e6e7);
+        assert_eq!(crate::fixtures::crc32_mpeg(b"123456789"), 0x0376_e6e7);
     }
 }

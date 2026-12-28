@@ -2,7 +2,10 @@
 use crate::support::crc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
-use triergon_mpegts::psi::{Descriptor, Descriptors, PmtReader, SectionAssembler, TableStep};
+use triergon_mpegts::psi::{
+    Descriptor, Descriptors, PatCollector, PatReader, PatSection, PmtReader, Section,
+    SectionAssembler, TableStep,
+};
 use triergon_mpegts::{AssemblyStep, ParseLimits};
 
 const HEVC: [u8; 13] = [
@@ -169,12 +172,7 @@ fn dvb_eac3_mix_flag_consumes_no_byte_and_three_substreams_keep_their_order() {
     );
 }
 
-fn map_section(
-    program: &[u8],
-    stream_type: u8,
-    elementary: &[u8],
-    budget: &Budget,
-) -> triergon_mpegts::psi::Section {
+fn map_section(program: &[u8], stream_type: u8, elementary: &[u8], budget: &Budget) -> Section {
     let length = 18 + program.len() + elementary.len();
     let mut source = vec![
         2,
@@ -193,11 +191,14 @@ fn map_section(
     source.extend_from_slice(program);
     source.extend_from_slice(&[stream_type, 0xe1, 0, 0xf0, elementary.len() as u8]);
     source.extend_from_slice(elementary);
+    checked_section(4096, source, budget)
+}
+
+fn checked_section(pid: u16, mut source: Vec<u8>, budget: &Budget) -> Section {
     source.extend_from_slice(&crc(&source).to_be_bytes());
     let mut payload = vec![0];
     payload.extend_from_slice(&source);
-    let mut assembler =
-        SectionAssembler::new(4096, budget.clone(), ParseLimits::default()).unwrap();
+    let mut assembler = SectionAssembler::new(pid, budget.clone(), ParseLimits::default()).unwrap();
     assembler
         .push(
             Bytes::copy_from_slice(budget, &payload).unwrap(),
@@ -314,5 +315,260 @@ fn unimplemented_video_and_enhancement_tags_stay_opaque_tracks() {
         assert_eq!(stream.kind(), MediaKind::Unknown);
         assert_eq!(stream.descriptor_bytes.as_ref(), descriptors);
         assert!(stream.configuration().is_empty());
+    }
+}
+
+fn pat_section(
+    version: u8,
+    section_number: u8,
+    last: u8,
+    program: u16,
+    budget: &Budget,
+) -> PatSection {
+    let [high, low] = program.to_be_bytes();
+    let raw = vec![
+        0,
+        0xb0,
+        13,
+        0,
+        1,
+        0xc1 | (version << 1),
+        section_number,
+        last,
+        high,
+        low,
+        0xf0,
+        0,
+    ];
+    let source = checked_section(0, raw, budget);
+    let mut reader = PatReader::new(&source, budget, ParseLimits::default()).unwrap();
+    let TableStep::Output(section) = reader
+        .poll(&mut WorkBudget::new(1024), &AtomicBool::new(false))
+        .unwrap()
+    else {
+        panic!("PAT section did not decode");
+    };
+    section
+}
+
+#[test]
+fn a_new_pat_version_replaces_an_unfinished_one() {
+    let budget = Budget::new(1 << 20).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut collector = PatCollector::new(budget.clone(), ParseLimits::default()).unwrap();
+    let mut submit = |section: PatSection| {
+        collector.submit(section).unwrap();
+        collector.poll(&mut WorkBudget::new(1024), &cancel).unwrap()
+    };
+
+    // Version 0 completes and stays active; versions 1 and 2 each stop after one of two sections.
+    assert!(matches!(
+        submit(pat_section(0, 0, 0, 1, &budget)),
+        TableStep::Output(_)
+    ));
+    for version in 1..3 {
+        assert!(matches!(
+            submit(pat_section(version, 0, 1, 1, &budget)),
+            TableStep::Done
+        ));
+    }
+    // The active table still answers its repeat, and version 3 completes.
+    assert!(matches!(
+        submit(pat_section(0, 0, 0, 1, &budget)),
+        TableStep::Done
+    ));
+    let TableStep::Output(table) = submit(pat_section(3, 0, 0, 7, &budget)) else {
+        panic!("the newest PAT version did not complete");
+    };
+    assert_eq!(table.header.version, 3);
+    assert_eq!(table.programs.as_slice()[0].program_number, 7);
+}
+
+#[test]
+fn a_newer_unfinished_pat_version_replaces_the_unfinished_one_before_any_table() {
+    let budget = Budget::new(1 << 20).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut collector = PatCollector::new(budget.clone(), ParseLimits::default()).unwrap();
+    let mut submit = |section: PatSection| {
+        collector.submit(section).unwrap();
+        collector.poll(&mut WorkBudget::new(1024), &cancel).unwrap()
+    };
+    assert!(matches!(
+        submit(pat_section(0, 0, 1, 1, &budget)),
+        TableStep::Done
+    ));
+    assert!(matches!(
+        submit(pat_section(1, 0, 1, 1, &budget)),
+        TableStep::Done
+    ));
+    // Version 0 starts again: its first section went with the replaced version.
+    assert!(matches!(
+        submit(pat_section(0, 1, 1, 2, &budget)),
+        TableStep::Done
+    ));
+    let TableStep::Output(table) = submit(pat_section(0, 0, 1, 1, &budget)) else {
+        panic!("the restarted PAT version did not complete");
+    };
+    assert_eq!(table.header.version, 0);
+    assert_eq!(table.programs.len(), 2);
+}
+
+#[test]
+fn pat_collection_survives_pool_refusals_cancellation_and_single_unit_work() {
+    let budget = Budget::new(1 << 16).unwrap();
+    let mut collector = PatCollector::new(budget.clone(), ParseLimits::default()).unwrap();
+    let mut refusals = 0;
+    let mut table = None;
+    for (number, program) in [(0, 1), (1, 2)] {
+        collector
+            .submit(pat_section(3, number, 1, program, &budget))
+            .unwrap();
+        loop {
+            // Every step is first cancelled, then starved of pool, then allowed.
+            assert_eq!(
+                collector
+                    .poll(&mut WorkBudget::new(1), &AtomicBool::new(true))
+                    .unwrap_err(),
+                Error::Cancelled
+            );
+            let held = budget
+                .reserve(budget.available().saturating_sub(1))
+                .unwrap();
+            let starved = collector.poll(&mut WorkBudget::new(1), &AtomicBool::new(false));
+            drop(held);
+            let step = match starved {
+                Err(Error::Backpressure { .. }) => {
+                    refusals += 1;
+                    collector
+                        .poll(&mut WorkBudget::new(1), &AtomicBool::new(false))
+                        .unwrap()
+                }
+                other => other.unwrap(),
+            };
+            match step {
+                TableStep::Yield => {}
+                TableStep::Done => break,
+                TableStep::Output(complete) => {
+                    assert!(table.replace(complete).is_none());
+                    break;
+                }
+            }
+        }
+    }
+    assert!(refusals > 0);
+    let table = table.expect("the second section completes the table");
+    let programs: Vec<_> = table
+        .programs
+        .as_slice()
+        .iter()
+        .map(|entry| entry.program_number)
+        .collect();
+    assert_eq!(programs, [1, 2]);
+    assert_eq!(table.source_sections.len(), 2);
+}
+
+#[test]
+fn the_active_pat_answers_repeats_and_drops_a_section_number_it_does_not_have() {
+    let budget = Budget::new(1 << 20).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut collector = PatCollector::new(budget.clone(), ParseLimits::default()).unwrap();
+    let mut submit = |section: PatSection| {
+        collector.submit(section).unwrap();
+        collector.poll(&mut WorkBudget::new(1024), &cancel)
+    };
+    assert!(matches!(
+        submit(pat_section(0, 0, 0, 1, &budget)),
+        Ok(TableStep::Output(_))
+    ));
+    assert!(matches!(
+        submit(pat_section(0, 0, 0, 1, &budget)),
+        Ok(TableStep::Done)
+    ));
+    // The reader refuses a section number above `last_section_number` (H.222.0 2.4.4.5), so
+    // only a section whose public header was changed after reading can carry one.
+    let mut beyond = pat_section(0, 0, 0, 2, &budget);
+    beyond.header.section_number = 1;
+    assert!(matches!(submit(beyond), Ok(TableStep::Done)));
+    assert_eq!(
+        submit(pat_section(0, 0, 0, 9, &budget)).unwrap_err(),
+        Error::Invalid("PAT conflicting repeat")
+    );
+}
+
+#[test]
+fn large_pat_checks_unique_programs_with_charged_resumable_work() {
+    let count = 65u16;
+    let limits = ParseLimits {
+        programs: usize::from(count),
+        ..ParseLimits::default()
+    };
+    let cancel = AtomicBool::new(false);
+    for duplicate in [false, true] {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut collector = PatCollector::new(budget.clone(), limits).unwrap();
+        for section_number in 0..2 {
+            let end = if section_number == 0 { 65 } else { 66 };
+            let start = if section_number == 0 { 1 } else { 65 };
+            let length = 9 + 4 * (end - start);
+            let mut raw = vec![
+                0,
+                0xb0 | (length >> 8) as u8,
+                length as u8,
+                0,
+                1,
+                0xc1,
+                section_number,
+                1,
+            ];
+            for number in start..end {
+                let program: u16 = if duplicate && section_number == 1 {
+                    1
+                } else {
+                    number
+                };
+                raw.extend_from_slice(&program.to_be_bytes());
+                raw.extend_from_slice(&[0xf0, 0]);
+            }
+            let source = checked_section(0, raw, &budget);
+            let mut reader = PatReader::new(&source, &budget, limits).unwrap();
+            let TableStep::Output(section) =
+                reader.poll(&mut WorkBudget::new(256), &cancel).unwrap()
+            else {
+                panic!("PAT section did not decode")
+            };
+            collector.submit(section).unwrap();
+            if section_number == 0 {
+                assert!(matches!(
+                    collector.poll(&mut WorkBudget::new(1), &cancel),
+                    Ok(TableStep::Done)
+                ));
+            }
+        }
+        assert!(matches!(
+            collector.poll(&mut WorkBudget::new(128), &cancel),
+            Ok(TableStep::Yield)
+        ));
+        let mut completed = false;
+        for _ in 0..1100 {
+            match collector.poll(&mut WorkBudget::new(1), &cancel) {
+                Ok(TableStep::Yield) => continue,
+                Ok(TableStep::Output(table)) if !duplicate => {
+                    assert_eq!(
+                        table
+                            .programs
+                            .as_slice()
+                            .iter()
+                            .map(|entry| entry.program_number)
+                            .collect::<Vec<_>>(),
+                        (1..=count).collect::<Vec<_>>()
+                    );
+                }
+                Err(Error::Invalid("PAT duplicate program across sections")) if duplicate => {}
+                other => panic!("unexpected PAT collection {other:?}"),
+            }
+            completed = true;
+            break;
+        }
+        assert!(completed);
     }
 }

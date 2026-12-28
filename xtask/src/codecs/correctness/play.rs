@@ -51,7 +51,7 @@ impl Run {
                 });
             }
         }
-        if let Some(namespace) = vector.get("namespace").and_then(Value::as_str) {
+        if let Some(namespace) = crate::json::string_field(vector, "namespace") {
             if argv.len() != 9 || namespace != "atsc" {
                 return Err("ATSC play needs explicit audio and video track indices"
                     .to_owned()
@@ -84,15 +84,10 @@ impl Subtitles {
         let Some(spec) = vector.get("ass") else {
             return Ok(None);
         };
-        let fixture = root.join(
-            spec.get("path")
-                .and_then(Value::as_str)
-                .ok_or("missing play ASS script path")?,
-        );
-        let source =
-            std::fs::read(&fixture).map_err(|error| format!("{}: {error}", fixture.display()))?;
+        let fixture = root.join(spec.text("path")?);
+        let source = crate::files::read(&fixture)?;
         let hash = sha256::hex(&source);
-        if spec.get("sha256").and_then(Value::as_str) != Some(hash.as_str()) {
+        if crate::json::string_field(spec, "sha256") != Some(hash.as_str()) {
             return Err(format!(
                 "play ASS script hash differs for {}",
                 fixture.display()
@@ -127,7 +122,7 @@ impl Subtitles {
             .flatten()
             .copied()
             .collect();
-        std::fs::write(&script, data).map_err(|error| format!("{}: {error}", script.display()))?;
+        crate::files::write(&script, data)?;
         Ok(Some(Self { script, times }))
     }
 
@@ -279,10 +274,7 @@ fn matroska_trim(
     reference: &str,
 ) -> Result<usize, String> {
     let source = oracle::run(root, Kind::Timing, input)??;
-    let source = source
-        .get("packets")
-        .and_then(Value::as_array)
-        .ok_or("missing Matroska oracle packets")?;
+    let source = source.list("packets")?;
     let trace = std::fs::read_to_string(packets).map_err(|error| error.to_string())?;
     let mut trace = trace.lines();
     let mut selected = Vec::new();
@@ -460,7 +452,7 @@ pub(super) fn grade(grade: &Grade, path: &Path, tmp: &Path, vector: &Value) -> R
         .transpose()?;
     let [ov, oa, op] = &ours.paths;
     let [rv, ra, rp] = &reference.paths;
-    let prefix = if vector.get("lane").and_then(Value::as_str) == Some("play-mkv") {
+    let prefix = if crate::json::string_field(vector, "lane") == Some("play-mkv") {
         let selected_audio = vector
             .get("tracks")
             .and_then(Value::as_array)

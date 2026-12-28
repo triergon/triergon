@@ -2,13 +2,11 @@
 //! Physical input assignments are independent of the output. No demux
 //! worker/comparator executes here; strict source regressions remain separate.
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
+use triergon_core::{Budget, Error, SourceId, WorkBudget};
 use triergon_mpegts::compat::pes::{
     DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, SourceContext, TimestampOrigin,
 };
-use triergon_mpegts::pes::stream_id;
-use triergon_mpegts::psi::stream_type;
-use triergon_mpegts::transport::{TransportPacket, parse_transport};
+use triergon_mpegts::transport::TransportPacket;
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
 
 const EPOCHS: SourceEpochs = SourceEpochs {
@@ -17,22 +15,11 @@ const EPOCHS: SourceEpochs = SourceEpochs {
 };
 
 fn scope() -> DemuxScope {
-    DemuxScope {
-        program: 1,
-        pid: 256,
-        stream_type: stream_type::H264,
-        stream_id: stream_id::VIDEO_FIRST,
-        entity: SourceId(1),
-        epochs: EPOCHS,
-    }
+    super::support::avc_scope(EPOCHS)
 }
 
 fn context(ordinal: usize) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: ordinal as u64,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+    super::support::context(ordinal as u64, EPOCHS)
 }
 
 fn input(source: &[u8], format: PacketFormat, budget: &Budget) -> Vec<TransportPacket> {
@@ -40,40 +27,17 @@ fn input(source: &[u8], format: PacketFormat, budget: &Budget) -> Vec<TransportP
         .chunks_exact(format.bytes())
         .enumerate()
         .map(|(index, bytes)| {
-            let bytes = Bytes::copy_from_slice(budget, bytes).unwrap();
-            let mut packet =
-                parse_transport(bytes, format, (index * format.bytes()) as u64).unwrap();
-            packet.source_id = Some(SourceId(1));
-            packet
+            super::support::carrier(bytes, budget, format, (index * format.bytes()) as u64)
         })
         .collect()
 }
 
 fn observer(budget: &Budget) -> DemuxObserver {
-    DemuxObserver::new(scope(), budget.clone(), ParseLimits::default()).unwrap()
+    super::support::avc_observer(budget, EPOCHS, ParseLimits::default())
 }
 
 fn drain(observer: &mut DemuxObserver, ended: bool) -> Vec<DemuxPacket> {
-    let cancel = AtomicBool::new(false);
-    let mut output = Vec::new();
-    for _ in 0..100_000 {
-        match observer
-            .poll(&mut WorkBudget::new(1), &cancel)
-            .expect("expected an input-bound demux PES packet")
-        {
-            AssemblyStep::Output(packet) => output.push(packet),
-            AssemblyStep::Yield => {}
-            AssemblyStep::NeedPayload => {
-                assert!(!ended);
-                return output;
-            }
-            AssemblyStep::Finished => {
-                assert!(ended);
-                return output;
-            }
-        }
-    }
-    panic!("PES observer failed to make bounded progress");
+    super::support::drain(100_000, Some(ended), |work, stop| observer.poll(work, stop)).unwrap()
 }
 
 #[derive(Clone, Copy)]
@@ -593,7 +557,13 @@ fn configured_payload_limit_is_not_bypassed_by_demux_view() {
         pes_bytes: 100,
         ..ParseLimits::default()
     };
-    let mut observer = DemuxObserver::new(scope(), budget.clone(), limits).unwrap();
+    let mut observer = DemuxObserver::new_registered(
+        scope(),
+        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+        budget.clone(),
+        limits,
+    )
+    .unwrap();
     observer.push(packets[2].clone(), context(2)).unwrap();
     let mut found = false;
     for _ in 0..1000 {
@@ -691,9 +661,14 @@ fn unproven_stream_profile_is_an_explicit_nonpass() {
     let mut unproven = scope();
     unproven.stream_type = 0x24;
     assert!(matches!(
-        DemuxObserver::new(unproven, budget, ParseLimits::default()),
-        Err(Error::Unsupported(
-            "AVC PES requires PMT stream type 0x1b and PES stream ID 0xe0"
+        DemuxObserver::new_registered(
+            unproven,
+            triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+            budget,
+            ParseLimits::default()
+        ),
+        Err(Error::Invalid(
+            "registered PES carriage disagrees with the PMT stream type"
         ))
     ));
 }
@@ -713,21 +688,13 @@ fn observer_exposes_the_admitted_scope_and_limits() {
 // encoded-header evidence are distinct.
 #[cfg(feature = "reference-trace")]
 fn check_rejected_original(source: &[u8]) {
-    use triergon_mpegts::compat::pes::RegisteredCarriage;
-    use triergon_mpegts::reference_trace::recovery::{
-        DemuxObservation, RecoveryObserver, RejectedPolicy,
-    };
+    use triergon_core::Bytes;
+    use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
     use triergon_mpegts::transport::{TransportInspection, TransportInspector};
     let budget = Budget::new(1 << 20).unwrap();
     let backing = Bytes::copy_from_slice(&budget, source).unwrap();
-    let mut observer = RecoveryObserver::new(
-        scope(),
-        RegisteredCarriage::Avc,
-        RejectedPolicy::OpcrWithoutPcr,
-        budget.clone(),
-        ParseLimits::default(),
-    )
-    .unwrap();
+    let mut observer =
+        RecoveryObserver::new_avc(scope(), budget.clone(), ParseLimits::default()).unwrap();
     let mut clock = DemuxClock::new(1).unwrap();
     let mut count = 0;
     for (index, offset) in [376_usize, 564].into_iter().enumerate() {
@@ -752,7 +719,7 @@ fn check_rejected_original(source: &[u8]) {
             }
         };
         assert_eq!(rejection.error(), Error::Invalid("OPCR without PCR"));
-        assert!(rejection.backing_bytes().shares_storage_with(&backing));
+        assert!(rejection.bytes().shares_storage_with(&backing));
         let ctx = SourceContext {
             source_event_ordinal: 8 + index as u64,
             epochs: EPOCHS,
@@ -790,7 +757,7 @@ fn check_rejected_original(source: &[u8]) {
                     );
                     assert_eq!(packet.payload_len, raw.len() - start - 14);
                     assert_eq!(packet.encoded_header.as_bytes(), &raw[start..start + 14]);
-                    assert_eq!(packet.encoded_header.encoded_pts_raw33(), 90000);
+                    assert_eq!(packet.encoded_header.encoded_pts_raw33(), Some(90000));
                     assert_eq!(packet.encoded_header.encoded_dts_raw33(), None);
                     assert_eq!(
                         packet.header_source_ranges.as_slice(),
@@ -814,18 +781,17 @@ fn check_rejected_original(source: &[u8]) {
                     assert_eq!(spans[0].transport.bytes, 188);
                     assert_eq!(spans[0].context, ctx);
                     let time = clock
-                        .project_encoded_header(
-                            packet.pid,
-                            &packet.encoded_header,
+                        .project_pes_fault(
+                            &packet,
                             &mut WorkBudget::new(1),
                             &AtomicBool::new(false),
                         )
                         .unwrap()
                         .unwrap();
-                    assert_eq!((time.pts90, time.dts90), (90000, 90000));
+                    assert_eq!((time.pts90, time.dts90), (Some(90000), Some(90000)));
                     assert_eq!(
                         (time.encoded_pts_raw33, time.encoded_dts_raw33),
-                        (90000, None)
+                        (Some(90000), None)
                     );
                 }
                 AssemblyStep::NeedPayload => {

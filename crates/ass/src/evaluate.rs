@@ -5,14 +5,18 @@
 //! script pixels, before the renderer's screen scaling.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
+mod animate;
+
 use triergon_core::{Error, Result, WorkBudget};
+
+use animate::{change_colour, fade_alpha, move_position, set_alpha};
 
 use crate::effect::{Scroll, transition};
 use crate::number::dtoi32;
-use crate::tags::{Clip, Fade, FontSize, Karaoke, Move, Tag, Tags, TransformTimes, VectorClip};
+use crate::tags::{Clip, FontSize, Karaoke, Tag, Tags, TransformTimes, VectorClip};
 use crate::text::next_char;
 use crate::{
-    Alignment, Bold, BorderStyle, ColourSlot, Colours, Event, Italic, Justify, Rgba, Script, Style,
+    Alignment, Bold, BorderStyle, ColourSlot, Colours, Event, Italic, Justify, Script, Style,
     WrapStyle, charge,
 };
 
@@ -38,7 +42,8 @@ pub struct GlyphState<'s> {
     pub bold: Bold,
     /// The slant.
     pub italic: Italic,
-    /// The font size in script pixels.
+    /// The font size in script pixels. A style override's sizes, scales,
+    /// borders, shadows and blur are kept as written: any `f64`.
     pub font_size: f64,
     /// The four colours.
     pub colours: Colours,
@@ -60,7 +65,8 @@ pub struct GlyphState<'s> {
     pub spacing: f64,
     /// `\be`: passes of edge blur, 0 to 127.
     pub blur_edges: u8,
-    /// `\blur`: the Gaussian blur radius, 0 to 100.
+    /// The Gaussian blur radius: 0 to 100 from `\blur`, any `f64` from a style
+    /// override.
     pub blur: f64,
     /// The horizontal shadow offset.
     pub shadow_x: f64,
@@ -172,13 +178,24 @@ pub struct EventState<'s> {
     /// Placed explicitly: a scrolling effect, or a `\pos`, `\move`, `\clip`,
     /// `\iclip`, `\org` or `\p...` anywhere in the text.
     pub explicit: bool,
-    /// The alpha of `\fad`/`\fade` now, 0 to 255 (when positive it is
-    /// applied over each glyph's alphas).
+    /// The alpha of `\fad`/`\fade` now; `\fade` can give any `i32`. When
+    /// positive it is applied over each glyph's alphas, of which the low byte is
+    /// kept.
     pub fade: i32,
     /// The current `\p` level, 0 for text.
     pub drawing_scale: i32,
     /// The current `\pbo`.
     pub drawing_baseline: f64,
+}
+
+impl EventState<'_> {
+    /// `\pos` or `\move`, of which the first places the event.
+    fn place(&mut self, (x, y): (f64, f64)) {
+        if self.placement == Placement::Margins {
+            self.placement = Placement::Positioned(x, y);
+            self.detect_collisions = false;
+        }
+    }
 }
 
 /// What a glyph shows.
@@ -265,7 +282,8 @@ impl<'s> Context<'s> {
     /// Starts `event` of `script` at `now` (milliseconds), with the work
     /// bound of the script's [`Limits`](crate::Limits). `layout_res` is the
     /// renderer's layout resolution (the play resolution unless a storage
-    /// size or pixel aspect says otherwise), which scrolling effects need.
+    /// size or pixel aspect says otherwise), which scrolling effects need; both
+    /// sides must be positive for their distances to be finite.
     ///
     /// # Errors
     ///
@@ -343,7 +361,7 @@ impl<'s> Context<'s> {
 
     /// The per-glyph state as the tags read so far left it: after the walk,
     /// what the event's last tags set.
-    pub const fn glyph_state(&self) -> &GlyphState<'s> {
+    pub(crate) const fn glyph_state(&self) -> &GlyphState<'s> {
         &self.glyph
     }
 
@@ -462,6 +480,7 @@ impl<'s> Context<'s> {
     fn transform_power(&mut self, times: TransformTimes) -> f64 {
         self.state.detect_collisions = false;
         let t1 = times.t1;
+        // Times are C `int`s here: longer ones keep their low 32 bits.
         let t2 = if times.t2 == 0 {
             self.event.duration as i32
         } else {
@@ -514,22 +533,12 @@ impl<'s> Context<'s> {
                 g.font_size = if size <= 0.0 { style.font_size } else { size };
             }
             Tag::Border(v) => {
-                (g.border_x, g.border_y) = match v {
-                    Some(v) => (
-                        at_least_zero(mix(g.border_x, v)),
-                        at_least_zero(mix(g.border_y, v)),
-                    ),
-                    None => (style.outline, style.outline),
-                };
+                g.border_x = v.map_or(style.outline, |v| at_least_zero(mix(g.border_x, v)));
+                g.border_y = v.map_or(style.outline, |v| at_least_zero(mix(g.border_y, v)));
             }
             Tag::Shadow(v) => {
-                (g.shadow_x, g.shadow_y) = match v {
-                    Some(v) => (
-                        at_least_zero(mix(g.shadow_x, v)),
-                        at_least_zero(mix(g.shadow_y, v)),
-                    ),
-                    None => (style.shadow, style.shadow),
-                };
+                g.shadow_x = v.map_or(style.shadow, |v| at_least_zero(mix(g.shadow_x, v)));
+                g.shadow_y = v.map_or(style.shadow, |v| at_least_zero(mix(g.shadow_y, v)));
             }
             Tag::RotateX(v) => g.rotate_x = v.map_or(0.0, |v| mix(g.rotate_x, v)),
             Tag::RotateY(v) => g.rotate_y = v.map_or(0.0, |v| mix(g.rotate_y, v)),
@@ -537,17 +546,11 @@ impl<'s> Context<'s> {
             Tag::FontName(family) => g.family = family.unwrap_or(style.font_name()),
             Tag::AlphaAll(alpha) => {
                 for slot in ColourSlot::ALL {
-                    g.colours[slot] = match alpha {
-                        Some(a) => change_alpha(g.colours[slot], a as u32, pwr),
-                        None => change_alpha(g.colours[slot], style.colours[slot].a().into(), 1.0),
-                    };
+                    set_alpha(&mut g.colours[slot], style.colours[slot], alpha, pwr);
                 }
             }
             Tag::Alpha(slot, alpha) => {
-                g.colours[slot] = match alpha {
-                    Some(a) => change_alpha(g.colours[slot], a as u32, pwr),
-                    None => change_alpha(g.colours[slot], style.colours[slot].a().into(), 1.0),
-                };
+                set_alpha(&mut g.colours[slot], style.colours[slot], alpha, pwr);
             }
             Tag::Colour(slot, colour) => {
                 g.colours[slot] = match colour {
@@ -593,6 +596,7 @@ impl<'s> Context<'s> {
         let duration = self.event.duration as i32;
         match tag {
             Tag::Clip(rect) => {
+                // Saturates out of range, unlike the values `dtoi32` converts.
                 let mix = |old: i32, new: i32| {
                     (f64::from(old) * (1.0 - pwr) + f64::from(new) * pwr) as i32
                 };
@@ -604,19 +608,8 @@ impl<'s> Context<'s> {
             Tag::VectorClip(clip) => {
                 s.vector_clip.get_or_insert(clip);
             }
-            Tag::Move(m) => {
-                let (x, y) = move_position(m, self.elapsed as i32, duration);
-                if s.placement == Placement::Margins {
-                    s.placement = Placement::Positioned(x, y);
-                    s.detect_collisions = false;
-                }
-            }
-            Tag::Pos(x, y) => {
-                if s.placement == Placement::Margins {
-                    s.placement = Placement::Positioned(x, y);
-                    s.detect_collisions = false;
-                }
-            }
+            Tag::Move(m) => s.place(move_position(m, self.elapsed as i32, duration)),
+            Tag::Pos(x, y) => s.place((x, y)),
             Tag::Origin(x, y) => {
                 if s.origin.is_none() {
                     s.origin = Some((x, y));
@@ -650,100 +643,11 @@ impl<'s> Context<'s> {
     }
 }
 
-/// `(1 - pwr) * old + new * pwr` truncated by `dtoi32`.
-fn anim(new: u32, old: u32, pwr: f64) -> i32 {
-    dtoi32((1.0 - pwr) * f64::from(old) + f64::from(new) * pwr)
-}
-
-/// `colour` with the low byte of its animated alpha.
-fn change_alpha(colour: Rgba, new: u32, pwr: f64) -> Rgba {
-    colour.with_alpha(anim(new, colour.a().into(), pwr) as u8)
-}
-
-/// Each of red, green and blue animated in its own byte position, alpha kept.
-fn change_colour(colour: Rgba, new: Rgba, pwr: f64) -> Rgba {
-    let (old, new) = (colour.0.swap_bytes(), new.0.swap_bytes());
-    let mixed = [0xff_0000_u32, 0xff00, 0xff]
-        .into_iter()
-        .fold(0, |acc, mask| {
-            acc | (anim(new & mask, old & mask, pwr) as u32 & mask)
-        });
-    Rgba((mixed & 0xff_ffff).swap_bytes() | u32::from(colour.a()))
-}
-
-/// The position of a `\move` at `t` milliseconds into an event of `duration`.
-fn move_position(m: Move, t: i32, duration: i32) -> (f64, f64) {
-    let (t1, t2) = if m.t1 <= 0 && m.t2 <= 0 {
-        (0, duration)
-    } else {
-        (m.t1, m.t2)
-    };
-    let k = if t <= t1 {
-        0.0
-    } else if t >= t2 {
-        1.0
-    } else {
-        f64::from(t.wrapping_sub(t1)) / f64::from(t2.wrapping_sub(t1))
-    };
-    (
-        k * (m.to.0 - m.from.0) + m.from.0,
-        k * (m.to.1 - m.from.1) + m.from.1,
-    )
-}
-
-/// The alpha of `\fad`/`\fade` at `now` milliseconds into an event of
-/// `duration`.
-fn fade_alpha(fade: Fade, now: i64, duration: i32) -> i32 {
-    let (a1, a2, a3, t1, t2, t3, t4) = match fade {
-        Fade::InOut { fade_in, fade_out } => (
-            255,
-            0,
-            255,
-            0,
-            fade_in,
-            duration.wrapping_sub(fade_out),
-            duration,
-        ),
-        Fade::Full {
-            a1,
-            a2,
-            a3,
-            t1,
-            t2,
-            t3,
-            t4,
-        } => {
-            // Explicit -1 at both ends also makes the inner times durations.
-            if t1 == -1 && t4 == -1 {
-                (a1, a2, a3, 0, t2, duration.wrapping_sub(t3), duration)
-            } else {
-                (a1, a2, a3, t1, t2, t3, t4)
-            }
-        }
-    };
-    let fraction = |from: i32, to: i32| {
-        f64::from((now as u32).wrapping_sub(from as u32) as i32)
-            / f64::from((to as u32).wrapping_sub(from as u32) as i32)
-    };
-    let between = |a: i32, b: i32, cf: f64| (f64::from(a) * (1.0 - cf) + f64::from(b) * cf) as i32;
-    if now < t1.into() {
-        a1
-    } else if now < t2.into() {
-        between(a1, a2, fraction(t1, t2))
-    } else if now < t3.into() {
-        a2
-    } else if now < t4.into() {
-        between(a2, a3, fraction(t3, t4))
-    } else {
-        a3
-    }
-}
-
-/// Whether a block holds `\pos`, `\move`, `\clip`, `\iclip`, `\org` or any
-/// tag starting with `p`, which exempts an event from selective style
+/// Whether a block holds `\move`, `\clip`, `\iclip`, `\org` or any tag starting
+/// with `p` (`\pos`, `\p`, `\pbo`), which exempts an event from selective style
 /// overrides.
 fn has_hard_overrides(text: &[u8]) -> bool {
-    const HARD: [&[u8]; 7] = [b"pos", b"move", b"clip", b"iclip", b"org", b"pbo", b"p"];
+    const HARD: [&[u8]; 5] = [b"move", b"clip", b"iclip", b"org", b"p"];
     let mut at = 0;
     while at < text.len() {
         match text[at] {
@@ -765,52 +669,7 @@ fn has_hard_overrides(text: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fade, Rgba, change_alpha, change_colour, fade_alpha, has_hard_overrides};
-
-    #[test]
-    fn colours_animate_per_channel() {
-        let red = Rgba(0xff00_0000);
-        let blue = Rgba(0x0000_ff80);
-        assert_eq!(change_colour(red, blue, 0.5), Rgba(0x7f00_7f00));
-        assert_eq!(change_alpha(red, 0xff, 1.0), Rgba(0xff00_00ff));
-        // A negative alpha converts as a huge unsigned value: dtoi32 gives
-        // i32::MIN, whose low byte is 0.
-        assert_eq!(change_alpha(red, -1_i32 as u32, 1.0), red);
-    }
-
-    #[test]
-    fn fades_are_piecewise_linear() {
-        let fad = Fade::InOut {
-            fade_in: 100,
-            fade_out: 100,
-        };
-        assert_eq!(fade_alpha(fad, 0, 1000), 255);
-        assert_eq!(fade_alpha(fad, 50, 1000), 127);
-        assert_eq!(fade_alpha(fad, 500, 1000), 0);
-        assert_eq!(fade_alpha(fad, 1000, 1000), 255);
-        let full = Fade::Full {
-            a1: 255,
-            a2: 0,
-            a3: 255,
-            t1: -1,
-            t2: 100,
-            t3: 100,
-            t4: -1,
-        };
-        assert_eq!(fade_alpha(full, 50, 1000), 127);
-
-        let relative = Fade::Full {
-            a1: 180,
-            a2: 80,
-            a3: 160,
-            t1: -1,
-            t2: 100,
-            t3: 100,
-            t4: -1,
-        };
-        assert_eq!(fade_alpha(relative, 50, 1000), 130);
-        assert_eq!(fade_alpha(relative, 950, 1000), 120);
-    }
+    use super::has_hard_overrides;
 
     #[test]
     fn hard_overrides_are_found_in_blocks_only() {

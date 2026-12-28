@@ -1,4 +1,5 @@
 //! Per-PID continuity, including H.222.0's whole-packet/PCR duplicate exception.
+use super::carrier::TS188_BYTES;
 use crate::checked_pid;
 use crate::transport::TransportPacket;
 use triergon_core::{Error, Result};
@@ -38,7 +39,7 @@ pub struct Continuity {
     counter: Option<u8>,
     payload: bool,
     duplicated: bool,
-    previous: [u8; 188],
+    previous: [u8; TS188_BYTES],
 }
 
 impl Continuity {
@@ -52,7 +53,7 @@ impl Continuity {
             counter: None,
             payload: false,
             duplicated: false,
-            previous: [0; 188],
+            previous: [0; TS188_BYTES],
         })
     }
     /// Forgets the previous packet, so the next observed packet is [`ContinuityOutcome::First`].
@@ -60,6 +61,10 @@ impl Continuity {
         self.counter = None;
         self.payload = false;
         self.duplicated = false;
+    }
+
+    pub(crate) fn pid(&self) -> u16 {
+        self.pid
     }
 
     pub(crate) fn expects_payload_counter(&self, counter: u8) -> bool {
@@ -86,6 +91,9 @@ impl Continuity {
     /// A bounded 188-byte operation. The caller charges one packet work unit before
     /// calling and checks cancellation at that boundary; no heap allocation occurs.
     /// PCR observations on Duplicate remain usable; do not re-assemble its payload.
+    ///
+    /// Fails with `Invalid` for a packet of another PID or whose `source` no longer holds its
+    /// whole 188-byte transport packet.
     pub fn observe(&mut self, packet: &TransportPacket) -> Result<ContinuityOutcome> {
         if packet.is_null() {
             return Ok(ContinuityOutcome::Null);
@@ -101,7 +109,11 @@ impl Continuity {
             .payload
             .as_ref()
             .is_some_and(|payload| !payload.is_empty());
-        let ts = packet.ts_bytes();
+        let ts = packet
+            .source
+            .as_ref()
+            .get(packet.sync..packet.sync + TS188_BYTES)
+            .ok_or(Error::Invalid("continuity packet source extent"))?;
         let outcome = match self.counter {
             None => ContinuityOutcome::First,
             Some(previous)
@@ -169,5 +181,28 @@ impl Continuity {
         self.counter = Some(counter);
         self.payload = has_payload;
         self.duplicated = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PacketFormat;
+    use triergon_core::{Budget, Bytes};
+
+    #[test]
+    fn a_packet_whose_source_was_shortened_is_refused() {
+        let pool = Budget::new(4096).unwrap();
+        let mut wire = [0xff; TS188_BYTES];
+        wire[..4].copy_from_slice(&[0x47, 0x01, 0x00, 0x10]);
+        let source = Bytes::copy_from_slice(&pool, &wire).unwrap();
+        let mut packet = crate::transport::parse_transport(source, PacketFormat::Ts188, 0).unwrap();
+        let mut continuity = Continuity::new(0x100).unwrap();
+        assert_eq!(continuity.observe(&packet), Ok(ContinuityOutcome::First));
+        packet.source = packet.source.slice(0..100).unwrap();
+        assert_eq!(
+            continuity.observe(&packet),
+            Err(Error::Invalid("continuity packet source extent"))
+        );
     }
 }

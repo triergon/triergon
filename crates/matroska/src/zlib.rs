@@ -1,7 +1,12 @@
 //! Independent bounded zlib/DEFLATE reader, specified by RFC 1950 and RFC 1951.
 //! No preset dictionary is available in Matroska ContentCompression.
-// The public items are reachable through `reference_trace::zlib`.
-#![cfg_attr(not(feature = "reference-trace"), allow(unreachable_pub))]
+#![cfg_attr(
+    not(feature = "reference-trace"),
+    allow(
+        unreachable_pub,
+        reason = "public types are exported by the reference trace feature"
+    )
+)]
 use crate::{Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,6 +24,14 @@ pub struct InflateLimits {
     /// Most work units: one per block and per decoded symbol, and one per byte a
     /// stored block or a match copies.
     pub work: u64,
+}
+
+impl InflateLimits {
+    #[inline(always)]
+    fn maximum_output_bytes(self, input_bytes: usize) -> usize {
+        self.output_bytes
+            .min(input_bytes.saturating_mul(self.expansion_ratio))
+    }
 }
 
 struct Bits<'a> {
@@ -89,6 +102,16 @@ impl Bits<'_> {
     }
 }
 
+/// Append the checksum of `count` bytes to the running Adler-32 accumulators.
+#[inline(always)]
+fn combine_adler(a: u32, b: u32, chunk: u32, count: usize) -> (u32, u32) {
+    let next_a = (a + (chunk & 0xffff) + 65520) % 65521;
+    let next_b =
+        ((u64::from(b) + u64::from(chunk >> 16) + count as u64 * ((u64::from(a) + 65520) % 65521))
+            % 65521) as u32;
+    (next_a, next_b)
+}
+
 fn adler32(bytes: &[u8], cancel: &AtomicBool) -> Result<u32> {
     let (mut a, mut b) = (1_u32, 0_u32);
     // Combine four groups before updating the sixteen independent lanes. This
@@ -154,11 +177,12 @@ fn header(data: &[u8]) -> Result<usize> {
 /// stream goes through the resumable inflater. No bytes are returned until the Adler-32
 /// checksum matches. Fails with [`Error::Truncated`] or [`Error::Invalid`] for a
 /// malformed stream, [`Error::Unsupported`] for a preset dictionary,
-/// [`Error::Policy`] past `limits` and [`Error::Cancelled`].
+/// [`Error::Limit`] past the effective output cap, [`Error::Policy`] past the
+/// work budget, or [`Error::Cancelled`] when cancelled.
 #[cfg(any(test, feature = "reference-trace"))]
 pub fn decompress(data: &[u8], limits: InflateLimits, cancel: &AtomicBool) -> Result<Vec<u8>> {
     use crate::{step::ParseStep, storage::SharedBytes};
-    use triergon_core::{Backpressure, Budget, WorkBudget};
+    use triergon_core::{Budget, WorkBudget};
     let pool = Budget::new(usize::MAX)?;
     let reader_limits = crate::Limits {
         decompression_ratio: limits.expansion_ratio,
@@ -176,15 +200,7 @@ pub fn decompress(data: &[u8], limits: InflateLimits, cancel: &AtomicBool) -> Re
         match job.step(&mut WorkBudget::new(u64::MAX), cancel)? {
             ParseStep::Event(bytes) => return Ok(bytes.to_vec()),
             ParseStep::Yield => {}
-            ParseStep::Backpressure {
-                requested,
-                available,
-            } => {
-                return Err(Error::Backpressure(Backpressure {
-                    requested,
-                    available,
-                }));
-            }
+            ParseStep::Backpressure(pressure) => return Err(Error::Backpressure(pressure)),
             ParseStep::NeedInput(_) | ParseStep::Finished => return Err(Error::Truncated),
         }
     }

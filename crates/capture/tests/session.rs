@@ -1,7 +1,10 @@
 //! Session-level behaviour of the capture pipeline (contract `session`).
 
-use triergon_capture::pixel::{self, Orientation};
-use triergon_capture::{CaptureError, Session, SessionConfig, Sink, mpeg1};
+use triergon_capture::{
+    CaptureError, FrameRate, Orientation, Session, SessionConfig, Sink, SinkError,
+};
+use triergon_codec_mpeg1::EncodeError;
+use triergon_pixel::Error;
 
 fn frame(w: usize, h: usize, seed: u32) -> Vec<u8> {
     (0..w * h * 4)
@@ -46,7 +49,7 @@ fn pts_dts(ts: &[u8]) -> (i64, i64) {
 
 #[test]
 fn session_starts_with_tables_and_a_sequence_header_and_timing_advances() {
-    let cfg = SessionConfig::with_rate_rule(64, 48, 2_500_000);
+    let cfg = SessionConfig::new(64, 48, 2_500_000, FrameRate::Fps30);
     let mut s = Session::open(&cfg).unwrap();
     let mut outputs = Vec::new();
     for k in 0..32 {
@@ -86,7 +89,7 @@ fn session_starts_with_tables_and_a_sequence_header_and_timing_advances() {
 fn keepalive_reencodes_with_fresh_timing() {
     // An idle keepalive re-encodes the last picture; the stream must keep
     // advancing rather than repeat bytes.
-    let mut s = Session::open(&SessionConfig::with_rate_rule(48, 32, 1_000_000)).unwrap();
+    let mut s = Session::open(&SessionConfig::new(48, 32, 1_000_000, FrameRate::Fps30)).unwrap();
     let picture = frame(48, 32, 7);
     let (mut a, mut b) = (Vec::new(), Vec::new());
     s.encode(&picture, Orientation::TopDown, &mut a).unwrap();
@@ -98,18 +101,18 @@ fn keepalive_reencodes_with_fresh_timing() {
 struct Failing(usize);
 
 impl Sink for Failing {
-    fn send(&mut self, _: &[u8]) -> bool {
+    fn send(&mut self, _: &[u8]) -> Result<(), SinkError> {
         if self.0 == 0 {
-            return false;
+            return Err(SinkError);
         }
         self.0 -= 1;
-        true
+        Ok(())
     }
 }
 
 #[test]
 fn sink_failure_poisons_the_session() {
-    let mut s = Session::open(&SessionConfig::with_rate_rule(32, 32, 1_000_000)).unwrap();
+    let mut s = Session::open(&SessionConfig::new(32, 32, 1_000_000, FrameRate::Fps30)).unwrap();
     let mut sink = Failing(1);
     let picture = frame(32, 32, 1);
     assert!(s.encode(&picture, Orientation::TopDown, &mut sink).is_ok());
@@ -133,7 +136,7 @@ fn bottom_up_input_equals_flipped_top_down_input() {
     for row in top.chunks(w * 4).rev() {
         bottom.extend_from_slice(row);
     }
-    let cfg = SessionConfig::with_rate_rule(w as u32, h as u32, 2_500_000);
+    let cfg = SessionConfig::new(w as u32, h as u32, 2_500_000, FrameRate::Fps30);
     let (mut a, mut b) = (Vec::new(), Vec::new());
     Session::open(&cfg)
         .unwrap()
@@ -150,7 +153,7 @@ fn bottom_up_input_equals_flipped_top_down_input() {
 fn both_capture_geometries_and_rate_extremes_open() {
     for (w, h) in [(960, 540), (480, 270)] {
         for rate in [100_000, 2_500_000, 25_500_000] {
-            let s = Session::open(&SessionConfig::with_rate_rule(w, h, rate)).unwrap();
+            let s = Session::open(&SessionConfig::new(w, h, rate, FrameRate::Fps30)).unwrap();
             assert_eq!(s.geometry().width(), w as usize);
         }
     }
@@ -159,55 +162,74 @@ fn both_capture_geometries_and_rate_extremes_open() {
 #[test]
 fn invalid_requests_are_explicit_errors() {
     assert!(matches!(
-        Session::open(&SessionConfig::with_rate_rule(63, 48, 1_000_000)),
-        Err(CaptureError::Pixel(pixel::Error::Geometry { .. }))
+        Session::open(&SessionConfig::new(63, 48, 1_000_000, FrameRate::Fps30)),
+        Err(CaptureError::Pixel(Error::Geometry { .. }))
     ));
     assert!(matches!(
-        Session::open(&SessionConfig::with_rate_rule(64, 48, 0)),
-        Err(CaptureError::Encoder(mpeg1::EncodeError::BitRate(_)))
+        Session::open(&SessionConfig::new(64, 48, 0, FrameRate::Fps30)),
+        Err(CaptureError::Encoder(EncodeError::BitRate(_)))
     ));
-    let mut s = Session::open(&SessionConfig::with_rate_rule(64, 48, 1_000_000)).unwrap();
+    let mut s = Session::open(&SessionConfig::new(64, 48, 1_000_000, FrameRate::Fps30)).unwrap();
     assert!(matches!(
         s.encode(&[0; 10], Orientation::TopDown, &mut Vec::new()),
-        Err(CaptureError::Pixel(pixel::Error::InputLength { .. }))
+        Err(CaptureError::Pixel(Error::InputLength { .. }))
     ));
 }
 
 #[test]
 fn a_vbv_buffer_too_small_for_the_average_rate_is_refused_at_open() {
-    let mut c = SessionConfig::with_rate_rule(16, 16, 2_500_000);
+    let mut c = SessionConfig::new(16, 16, 2_500_000, FrameRate::Fps30);
     c.vbv_bits = 1;
     assert_eq!(
         Session::open(&c).unwrap_err(),
-        CaptureError::Encoder(mpeg1::EncodeError::VbvBuffer(1))
+        CaptureError::Encoder(EncodeError::VbvBuffer(1))
     );
     c.vbv_bits = 83_334;
     assert!(Session::open(&c).is_ok());
 }
 
 #[test]
-fn the_rate_rule_saturates_a_rate_beyond_the_encoder() {
-    let cfg = SessionConfig::with_rate_rule(64, 48, u32::MAX);
+fn a_bit_rate_beyond_the_encoder_is_refused_at_open() {
+    let cfg = SessionConfig::new(64, 48, u32::MAX, FrameRate::Fps30);
     assert_eq!(cfg.max_rate, u32::MAX);
     assert_eq!(
         Session::open(&cfg).unwrap_err(),
-        CaptureError::Encoder(mpeg1::EncodeError::BitRate(u32::MAX))
+        CaptureError::Encoder(EncodeError::BitRate(u32::MAX))
     );
 }
 
 #[test]
 fn session_and_direct_encoder_share_gop_validation() {
-    let mut c = SessionConfig::with_rate_rule(16, 16, 1_000_000);
+    let mut c = SessionConfig::new(16, 16, 1_000_000, FrameRate::Fps30);
     c.gop = 0;
     assert!(matches!(
         Session::open(&c),
-        Err(CaptureError::Encoder(mpeg1::EncodeError::Gop(0)))
+        Err(CaptureError::Encoder(EncodeError::Gop(0)))
     ));
 }
 
 #[test]
 fn invalid_session_mux_configuration_is_an_error() {
-    let mut c = SessionConfig::with_rate_rule(16, 16, 1_000_000);
+    let mut c = SessionConfig::new(16, 16, 1_000_000, FrameRate::Fps30);
     c.mux.video_pid = c.mux.pmt_pid;
     assert!(matches!(Session::open(&c), Err(CaptureError::Mux(_))));
+}
+
+#[test]
+fn fractional_picture_periods_round_the_timestamp_without_drift() {
+    let input = frame(32, 32, 17);
+    for (rate, ticks) in [
+        (FrameRate::Fps24Ntsc, [0, 3753, 7507, 11261, 15015]),
+        (FrameRate::Fps30Ntsc, [0, 3003, 6006, 9009, 12012]),
+        (FrameRate::Fps60Ntsc, [0, 1501, 3003, 4504, 6006]),
+    ] {
+        let mut session = Session::open(&SessionConfig::new(32, 32, 1_000_000, rate)).unwrap();
+        for pair in ticks.windows(2) {
+            let mut out = Vec::new();
+            session
+                .encode(&input, Orientation::TopDown, &mut out)
+                .unwrap();
+            assert_eq!(pts_dts(&out), (pair[1], pair[0]));
+        }
+    }
 }

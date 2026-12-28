@@ -5,11 +5,7 @@ use triergon_subtitles::compat::pgs::{DecodedPacket, Decoder, Limits, Options, R
 use triergon_subtitles::pgs::Clock;
 
 fn stamp() -> Clock {
-    Clock {
-        pts: Some(90_000),
-        dts: None,
-        timebase: TimeBase::new(1, 90_000).unwrap(),
-    }
+    Clock::timestamps(Some(90_000), None, TimeBase::new(1, 90_000).unwrap())
 }
 fn segment(kind: u8, payload: &[u8]) -> Vec<u8> {
     let mut v = vec![kind];
@@ -332,19 +328,31 @@ fn cancellation_before_during_and_after_ready_releases_private_graph_and_is_stic
 }
 #[test]
 fn exceeded_limits_are_errors_not_refusals() {
-    for limits in [
-        Limits {
-            max_object_pixels: 1,
-            ..Limits::default()
-        },
-        Limits {
-            max_encoded: 1,
-            ..Limits::default()
-        },
-        Limits {
-            max_work: 1,
-            ..Limits::default()
-        },
+    for (limits, expected) in [
+        (
+            Limits {
+                max_object_pixels: 1,
+                ..Limits::default()
+            },
+            Error::Policy("PGS object pixel count"),
+        ),
+        (
+            Limits {
+                max_encoded: 1,
+                ..Limits::default()
+            },
+            Error::Limit {
+                requested: 4,
+                maximum: 1,
+            },
+        ),
+        (
+            Limits {
+                max_work: 1,
+                ..Limits::default()
+            },
+            Error::Policy("PGS cumulative work"),
+        ),
     ] {
         let b = Budget::new(4 * 1024 * 1024).unwrap();
         let c = AtomicBool::new(false);
@@ -359,7 +367,7 @@ fn exceeded_limits_are_errors_not_refusals() {
                 other => panic!("resource error disappeared {other:?}"),
             }
         };
-        assert!(matches!(error, Error::Limit { .. }));
+        assert_eq!(error, expected);
         assert_eq!(d.poll(&mut WorkBudget::new(1), &c), Err(error));
         assert_eq!(b.used(), Budget::control_storage_bytes());
     }
@@ -456,20 +464,25 @@ fn hard_reset_keeps_old_outputs() {
     }
 }
 #[test]
-fn unknown_and_sentinel_clocks_are_never_relabelled_known_zero() {
+fn receiver_uses_its_unknown_timestamp_for_the_clock_sentinel() {
     for pts in [None, Some(i64::MIN), Some(-90_000)] {
         let b = Budget::new(4 * 1024 * 1024).unwrap();
         let c = AtomicBool::new(false);
         let mut d = Decoder::new(&b, Options::default(), Limits::default()).unwrap();
         let bytes =
             Bytes::copy_from_slice(&b, &packet_with(&[1, 2, 0, 0], 0xc0, 8, &[], false)).unwrap();
-        let clock = Clock { pts, ..stamp() };
+        let clock = Clock {
+            pts,
+            timebase: TimeBase::MICROSECONDS,
+            ..stamp()
+        };
         d.push(bytes, &clock, &c).unwrap();
         let out = ready(&mut d, 1);
         assert_eq!(out.clock, clock);
-        if pts == Some(i64::MIN) {
-            assert_eq!(out.subtitle().unwrap().pts_microseconds, None);
-        }
+        assert_eq!(
+            out.subtitle().unwrap().pts_microseconds,
+            pts.filter(|&pts| pts != i64::MIN)
+        );
     }
 }
 #[test]
@@ -534,23 +547,35 @@ fn combined_work_and_outputs_are_invariant_across_quanta_for_valid_and_recovered
 }
 #[test]
 fn limits_still_apply_after_a_packet_without_a_display() {
-    for limits in [
-        Limits {
-            max_object_pixels: 1,
-            ..Limits::default()
-        },
-        Limits {
-            max_references: 0,
-            ..Limits::default()
-        },
-        Limits {
-            max_display_pixels: 1,
-            ..Limits::default()
-        },
-        Limits {
-            max_fragments: 1,
-            ..Limits::default()
-        },
+    for (limits, expected) in [
+        (
+            Limits {
+                max_object_pixels: 1,
+                ..Limits::default()
+            },
+            Error::Policy("PGS object pixel count"),
+        ),
+        (
+            Limits {
+                max_references: 0,
+                ..Limits::default()
+            },
+            Error::Policy("PGS composition object count"),
+        ),
+        (
+            Limits {
+                max_display_pixels: 1,
+                ..Limits::default()
+            },
+            Error::Policy("PGS display pixel count"),
+        ),
+        (
+            Limits {
+                max_fragments: 1,
+                ..Limits::default()
+            },
+            Error::Policy("PGS object fragment count"),
+        ),
     ] {
         let b = Budget::new(4 * 1024 * 1024).unwrap();
         let c = AtomicBool::new(false);
@@ -576,7 +601,7 @@ fn limits_still_apply_after_a_packet_without_a_display() {
                 other => panic!("receiver bound bypassed after strict refusal {other:?}"),
             }
         };
-        assert!(matches!(error, Error::Limit { .. }));
+        assert_eq!(error, expected);
         assert_eq!(b.used(), Budget::control_storage_bytes());
     }
 }

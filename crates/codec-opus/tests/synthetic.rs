@@ -1,5 +1,6 @@
 //! Opus packet decoding through the public API.
 
+use triergon_codec::{AudioDecoder, Concealment};
 use triergon_codec_opus::{AudioFrame, Budget, DecodeError, Decoder, Limits, Speaker};
 
 /// An `OpusHead` for `channels` with mapping `family` (and its table when not 0).
@@ -170,7 +171,7 @@ fn a_hybrid_frame_whose_redundant_frame_does_not_fit_changes_nothing() {
 }
 
 #[test]
-fn headers_map_channels_to_ffmpeg_layouts() {
+fn headers_map_channels_to_native_layouts() {
     use Speaker::*;
     let stereo = Decoder::new(&head(2, 0, 0, 0, &[], 0)).unwrap();
     assert_eq!(stereo.layout().speakers(), &[FrontLeft, FrontRight]);
@@ -194,7 +195,15 @@ fn headers_map_channels_to_ffmpeg_layouts() {
     let channels: Vec<u8> = (0..94).collect();
     assert!(matches!(
         Decoder::new(&head(94, 255, 94, 0, &channels, 0)),
-        Err(DecodeError::Unsupported(_))
+        Err(DecodeError::Policy("more than 93 output channels"))
+    ));
+    let mut unsupported_version = head(1, 0, 0, 0, &[], 0);
+    unsupported_version[8] = 16;
+    assert!(matches!(
+        Decoder::new(&unsupported_version),
+        Err(DecodeError::Unsupported(
+            "Opus identification header version"
+        ))
     ));
 }
 
@@ -279,4 +288,63 @@ fn malformed_packets_never_panic_and_the_decoder_recovers() {
         decoder.decode(&packet, &mut frame).unwrap();
         assert_eq!(frame.samples_per_channel, 960);
     }
+}
+
+#[test]
+fn multistream_narrowband_latency_keeps_celt_in_step() {
+    let config = head(2, 255, 2, 0, &[0, 1], 0);
+    let mut decoder = Decoder::new(&config).unwrap();
+    let mut celt = Decoder::new(&head(1, 0, 0, 0, &[], 0)).unwrap();
+    let mut frame = AudioFrame::default();
+    let mut expected = AudioFrame::default();
+    let mut seed = 1955;
+    let first = celt_packet(false, 40, &mut seed);
+    let second = celt_packet(false, 40, &mut seed);
+    // The first stream starts narrowband SILK, while the second starts CELT.
+    let narrow = [&[0x08, 0], first.as_slice()].concat();
+    let both_celt = [&[0xf8, 0], second.as_slice()].concat();
+    celt.decode(&first, &mut expected).unwrap();
+    decoder.decode(&narrow, &mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 936);
+    assert_eq!(frame.planes[1], expected.planes[0][..936]);
+    let tail = expected.planes[0][936..960].to_vec();
+    celt.decode(&second, &mut expected).unwrap();
+    decoder.decode(&both_celt, &mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 984);
+    assert_eq!(frame.planes[1][..24], tail);
+    assert_eq!(frame.planes[1][24..], expected.planes[0]);
+    decoder.flush(&mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 0);
+
+    decoder.reset();
+    decoder.decode(&narrow, &mut frame).unwrap();
+    decoder.flush(&mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 24);
+    assert_eq!(frame.planes[1], tail);
+    decoder.flush(&mut frame).unwrap();
+    assert_eq!(frame.samples_per_channel, 0);
+
+    let mut reference = Decoder::new(&config)
+        .unwrap()
+        .with_policy(triergon_codec_opus::compat::ffmpeg::Policy::Reference);
+    assert_eq!(
+        reference.decode(&narrow, &mut frame),
+        Err(DecodeError::Unsupported(
+            "streams of unequal resampler delay"
+        ))
+    );
+}
+
+#[test]
+fn the_packet_report_identifies_an_absent_coded_frame() {
+    let mut decoder = Decoder::new(&head(1, 0, 0, 0, &[], 0)).unwrap();
+    let mut frame = AudioFrame::default();
+    let decoded = AudioDecoder::decode(&mut decoder, &[0xf8], &mut frame).unwrap();
+    assert_eq!(decoded.concealment, Concealment::DATA_MISSING);
+    assert!(decoder.missing_frame());
+    assert!(decoder.decode(&[], &mut frame).is_err());
+    assert!(!decoder.missing_frame());
+    let decoded = AudioDecoder::decode(&mut decoder, &[0xf8, 0xff], &mut frame).unwrap();
+    assert!(decoded.concealment.is_clean());
+    assert!(!decoder.missing_frame());
 }

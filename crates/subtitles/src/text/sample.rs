@@ -2,9 +2,9 @@
 //! fields of a Matroska WebVTT block addition. Modifier boxes are kept as byte
 //! ranges; nothing in them is interpreted.
 use super::{
-    Encoding, Field, FieldOwner, Limits, Modifier,
+    Field, FieldOwner, Limits, Modifier,
     emit::Fields,
-    unicode::{Cursor, Poll},
+    unicode::{Cursor, Poll, Resolved},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -73,7 +73,7 @@ impl Boxes {
     }
 
     /// Reads the boxes up to the end of the sample; `false` when `work` runs
-    /// out first. One unit per header byte and one per box.
+    /// out first. One unit per header byte and one per box kept.
     pub(super) fn poll(
         &mut self,
         bytes: &[u8],
@@ -104,57 +104,33 @@ impl Boxes {
                 self.header_length = 16;
                 continue;
             }
-            if !work.try_charge(1) {
+            if work.remaining() == 0 {
                 return Ok(false);
             }
-            let size = u32::from_be_bytes([
-                self.header[0],
-                self.header[1],
-                self.header[2],
-                self.header[3],
-            ]);
-            let size = match size {
-                0 if self.iso_boxes => bytes.len() - self.at,
-                1 if self.iso_boxes => usize::try_from(u64::from_be_bytes(
-                    self.header[8..16]
-                        .try_into()
-                        .map_err(|_| Error::Truncated)?,
-                ))
-                .map_err(|_| Error::Overflow)?,
-                0 => return Err(Error::Unsupported("tx3g box-to-end size")),
-                1 => return Err(Error::Unsupported("tx3g extended box size")),
-                value => usize::try_from(value).map_err(|_| Error::Overflow)?,
-            };
-            let uuid = self.iso_boxes && self.header[4..8] == *b"uuid";
-            let minimum = self.header_length + if uuid { 16 } else { 0 };
-            if size < minimum {
-                return Err(Error::Invalid("tx3g modifier box smaller than header"));
+            let (wire, extension) = super::box_header::Header::buffered(self.header);
+            match wire.short_size {
+                0 if !self.iso_boxes => {
+                    return Err(Error::Unsupported("tx3g box-to-end size"));
+                }
+                1 if !self.iso_boxes => {
+                    return Err(Error::Unsupported("tx3g extended box size"));
+                }
+                _ => {}
             }
-            let end = self.at.checked_add(size).ok_or(Error::Overflow)?;
-            if end > bytes.len() {
-                return Err(Error::Truncated);
-            }
-            let requested = self.modifiers.len().checked_add(1).ok_or(Error::Overflow)?;
-            if requested > limits.max_modifiers {
-                return Err(Error::Limit {
-                    requested,
-                    maximum: limits.max_modifiers,
-                });
+            let uuid = self.iso_boxes && wire.kind == *b"uuid";
+            let header = self.header_length + if uuid { 16 } else { 0 };
+            let end = wire.end(extension, self.at, header, bytes.len())?;
+            if self.modifiers.len() >= limits.max_modifiers {
+                return Err(Error::Policy("tx3g sample modifier box count"));
             }
             let modifier = Modifier {
-                kind: [
-                    self.header[4],
-                    self.header[5],
-                    self.header[6],
-                    self.header[7],
-                ],
+                kind: wire.kind,
                 range: self.at..end,
             };
             // On pressure the exact completed header remains pending. A retry
-            // never rereads the prefix or increments the modifier count twice.
-            self.modifiers
-                .try_push(modifier)
-                .map_err(|failure| failure.error)?;
+            // never rereads the prefix or pays for the box twice.
+            self.modifiers.try_push(modifier)?;
+            work.take(1);
             self.at = end;
             self.header_read = 0;
             self.header_length = 8;
@@ -183,7 +159,7 @@ impl Addition {
     pub(super) fn new(bytes: &Bytes) -> Self {
         Self {
             bytes: bytes.clone(),
-            cursor: Cursor::new(0..bytes.len(), Encoding::Utf8),
+            cursor: Cursor::new(0..bytes.len(), Resolved::UTF8),
             first: None,
             second: None,
         }

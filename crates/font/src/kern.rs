@@ -133,6 +133,8 @@ impl Kern {
                 Some((u32_at(data, at)?, u16_at(data, at + 4)?.cast_signed()))
             };
             let found = if subtable.ordered {
+                // Which of several equal pairs is found depends on the probes,
+                // so this is not the shared search.
                 let (mut low, mut high) = (0, subtable.count);
                 let mut found = None;
                 while low < high {

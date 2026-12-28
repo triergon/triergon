@@ -175,7 +175,8 @@ pub struct Input {
     pub container_position: Option<SourceLocation>,
 }
 
-/// Resource bounds of one input; a value beyond one is `Error::Limit`.
+/// Resource bounds of one input. Byte bounds return `Error::Limit` and the
+/// modifier box count returns `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Payload bytes, and the source bytes of a charset conversion; 4 MiB

@@ -23,68 +23,14 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "no-flags",
-        "switch-first",
-        "switch-last",
-        "dither-last",
-        "range-last",
-        "rematrix-last",
-        "delta-first",
-        "delta-last",
-        "plain-coupling",
-        "phase-flags",
-        "skip-first",
-        "skip-last",
-        "mixed",
-        "feature-reset",
-        "diatonis.ac3",
-        "millers_crossing_4.0.ac3"
-      ],
       "cause": "The specification oracle has no equivalent live reference operation."
     },
     {
       "bound": "heap",
-      "cases": [
-        "no-flags",
-        "switch-first",
-        "switch-last",
-        "dither-last",
-        "range-last",
-        "rematrix-last",
-        "delta-first",
-        "delta-last",
-        "plain-coupling",
-        "phase-flags",
-        "skip-first",
-        "skip-last",
-        "mixed",
-        "feature-reset",
-        "diatonis.ac3",
-        "millers_crossing_4.0.ac3"
-      ],
       "cause": "The specification oracle has no equivalent live reference operation."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "no-flags",
-        "switch-first",
-        "switch-last",
-        "dither-last",
-        "range-last",
-        "rematrix-last",
-        "delta-first",
-        "delta-last",
-        "plain-coupling",
-        "phase-flags",
-        "skip-first",
-        "skip-last",
-        "mixed",
-        "feature-reset",
-        "diatonis.ac3",
-        "millers_crossing_4.0.ac3"
-      ],
       "cause": "The specification oracle has no equivalent live reference operation."
     }
   ]

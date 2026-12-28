@@ -10,8 +10,7 @@ pub mod adts {
     //!
     //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
-    use crate::pes::Pes;
-    use triergon_core::Error;
+    pub use crate::pes::UnboundedPes;
 
     /// Select how a transport reader handles bytes outside complete ADTS frames.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,7 +19,7 @@ pub mod adts {
         #[default]
         Strict,
         /// Use bounded parser framing and report opaque prefixes and EOF tails
-        /// through `ReaderEvent::AdtsFragment`.
+        /// through `ReaderEvent::FramedObservation`.
         ReportFragments,
     }
 
@@ -34,22 +33,6 @@ pub mod adts {
         /// EOF, and report the wire violation with the assembled source.
         ReportUnbounded,
     }
-
-    /// Original header, bytes and source ranges of a length-zero ADTS PES.
-    #[derive(Debug)]
-    pub struct UnboundedPes(pub(crate) Pes);
-
-    impl UnboundedPes {
-        /// The assembled PES: original header, payload spans and source ranges.
-        pub fn pes(&self) -> &Pes {
-            &self.0
-        }
-
-        /// The specification error a strict reader reports for this PES.
-        pub fn rejection(&self) -> Error {
-            crate::pes::UNBOUNDED_NON_VIDEO
-        }
-    }
 }
 
 pub mod annex_b;
@@ -58,7 +41,7 @@ pub mod dts {
     //! DTS core on a private-data route without a DTS descriptor, which the demuxer opens as
     //! DTS when it is selected so.
     //!
-    //! [`UnlabelledCore`] names the route; `ReaderLimits::probe_unlabelled_dts_core` instead
+    //! [`UnlabelledCore`] names the route; `ReaderConfig::probe_unlabelled_dts_core` instead
     //! admits it when its program has empty program descriptors and exactly one private-data
     //! entry with an empty descriptor loop, and the route's first `private_stream_1` PES, at
     //! elementary offset zero, starts with two complete canonical big-endian core frames whose
@@ -85,6 +68,8 @@ pub mod dts {
 
 pub mod latm {
     //! LOAS framing or preservation of nonempty LATM PES packet boundaries.
+    //!
+    //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
     /// Choose LOAS envelope framing or the demuxer's unsplit PES boundaries.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,4 +88,20 @@ pub mod pes;
 
 pub mod stream;
 
+pub(crate) mod carrier;
+mod unframed;
+
 pub mod input;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::{Error, Result};
+
+/// Fails with `Cancelled` once `cancel` is set.
+#[inline]
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}

@@ -12,7 +12,7 @@ use triergon_shape::compat::libass::rotates;
 use super::fonts::{FontId, Library};
 use super::geometry::Scales;
 use crate::{
-    Bold, BorderStyle, Context, EventState, Glyph, GlyphState, Italic, KaraokeMark, Rgba, Style,
+    Bold, BorderStyle, Colours, Context, EventState, Glyph, GlyphState, Italic, KaraokeMark, Style,
     Symbol,
 };
 
@@ -20,7 +20,6 @@ use crate::{
 /// unless its size is 0: the glyph is then scaled to its size.
 pub(super) const DRAWN_SIZE: f64 = 256.0;
 
-/// What decorates a glyph's outline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Decorations {
     pub(super) underline: bool,
@@ -29,7 +28,6 @@ pub(super) struct Decorations {
     pub(super) rotate: bool,
 }
 
-/// A drawing's commands and how they are scaled.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct DrawingText<'s> {
     pub(super) text: &'s [u8],
@@ -38,16 +36,6 @@ pub(super) struct DrawingText<'s> {
     pub(super) baseline: i32,
 }
 
-impl DrawingText<'_> {
-    /// Pixels per drawing unit at its `\p` level: 1 / 2^(level - 1), and 0
-    /// where libass's shift gives no positive power of two.
-    pub(super) fn pixel_scale(&self) -> f64 {
-        let base = 1_i32.wrapping_shl(self.scale.wrapping_sub(1) as u32);
-        if base > 0 { 1.0 / f64::from(base) } else { 0.0 }
-    }
-}
-
-/// A drawing character's commands, as a range of the event text.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Drawing {
     text: Range<usize>,
@@ -55,11 +43,10 @@ pub(super) struct Drawing {
     baseline: i32,
 }
 
-/// How a character is drawn: the glyph state its tags gave it, in frame
-/// units.
+/// Tagged style in frame units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GlyphStyle {
-    pub(super) colours: [Rgba; 4],
+    pub(super) colours: Colours,
     /// The size the outline is loaded and its run shaped at: [`DRAWN_SIZE`]
     /// for text whose size is not 0, where FreeType loads it unscaled; the
     /// frame size of a drawing.
@@ -91,14 +78,8 @@ impl GlyphStyle {
         scales: &Scales,
         par: f64,
     ) -> Self {
-        let colours = state.colours;
         let mut style = Self {
-            colours: [
-                colours.primary,
-                colours.secondary,
-                colours.outline,
-                colours.back,
-            ],
+            colours: state.colours,
             // VSFilter scales fonts by the play resolution's height in both
             // directions.
             size: (state.font_size * scales.screen[1]).abs(),
@@ -166,7 +147,6 @@ impl GlyphStyle {
     }
 }
 
-/// One character of an evaluated event.
 #[derive(Clone, Debug)]
 pub(super) struct Char {
     /// The code point; U+FFFC for a drawing.
@@ -176,16 +156,11 @@ pub(super) struct Char {
     /// Its style in [`Text`]'s, which consecutive characters of one glyph
     /// state share.
     style: usize,
-    /// The karaoke tags just before it.
     pub(super) karaoke: KaraokeMark,
-    /// The event's fade alpha when it was read.
     pub(super) fade: i32,
-    /// A style run starts here.
     pub(super) starts_run: bool,
 }
 
-/// An event's characters evaluated at a time: what the next stage shapes.
-/// Read again for each event, into the same storage.
 #[derive(Debug)]
 pub(super) struct Text {
     chars: BudgetVec<Char>,
@@ -193,12 +168,10 @@ pub(super) struct Text {
     styles: BudgetVec<GlyphStyle>,
 }
 
-/// What an event's evaluation leaves besides its characters.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Evaluated<'s> {
     /// The event text, which drawings are ranges of.
     source: &'s [u8],
-    /// The event-wide state after the text.
     pub(super) state: EventState<'s>,
     /// The glyph state after the text: its last `\fe`, border style,
     /// shadow and back colour apply to the whole event.
@@ -209,7 +182,6 @@ pub(super) struct Evaluated<'s> {
 }
 
 impl<'s> Evaluated<'s> {
-    /// The commands of `c`, a drawing character.
     pub(super) fn drawing(&self, c: &Char) -> Option<DrawingText<'s>> {
         let drawing = c.drawing.as_ref()?;
         Some(DrawingText {
@@ -232,7 +204,6 @@ impl Text {
         &self.chars
     }
 
-    /// The glyph state of `c`.
     pub(super) fn style(&self, c: &Char) -> &GlyphStyle {
         &self.styles[c.style]
     }
@@ -270,8 +241,8 @@ impl Text {
             let starts_run = self.chars.last().is_none_or(|previous| {
                 let effect = glyph.karaoke.kind;
                 let other_font = || {
-                    let (a, b) = (library.get(previous.font), library.get(font));
-                    a.family() != b.family() || a.vertical() != b.vertical()
+                    let a = library.get(previous.font).description();
+                    a.family != desc.family || a.vertical != desc.vertical
                 };
                 glyph.karaoke.timing != 0
                     || (effect.is_some() && effect != last_effect)
@@ -284,7 +255,7 @@ impl Text {
                 last_effect = glyph.karaoke.kind;
             }
             if !same_style {
-                self.styles.try_push(style).map_err(|e| e.error)?;
+                self.styles.try_push(style)?;
             }
             let c = Char {
                 symbol,
@@ -295,7 +266,7 @@ impl Text {
                 fade: glyph.fade,
                 starts_run,
             };
-            self.chars.try_push(c).map_err(|e| e.error)?;
+            self.chars.try_push(c)?;
         }
         super::fit(&mut self.chars)?;
         super::fit(&mut self.styles)?;

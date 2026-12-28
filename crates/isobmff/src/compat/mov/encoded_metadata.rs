@@ -5,7 +5,8 @@
 use crate::{
     boxes::BoxView,
     fields,
-    movie::{SampleDescription, TrackHeader},
+    movie::{HandlerName, TrackHeader},
+    quicktime::SoundV1Source,
 };
 use triergon_core::{Bytes, Error, Result};
 
@@ -19,37 +20,13 @@ pub struct EncodedSelection {
     /// Bounds on the entry's child boxes, descriptors and configuration size.
     pub limits: crate::config::ConfigurationLimits,
 }
-/// How [`EncodedCreationSource`] read the `mdhd` creation time, or why it has no tag.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CreationCause {
-    /// The creation time is zero: no tag.
-    SourceZero,
-    /// A version-0 time below 2,082,844,800, read as seconds since 1970 rather than 1904.
-    VersionZeroUnixObservation,
-    /// Seconds since 1904-01-01 UTC, as specified.
-    QuickTime1904Seconds,
-    /// A version-1 time above `i64::MAX`, which the demuxer reads as negative: no tag.
-    VersionOneDemuxNegativeObservation,
-    /// The time since 1970 in microseconds does not fit in an `i64`: no tag.
-    DemuxMicrosecondsUnrepresentable,
-}
 /// The `mdhd` creation time and the `creation_time` tag FFmpeg's MOV demuxer derives
 /// from it in the metadata view.
 #[derive(Clone, Debug)]
 pub struct EncodedCreationSource {
     raw: BoxView,
-    #[expect(
-        dead_code,
-        reason = "Debug reports the width of the source creation time"
-    )]
-    source_version: u8,
     source_seconds: u64,
     demux: Option<[u8; 27]>,
-    #[expect(
-        dead_code,
-        reason = "Debug distinguishes the derivation from the source value"
-    )]
-    cause: CreationCause,
 }
 impl EncodedCreationSource {
     /// Reads the creation time of `header`'s `mdhd` box. `Error::Unsupported` for
@@ -69,13 +46,10 @@ impl EncodedCreationSource {
             _ => return Err(Error::Unsupported("encoded creation header version")),
         };
         const EPOCH: i128 = 2_082_844_800;
-        let (demux, cause) = if seconds == 0 {
-            (None, CreationCause::SourceZero)
-        } else if version == 1 && seconds > i64::MAX as u64 {
-            (None, CreationCause::VersionOneDemuxNegativeObservation)
+        let demux = if seconds == 0 || (version == 1 && seconds > i64::MAX as u64) {
+            None
         } else {
-            // A version-bound receiver observation, not a QuickTime epoch rule.
-            // The source word and width survive even when this view omits a tag.
+            // Version 0 also admits early times expressed in the Unix epoch.
             let legacy = version == 0 && i128::from(seconds) < EPOCH;
             let unix = if legacy {
                 i128::from(seconds)
@@ -84,27 +58,16 @@ impl EncodedCreationSource {
             };
             let micros = unix.checked_mul(1_000_000).ok_or(Error::Overflow)?;
             if i64::try_from(micros).is_err() {
-                (None, CreationCause::DemuxMicrosecondsUnrepresentable)
+                None
             } else {
                 let represented = u64::try_from(unix + EPOCH).map_err(|_| Error::Overflow)?;
-                (
-                    Some(crate::compat::mov::encoded_configs::calendar_qt_seconds(
-                        represented,
-                    )?),
-                    if legacy {
-                        CreationCause::VersionZeroUnixObservation
-                    } else {
-                        CreationCause::QuickTime1904Seconds
-                    },
-                )
+                Some(calendar(represented)?)
             }
         };
         Ok(Self {
             raw,
-            source_version: version,
             source_seconds: seconds,
             demux,
-            cause,
         })
     }
     /// The `mdhd` box.
@@ -121,52 +84,67 @@ impl EncodedCreationSource {
     }
 }
 
-/// The four fields a QuickTime sound description version 1 adds, as stored. They
-/// describe the codec's packets and never replace the sample table's durations,
-/// timescale, sizes or sample boundaries.
-#[derive(Clone, Debug)]
-pub struct SoundV1Source {
-    raw: BoxView,
-    /// Uncompressed frames per compressed packet (`samplesPerPacket`).
-    pub samples_per_packet: u32,
-    /// Bytes per packet for a single channel (`bytesPerPacket`).
-    pub bytes_per_packet: u32,
-    /// Bytes per frame across all channels (`bytesPerFrame`).
-    pub bytes_per_frame: u32,
-    /// Bytes of one uncompressed sample (`bytesPerSample`).
-    pub bytes_per_sample: u32,
-}
-impl SoundV1Source {
-    pub(crate) fn parse(entry: &SampleDescription) -> Result<Self> {
-        Self::parse_mode(entry, false)
+/// `seconds` since 1904-01-01 UTC as `YYYY-MM-DDTHH:MM:SS.000000Z`.
+fn calendar(seconds: u64) -> Result<[u8; 27]> {
+    let days = seconds / 86400;
+    let prior = |year: u64| {
+        let y = year - 1;
+        365 * y + y / 4 - y / 100 + y / 400
+    };
+    let origin = prior(1904);
+    if days >= prior(10000) - origin {
+        return Err(Error::Unsupported(
+            "encoded creation four-digit year profile",
+        ));
     }
-    pub(crate) fn parse_contexts(entry: &SampleDescription) -> Result<Self> {
-        Self::parse_mode(entry, true)
-    }
-    pub(crate) fn compression_id(&self) -> i16 {
-        let b = self.raw.payload();
-        i16::from_be_bytes([b[20], b[21]])
-    }
-    fn parse_mode(entry: &SampleDescription, context_receiver: bool) -> Result<Self> {
-        let raw = entry.raw().clone();
-        let b = raw.payload();
-        if fields::u16_at(b, 8)? != 1 {
-            return Err(Error::Invalid("not sound description version1"));
+    let (mut lo, mut hi) = (1904, 10000u64);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if prior(mid) - origin <= days {
+            lo = mid;
+        } else {
+            hi = mid;
         }
-        fields::slice(b, 0, 44)?;
-        if fields::u16_at(b, 20)? != 0xfffe && !(context_receiver && fields::u16_at(b, 20)? == 0) {
-            return Err(Error::Unsupported(
-                "encoded sound-v1 frame-table compression ID",
-            ));
-        }
-        Ok(Self {
-            samples_per_packet: fields::u32_at(b, 28)?,
-            bytes_per_packet: fields::u32_at(b, 32)?,
-            bytes_per_frame: fields::u32_at(b, 36)?,
-            bytes_per_sample: fields::u32_at(b, 40)?,
-            raw,
-        })
     }
+    let year = lo;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let months = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut left = days - (prior(year) - origin);
+    let mut month = 1;
+    for n in months {
+        if left < n {
+            break;
+        }
+        left -= n;
+        month += 1;
+    }
+    let mut out = *b"0000-00-00T00:00:00.000000Z";
+    let mut digits = |at: usize, width: usize, mut value: u64| {
+        for i in (at..at + width).rev() {
+            out[i] = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+    };
+    digits(0, 4, year);
+    digits(5, 2, month);
+    digits(8, 2, left + 1);
+    digits(11, 2, (seconds % 86400) / 3600);
+    digits(14, 2, (seconds % 3600) / 60);
+    digits(17, 2, seconds % 60);
+    Ok(out)
 }
 
 /// How the `mdhd` language word was read.
@@ -192,16 +170,11 @@ pub struct LanguageSource {
 }
 pub(crate) fn language(header: &TrackHeader, allow_unspecified: bool) -> Result<LanguageSource> {
     let b = header.raw_mdhd.payload();
-    let (version, flags) = fields::full(b)?;
+    let (_, flags) = fields::full(b)?;
     if flags != 0 {
         return Err(Error::Unsupported("encoded language header flags"));
     }
-    let at = match version {
-        0 => 20,
-        1 => 32,
-        _ => return Err(Error::Unsupported("encoded language header version")),
-    };
-    let word = fields::u16_at(b, at)?;
+    let word = header.language_word("encoded language header version")?;
     if word == 0 {
         return Ok(LanguageSource {
             raw_word: word,
@@ -216,16 +189,9 @@ pub(crate) fn language(header: &TrackHeader, allow_unspecified: bool) -> Result<
             cause: LanguageCause::QuickTimeUnspecified,
         });
     }
-    let mut demux = [0; 3];
-    for (i, byte) in demux.iter_mut().enumerate() {
-        let value = ((word >> (10 - 5 * i)) & 31) as u8;
-        if word & 0x8000 != 0 || !(1..=26).contains(&value) {
-            return Err(Error::Unsupported(
-                "encoded unadmitted legacy language code",
-            ));
-        }
-        *byte = value + b'a' - 1;
-    }
+    let demux = crate::movie::packed_language(word).ok_or(Error::Unsupported(
+        "encoded unadmitted legacy language code",
+    ))?;
     Ok(LanguageSource {
         raw_word: word,
         demux,
@@ -252,38 +218,15 @@ pub(crate) fn handler(header: &TrackHeader, major: Option<[u8; 4]>) -> Result<Ha
     if fields::slice(b, 12, 12)? != [0; 12] {
         return Err(Error::Unsupported("encoded handler manufacturer/flags"));
     }
-    let tail = b.get(24..).ok_or(Error::Truncated)?;
-    if tail.len() > 256 {
-        return Err(Error::Limit {
-            requested: tail.len(),
-            maximum: 256,
-        });
-    }
-    let (skip, length, pascal) = if component == [0; 4] {
-        let n = tail
-            .iter()
-            .position(|b| *b == 0)
-            .ok_or(Error::Unsupported("encoded unterminated handler"))?;
-        (0, n, false)
+    let (layout, extent, pascal) = if component == [0; 4] {
+        (HandlerName::Nul, "encoded unterminated handler", false)
     } else if component == *b"mhlr" && major == Some(*b"qt  ") {
-        let n = usize::from(*tail.first().ok_or(Error::Truncated)?);
-        if tail.len() != n.checked_add(1).ok_or(Error::Overflow)? {
-            return Err(Error::Unsupported("encoded Pascal handler extent"));
-        }
-        (1, n, true)
+        (HandlerName::Pascal, "encoded Pascal handler extent", true)
     } else {
         return Err(Error::Unsupported("encoded legacy handler namespace"));
     };
-    let text = fields::slice(tail, skip, length)?;
-    if !text.iter().all(|b| b.is_ascii() && *b != 0) {
-        return Err(Error::Unsupported("encoded handler text character set"));
-    }
-    let start = usize::from(raw.header().header_size) + 24 + skip;
-    let demux = if length == 0 {
-        None
-    } else {
-        Some(raw.bytes().slice(start..start + length)?)
-    };
+    let name = header.handler_name(layout, extent, "encoded handler text character set")?;
+    let demux = (!name.is_empty()).then_some(name);
     Ok(HandlerSource {
         raw,
         demux,
@@ -311,29 +254,4 @@ pub struct EncodedSource {
     pub sound: Option<SoundV1Source>,
     /// The entry's `wave` box, when its configuration is read from one.
     pub wave: Option<BoxView>,
-}
-
-/// The `sample_is_depended_on` field of an `sdtp` byte (bits 3 and 2). FFmpeg's MOV
-/// demuxer marks a packet disposable when it is `Unreferenced`; the field says nothing
-/// about sync samples or decoder recovery.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DependedOn {
-    /// 0: unknown.
-    Unspecified,
-    /// 1: other samples depend on this one.
-    Referenced,
-    /// 2: no other sample depends on this one.
-    Unreferenced,
-    /// 3: reserved.
-    Reserved,
-}
-impl DependedOn {
-    pub(crate) fn from_source(raw: u8) -> Self {
-        match raw & 0x0c {
-            0 => Self::Unspecified,
-            4 => Self::Referenced,
-            8 => Self::Unreferenced,
-            _ => Self::Reserved,
-        }
-    }
 }

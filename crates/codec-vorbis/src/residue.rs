@@ -50,45 +50,40 @@ pub(crate) struct Member {
     pub(crate) coded: bool,
 }
 
-/// The vectors one residue decode fills.
-trait Bundle {
-    fn count(&self) -> usize;
-    fn coded(&self, vector: usize) -> bool;
-    fn get(&mut self, vector: usize) -> &mut [f32];
+/// Residue types 0 and 1 code separate vectors. Type 2 interleaves one bundle.
+enum Bundle<'a> {
+    Interleaved(&'a mut [f32]),
+    Planar {
+        spectra: &'a mut Spectra,
+        members: &'a [Member],
+        len: usize,
+    },
 }
 
-/// Type 2's single interleaved vector, always coded.
-struct Single<'a>(&'a mut [f32]);
-
-impl Bundle for Single<'_> {
+impl Bundle<'_> {
     fn count(&self) -> usize {
-        1
+        match self {
+            Bundle::Interleaved(_) => 1,
+            Bundle::Planar { members, .. } => members.len(),
+        }
     }
-    fn coded(&self, _: usize) -> bool {
-        true
-    }
-    fn get(&mut self, _: usize) -> &mut [f32] {
-        self.0
-    }
-}
 
-/// One vector per member channel.
-struct Members<'a> {
-    spectra: &'a mut Spectra,
-    members: &'a [Member],
-    len: usize,
-}
-
-impl Bundle for Members<'_> {
-    fn count(&self) -> usize {
-        self.members.len()
-    }
     fn coded(&self, vector: usize) -> bool {
-        self.members[vector].coded
+        match self {
+            Bundle::Interleaved(_) => true,
+            Bundle::Planar { members, .. } => members[vector].coded,
+        }
     }
+
     fn get(&mut self, vector: usize) -> &mut [f32] {
-        let channel = usize::from(self.members[vector].channel);
-        &mut self.spectra.channel_mut(channel)[..self.len]
+        match self {
+            Bundle::Interleaved(samples) => samples,
+            Bundle::Planar {
+                spectra,
+                members,
+                len,
+            } => &mut spectra.channel_mut(usize::from(members[vector].channel))[..*len],
+        }
     }
 }
 
@@ -179,12 +174,9 @@ impl Residue {
     /// Classification storage a decode of up to `channels` vectors of `half` values each
     /// may need.
     pub(crate) fn class_slots(&self, channels: usize, half: usize) -> usize {
-        let partitions = |len: usize| {
-            self.end.min(len).saturating_sub(self.begin.min(len)) / self.partition_size
-        };
         match self.format {
-            Format::Interleaved => partitions(channels.saturating_mul(half)),
-            _ => channels.saturating_mul(partitions(half)),
+            Format::Interleaved => self.coded(channels.saturating_mul(half)).1,
+            _ => channels.saturating_mul(self.coded(half).1),
         }
     }
 
@@ -197,7 +189,7 @@ impl Residue {
     /// values of their `spectra` (section 8.6.2), clearing what decode does not set.
     /// Returns how many leading values of each vector decode may have set; the rest are
     /// zero.
-    pub(crate) fn decode(
+    pub(crate) fn decode<const ZERO_EXTEND: bool>(
         &self,
         r: &mut LsbReader<'_>,
         codebooks: &[Codebook],
@@ -222,17 +214,22 @@ impl Residue {
             clear(extent);
             let vector = &mut scratch.interleaved[..count * half];
             vector[..extent * count].fill(0.0);
-            self.decode_bundle(r, codebooks, &mut Single(vector), &mut scratch.classes);
+            self.decode_bundle::<ZERO_EXTEND>(
+                r,
+                codebooks,
+                &mut Bundle::Interleaved(vector),
+                &mut scratch.classes,
+            );
             deinterleave(&vector[..extent * count], members, half, spectra);
             extent
         } else {
             clear(0);
-            let mut bundle = Members {
+            let mut bundle = Bundle::Planar {
                 spectra,
                 members,
                 len: half,
             };
-            self.decode_bundle(r, codebooks, &mut bundle, &mut scratch.classes);
+            self.decode_bundle::<ZERO_EXTEND>(r, codebooks, &mut bundle, &mut scratch.classes);
             self.reach(half)
         }
     }
@@ -255,11 +252,12 @@ impl Residue {
         (begin + partitions * self.partition_size + self.overhang).min(len)
     }
 
-    fn decode_bundle(
+    #[inline(always)]
+    fn decode_bundle<const ZERO_EXTEND: bool>(
         &self,
         r: &mut LsbReader<'_>,
         codebooks: &[Codebook],
-        vectors: &mut impl Bundle,
+        vectors: &mut Bundle<'_>,
         classes: &mut [u8],
     ) {
         let (begin, partitions) = self.coded(vectors.get(0).len());
@@ -269,6 +267,7 @@ impl Residue {
         let classbook = &codebooks[usize::from(self.classbook)];
         let per_word = classbook.dimensions();
         let count = vectors.count();
+        // Setup allocates classifications for the largest bundle at the long block size.
         let Some(classes) = classes.get_mut(..count * partitions) else {
             return;
         };
@@ -284,6 +283,9 @@ impl Residue {
                         let Some(word) = classbook.scalar(r) else {
                             return;
                         };
+                        if !ZERO_EXTEND && r.overrun() {
+                            return;
+                        }
                         self.unpack_classes(word, per_word, &mut rows[start..stop]);
                     }
                 }
@@ -298,7 +300,7 @@ impl Residue {
                         };
                         let book = &codebooks[usize::from(book)];
                         let out = &mut vectors.get(j)[offset..];
-                        if !self.read_partition(book, r, out) {
+                        if !self.read_partition::<ZERO_EXTEND>(book, r, out) {
                             return;
                         }
                     }
@@ -329,14 +331,19 @@ impl Residue {
     /// Adds one partition's VQ vectors to `out`, which starts at the partition and runs
     /// to the end of its vector. False if a codeword does not decode.
     #[inline]
-    fn read_partition(&self, book: &Codebook, r: &mut LsbReader<'_>, out: &mut [f32]) -> bool {
+    fn read_partition<const ZERO_EXTEND: bool>(
+        &self,
+        book: &Codebook,
+        r: &mut LsbReader<'_>,
+        out: &mut [f32],
+    ) -> bool {
         let size = self.partition_size;
         let dimensions = book.dimensions();
         if self.format == Format::Strided {
             let step = size / dimensions;
             let out = &mut out[..size];
             let mut offset = 0;
-            return book.vectors(r, step, |vector| {
+            return book.vectors::<ZERO_EXTEND>(r, step, |vector| {
                 for (slot, &value) in out[offset..].iter_mut().step_by(step).zip(vector) {
                     *slot += value;
                 }
@@ -347,19 +354,20 @@ impl Residue {
         if self.overhang != 0 && !size.is_multiple_of(dimensions) {
             // A last vector that overhangs the partition spills into the next.
             let mut chunks = out.chunks_mut(dimensions).take(size.div_ceil(dimensions));
-            return book.vectors(r, chunks.len(), |vector| add(chunks.next(), vector));
+            return book
+                .vectors::<ZERO_EXTEND>(r, chunks.len(), |vector| add(chunks.next(), vector));
         }
         let out = &mut out[..size];
         match dimensions {
-            1 => add_vectors::<1>(book, r, out),
-            2 => add_vectors::<2>(book, r, out),
-            3 => add_vectors::<3>(book, r, out),
-            4 => add_vectors::<4>(book, r, out),
-            5 => add_vectors::<5>(book, r, out),
-            8 => add_vectors::<8>(book, r, out),
+            1 => add_vectors::<1, ZERO_EXTEND>(book, r, out),
+            2 => add_vectors::<2, ZERO_EXTEND>(book, r, out),
+            3 => add_vectors::<3, ZERO_EXTEND>(book, r, out),
+            4 => add_vectors::<4, ZERO_EXTEND>(book, r, out),
+            5 => add_vectors::<5, ZERO_EXTEND>(book, r, out),
+            8 => add_vectors::<8, ZERO_EXTEND>(book, r, out),
             _ => {
                 let mut chunks = out.chunks_exact_mut(dimensions);
-                book.vectors(r, chunks.len(), |vector| add(chunks.next(), vector))
+                book.vectors::<ZERO_EXTEND>(r, chunks.len(), |vector| add(chunks.next(), vector))
             }
         }
     }
@@ -376,9 +384,14 @@ fn add(chunk: Option<&mut [f32]>, vector: &[f32]) {
 /// Adds consecutive VQ vectors of `book`, of `D` values each, over `out`. False if a
 /// codeword does not decode.
 #[inline(always)]
-fn add_vectors<const D: usize>(book: &Codebook, r: &mut LsbReader<'_>, out: &mut [f32]) -> bool {
+fn add_vectors<const D: usize, const ZERO_EXTEND: bool>(
+    book: &Codebook,
+    r: &mut LsbReader<'_>,
+    out: &mut [f32],
+) -> bool {
     let mut chunks = out.chunks_exact_mut(D);
-    book.vectors(r, chunks.len(), |vector| {
+    book.vectors::<ZERO_EXTEND>(r, chunks.len(), |vector| {
+        // Both the chunk width and the vector dimension are D.
         if let (Some(chunk), Ok(vector)) = (chunks.next(), <&[f32; D]>::try_from(vector)) {
             for (slot, &value) in chunk.iter_mut().zip(vector) {
                 *slot += value;
@@ -411,6 +424,7 @@ fn deinterleave(vector: &[f32], members: &[Member], half: usize, spectra: &mut S
 /// [`deinterleave`] for `C` members, frame by frame.
 fn spread<const C: usize>(vector: &[f32], members: &[Member], half: usize, spectra: &mut Spectra) {
     let channels: [usize; C] = core::array::from_fn(|j| usize::from(members[j].channel));
+    // The mapping assigns each channel to exactly one position in its submap.
     let Some(mut channels) = spectra.disjoint_mut(channels) else {
         return;
     };

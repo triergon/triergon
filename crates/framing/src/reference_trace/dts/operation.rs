@@ -7,11 +7,13 @@
 //! full and both are charged for. The operation does not compare their results and
 //! does not detect DTS or its word order. The reference revision is named once, on
 //! [`crate::reference_trace::dts`].
-use crate::dts::sync14::header_payload;
+use crate::compat::dts::{
+    Dts14CarrierLimits, Dts14CarrierPacket, Dts14CarrierReader, Dts14CarrierSyntax,
+};
 use crate::dts::{
-    Dts14CarrierLimits, Dts14CarrierPacket, Dts14CarrierReader, Dts14CarrierSyntax, Dts14SyncFrame,
-    Dts14SyncLimits, Dts14SyncReader, DtsCoreHeader, DtsFrameExtentLimits, DtsSourceIdentity,
-    DtsWordOrder, probe_core_header, probe_extension_substream_extent,
+    DtsCoreHeader, DtsFrameExtentLimits, DtsFraming, DtsPackedFrame, DtsPackedFrameLimits,
+    DtsPackedFrameReader, DtsPacking, DtsSourceIdentity, DtsWordOrder, probe_core_header,
+    probe_extension_substream_extent,
 };
 use std::{
     ops::Range,
@@ -26,7 +28,7 @@ use triergon_core::{
 /// own, so a request and its answer name the reader they belong to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParserOperationLane {
-    /// The source-frame reader, a [`Dts14SyncReader::per_frame`].
+    /// The source-frame reader, a [`DtsPackedFrameReader`] of [`DtsFraming::ExactWords14`].
     Source,
     /// The parser-packet reader, a [`Dts14CarrierReader`].
     ParserProjection,
@@ -36,7 +38,7 @@ pub enum ParserOperationLane {
 #[derive(Clone, Copy, Debug)]
 pub struct ParserOperationLimits {
     /// Limits of the source-frame reader.
-    pub source: Dts14SyncLimits,
+    pub source: DtsPackedFrameLimits,
     /// Limits of the parser-packet reader.
     pub parser: Dts14CarrierLimits,
 }
@@ -129,10 +131,8 @@ impl ClockState {
         }
         // A packet whose whole unpacking is refused still has a complete header in
         // its first 18 bytes, which sets the clock.
-        let prefix: [u8; 18] = packet.source_bytes().as_ref()[..18]
-            .try_into()
-            .map_err(|_| Error::Truncated)?;
-        let bits = header_payload(&prefix, self.order)?;
+        let (bits, _) =
+            DtsPacking::Words14(self.order).header_bits(&packet.source_bytes().as_ref()[..18])?;
         let Ok((header, profile)) = clock_header(bits) else {
             self.unknown = true;
             return Err(Error::Unsupported(
@@ -294,7 +294,7 @@ pub enum ParserOperationTerminal {
 #[derive(Clone, Debug)]
 pub enum ParserOperationEvent {
     /// The next frame of the source-frame reader.
-    SourceFrame(Dts14SyncFrame),
+    SourceFrame(DtsPackedFrame),
     /// The next packet of the parser-packet reader, with the parser's clock.
     ParserPacket(ParserPacket),
     /// A reader stopped with an error, which is a result like any other: the other
@@ -335,7 +335,7 @@ pub enum ParserOperationStep {
     },
 }
 
-/// Runs a [`Dts14SyncReader::per_frame`] and a [`Dts14CarrierReader`] over the same
+/// Runs a [`DtsPackedFrameReader`] of [`DtsFraming::ExactWords14`] and a [`Dts14CarrierReader`] over the same
 /// raw 14-bit DTS entity, in turns, and returns the source frames of the first and
 /// the parser packets of the second as events.
 ///
@@ -349,19 +349,21 @@ pub enum ParserOperationStep {
 /// [`provide`](Self::provide), [`finish`](Self::finish) or [`fail`](Self::fail) for
 /// that lane, and give both readers the same bytes.
 pub struct ParserOperation {
-    source: Lane<Dts14SyncReader>,
+    source: Lane<DtsPackedFrameReader>,
     parser: Lane<Dts14CarrierReader>,
     context: ParserOperationContext,
     turn: ParserOperationLane,
     dispatch_paid: bool,
-    /// A parser packet whose clock is projected next, `clock_charge` work units of
-    /// it paid.
-    pending_packet: Option<Dts14CarrierPacket>,
+    /// A parser packet whose clock is projected next, and the work units of that still
+    /// to be charged.
+    pending_packet: Option<(Dts14CarrierPacket, u64)>,
     ready_event: Option<ParserOperationEvent>,
-    clock_charge: u16,
     clock_state: ClockState,
     failure: Option<Error>,
 }
+/// Work units of one packet's clock: its core probe, extension extent and projection.
+const CLOCK_WORK: u64 = 168;
+
 const _: () = assert!(size_of::<ParserOperation>() <= 4096);
 const _: () = assert!(size_of::<ParserOperationStep>() <= 256);
 
@@ -384,12 +386,12 @@ impl<R> Lane<R> {
 }
 
 enum LaneReader<'a> {
-    Source(&'a mut Dts14SyncReader),
+    Source(&'a mut DtsPackedFrameReader),
     Parser(&'a mut Dts14CarrierReader),
 }
 
 enum LaneOutput {
-    Frame(Dts14SyncFrame),
+    Frame(DtsPackedFrame),
     Packet(Dts14CarrierPacket),
 }
 
@@ -418,7 +420,7 @@ impl std::fmt::Debug for ParserOperation {
 impl ParserOperation {
     /// An operation at offset zero of `source`, whose 16-bit words are in `order`.
     ///
-    /// Fails as [`Dts14SyncReader::per_frame`] and [`Dts14CarrierReader::new`] do for
+    /// Fails as [`DtsPackedFrameReader::new`] and [`Dts14CarrierReader::new`] do for
     /// their limits.
     pub fn new(
         pool: &Budget,
@@ -427,7 +429,8 @@ impl ParserOperation {
         order: DtsWordOrder,
         limits: ParserOperationLimits,
     ) -> Result<Self> {
-        let facts = Dts14SyncReader::per_frame(pool, source, capabilities, order, limits.source)?;
+        let framing = DtsFraming::ExactWords14(order);
+        let facts = DtsPackedFrameReader::new(pool, source, capabilities, framing, limits.source)?;
         let parser = Dts14CarrierReader::new(pool, source, capabilities, order, limits.parser)?;
         let context = ParserOperationContext {
             source,
@@ -442,7 +445,6 @@ impl ParserOperation {
             dispatch_paid: false,
             pending_packet: None,
             ready_event: None,
-            clock_charge: 0,
             clock_state: ClockState::new(order),
             failure: None,
         })
@@ -461,12 +463,10 @@ impl ParserOperation {
             .take()
             .ok_or(Error::Invalid("DTS event slot empty"))
     }
-    fn publish(&mut self, event: ParserOperationEvent) -> Result<ParserOperationStep> {
-        if self.ready_event.is_some() {
-            return Err(Error::Invalid("DTS event slot occupied"));
-        }
+    fn publish(&mut self, event: ParserOperationEvent) -> ParserOperationStep {
+        debug_assert!(self.ready_event.is_none());
         self.ready_event = Some(event);
-        Ok(ParserOperationStep::Event)
+        ParserOperationStep::Event
     }
     fn healthy(&self) -> Result<()> {
         self.failure.map_or(Ok(()), Err)
@@ -547,10 +547,7 @@ impl ParserOperation {
             LaneReader::Source(reader) => reader.fail(source, token, failure)?,
             LaneReader::Parser(reader) => reader.fail(source, token, failure)?,
         }
-        self.abort(match failure {
-            SourceFailure::Transport => Error::Transport,
-            SourceFailure::Cancelled => Error::Cancelled,
-        });
+        self.abort(failure.into());
         Ok(())
     }
     fn next_turn(&mut self) {
@@ -577,14 +574,14 @@ impl ParserOperation {
         };
         self.stop(lane, terminal);
         self.next_turn();
-        self.publish(ParserOperationEvent::ViewRefusal {
+        Ok(self.publish(ParserOperationEvent::ViewRefusal {
             lane,
             error,
             request,
-        })
+        }))
     }
     /// Advances the two readers in turns, as far as `work` allows. Besides the
-    /// readers' own work, one unit is charged for each turn and 128 for the clock of
+    /// readers' own work, one unit is charged for each turn and 168 for the clock of
     /// each parser packet.
     ///
     /// [`Error::Backpressure`] and [`Error::Allocation`] leave the operation as it was:
@@ -606,19 +603,13 @@ impl ParserOperation {
             return Ok(ParserOperationStep::Event);
         }
         loop {
-            if self.pending_packet.is_some() {
-                // Bound the core probe, optional extension extent and clock
-                // arithmetic even when the caller grants one unit at a time.
-                while self.clock_charge < 168 {
-                    if !work.try_charge(1) {
-                        return Ok(ParserOperationStep::Yield);
-                    }
-                    self.clock_charge += 1;
+            if let Some((_, unpaid)) = &mut self.pending_packet {
+                *unpaid -= work.take(*unpaid);
+                if *unpaid != 0 {
+                    return Ok(ParserOperationStep::Yield);
                 }
-                let raw = self
-                    .pending_packet
-                    .take()
-                    .ok_or(Error::Invalid("DTS pending clock packet"))?;
+            }
+            if let Some((raw, _)) = self.pending_packet.take() {
                 let clock = self.clock_state.project(&raw);
                 let packet = match ParserPacket::new(raw, self.context, clock) {
                     Ok(packet) => packet,
@@ -627,17 +618,17 @@ impl ParserOperation {
                         return Err(error);
                     }
                 };
-                self.clock_charge = 0;
                 self.next_turn();
-                return self.publish(ParserOperationEvent::ParserPacket(packet));
+                return Ok(self.publish(ParserOperationEvent::ParserPacket(packet)));
             }
             if let (Some(source), Some(parser)) = (self.source.terminal(), self.parser.terminal()) {
                 if let (ParserOperationTerminal::End(a), ParserOperationTerminal::End(b)) =
                     (source, parser)
                     && a != b
                 {
-                    self.abort(Error::Invalid("DTS operation view source ends differ"));
-                    return self.healthy().map(|()| ParserOperationStep::Yield);
+                    let error = Error::Invalid("DTS operation view source ends differ");
+                    self.abort(error);
+                    return Err(error);
                 }
                 return Ok(ParserOperationStep::End { source, parser });
             }
@@ -674,11 +665,10 @@ impl ParserOperation {
             match result {
                 Ok(Step::Ready(LaneOutput::Frame(frame))) => {
                     self.next_turn();
-                    return self.publish(ParserOperationEvent::SourceFrame(frame));
+                    return Ok(self.publish(ParserOperationEvent::SourceFrame(frame)));
                 }
                 Ok(Step::Ready(LaneOutput::Packet(packet))) => {
-                    self.pending_packet = Some(packet);
-                    self.clock_charge = 0;
+                    self.pending_packet = Some((packet, CLOCK_WORK));
                 }
                 Ok(Step::NeedInput(request)) => {
                     self.next_turn();

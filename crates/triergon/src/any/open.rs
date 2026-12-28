@@ -1,24 +1,28 @@
 //! The blocking openers: probe a `std::io` source, then hand it to its reader.
 use super::AnyReader;
-use crate::probe::{ELEMENTARY, LIMIT, POLICY, SourceFormat, container, elementary, probe_whole};
-use std::io::{ErrorKind, Read, Seek};
-use triergon_core::blocking::Blocking;
-use triergon_core::signature::{Selection, TransportSync::M2ts192, select};
-use triergon_core::{Budget, Error, Reservation, Result, SourceCapabilities, SourceId};
+use crate::probe::{
+    ELEMENTARY, LIMIT, POLICY, SourceFormat, displaced_transport, elementary, extended, probe_whole,
+};
+use std::io::{Read, Seek};
+use triergon_core::blocking::{Blocking, SINGLE_SOURCE, read_retrying};
+use triergon_core::signature::{
+    CAPTURE_SIGNATURE_BYTES, Selection, TransportSync::M2ts192, select,
+};
+use triergon_core::{Budget, Error, Reservation, Result, SourceCapabilities};
 
 /// Probe up to 64 KiB of a seekable source, then feed its reader from the start. The
 /// reader reads it as `SourceId(1)`.
 ///
 /// Returns an error if reading or seeking fails, no format the facade opens starts the
 /// source ([`Error::Unsupported`]), or reader construction fails ([`AnyReader::open`]).
-pub fn open_blocking<S: Read + Seek>(
+pub fn open_seekable<S: Read + Seek>(
     mut source: S,
     pool: &Budget,
 ) -> Result<Blocking<AnyReader, S>> {
     let capabilities = triergon_core::blocking::seekable_capabilities(&mut source)?;
     let format = ProbeBuffer::new(pool).identify(&mut source, capabilities.length);
     source.rewind()?;
-    let reader = AnyReader::of_probed(format?, pool, SourceId(1), capabilities)?;
+    let reader = AnyReader::of_probed(format?, pool, SINGLE_SOURCE, capabilities)?;
     Ok(Blocking::seekable(reader, source, pool))
 }
 
@@ -29,17 +33,14 @@ pub fn open_blocking<S: Read + Seek>(
 /// or the prefix selects no enabled reader. What a reader cannot read without going
 /// back, such as an ISO BMFF file whose media precedes its movie box, fails when it
 /// is reached.
-pub fn open_sequential<S: Read>(
-    mut source: S,
-    pool: &Budget,
-) -> Result<Blocking<AnyReader, Replayed<S>>> {
+pub fn open<S: Read>(mut source: S, pool: &Budget) -> Result<Blocking<AnyReader, Replayed<S>>> {
     let mut prefix = ProbeBuffer::new(pool);
     let format = prefix.identify_pipe(&mut source)?;
     let capabilities = SourceCapabilities {
         length: None,
         random_access: false,
     };
-    let reader = AnyReader::of_probed(format, pool, SourceId(1), capabilities)?;
+    let reader = AnyReader::of_probed(format, pool, SINGLE_SOURCE, capabilities)?;
     let source = Replayed {
         prefix: Some(prefix.into_replay()?),
         at: 0,
@@ -111,6 +112,8 @@ impl ProbeBuffer {
     fn new(pool: &Budget) -> Self {
         let bound = if ELEMENTARY {
             LIMIT
+        } else if cfg!(feature = "mpegts") {
+            CAPTURE_SIGNATURE_BYTES
         } else {
             M2ts192.prefix_len()
         };
@@ -146,18 +149,29 @@ impl ProbeBuffer {
     ) -> Result<Option<SourceFormat>> {
         loop {
             let bytes = &self.header[..self.used];
-            match select(bytes, &POLICY) {
-                Selection::Container(kind) => return Ok(Some(container(kind))),
+            let selection = if bytes.len() < 4 {
+                Selection::Need(4)
+            } else {
+                select(bytes, &POLICY)
+            };
+            match selection {
+                Selection::Container(kind) => return Ok(Some(kind.into())),
                 Selection::Need(end) => {
-                    let count = read(source, &mut self.header[self.used..end])?;
+                    let count = read_retrying(source, &mut self.header[self.used..end])?;
                     if count == 0 {
                         return Ok(probe_whole(&self.header[..self.used]));
                     }
                     self.used += count;
                 }
                 Selection::Unrecognised | Selection::Ambiguous => {
-                    if !ELEMENTARY || bytes.starts_with(b"fLaC") {
+                    if bytes.starts_with(b"fLaC") {
                         return Ok(elementary(bytes));
+                    }
+                    if !ELEMENTARY {
+                        if cfg!(feature = "mpegts") {
+                            return self.read_capture(source, length.is_none());
+                        }
+                        return Ok(None);
                     }
                     return self.read_elementary(source, length);
                 }
@@ -175,9 +189,34 @@ impl ProbeBuffer {
         Ok(self.prefix)
     }
 
+    #[cold]
+    fn read_capture(
+        &mut self,
+        source: &mut impl Read,
+        replay: bool,
+    ) -> Result<Option<SourceFormat>> {
+        let mut bytes = [0; CAPTURE_SIGNATURE_BYTES];
+        let bound = if replay { self.maximum } else { bytes.len() };
+        if bound <= self.used {
+            return Ok(None);
+        }
+        bytes[..self.used].copy_from_slice(&self.header[..self.used]);
+        let used = self.used + fill(source, &mut bytes[self.used..bound])?;
+        if used == bound && bound < bytes.len() {
+            return Ok(None);
+        }
+        let kind = displaced_transport(&bytes[..used]);
+        if replay && kind.is_some() {
+            self.prefix.allocate(used)?;
+            self.prefix.bytes.extend_from_slice(&bytes[..used]);
+        }
+        Ok(kind)
+    }
+
     /// Search the full bounded prefix once. Buffer the first block on the stack
     /// so a short input needs only its actual length. A longer input takes one
     /// allocation and never has to charge both an old and a replacement window.
+    // A cold out-of-line probe adds seven instructions on QuickTime AAC access units.
     fn read_elementary(
         &mut self,
         source: &mut impl Read,
@@ -200,45 +239,65 @@ impl ProbeBuffer {
                 });
             }
             if self.prefix.bytes.is_empty() {
-                self.prefix
-                    .allocate(if used < want { used } else { self.maximum })?;
+                // A short first block can be classified without a full reservation.
+                if used < want {
+                    return self.identify_first_block(&block[..used], length);
+                }
+                self.prefix.allocate(self.maximum)?;
             }
             self.prefix.bytes.extend_from_slice(&block[..used]);
             if used < want {
                 break;
             }
-            if end < hint {
-                // Read a seekable file directly into the reserved prefix.
-                self.prefix.bytes.resize(hint, 0);
-                let actual = end + fill(source, &mut self.prefix.bytes[end..])?;
-                self.prefix.bytes.truncate(actual);
-                if actual < hint {
-                    break;
-                }
+            if end < hint && self.read_to_length_hint(source, end, hint)? {
+                break;
             }
             used = 0;
         }
-        Ok(elementary(&self.prefix.bytes))
+        Ok(extended(&self.prefix.bytes))
+    }
+
+    #[inline(always)]
+    fn identify_first_block(
+        &mut self,
+        bytes: &[u8],
+        length: Option<u64>,
+    ) -> Result<Option<SourceFormat>> {
+        let kind = extended(bytes);
+        if kind.is_some() {
+            if length.is_none() {
+                self.prefix.allocate(bytes.len())?;
+                self.prefix.bytes.extend_from_slice(bytes);
+            } else {
+                self.prefix.charge.resize_to(bytes.len())?;
+            }
+        }
+        Ok(kind)
+    }
+
+    // Read a seekable file directly into the reserved prefix. True at EOF.
+    #[inline(always)]
+    fn read_to_length_hint(
+        &mut self,
+        source: &mut impl Read,
+        end: usize,
+        hint: usize,
+    ) -> Result<bool> {
+        self.prefix.bytes.resize(hint, 0);
+        let actual = end + fill(source, &mut self.prefix.bytes[end..])?;
+        self.prefix.bytes.truncate(actual);
+        Ok(actual < hint)
     }
 }
 
 fn fill(source: &mut impl Read, buffer: &mut [u8]) -> Result<usize> {
     let mut used = 0;
     while used < buffer.len() {
-        let count = read(source, &mut buffer[used..])?;
+        let count = read_retrying(source, &mut buffer[used..])?;
         if count == 0 {
             break;
         }
         used += count;
     }
     Ok(used)
-}
-
-fn read(source: &mut impl Read, out: &mut [u8]) -> Result<usize> {
-    loop {
-        match source.read(out) {
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            result => return Ok(result?),
-        }
-    }
 }

@@ -2,6 +2,7 @@
 //! recovery, pending failures, and full-pool rejection.
 use crate::ebml_kit::{element, mkv, uint};
 use crate::reader::*;
+use crate::test_kit;
 use triergon_core::Bytes;
 
 fn track(number: u64, kind: u64, codec: &[u8], extra: &[u8]) -> Vec<u8> {
@@ -43,39 +44,32 @@ fn fixture(kind: u8) -> Vec<u8> {
         },
     );
     let simple = |ticks: u8, data: u8| element(0xa3, &[0x81, 0, ticks, 0x80, data]);
-    let cluster = if kind == 2 {
-        element(
-            CLUSTER,
+    let cluster = |ticks, blocks: &[Vec<u8>]| {
+        let mut children = element(0xe7, &[ticks]);
+        children.extend(blocks.iter().flatten().copied());
+        element(CLUSTER, &children)
+    };
+    let clusters = match kind {
+        2 => cluster(
+            0,
             &[
-                element(0xe7, &[0]),
                 element(0xa3, &[0x81, 0, 0, 0x82, 1, 1, b'a', b'b']),
                 element(
                     0xa0,
                     &[element(0xa1, &[0x81, 0, 40, 0, b'c']), uint(0x9b, 40)].concat(),
                 ),
-            ]
-            .concat(),
-        )
-    } else if kind == 3 {
-        [
-            element(
-                CLUSTER,
-                &[
-                    element(0xe7, &[0]),
-                    simple(0, b'a'),
-                    element(0xa3, &[0x83, 0, 0, 0x80, b's']),
-                ]
-                .concat(),
+            ],
+        ),
+        3 => [
+            cluster(
+                0,
+                &[simple(0, b'a'), element(0xa3, &[0x83, 0, 0, 0x80, b's'])],
             ),
-            element(CLUSTER, &[element(0xe7, &[40]), simple(0, b'b')].concat()),
-            element(CLUSTER, &[element(0xe7, &[80]), simple(0, b'c')].concat()),
+            cluster(40, &[simple(0, b'b')]),
+            cluster(80, &[simple(0, b'c')]),
         ]
-        .concat()
-    } else {
-        element(
-            CLUSTER,
-            &[element(0xe7, &[0]), simple(0, b'a'), simple(40, b'b')].concat(),
-        )
+        .concat(),
+        _ => cluster(0, &[simple(0, b'a'), simple(40, b'b')]),
     };
     let tags = element(
         crate::metadata::TAGS,
@@ -103,14 +97,14 @@ fn fixture(kind: u8) -> Vec<u8> {
         )
     };
     let placeholder = head(0);
-    let head = head((prefix.len() + placeholder.len() + cluster.len()) as u64);
+    let head = head((prefix.len() + placeholder.len() + clusters.len()) as u64);
     assert_eq!(head.len(), placeholder.len());
     let tail = if kind == 1 {
         [tracks, tags].concat()
     } else {
         tags
     };
-    mkv(&[prefix, head, cluster, tail].concat())
+    mkv(&[prefix, head, clusters, tail].concat())
 }
 fn make(kind: u8) -> (Budget, usize, Bytes, Reader) {
     let pool = Budget::new(256 * 1024).unwrap();
@@ -120,17 +114,7 @@ fn make(kind: u8) -> (Budget, usize, Bytes, Reader) {
         .unwrap();
     let bytes = root.slice(1..1 + raw.len()).unwrap();
     drop(root);
-    let reader = Reader::new(
-        &pool,
-        SourceId(9193),
-        SourceCapabilities {
-            length: Some(bytes.len() as u64),
-            random_access: true,
-        },
-        Limits::default(),
-        8192,
-    )
-    .unwrap();
+    let reader = test_kit::reader(&pool, SourceId(9193), Some(bytes.len() as u64), true, 8192);
     (pool, baseline, bytes, reader)
 }
 fn supply(reader: &mut Reader, request: InputRequest, bytes: &Bytes) {
@@ -140,100 +124,48 @@ fn supply(reader: &mut Reader, request: InputRequest, bytes: &Bytes) {
     } else {
         let end = at + request.maximum.min(17).min(bytes.len() - at);
         reader
-            .provide(
-                &InputWindow::new(
-                    request.source,
-                    request.token,
-                    request.offset,
-                    bytes.slice(at..end).unwrap(),
-                )
-                .unwrap(),
-            )
+            .provide(&test_kit::window(request, bytes.slice(at..end).unwrap()))
             .unwrap();
     }
 }
-fn event_facts(event: &Event) -> String {
-    match event {
-        Event::Envelope(ElementEvent::Leaf { header, data }) => {
-            format!("leaf:{header:?}:{:?}", data.as_ref())
-        }
-        Event::Envelope(other) => format!("envelope:{other:?}"),
-        Event::Configuration(config) => format!(
-            "configuration:{}:{}:{:?}",
-            config.generation(),
-            config.revision(),
-            config
-                .tracks()
-                .iter()
-                .map(|t| (t.number, t.kind, t.codec_private.as_ref(), t.name.as_str()))
-                .collect::<Vec<_>>()
-        ),
-        Event::Document(document) => format!("document:{}:{:?}", document.kind(), document.raw()),
-        Event::Packet(packet) => format!(
-            "packet:{:?}:{}:{:?}:{:?}:{}:{}:{:?}:{}:{}:{:?}",
-            packet.packet.timing,
-            packet.packet.track,
-            packet.packet.pts_ns,
-            packet.packet.duration_ns,
-            packet.packet.keyframe,
-            packet.packet.discard_padding_ns,
-            packet.packet.data.as_ref(),
-            packet.configuration.generation(),
-            packet.configuration.revision(),
-            packet.group.as_ref().map(crate::BlockGroupSource::raw_body)
-        ),
-        Event::Seek(receipt) => format!("seek:{receipt:?}"),
+fn expected_packets(kind: u8) -> &'static [u8] {
+    match kind {
+        2 => b"abc",
+        3 => b"asbc",
+        _ => b"ab",
     }
 }
-fn trace(kind: u8, quantum: u64, seek: bool) -> Vec<String> {
+
+fn payload_byte(payload: &[u8]) -> u8 {
+    let [byte] = payload else {
+        panic!("one-byte authored packet: {payload:?}");
+    };
+    *byte
+}
+
+fn read_and_seek(kind: u8, quantum: u64, seek: bool) {
     let (pool, baseline, bytes, mut reader) = make(kind);
     let input_charge = pool.used();
-    let mut trace = Vec::new();
+    let mut recovering = false;
+    let mut receipts = 0;
     let mut sought = false;
     let mut restarted = false;
     let mut held = None;
     let mut configurations = Vec::new();
-    let mut packets = 0;
+    let mut packets = Vec::new();
     let mut finished = false;
     for turn in 0..100_000 {
         if seek && !sought && reader.is_ready() {
-            let r = reader
+            reader
                 .seek_for_playback(0, if kind == 3 { 80_000_000 } else { 40_000_000 })
                 .unwrap();
-            trace.push(format!(
-                "begin:{}:{}:{}:{}",
-                r.source.0,
-                r.token.generation(),
-                r.token.request(),
-                r.offset
-            ));
             sought = true;
         }
         let q = if turn % 2 == 0 { 0 } else { quantum };
         let mut work = WorkBudget::new(q);
         let result = reader.step(&mut work, &AtomicBool::new(false));
         assert!(work.spent() <= q);
-        let facts = match &result {
-            Ok(Step::Ready(e)) => event_facts(e),
-            Ok(Step::NeedInput(r)) => format!(
-                "need:{}:{}:{}:{}:{}",
-                r.source.0,
-                r.token.generation(),
-                r.token.request(),
-                r.offset,
-                r.maximum
-            ),
-            other => format!("{other:?}"),
-        };
-        trace.push(format!(
-            "q={q};spent={};pos={};used={};ready={};recovering={};prefix={};{facts}",
-            work.spent(),
-            reader.position(),
-            pool.used(),
-            reader.is_ready(),
-            reader.seek().is_some_and(Seek::recovering),
-            reader.stream.replay_prefix.is_some()
-        ));
+        recovering |= reader.seek().is_some_and(Seek::recovering);
         match result.unwrap() {
             Step::NeedInput(request) => {
                 if sought && !restarted && kind != 3 {
@@ -242,19 +174,14 @@ fn trace(kind: u8, quantum: u64, seek: bool) -> Vec<String> {
                     assert_ne!(new.token, stale.token);
                     assert!(reader.finish(stale.source, stale.token).is_err());
                     restarted = true;
-                    trace.push(format!(
-                        "restart:{}:{}:{}",
-                        new.token.generation(),
-                        new.token.request(),
-                        new.offset
-                    ));
                 } else {
                     supply(&mut reader, request, &bytes);
                 }
             }
             Step::Ready(Event::Configuration(config)) => configurations.push(config),
+            Step::Ready(Event::Seek(_)) => receipts += 1,
             Step::Ready(Event::Packet(packet)) => {
-                packets += 1;
+                packets.push(payload_byte(&packet.packet.data));
                 if held.is_none() {
                     held = Some(packet);
                 }
@@ -266,19 +193,11 @@ fn trace(kind: u8, quantum: u64, seek: bool) -> Vec<String> {
             _ => (),
         }
     }
-    assert!(finished && packets > 0);
-    assert_eq!(
-        packets,
-        if kind == 2 {
-            3
-        } else if kind == 3 {
-            4
-        } else {
-            2
-        }
-    );
+    assert!(finished);
+    assert_eq!(packets, expected_packets(kind));
+    assert_eq!(receipts, usize::from(seek));
     if kind == 3 && seek {
-        assert!(trace.iter().any(|line| line.contains("recovering=true")));
+        assert!(recovering);
     }
     reader.reset().unwrap();
     assert!(pool.used() > input_charge);
@@ -293,89 +212,68 @@ fn trace(kind: u8, quantum: u64, seek: bool) -> Vec<String> {
     assert_eq!(pool.used(), input_charge);
     drop((reader, bytes));
     assert_eq!(pool.used(), baseline);
-    trace
 }
 #[test]
-fn demux_slot_plain_exact_source_work_read_and_alias_traces() {
+fn demux_work_and_retained_packets_survive_fragmented_input() {
     for kind in [0, 1, 2, 3] {
         for quantum in [1, 7, 8192] {
-            let public = trace(kind, quantum, false);
-            println!("DEMUX_SLOT_TRACE plain-{kind}-{quantum} {public:?}");
+            read_and_seek(kind, quantum, false);
         }
     }
 }
 #[test]
-fn demux_slot_reentrant_seek_and_recovery_traces() {
+fn replacing_a_seek_preserves_one_receipt_and_complete_packets() {
     for kind in [0, 1, 3] {
         for quantum in [1, 7, 8192] {
-            let public = trace(kind, quantum, true);
-            assert!(public.iter().any(|line| line.contains("seek:")));
-            println!("DEMUX_SLOT_TRACE seek-{kind}-{quantum} {public:?}");
+            read_and_seek(kind, quantum, true);
         }
     }
 }
-// Test-only adapter from step_demux_projected to the slot-filling call shape.
-trait WideBaselineSlot {
-    fn step_demux_projected_into<D: PacketProjection>(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        stop: Option<u64>,
-        scan_prefix: bool,
-        ready: &mut Option<D::Event>,
-    ) -> ReaderStep<()>;
-}
-impl WideBaselineSlot for Reader {
-    fn step_demux_projected_into<D: PacketProjection>(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        stop: Option<u64>,
-        scan_prefix: bool,
-        ready: &mut Option<D::Event>,
-    ) -> ReaderStep<()> {
-        match self
+fn step_slot(
+    reader: &mut Reader,
+    source_order: bool,
+    work: &mut WorkBudget,
+    cancel: &AtomicBool,
+    ready: &mut Option<Event>,
+) -> ReaderStep<()> {
+    let step = if source_order {
+        reader
             .stream
-            .step_demux_projected::<D>(work, cancel, stop, scan_prefix)?
-        {
-            Step::Ready(event) => {
-                *ready = Some(event);
-                Ok(Step::Ready(()))
-            }
-            Step::NeedInput(request) => Ok(Step::NeedInput(request)),
-            Step::Yield => Ok(Step::Yield),
-            Step::Backpressure(pressure) => Ok(Step::Backpressure(pressure)),
-            Step::End(location) => Ok(Step::End(location)),
+            .step_demux_projected::<TypedProjection>(work, cancel, None, false)?
+    } else {
+        reader.step(work, cancel)?
+    };
+    match step {
+        Step::Ready(event) => {
+            *ready = Some(event);
+            Ok(Step::Ready(()))
         }
+        Step::NeedInput(request) => Ok(Step::NeedInput(request)),
+        Step::Yield => Ok(Step::Yield),
+        Step::Backpressure(pressure) => Ok(Step::Backpressure(pressure)),
+        Step::End(location) => Ok(Step::End(location)),
     }
 }
 #[test]
 fn demux_slot_pending_transport_cancel_and_eof_owners_are_empty() {
-    for baseline in [true, false] {
+    for source_order in [true, false] {
         let (pool, base, bytes, mut reader) = make(0);
         let call = |reader: &mut Reader, work: &mut WorkBudget, cancel: &AtomicBool| {
             let mut ready = None;
-            let progress = if baseline {
-                WideBaselineSlot::step_demux_projected_into::<TypedProjection>(
-                    reader, work, cancel, None, false, &mut ready,
-                )
-            } else {
-                reader.step_demux_projected_into::<TypedProjection>(
-                    work, cancel, None, false, &mut ready,
-                )
-            };
+            let progress = step_slot(reader, source_order, work, cancel, &mut ready);
             assert!(ready.is_none(), "pending/error may not publish an owner");
             progress
         };
         let mut zero = WorkBudget::new(0);
         let first = call(&mut reader, &mut zero, &AtomicBool::new(false)).unwrap();
+        let maximum = if source_order { 1 } else { bytes.len() };
         assert!(
-            matches!(first,Step::NeedInput(request) if request.offset==0 && request.maximum==1)
+            matches!(first, Step::NeedInput(request) if request.offset == 0 && request.maximum == maximum)
         );
         assert_eq!(zero.spent(), 0);
         let stale = reader.request();
         reader
-            .fail(stale.source, stale.token.clone(), SourceFailure::Transport)
+            .fail(stale.source, stale.token, SourceFailure::Transport)
             .unwrap();
         assert!(matches!(
             call(&mut reader, &mut zero, &AtomicBool::new(true)),
@@ -407,7 +305,7 @@ fn demux_slot_blocking_packet_and_receipt_boundaries_remain_complete() {
     for kind in [0, 1, 2, 3] {
         let raw = fixture(kind);
         let mut reader =
-            BlockingReader::open_seekable(std::io::Cursor::new(raw), Limits::default()).unwrap();
+            BlockingReader::open(std::io::Cursor::new(raw).into(), Limits::default()).unwrap();
         if kind == 3 {
             let receipt = reader
                 .seek_for_playback(0, 80_000_000, &AtomicBool::new(false))
@@ -416,48 +314,28 @@ fn demux_slot_blocking_packet_and_receipt_boundaries_remain_complete() {
         }
         let mut packets = Vec::new();
         while let Some(packet) = reader.next_typed_packet(&AtomicBool::new(false)).unwrap() {
-            packets.push(packet.packet.data.as_ref().to_vec());
+            packets.push(payload_byte(&packet.packet.data));
         }
-        assert_eq!(
-            packets,
-            if kind == 2 {
-                vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
-            } else if kind == 3 {
-                vec![b"a".to_vec(), b"s".to_vec(), b"b".to_vec(), b"c".to_vec()]
-            } else {
-                vec![b"a".to_vec(), b"b".to_vec()]
-            }
-        );
+        assert_eq!(packets, expected_packets(kind));
     }
 }
 
 #[test]
 fn demux_slot_real_full_pool_rejection_publishes_no_owner() {
-    for baseline in [true, false] {
+    for source_order in [true, false] {
         let (pool, base, bytes, mut reader) = make(0);
         let blocker = pool.reserve(pool.available()).unwrap();
         let mut blocked = false;
         for _ in 0..10000 {
             let mut ready = None;
             let mut work = WorkBudget::new(1);
-            let status = if baseline {
-                WideBaselineSlot::step_demux_projected_into::<TypedProjection>(
-                    &mut reader,
-                    &mut work,
-                    &AtomicBool::new(false),
-                    None,
-                    false,
-                    &mut ready,
-                )
-            } else {
-                reader.step_demux_projected_into::<TypedProjection>(
-                    &mut work,
-                    &AtomicBool::new(false),
-                    None,
-                    false,
-                    &mut ready,
-                )
-            };
+            let status = step_slot(
+                &mut reader,
+                source_order,
+                &mut work,
+                &AtomicBool::new(false),
+                &mut ready,
+            );
             match status {
                 Ok(Step::Ready(())) => {
                     assert!(ready.take().is_some());

@@ -5,11 +5,15 @@
 //! zero past the end of the packet (the decoder API's padding). Variable parts
 //! (composition objects, palette entries, object data) stop at the segment end.
 
-use super::super::{CompositionObject, Crop};
+use super::super::{
+    CompositionObject, Crop,
+    segment::{OBJECT_FIRST, object_dimensions, object_header, object_length},
+};
 use super::{Clock, Limits, Refusal, reserve_amortised, reserve_room};
+use crate::bound_bytes;
 use std::ops::Range;
 use std::sync::Arc;
-use triergon_core::{Budget, BudgetVec, Error, Reservation, Result};
+use triergon_core::{Budget, BudgetVec, Error, Reservation, Result, Rounding, TimeBase};
 use triergon_pixel::{ChannelRounding, YcbcrMatrix};
 
 /// The most composition objects the receiver presents from one PCS.
@@ -25,12 +29,12 @@ fn word(raw: &[u8], at: usize) -> u16 {
 }
 
 /// A packet's PTS in microseconds, as the receiver rescales it: `None` when
-/// unknown (absent or the unknown sentinel) or not representable.
+/// unknown, not representable, or the receiver's no-timestamp value.
 pub(super) fn microseconds(clock: Clock) -> Option<i64> {
     let pts = clock.pts.filter(|&pts| pts != i64::MIN)?;
     // `pts * num / den` seconds, rounded to the nearest microsecond with ties
-    // away from zero, in 64-bit arithmetic while the product fits; the exact
-    // rational path covers the rest.
+    // away from zero, in 64-bit arithmetic while the product fits; the time
+    // base's own conversion covers the rest.
     let fits = || {
         let scale = i64::try_from(clock.timebase.numerator())
             .ok()?
@@ -42,7 +46,11 @@ pub(super) fn microseconds(clock: Clock) -> Option<i64> {
         let away = rest >= den.unsigned_abs() - rest;
         Some(n / den + i64::from(away) * n.signum())
     };
-    let value = fits().or_else(|| clock.receiver_microseconds().ok().flatten());
+    let value = fits().or_else(|| {
+        let base = clock.timebase;
+        base.rescale(pts, TimeBase::MICROSECONDS, Rounding::NearestAway)
+            .ok()
+    });
     value.filter(|&value| value != i64::MIN)
 }
 
@@ -67,53 +75,18 @@ pub(super) struct Object {
     fragments: usize,
 }
 
-/// What an ODS does to its object, decided and allocated before the object
-/// cache changes.
-enum Update<'a> {
-    /// The receiver rejects the fragment.
-    Keep,
-    /// A first fragment whose length leaves no room for its size fields: the
-    /// object it starts has that size and no data, and the packet is refused.
-    Unallocated(Object),
-    /// An accepted first fragment: the object it starts.
-    Replace(Object),
-    /// An accepted continuation: bytes for which the object has room.
-    Append(&'a [u8]),
-}
-
-/// Room for `additional` more RLE bytes of an object that declared
-/// `declared`. Storage grows with the bytes that arrive, never past the
-/// declared length, so a declared length is a claim, not an allocation; the
-/// bytes held stay within `limits.max_encoded`.
-fn stored(
-    encoded: &mut BudgetVec<u8>,
-    additional: usize,
-    declared: usize,
-    limits: &Limits,
-) -> Result<()> {
-    let requested = encoded
-        .len()
-        .checked_add(additional)
-        .ok_or(Error::Overflow)?;
-    held(requested, limits)?;
-    reserve_amortised(encoded, additional, declared.min(limits.max_encoded))
-}
-
 /// The RLE bytes one continuation segment can carry: a 16-bit segment length
 /// less the object id, version and sequence flags.
 const CONTINUATION_BYTES: usize = 0xffff - 4;
 
-/// The storage of a first fragment's RLE bytes, with room for one
-/// continuation segment but never past the declared length, so a declared
-/// length is a claim, not an allocation. Under pool pressure only the bytes
-/// themselves are reserved.
+/// Stores the first RLE bytes and leaves room for one continuation when the pool permits.
 fn first_part(
     data: &[u8],
     declared: usize,
     limits: &Limits,
     budget: &Budget,
 ) -> Result<BudgetVec<u8>> {
-    held(data.len(), limits)?;
+    bound_bytes(data.len(), limits.max_encoded)?;
     let room = declared
         .min(data.len().saturating_add(CONTINUATION_BYTES))
         .min(limits.max_encoded);
@@ -123,24 +96,10 @@ fn first_part(
     Ok(encoded)
 }
 
-/// `requested` RLE bytes of one object, refused beyond `limits.max_encoded`.
-fn held(requested: usize, limits: &Limits) -> Result<()> {
-    if requested > limits.max_encoded {
-        return Err(Error::Limit {
-            requested,
-            maximum: limits.max_encoded,
-        });
-    }
-    Ok(())
-}
-
 /// The count after one more fragment of an object.
 fn next_fragment(fragments: usize, limits: &Limits) -> Result<usize> {
     if fragments >= limits.max_fragments {
-        return Err(Error::Limit {
-            requested: fragments + 1,
-            maximum: limits.max_fragments,
-        });
+        return Err(Error::Policy("PGS object fragment count"));
     }
     Ok(fragments + 1)
 }
@@ -158,53 +117,38 @@ impl Object {
         }
     }
 
-    /// A first fragment: the object data length (24 bits, counting the four
-    /// bytes of the width and height that follow it), the width, the height,
-    /// then RLE bytes. Observed on a 16 × 4 canvas, in this order:
-    ///
-    /// - a fragment without an RLE byte after its size fields is rejected,
-    ///   whatever the length declares; its fields are never read past the
-    ///   segment end;
-    /// - a width or height of zero or beyond the canvas (17 × 1, 1 × 5) is
-    ///   rejected; 16 × 4 and 1 × 4 are accepted;
-    /// - a declared length below 4 (no room for the size fields) refuses the
-    ///   packet, and the object takes the new size without data;
-    /// - more RLE bytes than the length declares reject the fragment (a length
-    ///   of 8 with 6 bytes, or of 4 with any);
-    /// - otherwise the fragment replaces the object with its bytes, however
-    ///   many more the length declares, up to 2²⁴ − 5.
-    ///
-    /// The ODS syntax (BD-ROM presentation graphics) has the length count the
-    /// size fields; the rejections and the refusal are the reference's.
-    fn start<'a>(
+    /// The object a first fragment starts, from its declared length, its
+    /// dimensions and its RLE bytes; `None` when invalid dimensions or too
+    /// much data keep the old object. A length that leaves no room for the
+    /// four bytes of the dimensions gives an object without data, and the
+    /// packet is refused.
+    fn start(
         id: u16,
-        fragment: &'a [u8],
+        fragment: &[u8],
         canvas: [u16; 2],
         limits: &Limits,
         budget: &Budget,
-    ) -> Result<Update<'a>> {
-        let [l0, l1, l2, w0, w1, h0, h1, data @ ..] = fragment else {
-            return Ok(Update::Keep);
+    ) -> Result<Option<Self>> {
+        let Some((length, dimensions)) = object_length(fragment) else {
+            return Ok(None);
         };
-        let (width, height) = (
-            u16::from_be_bytes([*w0, *w1]),
-            u16::from_be_bytes([*h0, *h1]),
-        );
+        let Some((width, height, data)) = object_dimensions(dimensions) else {
+            return Ok(None);
+        };
         if data.is_empty() || width == 0 || height == 0 || width > canvas[0] || height > canvas[1] {
-            return Ok(Update::Keep);
+            return Ok(None);
         }
-        let length = usize::from(*l0) << 16 | usize::from(*l1) << 8 | usize::from(*l2);
-        let Some(declared) = length.checked_sub(4) else {
-            return Ok(Update::Unallocated(Object {
+        let Some(declared) = (length as usize).checked_sub(4) else {
+            return Ok(Some(Self {
                 width,
                 height,
                 ..Self::empty(id, budget)
             }));
         };
         if data.len() > declared {
-            return Ok(Update::Keep);
+            return Ok(None);
         }
-        Ok(Update::Replace(Object {
+        Ok(Some(Self {
             id,
             width,
             height,
@@ -214,15 +158,19 @@ impl Object {
         }))
     }
 
-    /// A continuation fragment's data, accepted while it fits the length the
-    /// first fragment declared. Room for it is reserved here.
-    fn continuation<'a>(&mut self, data: &'a [u8], limits: &Limits) -> Result<Update<'a>> {
+    /// Appends a continuation fragment's data while it fits the length the
+    /// first fragment declared; more leaves the object as it is.
+    fn append(&mut self, data: &[u8], limits: &Limits) -> Result<()> {
         if self.width == 0 || data.len() > self.declared - self.encoded.len() {
-            return Ok(Update::Keep);
+            return Ok(());
         }
-        next_fragment(self.fragments, limits)?;
-        stored(&mut self.encoded, data.len(), self.declared, limits)?;
-        Ok(Update::Append(data))
+        let fragments = next_fragment(self.fragments, limits)?;
+        bound_bytes(self.encoded.len() + data.len(), limits.max_encoded)?;
+        let bound = self.declared.min(limits.max_encoded);
+        reserve_amortised(&mut self.encoded, data.len(), bound)?;
+        self.encoded.try_extend_from_slice(data)?;
+        self.fragments = fragments;
+        Ok(())
     }
 
     /// Whether the object has a bitmap to decode.
@@ -303,17 +251,12 @@ impl Receiver {
 
     /// The object with `id` and its place in the cache.
     pub(super) fn object(&self, id: u16) -> Option<(usize, &Object)> {
-        self.objects
-            .as_slice()
-            .iter()
-            .enumerate()
-            .find(|(_, o)| o.id == id)
+        self.objects.iter().enumerate().find(|(_, o)| o.id == id)
     }
 
     /// The words of the palette the composition selects.
     pub(super) fn palette(&self) -> Option<&Arc<PaletteWords>> {
         self.palettes
-            .as_slice()
             .iter()
             .find(|p| p.id == Some(self.palette_id))
             .map(|p| &p.words)
@@ -340,10 +283,7 @@ impl Receiver {
         }
         let count = usize::from(byte(raw, at + 10));
         if count > limits.max_references {
-            return Err(Error::Limit {
-                requested: count,
-                maximum: limits.max_references,
-            });
+            return Err(Error::Policy("PGS composition object count"));
         }
         self.canvas = [width, height];
         self.palette_id = byte(raw, at + 9);
@@ -359,6 +299,7 @@ impl Receiver {
             if body.end.saturating_sub(at) < 8 {
                 break;
             }
+            // Sharing strict PGS placement parsing adds seven instructions on MPEG-2 and DVB workloads.
             let flags = byte(raw, at + 3);
             let crop = (flags & 0x80 != 0).then(|| Crop {
                 x: word(raw, at + 8),
@@ -416,7 +357,7 @@ impl Receiver {
         };
         let matrix = ColourMatrix::for_canvas(self.canvas[1]);
         let entries = body.start + 2..body.end.max(body.start + 2);
-        let slot = &mut self.palettes.as_mut_slice()[index];
+        let slot = &mut self.palettes[index];
         // A palette a display still holds is written as a copy.
         if let Some(owned) = Arc::get_mut(&mut slot.words) {
             define(&mut owned.words, raw, entries, matrix);
@@ -429,55 +370,39 @@ impl Receiver {
         Ok(())
     }
 
-    /// ODS: one fragment of an object (a new one while fewer than the limit
-    /// exist, otherwise the segment is ignored). A first fragment that the
-    /// receiver accepts replaces the object; a rejected one leaves it as it was,
-    /// though a new id still takes a slot; one that declares a negative data
-    /// length leaves it with the new size and no data. The fragment is
-    /// checked and its storage allocated before the cache changes, so an
-    /// error leaves the cache as it was.
+    /// A fragment is checked and allocated before the object cache changes.
+    /// A new id takes a slot even when the fragment is ignored.
     pub(super) fn object_fragment(
         &mut self,
         body: &[u8],
         limits: &Limits,
         budget: &Budget,
     ) -> Result<Option<Refusal>> {
-        let [id_high, id_low, _version, flags, fragment @ ..] = body else {
+        let Some((id, _, flags, fragment)) = object_header(body) else {
             return Ok(None);
         };
-        let id = u16::from_be_bytes([*id_high, *id_low]);
-        let index = self.objects.as_slice().iter().position(|o| o.id == id);
+        let index = self.objects.iter().position(|o| o.id == id);
         if index.is_none() && self.objects.len() >= limits.max_objects {
             return Ok(None);
         }
-        let update = if flags & 0x80 != 0 {
+        let started = if flags & OBJECT_FIRST != 0 {
             Object::start(id, fragment, self.canvas, limits, budget)?
-        } else if let Some(index) = index {
-            self.objects.as_mut_slice()[index].continuation(fragment, limits)?
         } else {
-            Update::Keep
+            if let Some(index) = index {
+                self.objects[index].append(fragment, limits)?;
+            }
+            None
         };
-        let refusal = matches!(update, Update::Unallocated(_)).then_some(Refusal::ObjectLength);
-        match (index, update) {
-            (Some(index), Update::Replace(object) | Update::Unallocated(object)) => {
-                self.objects.as_mut_slice()[index] = object;
-            }
-            (Some(index), Update::Append(data)) => {
-                let object = &mut self.objects.as_mut_slice()[index];
-                object.encoded.try_extend_from_slice(data)?;
-                object.fragments += 1;
-            }
-            (Some(_), Update::Keep) => {}
-            (None, Update::Replace(object) | Update::Unallocated(object)) => {
+        let refused = started.as_ref().is_some_and(|object| !object.has_data());
+        match (index, started) {
+            (Some(index), Some(object)) => self.objects[index] = object,
+            (Some(_), None) => {}
+            (None, started) => {
+                let object = started.unwrap_or_else(|| Object::empty(id, budget));
                 self.objects.try_push(object).map_err(|e| e.error)?;
             }
-            (None, _) => {
-                self.objects
-                    .try_push(Object::empty(id, budget))
-                    .map_err(|e| e.error)?;
-            }
         }
-        Ok(refusal)
+        Ok(refused.then_some(Refusal::ObjectLength))
     }
 }
 
@@ -532,7 +457,7 @@ impl ColourMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use triergon_core::TimeBase;
+    use triergon_core::Time;
 
     fn first(length: u32, width: u16, height: u16, data: &[u8]) -> Vec<u8> {
         let mut fragment = length.to_be_bytes()[1..].to_vec();
@@ -547,15 +472,14 @@ mod tests {
     /// refuses the packet, and a replacement shows its declared RLE length.
     fn outcome(fragment: &[u8]) -> String {
         let budget = Budget::new(1 << 20).unwrap();
-        let update = Object::start(1, fragment, [16, 4], &Limits::default(), &budget);
-        match update.unwrap() {
-            Update::Keep => "keep".into(),
-            Update::Unallocated(object) => {
+        let started = Object::start(1, fragment, [16, 4], &Limits::default(), &budget);
+        match started.unwrap() {
+            None => "keep".into(),
+            Some(object) if !object.has_data() => {
                 assert_eq!(object.declared, 0);
-                assert!(!object.has_data());
                 format!("refuse {}x{}", object.width, object.height)
             }
-            Update::Replace(object) => {
+            Some(object) => {
                 assert_eq!(object.fragments, 1);
                 // Room for a continuation, not for the whole declared length.
                 let room = object.declared.min(fragment.len() - 7 + CONTINUATION_BYTES);
@@ -564,7 +488,6 @@ mod tests {
                 assert_eq!(data, &fragment[7..]);
                 format!("{}x{} {}", object.width, object.height, object.declared)
             }
-            Update::Append(_) => unreachable!(),
         }
     }
 
@@ -621,6 +544,7 @@ mod tests {
             -45,
             4_294_967_295,
             i64::MAX,
+            i64::MIN,
             i64::MIN + 1,
             -8_589_934_591,
             // Either side of the products that fit in 64 bits.
@@ -632,17 +556,15 @@ mod tests {
         ];
         for (num, den) in bases {
             for pts in values.into_iter().chain(-500..500) {
-                let clock = Clock {
-                    pts: Some(pts),
-                    dts: None,
-                    timebase: TimeBase::new(num, den).unwrap(),
-                };
-                let exact = clock.receiver_microseconds().ok().flatten();
-                assert_eq!(
-                    microseconds(clock),
-                    exact.filter(|&v| v != i64::MIN),
-                    "{pts} {num}/{den}"
-                );
+                let base = TimeBase::new(num, den).unwrap();
+                let clock = Clock::timestamps(Some(pts), None, base);
+                let exact = Time::from_ticks(i128::from(pts), base)
+                    .and_then(|time| {
+                        time.to_i64_ticks(TimeBase::MICROSECONDS, Rounding::NearestAway)
+                    })
+                    .ok()
+                    .filter(|&exact| pts != i64::MIN && exact != i64::MIN);
+                assert_eq!(microseconds(clock), exact, "{pts} {num}/{den}");
             }
         }
     }

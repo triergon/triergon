@@ -116,7 +116,7 @@ impl Cubic {
         };
         Some(Self {
             points,
-            legs: [first, tolerances.derivative(from, to), last],
+            legs: [first, tolerances.derivative(to.offset_from(from)), last],
             normals: [Normal::of(first), Normal::of(last)],
         })
     }
@@ -286,12 +286,8 @@ impl Spline for Cubic {
 
     type Controls = [(Vector, DVector); 2];
 
-    fn start(&self) -> Vector {
-        self.points[0]
-    }
-
-    fn end(&self) -> Vector {
-        self.points[3]
+    fn endpoints(&self) -> [Vector; 2] {
+        [self.points[0], self.points[3]]
     }
 
     fn normals(&self) -> [Normal; 2] {
@@ -359,20 +355,20 @@ impl Spline for Cubic {
         let d3 = centre.mean(d4);
         let d2 = d1.mean(d3);
         let min_len = stroker.tolerances.min_len;
+        let low = |middle, last, normal| Self {
+            points: [p0, p1, p2, p3],
+            legs: [d0, middle, last],
+            normals: [n0.halved(), normal],
+        };
+        let high = |first, middle, normal| Self {
+            points: [p3, p4, p5, p6],
+            legs: [first, middle, d4],
+            normals: [normal, n1.halved()],
+        };
 
         if let Some(normal) = Normal::directed(d2, min_len) {
-            let low = Self {
-                points: [p0, p1, p2, p3],
-                legs: [d0, d1, d2],
-                normals: [n0.halved(), normal],
-            };
-            let high = Self {
-                points: [p3, p4, p5, p6],
-                legs: [d2, d3, d4],
-                normals: [normal, n1.halved()],
-            };
-            stroker.offset_spline(&low, sides)?;
-            return stroker.offset_spline(&high, sides);
+            stroker.offset_spline(&low(d1, d2, normal), sides)?;
+            return stroker.offset_spline(&high(d2, d3, normal), sides);
         }
 
         // The middle has no direction: each half's middle leg takes it in,
@@ -381,27 +377,13 @@ impl Spline for Cubic {
         let d1 = d1 + d2;
         let d3 = d3 + d2;
         match Normal::directed(d1, min_len) {
-            Some(normal) => {
-                let low = Self {
-                    points: [p0, p1, p2, p3],
-                    legs: [d0, d1, DVector::ZERO],
-                    normals: [n0.halved(), normal],
-                };
-                stroker.offset_spline(&low, sides)?;
-            }
+            Some(normal) => stroker.offset_spline(&low(d1, DVector::ZERO, normal), sides)?,
             None => stroker.resume(SegmentKind::Line, p0, sides)?,
         }
         let second = Normal::directed(d3, min_len);
         stroker.join(p2, second.map_or(n1.unit, |normal| normal.unit), sides)?;
         match second {
-            Some(normal) => {
-                let high = Self {
-                    points: [p3, p4, p5, p6],
-                    legs: [DVector::ZERO, d3, d4],
-                    normals: [normal, n1.halved()],
-                };
-                stroker.offset_spline(&high, sides)
-            }
+            Some(normal) => stroker.offset_spline(&high(DVector::ZERO, d3, normal), sides),
             None => stroker.resume(SegmentKind::Line, p3, sides),
         }
     }

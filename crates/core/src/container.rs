@@ -7,11 +7,43 @@
 //! [`RandomAccess::Unknown`] unless the source or a documented rule supplies
 //! it. No value is a sentinel. A specification default is marked as one by its
 //! [`Origin`].
+use crate::source::InputReceiver;
 use crate::{
-    Backpressure, InputRequest, InputToken, InputWindow, Result, SourceCapabilities, SourceFailure,
-    SourceId, Step, Time, TimeBase, WorkBudget,
+    Backpressure, Budget, InputRequest, Result, SourceCapabilities, SourceId, Step, Time, TimeBase,
+    WorkBudget,
 };
 use std::sync::atomic::AtomicBool;
+
+/// The source and continuity of a packet handed to a receiver.
+#[derive(Clone, Copy, Debug)]
+pub struct PacketScope<'a> {
+    /// The source entity that supplied the packet.
+    pub source: SourceId,
+    /// The pool to which the source's retained packet storage is charged.
+    pub pool: &'a Budget,
+    /// The source input generation.
+    pub generation: u64,
+    /// The delivery epoch, which changes on a seek or selection change.
+    pub epoch: u64,
+}
+
+/// How presentation handles a packet or other source event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// A source fact without a track, such as a configuration.
+    Source,
+    /// A packet of a track outside the selection.
+    Unselected,
+    /// A packet before the seek target: decode it, but do not present it.
+    DecodeOnly {
+        /// Seek target on the chosen playback clock. Decode the packet without presenting it.
+        until: Time,
+    },
+    /// A packet to present.
+    Present,
+    /// A packet without a presentation time on the selected clock.
+    UnknownTime,
+}
 
 /// Stable track identity within one reader generation: the Matroska
 /// TrackNumber, the ISO BMFF track_ID or the MPEG-TS elementary PID.
@@ -177,11 +209,10 @@ pub trait PacketInfo {
     fn trim(&self) -> Trim {
         Trim::default()
     }
-    /// [`pts`](Self::pts) as exact time.
-    fn pts_time(&self) -> Result<Option<Time>> {
+    /// [`pts`](Self::pts) as exact time, if the source carries one.
+    fn pts_time(&self) -> Option<Time> {
         self.pts()
-            .map(|ticks| Time::from_ticks(i128::from(ticks), self.time_base()))
-            .transpose()
+            .map(|ticks| Time::from_i64_ticks(ticks, self.time_base()))
     }
 }
 
@@ -341,7 +372,7 @@ pub type ReaderStep<R> =
 /// The one resumable reader interface. Readers are concrete types used through
 /// generics or one closed enum at the consumer boundary; there is no registry
 /// and no dynamic dispatch on the packet path.
-pub trait ContainerReader {
+pub trait ContainerReader: InputReceiver {
     /// The reader's packet.
     type Packet: PacketInfo;
     /// The reader's track. `dyn TrackInfo` for a closed enum over several
@@ -351,12 +382,6 @@ pub trait ContainerReader {
     /// The reader's other events; see [`Event::Other`].
     type Other;
 
-    /// Answers the request of the last [`Step::NeedInput`] with bytes.
-    fn provide(&mut self, window: &InputWindow) -> Result<()>;
-    /// Answers it with the end of the source.
-    fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()>;
-    /// Answers it with a failure; every later step returns that failure.
-    fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()>;
     /// Restart from the source start, keeping only what the reader documents.
     fn reset(&mut self) -> Result<InputRequest>;
     /// Does at most `work` units of parsing and returns the next event, or why
@@ -405,7 +430,7 @@ mod tests {
     #[test]
     fn packet_time_is_exact_and_never_fabricated() {
         let p = Fixed;
-        assert_eq!(p.pts_time().unwrap(), Some(Time::new(-1, 1).unwrap()));
+        assert_eq!(p.pts_time(), Some(Time::new(-1, 1).unwrap()));
         assert_eq!(p.trim(), Trim::default());
         assert_eq!(p.dts(), None);
     }

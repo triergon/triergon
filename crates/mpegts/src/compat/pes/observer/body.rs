@@ -1,7 +1,12 @@
 //! The start and body of the packet being cut.
-use super::{Arena, CarrierStep, DEFAULT_PACKET_CAP, DemuxBoundary, DemuxObserver, DemuxSpan};
+use super::{
+    Arena, CarrierStep, DEFAULT_PACKET_CAP, DemuxBoundary, DemuxObserver, DemuxSpan, NO_PAYLOAD,
+    NO_PENDING,
+};
+use crate::compat::check_cancel;
+use crate::pes::BodyCut;
 use crate::{SourceRange, limit};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, WorkBudget};
 
 /// A continuation carrier while no PES is being cut.
@@ -10,10 +15,7 @@ pub(super) const CONTINUATION_WITHOUT_PACKET: Error =
 
 impl DemuxObserver {
     pub(super) fn poll_start(&mut self, work: &mut WorkBudget) -> Result<bool> {
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
         let has_payload = pending
             .payload
             .as_ref()
@@ -34,10 +36,7 @@ impl DemuxObserver {
                 )?;
             }
             self.previous_counter = Some(counter);
-            self.pending
-                .as_mut()
-                .ok_or(Error::Invalid("PES observer input missing"))?
-                .step = CarrierStep::Counted;
+            self.pending.as_mut().ok_or(NO_PENDING)?.step = CarrierStep::Counted;
         }
         if !has_payload {
             self.pending = None;
@@ -46,7 +45,7 @@ impl DemuxObserver {
         let start = self
             .pending
             .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?
+            .ok_or(NO_PENDING)?
             .carrier
             .payload_unit_start;
         if start && self.active {
@@ -61,10 +60,7 @@ impl DemuxObserver {
         } else if !self.active {
             return Err(CONTINUATION_WITHOUT_PACKET);
         }
-        self.pending
-            .as_mut()
-            .ok_or(Error::Invalid("PES observer input missing"))?
-            .step = CarrierStep::Started;
+        self.pending.as_mut().ok_or(NO_PENDING)?.step = CarrierStep::Started;
         Ok(true)
     }
 
@@ -94,42 +90,31 @@ impl DemuxObserver {
     }
 
     pub(super) fn poll_body(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
         if pending.step == CarrierStep::Drained {
             self.pending = None;
             return Ok(true);
         }
-        let payload = pending
-            .payload
-            .as_ref()
-            .ok_or(Error::Invalid("PES observer payload missing"))?;
+        let payload = pending.payload()?;
         let available = payload.len() - pending.position;
         if available == 0 {
             self.pending = None;
             return Ok(true);
         }
-        let mut count = available;
-        if let Some(limit) = self.body_limit {
-            let remaining = limit.checked_sub(self.payload_len()).ok_or(Error::Invalid(
-                "PES buffer already exceeds the declared payload length",
-            ))?;
-            if available > remaining {
-                let Some(in_bound) =
-                    self.finite_overrun(pending.carrier.payload_unit_start, remaining)?
-                else {
-                    return Ok(true);
-                };
-                count = in_bound;
-            }
+        let cut = BodyCut::new(available, self.body_remaining);
+        let count = cut.bytes;
+        if cut.surplus && !self.trim_finite_surplus(pending.carrier.payload_unit_start)? {
+            return Ok(true);
         }
         let next = self
             .payload_len()
             .checked_add(count)
             .ok_or(Error::Overflow)?;
-        let retained = self.header_used.checked_add(next).ok_or(Error::Overflow)?;
+        let retained = self
+            .raw_header
+            .used
+            .checked_add(next)
+            .ok_or(Error::Overflow)?;
         if retained > self.limits.pes_bytes {
             return Err(limit(retained, self.limits.pes_bytes));
         }
@@ -141,20 +126,14 @@ impl DemuxObserver {
         if !self.reserve(Arena::Payload, work, cancel)? || !work.try_charge(1) {
             return Ok(false);
         }
-        let pending = self
-            .pending
-            .as_mut()
-            .ok_or(Error::Invalid("PES observer input missing"))?;
-        let payload = pending
-            .payload
-            .as_ref()
-            .ok_or(Error::Invalid("PES observer payload missing"))?;
+        let pending = self.pending.as_mut().ok_or(NO_PENDING)?;
+        let payload = pending.payload()?;
         let start = pending.position;
         let end = start.checked_add(count).ok_or(Error::Overflow)?;
         payload
             .as_ref()
             .get(start..end)
-            .ok_or(Error::Invalid("byte span range"))?;
+            .ok_or(Error::Internal("byte span range"))?;
         let source = SourceRange {
             entity: self.scope.entity,
             offset: pending
@@ -172,21 +151,15 @@ impl DemuxObserver {
         source.end()?;
         transport.end()?;
         let complete = end == payload.len();
-        let next_position = if count < available {
-            payload.len()
-        } else {
-            end
-        };
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        let next_position = if cut.surplus { payload.len() } else { end };
+        check_cancel(cancel)?;
         // The arena has a free slot and all ranges are checked. Keep the
         // pending carrier until the same poll boundary after moving its payload.
         let bytes = if complete {
             pending
                 .payload
                 .take()
-                .ok_or(Error::Invalid("PES observer payload missing"))?
+                .ok_or(NO_PAYLOAD)?
                 .into_slice(start..end)?
         } else {
             payload.slice(start..end)?
@@ -206,12 +179,12 @@ impl DemuxObserver {
             CarrierStep::Started
         };
         self.add_spans(1);
-        self.set_payload_len(next);
+        self.append_payload_bytes(count);
         Ok(true)
     }
 
     #[inline(always)]
-    fn finite_overrun(&mut self, start: bool, remaining: usize) -> Result<Option<usize>> {
+    fn trim_finite_surplus(&mut self, start: bool) -> Result<bool> {
         if self.finite_private() {
             return Err(self.finite_private_error(
                 "private audio payload exceeds the declared PES length",
@@ -220,9 +193,9 @@ impl DemuxObserver {
         }
         if start {
             // Admit only the declared PES bytes and preserve the raw carrier.
-            return Ok(Some(remaining));
+            return Ok(true);
         }
         self.schedule(DemuxBoundary::FiniteOverrun, true, true)?;
-        Ok(None)
+        Ok(false)
     }
 }

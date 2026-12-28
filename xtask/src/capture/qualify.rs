@@ -197,14 +197,11 @@ fn outputs_match(timing: &Value, outputs: &Value) -> bool {
     let Some(sessions) = timing.get("iterations").and_then(python::int) else {
         return false;
     };
-    let warmups = timing
-        .get("warmups")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let warmups = json::items(timing, "warmups");
     ["candidate", "reference"].into_iter().all(|role| {
         let warmup = warmups
             .iter()
-            .find(|w| w.get("worker").and_then(Value::as_str) == Some(role))
+            .find(|w| json::string_field(w, "worker") == Some(role))
             .and_then(|w| w.get("result"))
             .map(data);
         let expected = || -> Option<(i128, i128)> {
@@ -485,7 +482,7 @@ fn correctness_and_timing(
 ) -> Result<MeasuredCase, String> {
     let id = python::str(case.get("id").unwrap_or(&Value::Null));
     let directory = a.out.join(&id);
-    fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     let path = input(root, a, case)?;
     let path_text = python::path(&path);
     let mut record = vec![
@@ -610,10 +607,8 @@ fn finish_case(
         .filter(|bound| bound.is_finite());
     let deferred = case.field("not_measured").clone();
     let MeasuredCase { id, mut record, .. } = case;
-    let memory_status = measured
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("invalid-memory-observation");
+    let memory_status =
+        json::string_field(&measured, "status").unwrap_or("invalid-memory-observation");
     let admitted = memory_status == "qualified"
         && a.memory_pairs >= GATE_PAIRS
         && crate::codecs::memory::gate_platform();
@@ -660,9 +655,9 @@ fn finish_case(
     }
     record.push(("verdict".into(), Value::Object(verdict.clone())));
     let directory = a.out.join(&id);
-    fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     write(
-        &directory.join("result.json"),
+        directory.join("result.json"),
         json::to_python(&Value::Object(record), Some(1)).as_bytes(),
     )?;
     let mut line = vec![("id".to_owned(), Value::str(id.as_str()))];
@@ -933,7 +928,7 @@ fn finish(
 ) -> Result<(), String> {
     failing.extend(failing_bounds(&summary));
     write(
-        &a.out.join("summary.json"),
+        a.out.join("summary.json"),
         json::to_python(&Value::Array(summary), Some(1)).as_bytes(),
     )?;
     finish_requirements(&failing, still_open)
@@ -955,7 +950,7 @@ fn finish_requirements(failing: &[String], still_open: Result<(), String>) -> Re
 /// at `--stage memory`, read what its timing run recorded of them.
 fn prepare(root: &Path, a: &Options) -> Result<Prepared, String> {
     for dir in [&a.out, &a.inputs] {
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        crate::files::make_directory(dir)?;
     }
     let manifest = json::read(&a.cases)?;
     let contract = json::read(&root.join("harness/capture/contract.json"))?;
@@ -966,29 +961,18 @@ fn prepare(root: &Path, a: &Options) -> Result<Prepared, String> {
         .transpose()?;
     let registered = registered_manifest.as_ref().unwrap_or(&manifest);
     let unmeasured = Unmeasured::read(&contract, registered, target)?;
-    let registered_cases = registered
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("registered capture corpus without cases")?;
-    let mut cases: Vec<Value> = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("cases file without cases")?
-        .to_vec();
+    let registered_cases = registered.list("cases")?;
+    let mut cases: Vec<Value> = manifest.list("cases")?.to_vec();
     let open = {
         let ids: Vec<&str> = registered_cases
             .iter()
-            .map(|case| {
-                case.get("id")
-                    .and_then(Value::as_str)
-                    .ok_or("case without id")
-            })
+            .map(|case| json::string_field(case, "id").ok_or("case without id"))
             .collect::<Result<_, _>>()?;
         let mut open = listed_open(&contract, target, &ids)?;
         if registered_manifest.is_some() {
             open.retain(|entry| {
                 cases.iter().any(|case| {
-                    case.get("id").and_then(Value::as_str) == Some(entry.id.as_str())
+                    json::string_field(case, "id") == Some(entry.id.as_str())
                         && registered_cases.contains(case)
                 })
             });
@@ -999,15 +983,13 @@ fn prepare(root: &Path, a: &Options) -> Result<Prepared, String> {
         for id in &a.only {
             if !cases
                 .iter()
-                .any(|case| case.get("id").and_then(Value::as_str) == Some(id))
+                .any(|case| json::string_field(case, "id") == Some(id))
             {
                 return Err(format!("unknown capture case {id}"));
             }
         }
         cases.retain(|c| {
-            c.get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| a.only.iter().any(|o| o == id))
+            json::string_field(c, "id").is_some_and(|id| a.only.iter().any(|o| o == id))
         });
     }
     let source = source_manifest(root)?;
@@ -1057,7 +1039,7 @@ fn prepare(root: &Path, a: &Options) -> Result<Prepared, String> {
         ("utc", Value::float(python::time())),
     ]);
     write(
-        &a.out.join("identity.json"),
+        a.out.join("identity.json"),
         json::to_python(&identity, Some(1)).as_bytes(),
     )?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -1078,7 +1060,7 @@ fn prepare(root: &Path, a: &Options) -> Result<Prepared, String> {
                 let case = correctness_and_timing(root, a, &exe, gate, &refusals, case, bounds)?;
                 if matches!(a.stage, Stage::Parity | Stage::Timing) {
                     write(
-                        &a.out.join(&case.id).join(TIMING_RECORD),
+                        a.out.join(&case.id).join(TIMING_RECORD),
                         json::to_python(&Value::Object(case.record.clone()), Some(1)).as_bytes(),
                     )?;
                 }
@@ -1179,7 +1161,7 @@ impl OpenCase {
 }
 
 fn is_refusal(correctness: &Value) -> bool {
-    correctness.get("outcome").and_then(Value::as_str) == Some("refusal")
+    json::string_field(correctness, "outcome") == Some("refusal")
 }
 
 /// A listed open comparison leaves all other parts required.
@@ -1221,7 +1203,7 @@ fn failing_bounds(summary: &[Value]) -> Vec<String> {
         if verdict("open_on_target") && !quality_only {
             continue;
         }
-        let id = line.get("id").and_then(Value::as_str).unwrap_or_default();
+        let id = json::string_field(line, "id").unwrap_or_default();
         for (gate, key, bound) in [
             ("runtime_gate", "runtime", "runtime"),
             ("heap_gate", "heap", "heap"),
@@ -1249,17 +1231,11 @@ fn listed_open(contract: &Value, target: &str, ids: &[&str]) -> Result<Vec<OpenC
     let entries = entries.as_array().ok_or("open_cases is not a list")?;
     let mut open = Vec::new();
     for entry in entries {
-        let id = entry
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("open case without id")?;
+        let id = entry.text("id")?;
         if !ids.contains(&id) {
             return Err(format!("open case {id} is not a case in the cases file"));
         }
-        let targets = entry
-            .get("targets")
-            .and_then(Value::as_array)
-            .ok_or("open case without targets")?;
+        let targets = entry.list("targets")?;
         let parts = match entry.get("parts") {
             None => vec!["conversion".to_owned()],
             Some(parts) => parts

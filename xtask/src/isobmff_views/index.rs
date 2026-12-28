@@ -2,9 +2,11 @@
 
 use std::{fs, path::Path};
 
+use crate::harness::view_corpus;
 use crate::{
     corpus::Paths,
-    harness::linux::file_sha,
+    files,
+    fixtures::{Input, Rows, Writer, bmff::atom},
     json::{self, Value},
 };
 
@@ -13,39 +15,33 @@ type R<T> = Result<T, String>;
 const WIRE: &str = "isobmff-segment-indexes";
 const LANDINGS: &str = "isobmff-index-landings";
 const TRACE: &str = "mov-reference-trace";
-pub(super) const IDS: [&str; 3] = [WIRE, LANDINGS, TRACE];
-const DIRECTORY: &str = "isobmff-index-fixtures";
+pub(crate) const IDS: [&str; 3] = [WIRE, LANDINGS, TRACE];
+pub(crate) const DIRECTORY: &str = "isobmff-index-fixtures";
 const TESTS: &str = "crates/isobmff/tests/fixtures";
 const FRAGMENTED: &str = "crates/isobmff/tests/fixtures/f-tfra-mfra.mp4";
 
 struct Corpus<'a> {
     paths: &'a Paths,
-    directory: &'a Path,
-    cases: Vec<Value>,
+    writer: Writer,
+    cases: Rows,
 }
 
 impl Corpus<'_> {
     fn add(&mut self, id: &str, profile: &str, file: &str, arguments: Vec<String>) -> R<()> {
-        let path = if file.starts_with(".research/") {
-            self.paths.out.join(file)
+        let root = if file.starts_with(".research/") {
+            &self.paths.out
         } else {
-            self.paths.root.join(file)
+            &self.paths.root
         };
-        self.cases.push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(file)),
-            ("sha256", Value::str(file_sha(&path)?)),
-            ("rights", Value::str("authored-synthetic")),
-            ("arguments", Value::strings(arguments)),
-        ]));
+        self.cases
+            .case(&Input::committed(root, file)?, id, profile, arguments);
         Ok(())
     }
 
-    fn write(&mut self, id: &str, bytes: &[u8]) -> R<String> {
-        let name = format!("{id}.bin");
-        fs::write(self.directory.join(&name), bytes).map_err(|err| err.to_string())?;
-        Ok(format!(".research/{DIRECTORY}/{name}"))
+    fn write(&self, id: &str, bytes: &[u8]) -> R<String> {
+        self.writer
+            .write(&format!("{id}.bin"), bytes)
+            .map(|input| input.file)
     }
 
     fn wire(&mut self, id: &str, kind: &str, bytes: &[u8], offset: usize, len: usize) -> R<()> {
@@ -61,53 +57,38 @@ impl Corpus<'_> {
             vec![kind.into(), offset.to_string(), len.to_string(), "1".into()],
         )
     }
+}
 
-    fn finish(self, id: &str, manifest: bool) -> R<()> {
-        if manifest {
-            json::write(
-                &self.directory.join(format!("{id}-draft.json")),
-                &Value::object([
-                    ("schema", Value::int(1)),
-                    ("directory", Value::str(".")),
-                    ("cases", Value::Array(self.cases)),
-                ]),
-            )?;
-        }
-        Ok(())
-    }
+const AUTHORS: [fn(&mut Corpus<'_>) -> R<()>; 3] = [wire, landings, trace];
+
+fn rows(paths: &Paths, directory: &Path, index: usize) -> R<Rows> {
+    let mut corpus = Corpus {
+        paths,
+        writer: Writer::new(directory.to_path_buf(), format!(".research/{DIRECTORY}")),
+        cases: Rows::default(),
+    };
+    AUTHORS[index](&mut corpus)?;
+    Ok(corpus.cases)
+}
+
+pub(crate) fn manifest(paths: &Paths, id: &str) -> R<Value> {
+    let index = IDS
+        .iter()
+        .position(|name| *name == id)
+        .ok_or("unknown index corpus")?;
+    Ok(rows(paths, &paths.fixtures(DIRECTORY)?, index)?.manifest("."))
 }
 
 pub(crate) fn fixtures(paths: &Paths, manifest: bool) -> R<String> {
     let dir = paths.fixtures(DIRECTORY)?;
-    for (id, author) in [
-        (WIRE, wire as fn(&mut Corpus<'_>) -> R<()>),
-        (LANDINGS, landings),
-        (TRACE, trace),
-    ] {
-        let mut corpus = Corpus {
-            paths,
-            directory: &dir,
-            cases: Vec::new(),
-        };
-        author(&mut corpus)?;
-        corpus.finish(id, manifest)?;
+    for (index, id) in IDS.into_iter().enumerate() {
+        let rows = rows(paths, &dir, index)?;
+        view_corpus::publish(&paths.root, &dir, id, rows.manifest("."), manifest)?;
     }
     Ok(format!(
         "ISO BMFF index and model fixtures at {}",
         dir.display()
     ))
-}
-
-fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend(
-        u32::try_from(8 + body.len())
-            .expect("fixture box length")
-            .to_be_bytes(),
-    );
-    bytes.extend(kind);
-    bytes.extend(body);
-    bytes
 }
 
 fn sidx(
@@ -271,7 +252,7 @@ fn wire(corpus: &mut Corpus<'_>) -> R<()> {
 }
 
 fn landings(corpus: &mut Corpus<'_>) -> R<()> {
-    let original = fs::read(corpus.paths.root.join(FRAGMENTED)).map_err(|e| e.to_string())?;
+    let original = files::read(corpus.paths.root.join(FRAGMENTED))?;
     let args = |kind: &str, offset: usize, length: usize, ranges: &[u64]| {
         let mut args = vec![
             kind.into(),
@@ -359,14 +340,13 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
             }
         }
     }
-    let clock = fs::read(
+    let clock = files::read(
         corpus
             .paths
             .root
             .join(TESTS)
             .join("clock-boundary/f-tfdt-above-i64.mp4"),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     let max = i64::MAX as u64;
     let origin = max - (1 << 48);
     let threshold = max - (2 << 48);
@@ -401,15 +381,14 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
         ("opus-version", "dOps-only-size-11.mov", 503, [1_u8; 4]),
         ("dts-zero-rate", "ddts-only-size-20.mov", 503, [0; 4]),
     ] {
-        let mut file = fs::read(
+        let mut file = files::read(
             corpus
                 .paths
                 .root
                 .join(TESTS)
                 .join("private-catalogue")
                 .join(fixture),
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
         file[offset..offset + 4].copy_from_slice(&bytes);
         let file = corpus.write(name, &file)?;
         for model in ["configuration", "header", "diagnostics"] {
@@ -428,15 +407,8 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
             .join(TESTS)
             .join("transport/PROVENANCE.json"),
     )?;
-    for row in transport
-        .get("rows")
-        .and_then(Value::as_array)
-        .ok_or("missing transport rows")?
-    {
-        let file = row
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("missing transport file")?;
+    for row in transport.list("rows")? {
+        let file = row.text("file")?;
         let read = row
             .get("read_maximum")
             .and_then(|value| match value {
@@ -459,14 +431,13 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
             ),
         )?;
     }
-    let base = fs::read(
+    let base = files::read(
         corpus
             .paths
             .root
             .join(TESTS)
             .join("transport/geometry-00.mov"),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     let stco = base
         .windows(4)
         .position(|v| v == b"stco")
@@ -500,8 +471,7 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
         }
     }
     // The root-walk tests construct trailers around the same front movie.
-    let root = fs::read(corpus.paths.root.join(TESTS).join("r-front-stco.mov"))
-        .map_err(|e| e.to_string())?;
+    let root = files::read(corpus.paths.root.join(TESTS).join("r-front-stco.mov"))?;
     let offset = root
         .windows(4)
         .position(|word| word == b"stco")
@@ -543,4 +513,28 @@ fn transport_arguments(read: i128, rewind: &str) -> Vec<String> {
         "1".into(),
         rewind.into(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn preparation_rejects_a_changed_index_seal() {
+        let scratch = crate::process::TempDir::new(None).unwrap();
+        let root = crate::root();
+        std::os::unix::fs::symlink(root.join("crates"), scratch.0.join("crates")).unwrap();
+        let path = format!("harness/features/{WIRE}/pins.json");
+        let mut pins = json::read(&root.join(&path)).unwrap();
+        crate::harness::validation::put(&mut pins, "manifest_sha256", Value::str("0".repeat(64)))
+            .unwrap();
+        json::write(&scratch.0.join(path), &pins).unwrap();
+
+        let error = fixtures(&Paths::at(&scratch.0), false).unwrap_err();
+        assert_eq!(
+            error,
+            format!("{WIRE}: authored manifest differs from its pin file")
+        );
+    }
 }

@@ -1,8 +1,8 @@
 //! Bounded Colour/MasteringMetadata fields over the original TrackEntry owner.
-use crate::ebml::ChildCursor;
-use crate::step::{Required, check};
+use crate::ebml::{ChildCursor, ChildStep, Occurrences};
+use crate::step::check;
 use crate::{
-    Error, Result,
+    Result,
     colour::{Colour, MasteringMetadata},
     ebml,
     step::ParseStep,
@@ -11,28 +11,27 @@ use crate::{
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::WorkBudget;
 
-pub(crate) const MATRIX_COEFFICIENTS: u64 = 0x55b1;
-pub(crate) const BITS_PER_CHANNEL: u64 = 0x55b2;
-pub(crate) const CHROMA_SUBSAMPLING_HORZ: u64 = 0x55b3;
-pub(crate) const CHROMA_SUBSAMPLING_VERT: u64 = 0x55b4;
-pub(crate) const CB_SUBSAMPLING_HORZ: u64 = 0x55b5;
-pub(crate) const CB_SUBSAMPLING_VERT: u64 = 0x55b6;
-pub(crate) const CHROMA_SITING_HORZ: u64 = 0x55b7;
-pub(crate) const CHROMA_SITING_VERT: u64 = 0x55b8;
-pub(crate) const RANGE: u64 = 0x55b9;
-pub(crate) const TRANSFER_CHARACTERISTICS: u64 = 0x55ba;
-pub(crate) const PRIMARIES: u64 = 0x55bb;
-pub(crate) const MAX_CLL: u64 = 0x55bc;
-pub(crate) const MAX_FALL: u64 = 0x55bd;
+/// The other children take one bit each, in ID order from MatrixCoefficients.
+const MASTERING_SEEN: u16 = 1 << (MAX_FALL - MATRIX_COEFFICIENTS + 1);
+
+pub(crate) use crate::ids::{
+    BITS_PER_CHANNEL, CB_SUBSAMPLING_HORZ, CB_SUBSAMPLING_VERT, CHROMA_SITING_HORZ,
+    CHROMA_SITING_VERT, CHROMA_SUBSAMPLING_HORZ, CHROMA_SUBSAMPLING_VERT, MATRIX_COEFFICIENTS,
+    MAX_CLL, MAX_FALL, PRIMARIES, RANGE, TRANSFER_CHARACTERISTICS,
+};
+use crate::ids::{
+    LUMINANCE_MAX, LUMINANCE_MIN, MASTERING_METADATA, PRIMARY_R_CHROMATICITY_X,
+    WHITE_POINT_CHROMATICITY_Y,
+};
 
 #[derive(Debug)]
 pub(crate) struct ColourJob {
     source: SharedBytes,
     cursor: ChildCursor,
-    mastering: Option<ChildCursor>,
+    mastering: Option<(ChildCursor, MasteringMetadata)>,
     out: Colour,
-    seen: u16,
-    master_seen: u16,
+    seen: Occurrences,
+    master_seen: Occurrences,
     done: bool,
     failed: bool,
 }
@@ -43,8 +42,8 @@ impl ColourJob {
             cursor: ChildCursor::new(range),
             mastering: None,
             out: Colour::default(),
-            seen: 0,
-            master_seen: 0,
+            seen: Occurrences::default(),
+            master_seen: Occurrences::default(),
             done: false,
             failed: false,
         }
@@ -54,24 +53,7 @@ impl ColourJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<Colour>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "Colour job requires replacement after error",
-            ));
-        }
-        let result = self.advance(work, cancel);
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
-    }
-    /// Marks a child as seen: `false` for a repeat, which RFC 8794 §12 lets a reader
-    /// ignore (only the first occurrence of these maxOccurs-1 children counts).
-    fn first(seen: &mut u16, bit: u32) -> bool {
-        let mask = 1 << bit;
-        let first = *seen & mask == 0;
-        *seen |= mask;
-        first
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ParseStep<Colour>> {
         loop {
@@ -79,68 +61,56 @@ impl ColourJob {
             if self.done {
                 return Ok(ParseStep::Event(self.out));
             }
-            if let Some(mastering) = &mut self.mastering {
+            if let Some((mastering, out)) = &mut self.mastering {
                 match mastering.step(&self.source, work, cancel)? {
-                    ParseStep::Yield => return Ok(ParseStep::Yield),
-                    ParseStep::Event(None) => {
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::End => {
+                        self.out.mastering = Some(*out);
                         self.mastering = None;
                         continue;
                     }
-                    ParseStep::Event(Some(child)) => {
-                        if !(0x55d1..=0x55da).contains(&child.id) {
+                    ChildStep::Child(child) => {
+                        if !(PRIMARY_R_CHROMATICITY_X..=LUMINANCE_MIN).contains(&child.id) {
                             continue;
                         }
-                        let index = (child.id - 0x55d1) as u32;
-                        if !Self::first(&mut self.master_seen, index) {
+                        let index = (child.id - PRIMARY_R_CHROMATICITY_X) as usize;
+                        if !self.master_seen.first(1 << index) {
                             continue;
                         }
                         let bytes = &self.source[child.payload];
-                        let value = match bytes.len() {
-                            0 => 0.,
-                            4 => f64::from(f32::from_be_bytes(
-                                bytes
-                                    .try_into()
-                                    .map_err(|_| Error::Invalid("HDR float width"))?,
-                            )),
-                            8 => f64::from_be_bytes(
-                                bytes
-                                    .try_into()
-                                    .map_err(|_| Error::Invalid("HDR float width"))?,
-                            ),
-                            _ => return Err(Error::Invalid("HDR float width")),
-                        };
-                        let out = self
-                            .out
-                            .mastering
-                            .as_mut()
-                            .required("missing mastering builder")?;
-                        match index {
-                            0..=7 => out.chromaticity[index as usize] = Some(value),
-                            8 => out.luminance_max = Some(value),
+                        let value = ebml::float(bytes, 0., "HDR float width")?;
+                        match child.id {
+                            PRIMARY_R_CHROMATICITY_X..=WHITE_POINT_CHROMATICITY_Y => {
+                                out.chromaticity[index] = Some(value);
+                            }
+                            LUMINANCE_MAX => out.luminance_max = Some(value),
                             _ => out.luminance_min = Some(value),
                         }
                     }
-                    _ => return Err(Error::Invalid("invalid mastering transition")),
                 }
                 continue;
             }
             match self.cursor.step(&self.source, work, cancel)? {
-                ParseStep::Yield => return Ok(ParseStep::Yield),
-                ParseStep::Event(None) => self.done = true,
-                ParseStep::Event(Some(child)) => {
-                    if child.id == 0x55d0 {
-                        if !Self::first(&mut self.seen, 13) {
+                ChildStep::Yield => return Ok(ParseStep::Yield),
+                ChildStep::End => self.done = true,
+                ChildStep::Child(child) => {
+                    if child.id == MASTERING_METADATA {
+                        if !self.seen.first(MASTERING_SEEN) {
                             continue;
                         }
-                        self.out.mastering = Some(MasteringMetadata::default());
-                        self.master_seen = 0;
-                        self.mastering = Some(ChildCursor::new(child.payload));
+                        self.mastering = Some((
+                            ChildCursor::new(child.payload),
+                            MasteringMetadata::default(),
+                        ));
                         continue;
                     }
                     if !(MATRIX_COEFFICIENTS..=MAX_FALL).contains(&child.id) {
                         continue;
                     }
-                    if !Self::first(&mut self.seen, (child.id - MATRIX_COEFFICIENTS) as u32) {
+                    if !self
+                        .seen
+                        .first(1 << (child.id - MATRIX_COEFFICIENTS) as u16)
+                    {
                         continue;
                     }
                     let bytes = &self.source[child.payload];
@@ -174,7 +144,6 @@ impl ColourJob {
                         _ => self.out.max_fall = Some(v),
                     }
                 }
-                _ => return Err(Error::Invalid("invalid Colour transition")),
             }
         }
     }

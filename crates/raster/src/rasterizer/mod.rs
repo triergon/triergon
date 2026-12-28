@@ -221,19 +221,20 @@ const fn exact_edges(axis: Axis) -> (LineFlag, LineFlag) {
 }
 
 /// How one group of segments covers a tile region.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fill {
+#[derive(Clone, Copy, Debug)]
+enum Fill<'a> {
     Empty,
     Solid,
     /// One segment; `reverse` fills the other side.
     Halfplane {
+        line: &'a Line,
         reverse: bool,
     },
     Generic,
 }
 
-impl Fill {
-    fn of(lines: &[Line], winding: i32) -> Self {
+impl<'a> Fill<'a> {
+    fn of(lines: &'a [Line], winding: i32) -> Self {
         match lines {
             [] if winding != 0 => Self::Solid,
             [] => Self::Empty,
@@ -246,8 +247,10 @@ impl Fill {
                     winding += 1;
                 }
                 match winding {
-                    0 => Self::Halfplane { reverse: true },
-                    1 => Self::Halfplane { reverse: false },
+                    0 | 1 => Self::Halfplane {
+                        line,
+                        reverse: winding == 0,
+                    },
                     _ => Self::Solid,
                 }
             }
@@ -284,9 +287,6 @@ impl Canvas<'_> {
 #[derive(Debug)]
 pub(crate) struct Rasterizer {
     lines: [BudgetVec<Line>; 2],
-    /// Segments of the first outline; the rest belong to the second.
-    first: usize,
-    bbox: Rect,
     tile: [u8; TILE * TILE],
 }
 
@@ -294,8 +294,6 @@ impl Rasterizer {
     pub(crate) fn new(budget: &Budget) -> Self {
         Self {
             lines: [BudgetVec::new(budget), BudgetVec::new(budget)],
-            first: 0,
-            bbox: Rect::EMPTY,
             tile: [0; TILE * TILE],
         }
     }
@@ -309,22 +307,22 @@ impl Rasterizer {
     ) -> Result<Option<Bitmap>> {
         self.lines[0].clear();
         self.lines[1].clear();
-        self.bbox = Rect::EMPTY;
         let [first, second] = shape.outlines();
         self.add_outline(first, work)?;
-        self.first = self.lines[0].len();
+        let first_count = self.lines[0].len();
         self.add_outline(second, work)?;
+        let mut bbox = Rect::EMPTY;
         for line in self.lines[0].as_slice() {
-            self.bbox.include(line.bounds());
+            bbox.include(line.bounds());
         }
-        if self.bbox.is_empty() {
+        if bbox.is_empty() {
             return Ok(None);
         }
         // Widen by 1/64 pixel to avoid the slow path, and a pixel for shifts.
-        let x_min = (self.bbox.x_min - 1) >> 6;
-        let y_min = (self.bbox.y_min - 1) >> 6;
-        let x_max = (self.bbox.x_max + 127) >> 6;
-        let y_max = (self.bbox.y_max + 127) >> 6;
+        let x_min = (bbox.x_min - 1) >> 6;
+        let y_min = (bbox.y_min - 1) >> 6;
+        let x_max = (bbox.x_max + 127) >> 6;
+        let y_max = (bbox.y_max + 127) >> 6;
         let mask = TILE as i32 - 1;
         let tile_w = ((x_max - x_min + mask) & !mask) as usize;
         let tile_h = ((y_max - y_min + mask) & !mask) as usize;
@@ -333,8 +331,7 @@ impl Rasterizer {
             return Ok(None);
         };
         bitmap.position = Vector::new(x_min, y_min);
-        let stride = bitmap.stride();
-        self.fill(bitmap.data_mut(), stride, x_min, y_min, work)?;
+        self.fill(&mut bitmap, first_count, work)?;
         Ok(Some(bitmap))
     }
 
@@ -379,17 +376,14 @@ impl Rasterizer {
         self.add_cubic(&[next[3], next[4], next[5], next[6]], work)
     }
 
-    /// Fills the bitmap whose top-left pixel is (`x0`, `y0`) from the segments.
     fn fill(
         &mut self,
-        data: &mut [u8],
-        stride: usize,
-        x0: i32,
-        y0: i32,
+        bitmap: &mut Bitmap,
+        first_count: usize,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        let height = data.len() / stride;
-        let (x0, y0) = (x0 << 6, y0 << 6);
+        let stride = bitmap.stride();
+        let (x0, y0) = (bitmap.position.x << 6, bitmap.position.y << 6);
         for line in self.lines[0].as_mut_slice() {
             line.x_min -= x0;
             line.x_max -= x0;
@@ -397,60 +391,20 @@ impl Rasterizer {
             line.y_max -= y0;
             line.c -= i64::from(line.a) * i64::from(x0) + i64::from(line.b) * i64::from(y0);
         }
-        let bbox = Rect::new(
-            self.bbox.x_min - x0,
-            self.bbox.y_min - y0,
-            self.bbox.x_max - x0,
-            self.bbox.y_max - y0,
-        );
-
-        // Drop what lies outside the bitmap; the winding carried in from the
-        // left and top edges remains.
-        let mut counts = [self.first, self.lines[0].len() - self.first];
-        let mut winding = [0, 0];
-        let size = [(stride as i32) << 6, (height as i32) << 6];
-        let [lines, spare] = &mut self.lines;
-        for (axis, limit) in [(Axis::X, size[0]), (Axis::Y, size[1])] {
-            let max = if axis == Axis::X {
-                bbox.x_max
-            } else {
-                bbox.y_max
-            };
-            if max >= limit {
-                let cut = Cut {
-                    axis,
-                    at: limit,
-                    keep: Keep::Low,
-                };
-                (counts, _) = cut.split(lines, 0, counts, spare, &mut winding)?;
-                spare.clear();
-                winding = [0, 0];
-            }
-        }
-        for axis in [Axis::X, Axis::Y] {
-            let min = if axis == Axis::X {
-                bbox.x_min
-            } else {
-                bbox.y_min
-            };
-            if min <= 0 {
-                let cut = Cut {
-                    axis,
-                    at: 0,
-                    keep: Keep::High,
-                };
-                (counts, _) = cut.split(lines, 0, counts, spare, &mut winding)?;
-                spare.clear();
-            }
-        }
+        // The widened bitmap bounds put every segment strictly inside the
+        // bitmap, so its root corner starts with zero winding.
+        let counts = [first_count, self.lines[0].len() - first_count];
         let region = Region {
             x: 0,
             y: 0,
-            width: stride,
-            height,
+            width: bitmap.width(),
+            height: bitmap.height(),
         };
-        let mut canvas = Canvas { data, stride };
-        self.fill_level(&mut canvas, region, 0, counts, winding, work)
+        let mut canvas = Canvas {
+            data: bitmap.data_mut(),
+            stride,
+        };
+        self.fill_level(&mut canvas, region, 0, counts, [0; 2], work)
     }
 
     /// Fills `region` from the last `counts` segments of buffer `index`,
@@ -465,9 +419,9 @@ impl Rasterizer {
         winding: [i32; 2],
         work: &mut WorkBudget,
     ) -> Result<()> {
-        charge(work, 1)?;
-        let len = self.lines[index].len();
-        let offs = len - counts[0] - counts[1];
+        let segments = counts[0] + counts[1];
+        charge(work, 1 + segments as u64)?;
+        let offs = self.lines[index].len() - segments;
         let all = &self.lines[index].as_slice()[offs..];
         let (group0, group1) = all.split_at(counts[0]);
         let fills = [Fill::of(group0, winding[0]), Fill::of(group1, winding[1])];
@@ -483,19 +437,15 @@ impl Rasterizer {
                 charge(work, tiles)?;
                 solid(canvas, region, false);
             }
-            [Fill::Halfplane { reverse }, Fill::Empty] => {
+            [Fill::Halfplane { line, reverse }, Fill::Empty]
+            | [Fill::Empty, Fill::Halfplane { line, reverse }] => {
                 charge(work, tiles)?;
-                halfplane(canvas, region, &group0[0], reverse);
-            }
-            [Fill::Empty, Fill::Halfplane { reverse }] => {
-                charge(work, tiles)?;
-                halfplane(canvas, region, &group1[0], reverse);
+                halfplane(canvas, region, line, reverse);
             }
             [first, second] if single => {
                 let mut tile = canvas.tile(region.x, region.y);
                 let draw = |tile: &mut TileMut<'_>, fill, lines: &[Line], winding| match fill {
-                    Fill::Halfplane { reverse } => {
-                        let line = &lines[0];
+                    Fill::Halfplane { line, reverse } => {
                         tile::fill_halfplane(
                             tile,
                             line.a,
@@ -564,11 +514,7 @@ impl Rasterizer {
         let mut high_winding = winding;
         let [b0, b1] = &mut self.lines;
         let (lines, other) = if index == 0 { (b0, b1) } else { (b1, b0) };
-        let cut = Cut {
-            axis,
-            at,
-            keep: Keep::Low,
-        };
+        let cut = Cut { axis, at };
         let (low_counts, high_counts) = cut.split(lines, offs, counts, other, &mut high_winding)?;
         self.fill_level(canvas, low, index, low_counts, winding, work)?;
         self.fill_level(canvas, high, index ^ 1, high_counts, high_winding, work)
@@ -614,25 +560,16 @@ fn halfplane(canvas: &mut Canvas<'_>, region: Region, line: &Line, reverse: bool
     }
 }
 
-/// Which part of a split stays in the buffer; the other is appended to the
-/// spare buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Keep {
-    Low,
-    High,
-}
-
 /// A cut of a group of segments at coordinate `at` along `axis`.
 #[derive(Clone, Copy, Debug)]
 struct Cut {
     axis: Axis,
     at: i32,
-    keep: Keep,
 }
 
 impl Cut {
     /// Splits the `counts` segments (per outline group) at `start` of `lines`.
-    /// The kept part stays in place, the other is appended to `other`; the
+    /// The low part stays in place, the high part is appended to `other`; the
     /// winding of the high part's corner accumulates in `winding`. Returns the
     /// per-group counts of the low and high parts.
     fn split(
@@ -643,28 +580,19 @@ impl Cut {
         other: &mut BudgetVec<Line>,
         winding: &mut [i32; 2],
     ) -> Result<([usize; 2], [usize; 2])> {
-        let Self { axis, at, keep } = self;
+        let Self { axis, at } = self;
         let (other_lo, _) = exact_edges(axis.other());
         let mut kept = start;
         let mut low = [0usize; 2];
         let mut high = [0usize; 2];
-        let mut emit = |line: Line,
-                        side: Keep,
-                        group: usize,
-                        lines: &mut BudgetVec<Line>,
-                        kept: &mut usize|
-         -> Result<()> {
-            match side {
-                Keep::High => high[group] += 1,
-                Keep::Low => low[group] += 1,
-            }
-            if side == keep {
-                lines.as_mut_slice()[*kept] = line;
-                *kept += 1;
-                Ok(())
-            } else {
-                other.try_push(line).map_err(|r| r.error)
-            }
+        let mut keep_low = |line: Line, group: usize, lines: &mut BudgetVec<Line>| {
+            lines.as_mut_slice()[kept] = line;
+            kept += 1;
+            low[group] += 1;
+        };
+        let mut append_high = |line: Line, group: usize| {
+            high[group] += 1;
+            other.try_push(line).map_err(|r| r.error)
         };
         for i in 0..counts[0] + counts[1] {
             let group = usize::from(i >= counts[0]);
@@ -685,13 +613,13 @@ impl Cut {
                 let mut part = line;
                 let (_, _, min, max) = part.along(axis);
                 part.set_extent(axis, min, max.min(at));
-                emit(part, Keep::Low, group, lines, &mut kept)?;
+                keep_low(part, group, lines);
                 continue;
             }
             if line.is_on_side(axis, at, false) {
                 let mut part = line;
                 part.shift_origin(axis, at);
-                emit(part, Keep::High, group, lines, &mut kept)?;
+                append_high(part, group)?;
                 continue;
             }
             if line.flags.contains(LineFlag::UpLeftDownRight) {
@@ -699,8 +627,8 @@ impl Cut {
             }
             let mut part = line;
             let next = part.split(axis, at);
-            emit(part, Keep::Low, group, lines, &mut kept)?;
-            emit(next, Keep::High, group, lines, &mut kept)?;
+            keep_low(part, group, lines);
+            append_high(next, group)?;
         }
         lines.truncate(kept);
         Ok((low, high))

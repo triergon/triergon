@@ -3,9 +3,9 @@ use triergon_core::{Error, InputCursor, SourceFailure, WorkBudget};
 use triergon_isobmff::{
     CursorStatus, Next,
     compat::mov::{
-        edits::{EncodedEditJob, EncodedEditLimits, EncodedEditPlan},
+        edits::{EncodedEditJob, EncodedEditLimits, EncodedEditPlan, EncodedEditView},
         encoded::EncodedStream,
-        packets::{PacketCursor, PacketLimits},
+        packets::{PacketCursor, PacketLimits, PacketSource},
         seek::{IndexCursor, IndexLimits},
     },
 };
@@ -19,11 +19,12 @@ impl Source {
         configs: &'a [EncodedStream],
         i: &InputCursor,
     ) -> EncodedEditJob<'a> {
-        EncodedEditJob::new_with_dependency_table(
+        EncodedEditJob::with_view(
             self.context(&configs[0]),
             configs,
             i,
             EncodedEditLimits::default(),
+            EncodedEditView::DependencyTable,
         )
         .unwrap()
     }
@@ -155,11 +156,12 @@ fn old_source_profile_remains_explicitly_unsupported() {
     let s = Source::new(BASE);
     let mut i = s.input();
     let configs = s.configs(&mut i);
-    let mut j = EncodedEditJob::new_with_configs(
+    let mut j = EncodedEditJob::with_view(
         s.context(&configs[0]),
         &configs,
         &i,
         EncodedEditLimits::default(),
+        EncodedEditView::Regular,
     )
     .unwrap();
     assert_eq!(
@@ -183,10 +185,9 @@ fn group_work_zero_has_no_source_or_charge_progress() {
     assert_eq!(w.spent(), 0);
     assert_eq!(s.pool.used(), used);
     assert_eq!(i.position(), pos);
-    assert_eq!(
-        finish(&mut j, &mut i, 1).unwrap().source_entry().media_time,
-        0
-    );
+    let plan = finish(&mut j, &mut i, 1).unwrap();
+    let edit = rows(&s, plan)[0].edit.unwrap();
+    assert_eq!(s.edits.entry(edit.edit_ordinal).unwrap().media_time, 0);
 }
 #[test]
 fn work_one_and_bulk_validate_identical_group_and_sample_facts() {
@@ -253,12 +254,12 @@ fn charged_packet_pressure_retries_without_changing_the_validated_plan() {
     let plans = [Some(s.dependency_plan(1).unwrap())];
     let hold = s.pool.reserve(s.pool.limit() - s.pool.used()).unwrap();
     assert!(matches!(
-        PacketCursor::new_encoded_regular(
+        PacketCursor::with_source(
             &s.pool,
             &[s.track()],
             &s.media,
             PacketLimits::default(),
-            &plans
+            PacketSource::edited(&plans)
         ),
         Err(Error::Backpressure { .. })
     ));
@@ -270,12 +271,12 @@ fn index_and_packet_receiver_share_the_same_source_derived_flags() {
     let s = Source::new(BASE);
     let plan = s.dependency_plan(1).unwrap();
     let plans = [Some(plan.clone())];
-    let mut c = IndexCursor::new_encoded_regular(
+    let mut c = IndexCursor::new(
         &s.pool,
         s.track(),
         &s.media,
         IndexLimits::default(),
-        &plans,
+        Some(&plans),
     )
     .unwrap();
     let mut flags = Vec::new();

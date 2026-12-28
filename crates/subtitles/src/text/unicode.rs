@@ -2,7 +2,7 @@
 //! profiles, resumable at every byte.
 use super::{
     Encoding,
-    charset::multibyte::{DecodeStep, MultibyteDecoder},
+    charset::multibyte::{DecodeStep, MultibyteCharset, MultibyteDecoder},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -34,11 +34,42 @@ pub(crate) struct Scalar {
     pub decoded_end: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Units {
+    Utf8,
+    Utf16Be,
+    Utf16Le,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Resolved {
+    Unicode(Units),
+    Multibyte(MultibyteCharset),
+}
+
+impl Resolved {
+    pub(super) const UTF8: Self = Self::Unicode(Units::Utf8);
+    pub(super) const UTF16_BE: Self = Self::Unicode(Units::Utf16Be);
+    pub(super) const UTF16_LE: Self = Self::Unicode(Units::Utf16Le);
+}
+
+impl From<Resolved> for Encoding {
+    fn from(encoding: Resolved) -> Self {
+        match encoding {
+            Resolved::Unicode(Units::Utf8) => Self::Utf8,
+            Resolved::Unicode(Units::Utf16Be) => Self::Utf16Be,
+            Resolved::Unicode(Units::Utf16Le) => Self::Utf16Le,
+            Resolved::Multibyte(profile) => Self::Multibyte(profile),
+        }
+    }
+}
+
 #[derive(Debug)]
+// One typed decoder dispatch per scalar costs 5.47% on the ASCII GBK conversion workload.
 pub(crate) struct Cursor {
     at: usize,
     end: usize,
-    encoding: Encoding,
+    encoding: Units,
     scalar_start: usize,
     value: u32,
     minimum: u32,
@@ -50,7 +81,14 @@ pub(crate) struct Cursor {
 }
 
 impl Cursor {
-    pub(super) fn new(range: Range<usize>, encoding: Encoding) -> Self {
+    pub(super) fn new(range: Range<usize>, resolved: Resolved) -> Self {
+        let (encoding, multibyte) = match resolved {
+            Resolved::Unicode(units) => (units, None),
+            Resolved::Multibyte(profile) => (
+                Units::Utf8,
+                Some(MultibyteDecoder::at_offset(profile, range.start)),
+            ),
+        };
         Self {
             at: range.start,
             end: range.end,
@@ -62,12 +100,7 @@ impl Cursor {
             unit_first: None,
             high: None,
             decoded: 0,
-            multibyte: match encoding {
-                Encoding::Multibyte(profile) => {
-                    Some(MultibyteDecoder::at_offset(profile, range.start))
-                }
-                _ => None,
-            },
+            multibyte,
         }
     }
 
@@ -75,8 +108,12 @@ impl Cursor {
         self.decoded
     }
 
-    pub(super) fn encoding(&self) -> Encoding {
-        self.encoding
+    pub(super) fn encoding(&self) -> Resolved {
+        self.multibyte
+            .as_ref()
+            .map_or(Resolved::Unicode(self.encoding), |decoder| {
+                Resolved::Multibyte(decoder.profile())
+            })
     }
 
     fn scalar(&mut self, value: u32) -> Result<Scalar> {
@@ -95,6 +132,7 @@ impl Cursor {
 
     /// The next scalar. What a multibyte profile decodes outside its table
     /// ([`outside_table`](Self::outside_table)) is resolved here.
+    // Inlining the Big5 retry blocks the single-byte table lookup from inlining and costs 363–396 instructions per conversion.
     #[inline(always)]
     pub(super) fn poll(
         &mut self,
@@ -197,7 +235,7 @@ impl Cursor {
             let byte_at = self.at;
             self.at = self.at.checked_add(1).ok_or(Error::Overflow)?;
             match self.encoding {
-                Encoding::Utf8 => {
+                Units::Utf8 => {
                     if self.continuation != 0 {
                         if byte & 0xc0 != 0x80 {
                             return Err(Error::Invalid("UTF-8 continuation"));
@@ -233,7 +271,7 @@ impl Cursor {
                         }
                     }
                 }
-                Encoding::Utf16Be | Encoding::Utf16Le => {
+                Units::Utf16Be | Units::Utf16Le => {
                     let Some(first) = self.unit_first.take() else {
                         if self.high.is_none() {
                             self.scalar_start = byte_at;
@@ -241,7 +279,7 @@ impl Cursor {
                         self.unit_first = Some(byte);
                         continue;
                     };
-                    let unit = if self.encoding == Encoding::Utf16Be {
+                    let unit = if self.encoding == Units::Utf16Be {
                         u16::from_be_bytes([first, byte])
                     } else {
                         u16::from_le_bytes([first, byte])
@@ -262,47 +300,50 @@ impl Cursor {
                         _ => return self.scalar(u32::from(unit)).map(Poll::Ready),
                     }
                 }
-                _ => return Err(Error::Invalid("unresolved character encoding")),
             }
         }
     }
 }
 
-/// The encoding a text's leading bytes select: a byte-order mark for
-/// [`Encoding::Utf16Bom`] and [`Encoding::Tx3gInBand`], nothing for the
-/// others. It reads at most two bytes, one unit each; the [`Cursor`] that
-/// follows validates the text.
+/// What a [`Probe`] makes of a text's first two bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Selector {
+    /// UTF-16 in the byte order of its byte-order mark, which is required.
+    Utf16Bom,
+    /// tx3g (TS 26.245 5.1): big-endian UTF-16 after a byte-order mark,
+    /// UTF-8 without one.
+    Tx3g,
+}
+
+/// Reads the byte-order mark that selects a text's encoding: at most two
+/// bytes, one unit each. The [`Cursor`] that follows validates the text.
 #[derive(Debug)]
 pub(crate) struct Probe {
     range: Range<usize>,
-    requested: Encoding,
+    selector: Selector,
     bytes: [u8; 2],
     read: usize,
 }
 
 impl Probe {
-    pub(super) fn new(range: Range<usize>, requested: Encoding) -> Self {
+    pub(super) fn new(range: Range<usize>, selector: Selector) -> Self {
         Self {
             range,
-            requested,
+            selector,
             bytes: [0; 2],
             read: 0,
         }
     }
+
+    /// The encoding and the text without its mark; `None` when `work` runs
+    /// out first.
     pub(super) fn poll(
         &mut self,
         bytes: &[u8],
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Option<(Encoding, Range<usize>)>> {
-        match self.requested {
-            Encoding::Utf8 | Encoding::Utf16Be | Encoding::Utf16Le | Encoding::Multibyte(_) => {
-                return Ok(Some((self.requested, self.range.clone())));
-            }
-            Encoding::Opaque => return Err(Error::Unsupported("declared charset conversion")),
-            Encoding::Utf16Bom | Encoding::Tx3gInBand => {}
-        }
-        let maximum = (self.range.end - self.range.start).min(2);
+    ) -> Result<Option<(Resolved, Range<usize>)>> {
+        let maximum = self.range.len().min(2);
         while self.read < maximum {
             cancelled(cancel)?;
             if !work.try_charge(1) {
@@ -313,19 +354,17 @@ impl Probe {
                 .ok_or(Error::Invalid("encoding selector range"))?;
             self.read += 1;
         }
-        let resolved = match (self.requested, self.read, self.bytes) {
-            (_, 2, [0xfe, 0xff]) => (Encoding::Utf16Be, self.range.start + 2..self.range.end),
-            (Encoding::Utf16Bom, 2, [0xff, 0xfe]) => {
-                (Encoding::Utf16Le, self.range.start + 2..self.range.end)
-            }
-            (Encoding::Utf16Bom, _, _) => return Err(Error::Invalid("UTF-16 BOM required")),
+        // Fewer than two bytes leave zeros, which are no mark.
+        let encoding = match (self.bytes, self.selector) {
+            ([0xfe, 0xff], _) => Resolved::UTF16_BE,
+            ([0xff, 0xfe], Selector::Utf16Bom) => Resolved::UTF16_LE,
+            (_, Selector::Utf16Bom) => return Err(Error::Invalid("UTF-16 BOM required")),
             // TS 26.245 5.1: a terminal need not read byte-reversed UTF-16.
-            (Encoding::Tx3gInBand, 2, [0xff, 0xfe]) => {
+            ([0xff, 0xfe], Selector::Tx3g) => {
                 return Err(Error::Unsupported("byte-reversed UTF-16"));
             }
-            (Encoding::Tx3gInBand, _, _) => (Encoding::Utf8, self.range.clone()),
-            _ => return Err(Error::Invalid("encoding selector")),
+            (_, Selector::Tx3g) => return Ok(Some((Resolved::UTF8, self.range.clone()))),
         };
-        Ok(Some(resolved))
+        Ok(Some((encoding, self.range.start + 2..self.range.end)))
     }
 }

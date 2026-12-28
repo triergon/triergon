@@ -12,7 +12,7 @@ mod transform_tree;
 use crate::cabac::{Bins, Cabac, ctx, init_contexts};
 use crate::inter::{McScratch, PRED_STRIDE};
 use crate::picture::{ColMotion, Frame, Pixel, PuMotion};
-use crate::ps::{Layout, Pps, Sps};
+use crate::ps::{Active, Layout, Pps, Sps};
 use crate::slice::{SliceHeader, SliceType};
 use crate::state::*;
 use crate::transform;
@@ -40,14 +40,19 @@ const Z4: [u8; 256] = {
     t
 };
 
-pub(crate) const PART_2NX2N: u8 = 0;
-pub(crate) const PART_2NXN: u8 = 1;
-pub(crate) const PART_NX2N: u8 = 2;
-pub(crate) const PART_NXN: u8 = 3;
-pub(crate) const PART_2NXNU: u8 = 4;
-pub(crate) const PART_2NXND: u8 = 5;
-pub(crate) const PART_NLX2N: u8 = 6;
-pub(crate) const PART_NRX2N: u8 = 7;
+/// Prediction unit partition (Table 7-10).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Partition {
+    Full = 0,
+    Horizontal = 1,
+    Vertical = 2,
+    Quarters = 3,
+    TopQuarter = 4,
+    BottomQuarter = 5,
+    LeftQuarter = 6,
+    RightQuarter = 7,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct RefEntry<'a, P> {
@@ -98,7 +103,7 @@ struct Cu {
     y0: u32,
     log2: u32,
     intra: bool,
-    part: u8,
+    part: Partition,
     bypass: bool,
     max_trafo_depth: u32,
     intra_split: bool,
@@ -124,7 +129,7 @@ pub(crate) struct SliceDecoder<'a, P: Pixel> {
     height: u32,
     log2_ctb: u32,
     ctb_size: u32,
-    min_cb: u32,
+    log2_min_cb: u32,
     log2_min_tb: u32,
     min_tb_mask_w: u32,
     log2_min_qg: u32,
@@ -151,10 +156,8 @@ pub(crate) struct SliceDecoder<'a, P: Pixel> {
 
 impl<'a, P: Pixel> SliceDecoder<'a, P> {
     pub(crate) fn new(
-        sps: &'a Sps,
-        pps: &'a Pps,
+        active: &'a Active,
         sh: &'a SliceHeader,
-        layout: &'a Layout,
         frame: &'a mut Frame<P>,
         st: &'a mut PicState,
         refs: &'a RefLists<'a, P>,
@@ -163,6 +166,9 @@ impl<'a, P: Pixel> SliceDecoder<'a, P> {
         slice_idx: u16,
         poc: i32,
     ) -> Result<Self> {
+        let sps: &Sps = active.sps();
+        let pps: &Pps = active.pps();
+        let layout: &Layout = active.layout();
         let init_type = match sh.slice_type {
             SliceType::I => 0,
             SliceType::P => {
@@ -199,7 +205,7 @@ impl<'a, P: Pixel> SliceDecoder<'a, P> {
             height: sps.height,
             log2_ctb: sps.log2_ctb,
             ctb_size: sps.ctb_size,
-            min_cb: sps.log2_min_cb,
+            log2_min_cb: sps.log2_min_cb,
             log2_min_tb: sps.log2_min_tb,
             min_tb_mask_w: layout.min_tb_w,
             log2_min_qg: sps.log2_ctb - pps.diff_cu_qp_delta_depth,
@@ -339,7 +345,8 @@ impl<'a, P: Pixel> SliceDecoder<'a, P> {
             let x_ctb = ctb_x << self.log2_ctb;
             let y_ctb = (rs / pic_w_ctb) << self.log2_ctb;
             // Record the slice before any availability lookup inside this CTB.
-            self.st.ctb_slice_addr[rs as usize] = self.sh.slice_addr_rs;
+            self.st.ctb_slice_addr[rs as usize] =
+                core::num::NonZeroU32::new(!self.sh.slice_addr_rs);
             self.st.ctb_slice_idx[rs as usize] = self.slice_idx;
             self.ctb_xi = ctb_x as i32;
             self.ctb_yi = (rs / pic_w_ctb) as i32;

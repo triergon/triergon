@@ -16,6 +16,12 @@ const LIMITS: AvcAnnexBLimits = AvcAnnexBLimits {
 };
 
 fn avc_config(width: u8) -> AvcAnnexBConfig {
+    avc_record(width, [0x67, 0x68]).unwrap()
+}
+
+/// A Baseline record with one two-byte NAL unit in each of its SPS and PPS arrays,
+/// whose header bytes are `headers`.
+fn avc_record(width: u8, headers: [u8; 2]) -> triergon_core::Result<AvcAnnexBConfig> {
     let pool = Budget::new(4096).unwrap();
     let raw = [
         1,
@@ -26,12 +32,12 @@ fn avc_config(width: u8) -> AvcAnnexBConfig {
         0xe1,
         0,
         2,
-        0x67,
+        headers[0],
         42,
         1,
         0,
         2,
-        0x68,
+        headers[1],
         43,
     ];
     let mut parser = AvcConfigParser::new(
@@ -55,7 +61,29 @@ fn avc_config(width: u8) -> AvcAnnexBConfig {
     else {
         panic!("expected complete AVC configuration");
     };
-    AvcAnnexBConfig::new(record).unwrap()
+    AvcAnnexBConfig::new(record)
+}
+
+#[test]
+fn an_idr_unit_starts_with_the_array_nals_whatever_their_type() {
+    // An SEI in the PPS array, and the two sets swapped.
+    for headers in [[0x67, 0x06], [0x68, 0x67]] {
+        let config = avc_record(4, headers).unwrap();
+        let sample = [0, 0, 0, 2, 0x65, 5];
+        let mut job = AvcAnnexBJob::new(&config, &sample, LIMITS).unwrap();
+        let BuildStep::Ready(unit) = job
+            .step(&mut WorkBudget::new(512), &AtomicBool::new(false))
+            .unwrap()
+        else {
+            panic!("expected a bounded AVC access unit");
+        };
+        assert_eq!(
+            unit.segments().collect::<Vec<_>>().concat(),
+            [
+                0, 0, 0, 1, headers[0], 42, 0, 0, 0, 1, headers[1], 43, 0, 0, 0, 1, 0x65, 5
+            ]
+        );
+    }
 }
 
 #[test]

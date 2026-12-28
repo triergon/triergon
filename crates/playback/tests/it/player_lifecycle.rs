@@ -7,6 +7,7 @@ use triergon_core::{
 };
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
+use triergon_playback::ProgramOptions;
 use triergon_playback::{
     SourceOwner,
     mp4::{Mp4IndexJob, Mp4Open, OpenLimits, OpenProgress, PlanLimits},
@@ -93,7 +94,7 @@ fn pause_resume_retains_scope_and_prevents_read_pop_and_delivery() {
 }
 
 #[test]
-fn transport_failure_is_terminal_distinct_from_native_and_source_eof() {
+fn transport_failure_closes_the_source_and_ends_delivery() {
     let (mut p, _, calls, fail) = observed_ts();
     fail.store(true, Ordering::Relaxed);
     let mut failed = false;
@@ -122,7 +123,7 @@ fn empty_and_pending_input_are_retryable_starvation_not_eof() {
     let empty = SourceReply::Data(
         InputWindow::new(
             ID,
-            r.token.clone(),
+            r.token,
             r.offset,
             Bytes::copy_from_slice(&b, &[]).unwrap(),
         )
@@ -149,7 +150,7 @@ fn stale_foreign_source_and_foreign_pool_windows_preserve_live_request() {
     let wrong = SourceReply::Data(
         InputWindow::new(
             ID,
-            r.token.clone(),
+            r.token,
             r.offset,
             Bytes::copy_from_slice(&foreign, &[0x47]).unwrap(),
         )
@@ -159,7 +160,7 @@ fn stale_foreign_source_and_foreign_pool_windows_preserve_live_request() {
     let wrong = SourceReply::Data(
         InputWindow::new(
             SourceId(900),
-            r.token.clone(),
+            r.token,
             r.offset,
             Bytes::copy_from_slice(&b, &[0x47]).unwrap(),
         )
@@ -242,7 +243,7 @@ fn invalid_track_switch_and_work_zero_leave_current_owners_and_transport_unchang
 }
 
 #[test]
-fn retained_real_mp4_packet_config_and_native_view_outlive_player() {
+fn retained_mp4_packet_configuration_and_demux_view_outlive_player() {
     let (mut p, b) = mp4(
         include_bytes!("../fixtures/mp4/r-front-stco.mov"),
         View::Demux,
@@ -320,14 +321,16 @@ fn actual_queue_pressure_stops_read_and_release_resumes_whole_operation() {
         64,
     )
     .unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         Engine::ts(
             input,
             PacketFormat::Ts188,
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            SourceTimePolicy::RelativeEpochZero,
-            triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: SourceTimePolicy::RelativeEpochZero,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
         )
         .unwrap(),
         SourceOwner::new(source),
@@ -368,7 +371,7 @@ fn mp4_plan_cannot_attach_to_another_entity_or_generation() {
     let raw = include_bytes!("../fixtures/mp4/r-front-stco.mov");
     let (opened, b) = open(raw, 7, 1).unwrap();
     let mut job = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !job.poll(&mut WorkBudget::new(11), &off()).unwrap() {}
+    bounded("MP4 plan", || job.poll(&mut WorkBudget::new(11), &off())).unwrap();
     let plan = job.finish().unwrap();
     let other = InputCursor::new(
         &b,
@@ -385,7 +388,7 @@ fn mp4_plan_cannot_attach_to_another_entity_or_generation() {
         Err(C::SourceMismatch)
     ));
     let mut job = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !job.poll(&mut WorkBudget::new(11), &off()).unwrap() {}
+    bounded("MP4 plan", || job.poll(&mut WorkBudget::new(11), &off())).unwrap();
     let plan = job.finish().unwrap();
     let other = InputCursor::new(
         &b,
@@ -419,7 +422,7 @@ fn actual_bounded_source_index_refuses_resource_exhaustion_and_releases_owners()
     let mut refused = false;
     for _ in 0..10_000 {
         match job.poll(&mut WorkBudget::new(1), &off()) {
-            Err(C::Limit { .. }) => {
+            Err(C::Policy("physical merge samples")) => {
                 refused = true;
                 break;
             }

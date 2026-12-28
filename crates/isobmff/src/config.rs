@@ -5,10 +5,12 @@ use crate::{
     boxes::{BoxChildren, BoxView},
     fields,
     movie::{EntryLayout, SampleDescription},
+    quicktime::{WaveChild, WaveFields},
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Bytes, Error, Result, WorkBudget};
 
+mod colour;
 mod dts;
 mod entry;
 pub use dts::DtsCoreDescription;
@@ -112,9 +114,13 @@ impl EsdsWalk {
     }
     fn byte(&mut self) -> Result<u8> {
         if self.at >= self.ends[self.depth] {
-            return Err(Error::Truncated);
+            return Err(Error::Invalid("descriptor field exceeds its parent"));
         }
-        let value = *self.raw.as_ref().get(self.at).ok_or(Error::Truncated)?;
+        let value = *self
+            .raw
+            .as_ref()
+            .get(self.at)
+            .ok_or(Error::Invalid("descriptor field exceeds esds"))?;
         self.at += 1;
         Ok(value)
     }
@@ -137,12 +143,11 @@ impl EsdsWalk {
                         continue;
                     }
                     self.rows = self.rows.checked_add(1).ok_or(Error::Overflow)?;
-                    if self.rows > self.limit {
-                        return Err(Error::Limit {
-                            requested: self.rows as usize,
-                            maximum: self.limit as usize,
-                        });
-                    }
+                    crate::require_count(
+                        u64::from(self.rows),
+                        u64::from(self.limit),
+                        "configuration descriptor count",
+                    )?;
                     let tag = self.byte()?;
                     // ISO/IEC 14496-14 §6.7.2 gives esds one ES descriptor.
                     if self.depth == 0
@@ -169,15 +174,13 @@ impl EsdsWalk {
                     let bytes = bytes.checked_add(1).ok_or(Error::Overflow)?;
                     if b & 128 != 0 {
                         if bytes == 4 {
-                            return Err(Error::Unsupported(
-                                "encoded unterminated descriptor length",
-                            ));
+                            return Err(Error::Invalid("encoded unterminated descriptor length"));
                         }
                         self.phase = DescriptorPhase::Length { tag, value, bytes };
                     } else {
                         let end = self.at.checked_add(value).ok_or(Error::Overflow)?;
                         if end > self.ends[self.depth] {
-                            return Err(Error::Truncated);
+                            return Err(Error::Invalid("descriptor length exceeds its parent"));
                         }
                         self.phase =
                             if (tag == 3 && self.depth == 0) || (tag == 4 && self.depth == 1) {
@@ -233,7 +236,7 @@ impl EsdsWalk {
         mut skip: usize,
     ) -> Result<()> {
         if self.at >= end {
-            return Err(Error::Truncated);
+            return Err(Error::Invalid("descriptor prefix exceeds its length"));
         }
         let b = self.byte()?;
         let next = index.checked_add(1).ok_or(Error::Overflow)?;
@@ -417,38 +420,13 @@ impl AacConfigurationJob {
     }
 }
 
-pub(crate) fn quicktime_sound_extensions(entry: &SampleDescription) -> Result<usize> {
-    let raw = entry.raw();
-    let body = raw.payload();
-    fields::slice(body, 0, 64)?;
-    // The version-2 sizeOfStructOnly includes the sample entry's box header.
-    let extensions = usize::try_from(fields::u32_at(body, 28)?).map_err(|_| Error::Overflow)?;
-    let offset = extensions
-        .checked_sub(usize::from(raw.header().header_size))
-        .filter(|&offset| offset >= 64)
-        .ok_or(Error::Invalid("QuickTime sound extension offset"))?;
-    fields::slice(body, 0, offset)?;
-    let sample_rate = f64::from_bits(fields::u64_at(body, 32)?);
-    if fields::u32_at(body, 16)? != 0x0003_0010
-        || fields::u32_at(body, 20)? != 0xfffe_0000
-        || fields::u32_at(body, 24)? != 65_536
-        || fields::u32_at(body, 44)? != 0x7f00_0000
-        || !sample_rate.is_finite()
-        || sample_rate <= 0.0
-        || fields::u32_at(body, 40)? == 0
-    {
-        return Err(Error::Invalid("QuickTime version-2 sound description"));
-    }
-    Ok(offset)
-}
-
 #[derive(Debug)]
 struct EsdsDescriptionWalk {
     children: BoxChildren,
     wave: Option<BoxChildren>,
     seen_wave: bool,
     quicktime_extended_sound: bool,
-    wave_fields: AacWaveFields,
+    wave_fields: WaveFields,
     scanned: bool,
     limits: ConfigurationLimits,
     inspected_boxes: u32,
@@ -486,14 +464,17 @@ impl EsdsDescriptionWalk {
             // MPEG-4 system streams (DVD subpictures) have a plain sample entry.
             b"mp4s" => (entry.raw().children(8, child_limits)?, false),
             b"mp4a" => match fields::u16_at(entry.raw().payload(), 8)? {
-                1 => {
-                    crate::compat::mov::encoded_metadata::SoundV1Source::parse_contexts(entry)?;
-                    (entry.raw().children(44, child_limits)?, false)
-                }
+                1 => (
+                    entry.raw().children(
+                        crate::quicktime::sound_v1_payload(entry)?.len(),
+                        child_limits,
+                    )?,
+                    false,
+                ),
                 2 => (
                     entry
                         .raw()
-                        .children(quicktime_sound_extensions(entry)?, child_limits)?,
+                        .children(crate::quicktime::sound_v2_extensions(entry)?, child_limits)?,
                     true,
                 ),
                 _ => (entry.extensions(EntryLayout::AudioV0, child_limits)?, false),
@@ -509,7 +490,7 @@ impl EsdsDescriptionWalk {
             wave: None,
             seen_wave: false,
             quicktime_extended_sound,
-            wave_fields: AacWaveFields::default(),
+            wave_fields: WaveFields::default(),
             scanned: false,
             limits,
             inspected_boxes: 0,
@@ -543,12 +524,11 @@ impl EsdsDescriptionWalk {
                 Next::Item(raw) => {
                     self.inspected_boxes =
                         self.inspected_boxes.checked_add(1).ok_or(Error::Overflow)?;
-                    if self.inspected_boxes > self.limits.max_child_boxes {
-                        return Err(Error::Limit {
-                            requested: self.inspected_boxes as usize,
-                            maximum: self.limits.max_child_boxes as usize,
-                        });
-                    }
+                    crate::require_count(
+                        u64::from(self.inspected_boxes),
+                        u64::from(self.limits.max_child_boxes),
+                        "configuration child box count",
+                    )?;
                     if nested {
                         self.wave_fields.inspect(&raw)?;
                     }
@@ -678,44 +658,37 @@ pub(crate) fn check_configuration_size(raw: &BoxView, limits: ConfigurationLimit
     Ok(())
 }
 
-#[derive(Debug, Default)]
-struct AacWaveFields {
-    format: bool,
-    marker: bool,
-    terminator: bool,
-}
-
-impl AacWaveFields {
+impl WaveFields {
     fn inspect(&mut self, raw: &BoxView) -> Result<()> {
         if self.terminator {
             return Err(Error::Invalid("AAC wave child after terminator"));
         }
-        match &raw.header().kind {
-            b"frma" => {
-                if self.format || raw.payload() != b"mp4a" {
+        match WaveChild::read(raw) {
+            WaveChild::Format(format) => {
+                if self.format || format != Some(*b"mp4a") {
                     return Err(Error::Invalid("AAC wave format"));
                 }
                 self.format = true;
             }
-            b"mp4a" => {
-                if self.marker || raw.payload() != [0; 4] {
+            WaveChild::Marker { zero } => {
+                if self.marker || !zero {
                     return Err(Error::Invalid("AAC wave marker"));
                 }
                 self.marker = true;
             }
-            [0, 0, 0, 0] => {
-                if !raw.payload().is_empty() {
+            WaveChild::Terminator { empty } => {
+                if !empty {
                     return Err(Error::Invalid("AAC wave terminator data"));
                 }
                 self.terminator = true;
             }
-            _ => {}
+            WaveChild::Other(_) => {}
         }
         Ok(())
     }
 
-    fn complete(&self, require_format_and_marker: bool) -> bool {
-        self.terminator && (!require_format_and_marker || (self.format && self.marker))
+    fn complete(&self, require_marker: bool) -> bool {
+        self.terminator && (!require_marker || self.marker)
     }
 }
 
@@ -849,6 +822,21 @@ mod aac_entry_tests {
     }
 
     #[test]
+    fn quicktime_aac_wave_does_not_require_the_format_atom() {
+        let wave = wave_config(b"mp4a", false);
+        assert_eq!(&wave[4..8], b"frma");
+        let (entry, _) = description(&wave[12..], true);
+        let mut job = AacConfigurationJob::new(&entry, ConfigurationLimits::default()).unwrap();
+        let result = job
+            .poll(&mut WorkBudget::new(1024), &AtomicBool::new(false))
+            .unwrap();
+        let Next::Item(config) = result else {
+            panic!("missing AAC configuration");
+        };
+        assert_eq!(config.bytes.as_ref(), ASC);
+    }
+
+    #[test]
     fn quicktime_aac_uses_the_declared_sound_extension_offset() {
         let mut body = vec![0; 68];
         body[7] = 1;
@@ -914,6 +902,27 @@ mod aac_entry_tests {
     }
 
     #[test]
+    fn rejects_descriptor_fields_that_cross_their_parent() {
+        let pool = Budget::new(4096).unwrap();
+        for (tail, detail) in [
+            (&[3][..], "descriptor field exceeds its parent"),
+            (&[3, 4, 0][..], "descriptor length exceeds its parent"),
+            (&[3, 1, 0][..], "descriptor prefix exceeds its length"),
+            (
+                &[3, 128, 128, 128, 128][..],
+                "encoded unterminated descriptor length",
+            ),
+        ] {
+            let raw = Bytes::copy_from_slice(&pool, &[&[0; 4], tail].concat()).unwrap();
+            let mut walk = EsdsWalk::new(raw, 8).unwrap();
+            assert_eq!(
+                walk.poll(&mut WorkBudget::new(32)),
+                Err(Error::Invalid(detail))
+            );
+        }
+    }
+
+    #[test]
     fn refuses_a_second_top_level_elementary_stream_descriptor() {
         let mut children = esds(&ASC);
         children.extend([3, 3, 0, 2, 0]);
@@ -954,10 +963,7 @@ mod aac_entry_tests {
         .unwrap();
         assert!(matches!(
             job.poll(&mut WorkBudget::new(1024), &cancel),
-            Err(Error::Limit {
-                requested: 3,
-                maximum: 2
-            })
+            Err(Error::Policy("configuration descriptor count"))
         ));
     }
 
@@ -1000,10 +1006,7 @@ mod aac_entry_tests {
         let mut job = AacConfigurationJob::new(&entry, limits).unwrap();
         assert!(matches!(
             job.poll(&mut WorkBudget::new(1024), &AtomicBool::new(false)),
-            Err(Error::Limit {
-                requested: 5,
-                maximum: 4
-            })
+            Err(Error::Policy("configuration child box count"))
         ));
     }
 }

@@ -1,53 +1,38 @@
 use super::*;
 use crate::ebml_kit::{abc_laces, element, mkv, track, uint, zlib_encoding};
 use crate::seek::plan::{LandingPlan, RecoveryAudio, SeekPlanJob};
+use crate::test_kit;
 use crate::test_kit::{seed_configuration, seed_configuration_tracks};
-use triergon_core::{Bytes, InputWindow, SourceCapabilities, SourceId};
+use triergon_core::{InputRequest, SourceId};
 
-fn cluster_anchor(pool: &Budget, tail: &[u8]) -> (ElementReader, ClusterCheckpoint, Vec<u8>) {
-    use crate::element::{ElementEvent, ElementReader};
-    let raw = mkv(tail);
-    let mut reader = ElementReader::new(
-        pool,
-        SourceId(11),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        1,
-    )
-    .unwrap();
-    let mut anchor = None;
+fn validate(
+    job: &mut CueValidationJob,
+    reader: &mut ElementReader,
+    raw: &[u8],
+    quantum: u64,
+    mut on_request: impl FnMut(&InputRequest),
+) -> Result<ValidatedCue> {
+    let cancel = AtomicBool::new(false);
     for _ in 0..100_000 {
-        match reader
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::NeedInput(request) => {
-                let at = request.offset as usize;
-                if at == raw.len() {
-                    reader.finish(request.source, request.token).unwrap();
-                } else {
-                    let bytes = Bytes::copy_from_slice(pool, &raw[at..at + 1]).unwrap();
-                    reader
-                        .provide(
-                            &InputWindow::new(request.source, request.token, request.offset, bytes)
-                                .unwrap(),
-                        )
-                        .unwrap();
-                }
-            }
+        let mut work = WorkBudget::new(quantum);
+        let step = job.step(reader, &mut work, &cancel);
+        assert!(work.spent() <= quantum);
+        match step? {
             ParseStep::Yield => (),
-            ParseStep::Event(ElementEvent::Start(header)) if header.id == 0x1f43b675 => {
-                anchor = reader.cluster_checkpoint();
-                break;
+            ParseStep::NeedInput(request) => {
+                on_request(&request);
+                test_kit::feed_envelope(reader, raw, request, 1)?;
             }
-            ParseStep::Event(_) => (),
-            other => panic!("anchor source: {other:?}"),
+            ParseStep::Event(value) => return Ok(value),
+            other => panic!("cue validation step: {other:?}"),
         }
     }
-    (reader, anchor.unwrap(), raw)
+    panic!("cue validation did not finish");
+}
+
+fn cluster_anchor(pool: &Budget, tail: &[u8]) -> (ElementReader, ClusterCheckpoint, Vec<u8>) {
+    let reader = test_kit::envelope(pool, SourceId(11), None, true, 1);
+    test_kit::cluster_anchor(reader, mkv(tail), 1, 1)
 }
 
 #[test]
@@ -75,8 +60,9 @@ fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_
         CueTarget {
             cue,
             track: 0,
-            scale: 1_000_000,
+            scale: NonZeroU64::new(1_000_000).unwrap(),
             anchor,
+            segment_data: 0,
             whole_cluster: false,
         },
         configuration,
@@ -84,36 +70,12 @@ fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_
         &pool,
     )
     .unwrap();
-    let mut result = None;
     let mut request_tokens = Vec::new();
-    for _ in 0..100_000 {
-        let mut work = WorkBudget::new(1);
-        match job
-            .step(&mut reader, &mut work, &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::NeedInput(request) => {
-                request_tokens.push(request.token.clone());
-                let at = request.offset as usize;
-                assert!(at < raw.len());
-                let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
-            }
-            ParseStep::Event(value) => {
-                result = Some(value);
-                break;
-            }
-            other => panic!("cue validator: {other:?}"),
-        }
-        assert!(work.spent() <= 1);
-    }
-    let result = result.unwrap();
+    let result = validate(&mut job, &mut reader, &raw, 1, |request| {
+        assert!(request.offset < raw.len() as u64);
+        request_tokens.push(request.token);
+    })
+    .unwrap();
     assert_eq!(result.actual_ns, 2_000_000);
     assert!(result.scanned_bytes > 0);
     assert_eq!(reader.generation(), generation);
@@ -132,14 +94,7 @@ fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_
             .unwrap()
         {
             ParseStep::NeedInput(request) => {
-                let at = request.offset as usize;
-                let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                test_kit::feed_envelope(&mut reader, &raw, request, 1).unwrap();
             }
             ParseStep::Yield => (),
             ParseStep::Event(ElementEvent::Leaf { header, data }) => {
@@ -155,9 +110,9 @@ fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_
 }
 
 #[test]
-fn async_cue_validation_cannot_turn_bad_last_crc_or_wrong_source_position_into_landing() {
+fn cue_validation_rejects_a_bad_zlib_checksum_or_wrong_block_position() {
     use crate::seek::Cue;
-    for bad_crc in [false, true] {
+    for bad_checksum in [false, true] {
         let pool = Budget::new(128 * 1024).unwrap();
         let configuration = seed_configuration(&pool, &zlib_encoding(1));
         let timestamp = uint(0xe7, 2);
@@ -165,7 +120,7 @@ fn async_cue_validation_cannot_turn_bad_last_crc_or_wrong_source_position_into_l
             &pool,
             &element(
                 0x1f43b675,
-                &[timestamp.clone(), element(0xa3, &abc_laces(bad_crc))].concat(),
+                &[timestamp.clone(), element(0xa3, &abc_laces(bad_checksum))].concat(),
             ),
         );
         let cue = Cue {
@@ -180,8 +135,9 @@ fn async_cue_validation_cannot_turn_bad_last_crc_or_wrong_source_position_into_l
             CueTarget {
                 cue,
                 track: 0,
-                scale: 1_000_000,
+                scale: NonZeroU64::new(1_000_000).unwrap(),
                 anchor,
+                segment_data: 0,
                 whole_cluster: true,
             },
             configuration.rebind(reader.generation(), 3),
@@ -189,49 +145,15 @@ fn async_cue_validation_cannot_turn_bad_last_crc_or_wrong_source_position_into_l
             &pool,
         )
         .unwrap();
-        let mut failed = false;
-        for _ in 0..100_000 {
-            match job.step(
-                &mut reader,
-                &mut WorkBudget::new(1),
-                &AtomicBool::new(false),
-            ) {
-                Ok(ParseStep::Yield) => (),
-                Ok(ParseStep::NeedInput(request)) => {
-                    let at = request.offset as usize;
-                    if at == raw.len() {
-                        reader.finish(request.source, request.token).unwrap();
-                    } else {
-                        let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                        reader
-                            .provide(
-                                &InputWindow::new(
-                                    request.source,
-                                    request.token,
-                                    request.offset,
-                                    bytes,
-                                )
-                                .unwrap(),
-                            )
-                            .unwrap();
-                    }
-                }
-                Err(Error::Invalid(message)) => {
-                    assert_eq!(
-                        message,
-                        if bad_crc {
-                            "Adler-32 mismatch"
-                        } else {
-                            "cue position disagrees with referenced block"
-                        }
-                    );
-                    failed = true;
-                    break;
-                }
-                other => panic!("unverified cue must not produce a landing: {other:?}"),
-            }
-        }
-        assert!(failed);
+        let expected = if bad_checksum {
+            "Adler-32 mismatch"
+        } else {
+            "cue position disagrees with referenced block"
+        };
+        assert!(matches!(
+            validate(&mut job, &mut reader, &raw, 1, |_| {}),
+            Err(Error::Invalid(message)) if message == expected
+        ));
     }
 }
 
@@ -265,7 +187,7 @@ fn playback_preroll_plan_validates_video_but_replays_the_earlier_interleaved_aud
         0,
         2_000_000,
         true,
-        1_000_000,
+        NonZeroU64::new(1_000_000).unwrap(),
         anchor.offset(),
         RecoveryAudio::Overlap,
     )
@@ -300,8 +222,9 @@ fn playback_preroll_plan_validates_video_but_replays_the_earlier_interleaved_aud
         CueTarget {
             cue,
             track: 0,
-            scale: 1_000_000,
+            scale: NonZeroU64::new(1_000_000).unwrap(),
             anchor,
+            segment_data: 0,
             whole_cluster,
         },
         configuration,
@@ -309,36 +232,10 @@ fn playback_preroll_plan_validates_video_but_replays_the_earlier_interleaved_aud
         &pool,
     )
     .unwrap();
-    let mut landing = None;
-    for _ in 0..100_000 {
-        match job
-            .step(
-                &mut reader,
-                &mut WorkBudget::new(1),
-                &AtomicBool::new(false),
-            )
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::NeedInput(request) => {
-                let at = request.offset as usize;
-                assert!(at < raw.len());
-                let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
-            }
-            ParseStep::Event(value) => {
-                landing = Some(value);
-                break;
-            }
-            other => panic!("preroll validation: {other:?}"),
-        }
-    }
-    let landing = landing.unwrap();
+    let landing = validate(&mut job, &mut reader, &raw, 1, |request| {
+        assert!(request.offset < raw.len() as u64);
+    })
+    .unwrap();
     assert_eq!(landing.actual_ns, 2_000_000);
     assert_eq!(landing.replay_cluster_time, None);
     assert_eq!(reader.position(), cue.cluster);
@@ -350,14 +247,7 @@ fn playback_preroll_plan_validates_video_but_replays_the_earlier_interleaved_aud
         {
             ParseStep::Yield => (),
             ParseStep::NeedInput(request) => {
-                let at = request.offset as usize;
-                let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                reader
-                    .provide(
-                        &InputWindow::new(request.source, request.token, request.offset, bytes)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                test_kit::feed_envelope(&mut reader, &raw, request, 1).unwrap();
             }
             ParseStep::Event(ElementEvent::Leaf { header, data }) if header.id == 0xa3 => {
                 first_block = Some(data);
@@ -380,7 +270,7 @@ fn landing(
     laced: bool,
     conflict: bool,
     quantum: u64,
-) -> Result<(u64, u64)> {
+) -> Result<()> {
     let pool = Budget::new(128 * 1024).unwrap();
     let config = seed_configuration(&pool, &[]);
     let stamp = uint(0xe7, 2);
@@ -420,8 +310,9 @@ fn landing(
         CueTarget {
             cue,
             track: 0,
-            scale: 1_000_000,
+            scale: NonZeroU64::new(1_000_000).unwrap(),
             anchor,
+            segment_data: 0,
             whole_cluster: false,
         },
         config.rebind(reader.generation(), 3),
@@ -436,35 +327,10 @@ fn landing(
         ParseStep::Yield
     ));
     assert_eq!(reader.position(), before);
-    for _ in 0..100_000 {
-        let mut work = WorkBudget::new(quantum);
-        let step = job.step(&mut reader, &mut work, &cancel)?;
-        assert!(work.spent() <= quantum);
-        match step {
-            ParseStep::Yield => (),
-            ParseStep::NeedInput(request) => {
-                let at = request.offset as usize;
-                if at == raw.len() {
-                    reader.finish(request.source, request.token)?;
-                } else {
-                    let b = Bytes::copy_from_slice(&pool, &raw[at..at + 1])?;
-                    reader.provide(&InputWindow::new(
-                        request.source,
-                        request.token,
-                        request.offset,
-                        b,
-                    )?)?;
-                }
-            }
-            ParseStep::Event(value) => {
-                assert_eq!(value.location.block_offset(), expected);
-                assert_eq!(reader.position(), expected);
-                return Ok((value.location.block_offset(), expected));
-            }
-            other => panic!("bounded reference validator {other:?}"),
-        }
-    }
-    panic!("validator stalled")
+    let result = validate(&mut job, &mut reader, &raw, quantum, |_| {})?;
+    assert_eq!(result.location.block_offset(), expected);
+    assert_eq!(reader.position(), expected);
+    Ok(())
 }
 
 #[test]

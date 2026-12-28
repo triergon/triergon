@@ -3,9 +3,9 @@
 //! inside a frame stay unread source bytes.
 use crate::dts::{
     extent::{DtsFrameExtentLimits, probe_extension_substream_extent},
-    reader::source_error,
+    reader::ReaderState,
 };
-use crate::{ReaderInput, freeze_whole, retryable};
+use crate::freeze_whole;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_bitstream::{BitCursor, BitSource};
 use triergon_core::{
@@ -17,15 +17,66 @@ use triergon_core::{
 pub(super) const CORE_SYNC: u32 = 0x7ffe8001;
 /// The sync word of an extension substream.
 pub(super) const EXTENSION_SYNC: u32 = 0x64582025;
-/// Bit rate in bits per second of the `RATE` codes 0 to 24.
-pub(super) const BITRATES: [u32; 25] = [
-    32000, 56000, 64000, 96000, 112000, 128000, 192000, 224000, 256000, 320000, 384000, 448000,
-    512000, 576000, 640000, 768000, 960000, 1024000, 1152000, 1280000, 1344000, 1408000, 1411200,
-    1472000, 1536000,
-];
-/// Full-bandwidth channels of the `AMODE` codes 0 to 15.
-pub(super) const CHANNELS: [u8; 16] = [1, 2, 2, 2, 2, 3, 3, 4, 4, 5, 6, 6, 6, 7, 8, 8];
+/// `FSIZE` of the shortest frame.
+pub(super) const MINIMUM_FSIZE: u32 = 95;
+/// `NBLKS` of the shortest frame.
+pub(super) const MINIMUM_NBLKS: u32 = 5;
+/// `SHORT` of a normal frame; a termination frame has a lower one.
+pub(super) const NORMAL_SHORT: u32 = 31;
+/// The `RATE` code of an open bit rate.
+pub(super) const OPEN_RATE: u32 = 29;
+/// The one `LFF` code without a meaning.
+pub(super) const INVALID_LFF: u32 = 3;
+/// The highest `VERNUM` whose streams this version of the specification describes.
+pub(super) const MAXIMUM_VERSION: u32 = 7;
 const MAXIMUM_COPY: usize = 4096;
+
+/// Bit rate in bits per second of the `RATE` codes 0 to 24.
+#[inline]
+pub(super) fn nominal_bitrate(code: u32) -> Option<u32> {
+    const BITRATES: [u32; 25] = [
+        32000, 56000, 64000, 96000, 112000, 128000, 192000, 224000, 256000, 320000, 384000, 448000,
+        512000, 576000, 640000, 768000, 960000, 1024000, 1152000, 1280000, 1344000, 1408000,
+        1411200, 1472000, 1536000,
+    ];
+    BITRATES.get(code as usize).copied()
+}
+
+/// Full-bandwidth channels of the `AMODE` codes 0 to 15.
+#[inline]
+pub(super) fn full_bandwidth_channels(amode: u32) -> Option<u8> {
+    const CHANNELS: [u8; 16] = [1, 2, 2, 2, 2, 3, 3, 4, 4, 5, 6, 6, 6, 7, 8, 8];
+    CHANNELS.get(amode as usize).copied()
+}
+
+/// Whether a normal frame can have this `NBLKS`.
+#[inline]
+pub(super) const fn is_normal_block_count(nblks: u32) -> bool {
+    matches!(nblks, 7 | 15 | 31 | 63 | 127)
+}
+
+/// Whether `PCMR` code `code` names a source resolution.
+#[inline]
+pub(super) const fn is_pcm_resolution(code: u32) -> bool {
+    matches!(code, 0 | 1 | 2 | 3 | 5 | 6)
+}
+
+/// Whether `EXT_AUDIO_ID` code `id` names an extension.
+#[inline]
+pub(super) const fn is_extension_id(id: u32) -> bool {
+    matches!(id, 0 | 2 | 6)
+}
+
+/// Dialog normalization gain in dB of the four-bit `DIALNORM` code `dialog`; `None` for
+/// a `VERNUM` that leaves those bits unspecified.
+#[inline]
+pub(super) const fn dialog_gain_db(version: u32, dialog: u32) -> Option<i8> {
+    match version {
+        6 => Some(-16 - dialog as i8),
+        7 => Some(-(dialog as i8)),
+        _ => None,
+    }
+}
 
 /// Core sampling frequency in Hz of an `SFREQ` code; `None` for a code without one.
 pub(super) const fn core_rate(code: u32) -> Option<u32> {
@@ -52,7 +103,8 @@ pub(super) const fn core_rate(code: u32) -> Option<u32> {
 pub struct DtsCoreHeader {
     /// `FTYPE`, the frame type: 1 for normal, 0 for termination.
     pub normal: u8,
-    /// `SHORT`: 31 in a normal frame, 0 to 30 in a termination frame.
+    /// `SHORT`: 31 in a normal frame. In a termination frame, 0 to 30: one less than
+    /// the core samples per channel that pad it.
     pub short: u8,
     /// `CPF`: 1 when the header carries `HCRC`, otherwise 0.
     pub cpf: u8,
@@ -139,18 +191,6 @@ pub struct DtsCoreHeader {
     pub window: Time,
 }
 
-impl DtsCoreHeader {
-    /// Termination padding in core samples per channel. Returns `SHORT + 1`
-    /// when `FTYPE` is 0 and `SHORT` is below 31, otherwise `None`.
-    pub const fn termination_padding_samples(self) -> Option<u8> {
-        if self.normal == 0 && self.short < 31 {
-            Some(self.short + 1)
-        } else {
-            None
-        }
-    }
-}
-
 fn check_sync(input: &[u8]) -> Result<()> {
     let bytes: [u8; 4] = input
         .get(..4)
@@ -229,40 +269,35 @@ pub fn probe_core_header(input: &[u8]) -> Result<DtsCoreHeader> {
     let Some(core_rate_hz) = core_rate(u32::from(sfreq)) else {
         return Err(Error::Invalid("DTS core sample-rate code"));
     };
-    if fsize < 95 || nblks < 5 || fixed != 0 {
+    if u32::from(fsize) < MINIMUM_FSIZE || u32::from(nblks) < MINIMUM_NBLKS || fixed != 0 {
         return Err(Error::Invalid("DTS frame/block size or fixed bit"));
     }
-    if lfe == 3 || !matches!(pcm_resolution, 0 | 1 | 2 | 3 | 5 | 6) {
+    if u32::from(lfe) == INVALID_LFF || !is_pcm_resolution(u32::from(pcm_resolution)) {
         return Err(Error::Invalid("DTS LFE or PCM-resolution code"));
     }
-    let nominal_bitrate = BITRATES.get(usize::from(rate)).copied();
-    if nominal_bitrate.is_none() && rate != 29 {
+    let open_bitrate = u32::from(rate) == OPEN_RATE;
+    let nominal_bitrate = nominal_bitrate(u32::from(rate));
+    if nominal_bitrate.is_none() && !open_bitrate {
         return Err(Error::Invalid("DTS nominal-bitrate code"));
     }
-    if version > 7 {
+    if u32::from(version) > MAXIMUM_VERSION {
         return Err(Error::Unsupported("future DTS encoder version"));
     }
-    if normal != 0 && (short != 31 || !matches!(nblks, 7 | 15 | 31 | 63 | 127)) {
+    let full_length = u32::from(short) == NORMAL_SHORT;
+    if normal != 0 && !(full_length && is_normal_block_count(u32::from(nblks))) {
         return Err(Error::Invalid("normal DTS synchronization/block count"));
     }
-    if normal == 0 && short == 31 {
+    if normal == 0 && full_length {
         return Err(Error::Invalid("DTS termination deficit code"));
     }
-    if extension != 0 && !matches!(extension_id, 0 | 2 | 6) {
+    if extension != 0 && !is_extension_id(u32::from(extension_id)) {
         return Err(Error::Unsupported("reserved DTS internal-extension code"));
     }
-    let full_bandwidth_channels = CHANNELS.get(usize::from(amode)).copied();
     let frame_bytes = usize::from(fsize).checked_add(1).ok_or(Error::Overflow)?;
     let coding_window_samples = u32::from(nblks)
         .checked_add(1)
         .and_then(|blocks| blocks.checked_mul(32))
         .ok_or(Error::Overflow)?;
-    let dialog = i8::try_from(dialog_word).map_err(|_| Error::Overflow)?;
-    let dialog_gain_db = match version {
-        6 => Some(-16 - dialog),
-        7 => Some(-dialog),
-        _ => None,
-    };
     let window = Time::new(i128::from(coding_window_samples), u128::from(core_rate_hz))?;
     Ok(DtsCoreHeader {
         normal,
@@ -295,10 +330,10 @@ pub fn probe_core_header(input: &[u8]) -> Result<DtsCoreHeader> {
         frame_bytes,
         core_rate_hz,
         coding_window_samples,
-        full_bandwidth_channels,
+        full_bandwidth_channels: full_bandwidth_channels(u32::from(amode)),
         nominal_bitrate,
-        open_bitrate: rate == 29,
-        dialog_gain_db,
+        open_bitrate,
+        dialog_gain_db: dialog_gain_db(u32::from(version), u32::from(dialog_word)),
         window,
     })
 }
@@ -390,31 +425,35 @@ enum Frame {
         buffer: BudgetVec<u8>,
         step: BodyStep,
     },
-    Ready {
-        header: DtsCoreHeader,
-        bytes: Bytes,
-    },
     /// The extension's size prefix was checked. Skip these remaining bytes.
     ExtensionBody(usize),
     /// The source ended after the last frame.
     Ended(SourceLocation),
 }
 
+impl Default for Frame {
+    fn default() -> Self {
+        Self::Header(HeaderPart::Sync)
+    }
+}
+
 /// The steps of reading a frame's bytes.
 enum BodyStep {
     Reserve,
-    /// Copying the header bytes into the frame, `copied` of them so far.
-    CopyPrefix {
-        copied: usize,
-    },
     ReadBody,
-    /// Copying `pending` into the frame, `copied` bytes of it so far.
-    CopyBody {
-        pending: Bytes,
+    Copy {
+        source: CopySource,
         copied: usize,
     },
-    /// The frame's bytes are complete.
-    Freeze,
+    /// Charge completion after the last byte is copied.
+    Complete,
+    /// Freeze the completed bytes and return the frame.
+    Publish,
+}
+
+enum CopySource {
+    Prefix,
+    Body(Bytes),
 }
 
 /// Reads the core frames of an aligned stream: canonical big-endian
@@ -429,9 +468,8 @@ enum BodyStep {
 /// byte; the sync check, reading `CPF`, the header probe, the allocation,
 /// completing the frame and returning it cost one unit each.
 pub struct DtsCoreFrameReader {
-    input: ReaderInput,
+    reader: ReaderState<Frame>,
     limits: DtsCoreFrameLimits,
-    frame: Frame,
     /// The frame's header bytes read so far.
     prefix: [u8; 15],
     prefix_len: usize,
@@ -446,7 +484,7 @@ impl std::fmt::Debug for DtsCoreFrameReader {
             .field("position", &self.position())
             .field("generation", &self.generation())
             .field("completed", &self.completed)
-            .field("failure", &self.input.failure())
+            .field("failure", &self.reader.input.failure())
             .finish_non_exhaustive()
     }
 }
@@ -468,9 +506,8 @@ impl DtsCoreFrameReader {
         }
         let cursor = InputCursor::new(pool, source, capabilities, limits.maximum_input_window)?;
         Ok(Self {
-            input: ReaderInput::Open(cursor),
+            reader: ReaderState::new(cursor),
             limits,
-            frame: Frame::Header(HeaderPart::Sync),
             prefix: [0; 15],
             prefix_len: 0,
             frame_offset: 0,
@@ -480,24 +517,24 @@ impl DtsCoreFrameReader {
     /// [`InputToken::generation`] of the token the reader's requests carry.
     /// After an error, that of the last request.
     pub fn generation(&self) -> u64 {
-        self.input.generation()
+        self.reader.input.generation()
     }
     /// Offset in the source of the next byte the reader consumes. After an
     /// error, the offset of the last request.
     pub fn position(&self) -> u64 {
-        self.input.position()
+        self.reader.input.position()
     }
     /// The request for the bytes at [`position`](Self::position), to be answered
     /// with [`provide`](Self::provide), [`finish`](Self::finish) or
     /// [`fail`](Self::fail). After an error, the last request made.
     pub fn request(&self) -> InputRequest {
-        self.input.request()
+        self.reader.input.request()
     }
     /// Answers the current request with `window`, as
     /// [`InputCursor::provide`](triergon_core::InputCursor::provide) does: a refused
     /// window changes nothing. A failed reader returns its error.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        self.input.cursor()?.provide(window)
+        self.reader.input.cursor()?.provide(window)
     }
     /// Answers the current request with the end of the source, as
     /// [`InputCursor::finish`](triergon_core::InputCursor::finish) does: a source that
@@ -505,11 +542,7 @@ impl DtsCoreFrameReader {
     /// [`step`](Self::step) then returns `End` once it has read the bytes provided, or
     /// `Truncated` when they end inside a frame.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        let result = self.input.cursor()?.finish(source, token);
-        if result == Err(Error::Truncated) {
-            self.stop(Error::Truncated);
-        }
-        result
+        self.reader.finish(source, token)
     }
     /// Answers the current request with a failure, as
     /// [`InputCursor::fail`](triergon_core::InputCursor::fail) does: every later call
@@ -520,15 +553,7 @@ impl DtsCoreFrameReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input.cursor()?.fail(source, token, failure)?;
-        self.stop(source_error(failure));
-        Ok(())
-    }
-
-    /// Ends the reader with `error`, dropping the frame it was reading.
-    fn stop(&mut self, error: Error) {
-        self.input.fail_with(error);
-        self.frame = Frame::Header(HeaderPart::Sync);
+        self.reader.fail(source, token, failure)
     }
 
     /// Advances the reader by at most the work left in `work`. `Ready` carries
@@ -538,8 +563,8 @@ impl DtsCoreFrameReader {
     /// Fails with `Cancelled` when `cancel` is set; `Truncated` when the source ends
     /// inside a core or extension; the error of [`probe_core_header`] or
     /// [`probe_extension_substream_extent`] for a header it refuses;
-    /// `Limit` when a frame exceeds `maximum_frame_bytes` or what the pool can hold, and
-    /// when input continues after `maximum_frames` frames; `Backpressure` or
+    /// `Limit` when a frame exceeds `maximum_frame_bytes` or what the pool can hold,
+    /// `Policy` past `maximum_frames` frames, and `Backpressure` or
     /// `Allocation` when the frame's storage cannot be allocated: after these two, and
     /// only these, `step` may be called again; every other error is returned by every
     /// later call.
@@ -548,16 +573,9 @@ impl DtsCoreFrameReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<DtsCoreFrame>> {
-        if let Some(error) = self.input.failure() {
-            return Err(error);
-        }
+        self.reader.healthy()?;
         let result = self.advance(work, cancel);
-        if let Err(error) = result
-            && !retryable(error)
-        {
-            self.stop(error);
-        }
-        result
+        self.reader.keep_error(result)
     }
 
     fn advance(
@@ -569,13 +587,9 @@ impl DtsCoreFrameReader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if let Frame::Ended(end) = self.frame {
-                return Ok(Step::End(end));
-            }
-            if work.remaining() == 0 {
-                return Ok(Step::Yield);
-            }
-            match &mut self.frame {
+            match &mut self.reader.stage {
+                Frame::Ended(end) => return Ok(Step::End(*end)),
+                _ if work.remaining() == 0 => return Ok(Step::Yield),
                 Frame::Header(part) => {
                     let part = *part;
                     if let Some(step) = self.read_header(part, work, cancel)? {
@@ -584,9 +598,7 @@ impl DtsCoreFrameReader {
                 }
                 Frame::Check(part) => {
                     let part = *part;
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
+                    work.take(1);
                     self.check_header(part)?;
                 }
                 Frame::Body {
@@ -595,35 +607,26 @@ impl DtsCoreFrameReader {
                     step,
                 } => match step {
                     BodyStep::Reserve => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                        work.take(1);
                         buffer.try_reserve_exact(header.frame_bytes)?;
-                        *step = BodyStep::CopyPrefix { copied: 0 };
-                    }
-                    BodyStep::CopyPrefix { copied } => {
-                        let remaining = self
-                            .prefix_len
-                            .checked_sub(*copied)
-                            .ok_or(Error::Overflow)?;
-                        let count = usize::try_from(
-                            work.take(u64::try_from(remaining).map_err(|_| Error::Overflow)?),
-                        )
-                        .map_err(|_| Error::Overflow)?;
-                        if count == 0 {
-                            return Ok(Step::Yield);
-                        }
-                        let end = copied.checked_add(count).ok_or(Error::Overflow)?;
-                        let target = buffer.len().checked_add(count).ok_or(Error::Overflow)?;
-                        if target > buffer.capacity() {
-                            return Err(Error::Invalid("DTS prefix exceeds reserved storage"));
-                        }
-                        buffer.try_extend_from_slice(&self.prefix[*copied..end])?;
-                        *step = if end == self.prefix_len {
-                            BodyStep::ReadBody
-                        } else {
-                            BodyStep::CopyPrefix { copied: end }
+                        *step = BodyStep::Copy {
+                            source: CopySource::Prefix,
+                            copied: 0,
                         };
+                    }
+                    BodyStep::Copy { source, copied } => {
+                        let source = match &*source {
+                            CopySource::Prefix => &self.prefix[..self.prefix_len],
+                            CopySource::Body(bytes) => bytes.as_ref(),
+                        };
+                        let count = work.take((source.len() - *copied) as u64) as usize;
+                        let end = *copied + count;
+                        buffer.extend_reserved(&source[*copied..end])?;
+                        if end == source.len() {
+                            *step = BodyStep::ReadBody;
+                        } else {
+                            *copied = end;
+                        }
                     }
                     BodyStep::ReadBody => {
                         let remaining = header
@@ -631,70 +634,40 @@ impl DtsCoreFrameReader {
                             .checked_sub(buffer.len())
                             .ok_or(Error::Overflow)?;
                         if remaining == 0 {
-                            *step = BodyStep::Freeze;
+                            *step = BodyStep::Complete;
                             continue;
                         }
-                        match self.input.cursor()?.read_span(
+                        match self.reader.input.cursor()?.read_span(
                             remaining.min(MAXIMUM_COPY),
                             work,
                             cancel,
                         )? {
                             Step::Ready(pending) => {
-                                if pending.is_empty() {
-                                    return Err(Error::Invalid("empty DTS body span"));
-                                }
-                                *step = BodyStep::CopyBody { pending, copied: 0 };
+                                debug_assert!(!pending.is_empty());
+                                *step = BodyStep::Copy {
+                                    source: CopySource::Body(pending),
+                                    copied: 0,
+                                };
                             }
                             Step::NeedInput(needed) => return Ok(Step::NeedInput(needed)),
                             Step::Yield => return Ok(Step::Yield),
                             Step::End(_) => return Err(Error::Truncated),
                         }
                     }
-                    BodyStep::CopyBody { pending, copied } => {
-                        let length = pending.len();
-                        let remaining = length.checked_sub(*copied).ok_or(Error::Overflow)?;
-                        let count = usize::try_from(
-                            work.take(
-                                u64::try_from(remaining.min(MAXIMUM_COPY))
-                                    .map_err(|_| Error::Overflow)?,
-                            ),
-                        )
-                        .map_err(|_| Error::Overflow)?;
-                        if count == 0 {
-                            return Ok(Step::Yield);
-                        }
-                        let end = copied.checked_add(count).ok_or(Error::Overflow)?;
-                        let target = buffer.len().checked_add(count).ok_or(Error::Overflow)?;
-                        if target > buffer.capacity() {
-                            return Err(Error::Invalid("DTS body exceeds reserved storage"));
-                        }
-                        buffer.try_extend_from_slice(&pending[*copied..end])?;
-                        if end == length {
-                            *step = BodyStep::ReadBody;
-                        } else {
-                            *copied = end;
-                        }
+                    BodyStep::Complete => {
+                        work.take(1);
+                        *step = BodyStep::Publish;
                     }
-                    BodyStep::Freeze => {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
+                    BodyStep::Publish => {
+                        work.take(1);
                         let header = *header;
                         let bytes = freeze_whole(buffer)?;
-                        self.frame = Frame::Ready { header, bytes };
+                        self.reader.stage = Frame::Header(HeaderPart::Sync);
+                        return self.publish(header, bytes);
                     }
                 },
-                Frame::Ready { header, bytes } => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
-                    let header = *header;
-                    let bytes = bytes.clone();
-                    self.frame = Frame::Header(HeaderPart::Sync);
-                    return self.publish(header, bytes);
-                }
                 Frame::ExtensionBody(remaining) => {
-                    match self.input.cursor()?.read_discard(
+                    match self.reader.input.cursor()?.read_discard(
                         (*remaining).min(MAXIMUM_COPY),
                         work,
                         cancel,
@@ -703,7 +676,7 @@ impl DtsCoreFrameReader {
                             *remaining -= count;
                             if *remaining == 0 {
                                 self.prefix_len = 0;
-                                self.frame = Frame::Header(HeaderPart::Sync);
+                                self.reader.stage = Frame::Header(HeaderPart::Sync);
                             }
                         }
                         Step::NeedInput(needed) => return Ok(Step::NeedInput(needed)),
@@ -711,13 +684,12 @@ impl DtsCoreFrameReader {
                         Step::End(_) => return Err(Error::Truncated),
                     }
                 }
-                Frame::Ended(end) => return Ok(Step::End(*end)),
             }
         }
     }
     #[inline]
     fn check_header(&mut self, part: HeaderPart) -> Result<()> {
-        self.frame = match part {
+        self.reader.stage = match part {
             HeaderPart::Sync
                 if self.completed != 0 && self.prefix[..4] == EXTENSION_SYNC.to_be_bytes() =>
             {
@@ -726,10 +698,7 @@ impl DtsCoreFrameReader {
             HeaderPart::Sync => {
                 check_sync(&self.prefix[..4])?;
                 if self.completed >= self.limits.maximum_frames {
-                    return Err(Error::Limit {
-                        requested: self.completed.checked_add(1).ok_or(Error::Overflow)?,
-                        maximum: self.limits.maximum_frames,
-                    });
+                    return Err(Error::Policy("DTS core frame count"));
                 }
                 Frame::Header(HeaderPart::Kind)
             }
@@ -769,18 +738,16 @@ impl DtsCoreFrameReader {
         if self.prefix_len == 0 {
             self.frame_offset = self.position();
         }
-        match self.input.cursor()?.read_into(
+        match self.reader.input.cursor()?.read_nonempty(
             &mut self.prefix[self.prefix_len..part.end()],
             work,
             cancel,
         )? {
             Step::Ready(count) => {
-                if count == 0 {
-                    return Err(Error::Invalid("empty DTS header read"));
-                }
+                let count = count.get();
                 self.prefix_len = self.prefix_len.checked_add(count).ok_or(Error::Overflow)?;
                 if self.prefix_len == part.end() {
-                    self.frame = Frame::Check(part);
+                    self.reader.stage = Frame::Check(part);
                 }
                 Ok(None)
             }
@@ -790,7 +757,7 @@ impl DtsCoreFrameReader {
                 if self.prefix_len != 0 {
                     return Err(Error::Truncated);
                 }
-                self.frame = Frame::Ended(end);
+                self.reader.stage = Frame::Ended(end);
                 Ok(Some(Step::End(end)))
             }
         }
@@ -806,7 +773,7 @@ impl DtsCoreFrameReader {
                 maximum: self.limits.maximum_frame_bytes,
             });
         }
-        let pool = self.input.cursor()?.budget();
+        let pool = self.reader.input.cursor()?.budget();
         let owner = header
             .frame_bytes
             .checked_add(Bytes::owner_overhead_bytes())
@@ -828,12 +795,10 @@ impl DtsCoreFrameReader {
         })
     }
     fn publish(&mut self, header: DtsCoreHeader, bytes: Bytes) -> Result<Step<DtsCoreFrame>> {
-        if bytes.len() != header.frame_bytes {
-            return Err(Error::Invalid("DTS output/envelope size disagreement"));
-        }
+        debug_assert_eq!(bytes.len(), header.frame_bytes);
         let facts = DtsCoreFrameFacts {
-            source: self.input.source(),
-            generation: self.input.generation(),
+            source: self.reader.input.source(),
+            generation: self.reader.input.generation(),
             offset: self.frame_offset,
             header,
         };

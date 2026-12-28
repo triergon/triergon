@@ -8,17 +8,13 @@ use crate::{
     BuildStatus, Limits,
     compat::mov::view::StreamView,
     movie::{EntryLayout, SampleDescription, TrackHeader},
-    reference_trace::mov::sample_entry_header::{
-        SampleEntryHeader, SampleEntryHeaderJob, SampleEntryHeaderProfile,
-    },
+    reference_trace::mov::sample_entry_header::{SampleEntryHeader, SampleEntryHeaderJob},
     table::SampleTable,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, WorkBudget};
-/// Selects FFmpeg's private configuration for raw video; pass it to
-/// [`PrivateConfigurationJob::new`] or [`StreamView::for_source_private`].
-#[derive(Clone, Copy, Debug)]
-pub struct PrivateCatalogueProfile;
+use triergon_framing::opus::OpusHead;
+
 /// Where the private bytes come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrivateConfigCause {
@@ -74,7 +70,6 @@ impl PrivateConfigurationJob {
         pool: &Budget,
         maximum: usize,
         limits: Limits,
-        _profile: PrivateCatalogueProfile,
     ) -> Result<Self> {
         if !description.raw().bytes().belongs_to(pool) {
             return Err(Error::ForeignPool);
@@ -90,7 +85,6 @@ impl PrivateConfigurationJob {
                 description,
                 EntryLayout::Visual,
                 limits,
-                SampleEntryHeaderProfile,
             )?),
             pending: None,
             ready: None,
@@ -157,32 +151,20 @@ impl PrivateConfigurationJob {
                 });
             }
             if raw.header().kind == *b"dOps" {
-                if body.len() != 11 || body[0] != 0 || !matches!(body[1], 1 | 2) || body[10] != 0 {
-                    return Err(Error::Unsupported("private Opus mapping0 fixed11 profile"));
-                }
-                if self.maximum < 19 {
+                let head = OpusHead::from_dops(body)
+                    .ok()
+                    .filter(|head| body.len() == 11 && head.mapping_family == 0)
+                    .ok_or(Error::Unsupported("private Opus mapping0 fixed11 profile"))?;
+                let mut out = [0; OpusHead::MAX_BYTES];
+                let length = head.write(&mut out);
+                if length > self.maximum {
                     return Err(Error::Limit {
-                        requested: 19,
+                        requested: length,
                         maximum: self.maximum,
                     });
                 }
-                // dOps fields are big endian; RFC7845 identification fields are
-                // little endian. No timestamp/sample-rate rescaling is implied.
-                let mut out = [0u8; 19];
-                out[..8].copy_from_slice(b"OpusHead");
-                out[8] = 1;
-                out[9] = body[1];
-                out[10] = body[3];
-                out[11] = body[2];
-                out[12] = body[7];
-                out[13] = body[6];
-                out[14] = body[5];
-                out[15] = body[4];
-                out[16] = body[9];
-                out[17] = body[8];
-                out[18] = body[10];
                 (
-                    Some(Bytes::copy_from_slice(&self.pool, &out)?),
+                    Some(Bytes::copy_from_slice(&self.pool, &out[..length])?),
                     PrivateConfigCause::OpusIdentificationMappingZero,
                 )
             } else {
@@ -235,7 +217,6 @@ impl StreamView {
         has_fragments: bool,
         major: Option<[u8; 4]>,
         configuration: &PrivateConfiguration,
-        _profile: PrivateCatalogueProfile,
     ) -> Result<Self> {
         if has_fragments || header.handler != *b"vide" || table.descriptions().len() != 1 {
             return Err(Error::Unsupported(
@@ -247,13 +228,7 @@ impl StreamView {
         if entry.format != *b"raw " {
             return Err(Error::Unsupported("private catalogue raw source coding"));
         }
-        if entry.index != owned.index
-            || entry.format != owned.format
-            || entry.data_reference_index != owned.data_reference_index
-            || entry.raw().header() != owned.raw().header()
-            || entry.raw().bytes().as_ref().as_ptr() != owned.raw().bytes().as_ref().as_ptr()
-            || entry.raw().bytes().len() != owned.raw().bytes().len()
-        {
+        if !entry.same_source(owned) {
             return Err(Error::Invalid("private catalogue source association"));
         }
         if configuration.source().demux_open_result().is_some() {

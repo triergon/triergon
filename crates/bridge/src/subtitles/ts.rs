@@ -14,21 +14,16 @@ use triergon_playback::{Delivery, Event, Output, TrackKey, TsEvent};
 
 /// A PES taken from the player with its timestamps.
 #[derive(Debug)]
-pub(crate) struct TakenPes {
+pub(crate) struct TakenPes<T> {
     pub pes: Pes,
-    pub pts: Option<SourceTimestamp>,
-    pub dts: Option<SourceTimestamp>,
+    pub timing: T,
 }
 
 /// What the player delivered for the bound stream.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the PES moves from the player's output to the bridge by value, once per PES"
-)]
 #[derive(Debug)]
-pub(crate) enum Taken {
+pub(crate) enum Taken<T> {
     /// The next PES.
-    Pes(TakenPes),
+    Pes(TakenPes<T>),
     /// The fault the player reported for the stream in place of a PES it discarded.
     Discarded(Error),
 }
@@ -104,7 +99,7 @@ impl PesBinding {
     /// discarded, moved out of it; any other output is refused and stays there.
     #[cold]
     #[inline(never)]
-    fn discarded(&self, mailbox: &mut Option<Output>) -> Result<Option<Taken>> {
+    fn discarded<T>(&self, mailbox: &mut Option<Output>) -> Result<Option<Taken<T>>> {
         let Some(Event::Ts(TsEvent {
             source: TraceEvent::Diagnostic(fault),
             ..
@@ -122,8 +117,13 @@ impl PesBinding {
 
     /// Move the next PES of the bound stream out of `mailbox`, or the fault the
     /// player reported for the stream in place of one. An empty mailbox gives
-    /// `None`; a refused output stays in the mailbox.
-    pub(crate) fn take(&mut self, mailbox: &mut Option<Output>) -> Result<Option<Taken>> {
+    /// `None`; a refused packet or a failed time projection leaves the output in the
+    /// mailbox.
+    pub(crate) fn take<T>(
+        &mut self,
+        mailbox: &mut Option<Output>,
+        project: impl FnOnce(&Pes, Option<SourceTimestamp>, Option<SourceTimestamp>) -> Result<T>,
+    ) -> Result<Option<Taken<T>>> {
         let Some(output) = mailbox.as_ref() else {
             return Ok(None);
         };
@@ -174,17 +174,16 @@ impl PesBinding {
                 maximum: self.packet_limit,
             });
         }
-        // Taking the event and rebuilding refusals out of line raises subtitle counts by up to 0.83%.
-        let (pts, dts) = (*source_pts, *source_dts);
+        let timing = project(pes, *source_pts, *source_dts)?;
         let Some(Event::Ts(TsEvent {
             source: TraceEvent::Pes(pes),
             ..
         })) = mailbox.take().map(Output::into_event)
         else {
-            unreachable!("validated PES event")
+            return Err(Error::Internal("validated TS bridge PES disappeared"));
         };
         self.clock_epoch = Some(pes.epochs.clock);
-        Ok(Some(Taken::Pes(TakenPes { pes, pts, dts })))
+        Ok(Some(Taken::Pes(TakenPes { pes, timing })))
     }
 }
 
@@ -236,11 +235,10 @@ impl PesData {
         }
         while let Some(span) = spans.get(self.span) {
             let remaining = &span.as_ref()[self.offset..];
-            let take = work.take(remaining.len() as u64) as usize;
+            let take = super::copy_prefix(&mut self.data, remaining, work)?;
             if take == 0 && !remaining.is_empty() {
                 return Ok(None);
             }
-            self.data.try_extend_from_slice(&remaining[..take])?;
             if take == remaining.len() {
                 self.span += 1;
                 self.offset = 0;
@@ -248,6 +246,7 @@ impl PesData {
                 self.offset += take;
             }
         }
+        // The span total must match the PES length used to reserve storage.
         if self.data.len() != self.pes.payload_len {
             return Err(Error::Invalid("TS PES span length"));
         }

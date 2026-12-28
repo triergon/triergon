@@ -1,18 +1,29 @@
-//! Intended child of metadata. Builds the existing twelve-byte Node arena and
-//! opaque SharedDocument; every source/node/validation pass really resumes.
+//! Resumable parsing, validation and catalogue insertion for metadata documents.
 use super::{
     ATTACHMENTS, CHAPTERS, Catalogue, Document, INFO, Node, SharedDocument, TAGS, ascii, boolean,
     default_uint, master, unsigned, utf8,
 };
-use crate::ebml::ChildCursor;
+use crate::ebml::{ChildCursor, ChildStep, Occurrences};
+use crate::ids::{
+    ATTACHED_FILE, CHAP_PROCESS, CHAP_PROCESS_CODEC_ID, CHAP_PROCESS_COMMAND, CHAP_PROCESS_DATA,
+    CHAP_PROCESS_PRIVATE, CHAP_PROCESS_TIME, CHAP_STRING, CHAPTER_ATOM, CHAPTER_DISPLAY,
+    CHAPTER_FLAG_ENABLED, CHAPTER_FLAG_HIDDEN, CHAPTER_PHYSICAL_EQUIV, CHAPTER_SEGMENT_EDITION_UID,
+    CHAPTER_SEGMENT_UUID, CHAPTER_STRING_UID, CHAPTER_TIME_END, CHAPTER_TIME_START, CHAPTER_TRACK,
+    CHAPTER_UID, DATE_UTC, DURATION, EDITION_ENTRY, EDITION_FLAG_DEFAULT, EDITION_FLAG_HIDDEN,
+    EDITION_FLAG_ORDERED, EDITION_UID, FILE_DATA, FILE_DESCRIPTION, FILE_MEDIA_TYPE, FILE_NAME,
+    FILE_UID, MUXING_APP, NEXT_UUID, PREV_UUID, SEGMENT_UUID, SIMPLE_TAG, TAG, TAG_BINARY,
+    TAG_DEFAULT, TAG_LANGUAGE, TAG_LANGUAGE_BCP_47, TAG_NAME, TAG_STRING, TARGET_TYPE,
+    TARGET_TYPE_VALUE, TARGETS, TIMESTAMP_SCALE, TITLE, WRITING_APP,
+};
 use crate::step::check;
 use crate::{
     Error, Result, ebml,
     step::ParseStep,
-    storage::{SharedBytes, StorageVec, text::TextCheck},
+    storage::{SharedBytes, copy_vec::finish_growth, heap::Heap, text::TextCheck},
 };
 use std::{
     mem::size_of,
+    num::NonZeroU64,
     ops::Range,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -24,8 +35,16 @@ use triergon_core::{Budget, BudgetVec, Reservation, WorkBudget};
 /// stack index `d` is at nesting depth `d`.
 #[derive(Debug)]
 enum Frame {
-    Parse { node: u16, cursor: ChildCursor },
-    Validate { end: u16, context: Context },
+    Parse {
+        node: u16,
+        cursor: ChildCursor,
+        uid: u64,
+        seen_uid: bool,
+    },
+    Validate {
+        end: u16,
+        context: Context,
+    },
 }
 /// The bounds a chapter's start must lie in: the chapter ancestors up to the
 /// nearest Edition, and whether that Edition is ordered.
@@ -42,7 +61,7 @@ const NO_CONTEXT: Context = Context {
 };
 #[derive(Debug, Clone, Copy, Default)]
 struct Fields {
-    presence: u64,
+    presence: Occurrences<u64>,
     start: Option<u64>,
     end: Option<u64>,
     ordered: Option<u64>,
@@ -51,53 +70,53 @@ struct Fields {
 #[inline]
 const fn bit(id: u64) -> u64 {
     let index = match id {
-        0x61a7 => 0,
-        0x45b9 => 1,
-        0x7373 => 2,
-        0x46ae => 3,
-        0x466e => 4,
-        0x4660 => 5,
-        0x465c => 6,
-        0xb6 => 7,
-        0x73c4 => 8,
-        0x91 => 9,
-        0x92 => 10,
-        0x6ebc => 11,
-        0x6e67 => 12,
-        0x85 => 13,
-        0x67c8 => 14,
-        0x45a3 => 15,
-        0x4487 => 16,
-        0x4485 => 17,
-        0x6922 => 18,
-        0x6933 => 19,
-        0x2ad7b1 => 20,
-        0x4489 => 21,
-        0x4461 => 22,
-        0x7ba9 => 23,
-        0x4d80 => 24,
-        0x5741 => 25,
-        0x73a4 => 26,
-        0x3cb923 => 27,
-        0x3eb923 => 28,
-        0x467e => 29,
-        0x45bc => 30,
-        0x45bd => 31,
-        0x45db => 32,
-        0x45dd => 33,
-        0x5654 => 34,
-        0x98 => 35,
-        0x4598 => 36,
-        0x63c3 => 37,
-        0x8f => 38,
-        0x63c0 => 39,
-        0x68ca => 40,
-        0x63ca => 41,
-        0x447a => 42,
-        0x447b => 43,
-        0x4484 => 44,
-        0x6955 => 45,
-        0x450d => 46,
+        ATTACHED_FILE => 0,
+        EDITION_ENTRY => 1,
+        TAG => 2,
+        FILE_UID => 3,
+        FILE_NAME => 4,
+        FILE_MEDIA_TYPE => 5,
+        FILE_DATA => 6,
+        CHAPTER_ATOM => 7,
+        CHAPTER_UID => 8,
+        CHAPTER_TIME_START => 9,
+        CHAPTER_TIME_END => 10,
+        CHAPTER_SEGMENT_EDITION_UID => 11,
+        CHAPTER_SEGMENT_UUID => 12,
+        CHAP_STRING => 13,
+        SIMPLE_TAG => 14,
+        TAG_NAME => 15,
+        TAG_STRING => 16,
+        TAG_BINARY => 17,
+        CHAP_PROCESS_TIME => 18,
+        CHAP_PROCESS_DATA => 19,
+        TIMESTAMP_SCALE => 20,
+        DURATION => 21,
+        DATE_UTC => 22,
+        TITLE => 23,
+        MUXING_APP => 24,
+        WRITING_APP => 25,
+        SEGMENT_UUID => 26,
+        PREV_UUID => 27,
+        NEXT_UUID => 28,
+        FILE_DESCRIPTION => 29,
+        EDITION_UID => 30,
+        EDITION_FLAG_HIDDEN => 31,
+        EDITION_FLAG_DEFAULT => 32,
+        EDITION_FLAG_ORDERED => 33,
+        CHAPTER_STRING_UID => 34,
+        CHAPTER_FLAG_HIDDEN => 35,
+        CHAPTER_FLAG_ENABLED => 36,
+        CHAPTER_PHYSICAL_EQUIV => 37,
+        CHAPTER_TRACK => 38,
+        TARGETS => 39,
+        TARGET_TYPE_VALUE => 40,
+        TARGET_TYPE => 41,
+        TAG_LANGUAGE => 42,
+        TAG_LANGUAGE_BCP_47 => 43,
+        TAG_DEFAULT => 44,
+        CHAP_PROCESS_CODEC_ID => 45,
+        CHAP_PROCESS_PRIVATE => 46,
         _ => return 0,
     };
     1 << index
@@ -119,30 +138,77 @@ fn singleton_mask(id: u64) -> u64 {
         INFO => {
             const {
                 field_mask(&[
-                    0x2ad7b1, 0x4489, 0x4461, 0x7ba9, 0x4d80, 0x5741, 0x73a4, 0x3cb923, 0x3eb923,
+                    TIMESTAMP_SCALE,
+                    DURATION,
+                    DATE_UTC,
+                    TITLE,
+                    MUXING_APP,
+                    WRITING_APP,
+                    SEGMENT_UUID,
+                    PREV_UUID,
+                    NEXT_UUID,
                 ])
             }
         }
-        0x61a7 => const { field_mask(&[0x46ae, 0x466e, 0x4660, 0x467e, 0x465c]) },
-        0x45b9 => const { field_mask(&[0x45bc, 0x45bd, 0x45db, 0x45dd]) },
-        0xb6 => {
+        ATTACHED_FILE => {
             const {
                 field_mask(&[
-                    0x73c4, 0x5654, 0x91, 0x92, 0x98, 0x4598, 0x6e67, 0x6ebc, 0x63c3, 0x8f,
+                    FILE_UID,
+                    FILE_NAME,
+                    FILE_MEDIA_TYPE,
+                    FILE_DESCRIPTION,
+                    FILE_DATA,
                 ])
             }
         }
-        0x80 => const { field_mask(&[0x85]) },
-        0x7373 => const { field_mask(&[0x63c0]) },
-        0x63c0 => const { field_mask(&[0x68ca, 0x63ca]) },
-        0x67c8 => const { field_mask(&[0x45a3, 0x447a, 0x447b, 0x4484, 0x4487, 0x4485]) },
-        0x6944 => const { field_mask(&[0x6955, 0x450d]) },
-        0x6911 => const { field_mask(&[0x6922, 0x6933]) },
+        EDITION_ENTRY => {
+            const {
+                field_mask(&[
+                    EDITION_UID,
+                    EDITION_FLAG_HIDDEN,
+                    EDITION_FLAG_DEFAULT,
+                    EDITION_FLAG_ORDERED,
+                ])
+            }
+        }
+        CHAPTER_ATOM => {
+            const {
+                field_mask(&[
+                    CHAPTER_UID,
+                    CHAPTER_STRING_UID,
+                    CHAPTER_TIME_START,
+                    CHAPTER_TIME_END,
+                    CHAPTER_FLAG_HIDDEN,
+                    CHAPTER_FLAG_ENABLED,
+                    CHAPTER_SEGMENT_UUID,
+                    CHAPTER_SEGMENT_EDITION_UID,
+                    CHAPTER_PHYSICAL_EQUIV,
+                    CHAPTER_TRACK,
+                ])
+            }
+        }
+        CHAPTER_DISPLAY => const { field_mask(&[CHAP_STRING]) },
+        TAG => const { field_mask(&[TARGETS]) },
+        TARGETS => const { field_mask(&[TARGET_TYPE_VALUE, TARGET_TYPE]) },
+        SIMPLE_TAG => {
+            const {
+                field_mask(&[
+                    TAG_NAME,
+                    TAG_LANGUAGE,
+                    TAG_LANGUAGE_BCP_47,
+                    TAG_DEFAULT,
+                    TAG_STRING,
+                    TAG_BINARY,
+                ])
+            }
+        }
+        CHAP_PROCESS => const { field_mask(&[CHAP_PROCESS_CODEC_ID, CHAP_PROCESS_PRIVATE]) },
+        CHAP_PROCESS_COMMAND => const { field_mask(&[CHAP_PROCESS_TIME, CHAP_PROCESS_DATA]) },
         _ => 0,
     }
 }
 fn require(fields: Fields, ids: &[u64]) -> Result<()> {
-    if ids.iter().any(|id| fields.presence & bit(*id) == 0) {
+    if ids.iter().any(|id| !fields.presence.contains_any(bit(*id))) {
         Err(Error::Invalid("missing metadata field"))
     } else {
         Ok(())
@@ -150,22 +216,78 @@ fn require(fields: Fields, ids: &[u64]) -> Result<()> {
 }
 #[derive(Debug, Clone, Copy)]
 enum Phase {
+    /// Reserve storage for the document owner.
     Owner,
+    /// Reserve or grow the node arena.
     NodeReserve,
+    /// Append the pending node to the arena.
     NodeAppend,
+    /// Dispatch the node by its schema type.
     NodeKind,
+    /// Validate a node's text payload.
     Text,
+    /// Walk the next child and record its source extent.
     Parse,
+    /// Select the next master to validate.
     ValidateStart,
+    /// Collect fields and child counts for the current master.
     ValidateChildren,
+    /// Enforce schema and value rules for the current master.
     ValidateRules,
+    /// Validate the chapter's position within its ancestors.
     ValidateContext,
+    /// Reserve scratch storage for UID validation.
     UidReserve,
+    /// Collect the UIDs of one element type.
     UidFill,
+    /// Sort collected UIDs for duplicate detection.
     UidSort,
+    /// Check adjacent UIDs for equality.
     UidCheck,
+    /// Publish the validated document.
     Finish,
+    /// Report completion.
     Done,
+}
+#[derive(Debug)]
+enum LeafCheck {
+    Text(TextCheck),
+    Repeated(DuplicateLeaf),
+}
+#[derive(Debug)]
+struct DuplicateLeaf {
+    next: usize,
+    reason: &'static str,
+}
+impl DuplicateLeaf {
+    #[cold]
+    #[inline(never)]
+    fn step(
+        &mut self,
+        nodes: &mut [Node],
+        index: u16,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        let index = usize::from(index);
+        while self.next < index {
+            check(cancel)?;
+            if !work.try_charge(1) {
+                return Ok(false);
+            }
+            let sibling = nodes[self.next];
+            if sibling.id == nodes[index].id {
+                nodes[index].next = u16::try_from(nodes.len()).map_err(|_| Error::Overflow)?;
+                return Ok(true);
+            }
+            let following = usize::from(sibling.next);
+            if following <= self.next {
+                return Err(Error::Internal("incomplete metadata sibling"));
+            }
+            self.next = following;
+        }
+        Err(Error::Invalid(self.reason))
+    }
 }
 #[derive(Debug)]
 pub(crate) struct DocumentJob {
@@ -178,18 +300,18 @@ pub(crate) struct DocumentJob {
     source_offset: Option<u64>,
     nodes: BudgetVec<Node>,
     owner: Reservation,
-    /// The larger node arena and how many nodes it holds so far; the copy finishes
+    /// The larger node arena, holding the nodes copied so far; the copy finishes
     /// before the phase goes on.
-    growth: Option<(BudgetVec<Node>, usize)>,
+    growth: Option<BudgetVec<Node>>,
     // The node being admitted, its payload and its index once appended.
     pending: Node,
     pending_range: Range<usize>,
     pending_index: u16,
-    // Matching the top of a sliced live stack costs up to 1.007% more instructions.
+    // Separate parse and validation stacks add 8.11% on negative block times.
     stack: [Option<Frame>; 65],
     stack_len: usize,
     attachment_bytes: usize,
-    text: TextCheck,
+    leaf: LeafCheck,
     // The context the Edition or chapter that ValidateRules passed opens.
     opened: Context,
     phase: Phase,
@@ -203,11 +325,10 @@ pub(crate) struct DocumentJob {
     uid_kind: usize,
     uid_at: usize,
     heap: Heap,
-    timestamp_scale: Option<u64>,
+    timestamp_scale: Option<NonZeroU64>,
     failed: bool,
 }
-/// The four existing document resource policies travel as one explicit record.
-/// Source identity/location and retained storage still use the caller's pool.
+/// Bounds for metadata documents and attachment payloads.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DocumentLimits {
     pub node_limit: usize,
@@ -230,12 +351,12 @@ impl DocumentJob {
             attachment_limit,
         } = limits;
         if !matches!(kind, INFO | ATTACHMENTS | CHAPTERS | TAGS) {
-            return Err(Error::Invalid("metadata document type"));
+            return Err(Error::Internal("metadata document type"));
         }
         if !raw.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        u32::try_from(raw.len()).map_err(|_| Error::Policy("metadata offset space"))?;
+        u32::try_from(raw.len()).map_err(|_| Error::Overflow)?;
         let end = raw.len();
         Ok(Self {
             raw,
@@ -259,7 +380,7 @@ impl DocumentJob {
             stack: std::array::from_fn(|_| None),
             stack_len: 0,
             attachment_bytes: 0,
-            text: TextCheck::default(),
+            leaf: LeafCheck::Text(TextCheck::default()),
             opened: NO_CONTEXT,
             phase: Phase::Owner,
             validate: 0,
@@ -275,9 +396,6 @@ impl DocumentJob {
             timestamp_scale: None,
             failed: false,
         })
-    }
-    pub(crate) fn timestamp_scale(&self) -> Option<u64> {
-        self.timestamp_scale
     }
     fn retained_with_capacity(&self, capacity: usize) -> Result<usize> {
         capacity
@@ -297,14 +415,11 @@ impl DocumentJob {
         let Some(size) = head.size else {
             return Err(Error::Invalid("unknown metadata child size"));
         };
-        let start = at.checked_add(head.len).ok_or(Error::Overflow)?;
-        let end = start
-            .checked_add(usize::try_from(size).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        if end > raw.len() {
+        let start = at + head.len;
+        if size > (raw.len() - start) as u64 {
             return Err(Error::Truncated);
         }
-        Ok(start..end)
+        Ok(start..start + size as usize)
     }
     fn uint(&self, raw: &[u8], index: usize) -> Result<u64> {
         let value = &raw[self.range(raw, index)?];
@@ -324,53 +439,32 @@ impl DocumentJob {
         let id = u64::from(self.nodes.as_slice()[child].id);
         let field = bit(id);
         // A child that may occur once counts at its first occurrence (RFC 8794 §12).
-        if fields.presence & singletons & field != 0 {
+        if fields.presence.contains_any(singletons & field) {
             return Ok(());
         }
-        fields.presence |= field;
+        fields.presence.insert(field);
         match id {
-            0x91 => fields.start = Some(self.uint(raw, child)?),
-            0x92 => fields.end = Some(self.uint(raw, child)?),
-            0x45dd => fields.ordered = Some(self.uint(raw, child)?),
+            CHAPTER_TIME_START => fields.start = Some(self.uint(raw, child)?),
+            CHAPTER_TIME_END => fields.end = Some(self.uint(raw, child)?),
+            EDITION_FLAG_ORDERED => fields.ordered = Some(self.uint(raw, child)?),
             _ => (),
         }
         Ok(())
     }
     /// The context of the innermost Edition or chapter being validated.
     fn validation_context(&self) -> Result<Context> {
-        if self.stack_len == 0 {
-            return Ok(NO_CONTEXT);
+        match self.stack[..self.stack_len].last() {
+            None => Ok(NO_CONTEXT),
+            Some(Some(Frame::Validate { context, .. })) => Ok(*context),
+            _ => Err(Error::Internal("missing metadata validation context")),
         }
-        let Some(Frame::Validate { context, .. }) = &self.stack[self.stack_len - 1] else {
-            return Err(Error::Invalid("missing metadata validation context"));
-        };
-        Ok(*context)
     }
     pub(crate) fn step(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SharedDocument>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "metadata job requires replacement after error",
-            ));
-        }
-        let result = self.advance(work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     /// Runs the phases from a local copy of the phase, so that one node's
     /// transitions dispatch from a register, and stores it on every return.
@@ -382,8 +476,47 @@ impl DocumentJob {
         let mut phase = self.phase;
         let result = self.run(&mut phase, work, cancel);
         self.phase = phase;
-        result
+        match result {
+            Err(Error::Invalid(reason))
+                if matches!(phase, Phase::NodeKind)
+                    || matches!(phase, Phase::Text) && matches!(self.leaf, LeafCheck::Text(_)) =>
+            {
+                self.try_repeated_leaf(reason, work, cancel)
+            }
+            other => other,
+        }
     }
+
+    // Check sibling occurrences only when a leaf value cannot be decoded.
+    // A per-child occurrence mask adds up to 5.27697% media instructions.
+    #[cold]
+    #[inline(never)]
+    fn try_repeated_leaf(
+        &mut self,
+        reason: &'static str,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<SharedDocument>> {
+        let node = self.nodes.as_slice()[usize::from(self.pending_index)];
+        let parent = usize::from(node.parent);
+        if let Some(container) = self.nodes.as_slice().get(parent)
+            && singleton_mask(u64::from(container.id)) & bit(u64::from(node.id)) != 0
+        {
+            let mut proof = DuplicateLeaf {
+                next: parent + 1,
+                reason,
+            };
+            if proof.step(self.nodes.as_mut_slice(), self.pending_index, work, cancel)? {
+                self.phase = Phase::Parse;
+            } else {
+                self.leaf = LeafCheck::Repeated(proof);
+                self.phase = Phase::Text;
+            }
+            return Ok(ParseStep::Yield);
+        }
+        Err(Error::Invalid(reason))
+    }
+
     // Extracting the node-kind and rule phases into inline functions costs up to 15.064% more instructions.
     fn run(
         &mut self,
@@ -393,21 +526,8 @@ impl DocumentJob {
     ) -> Result<ParseStep<SharedDocument>> {
         let raw: &[u8] = &self.raw;
         'document: loop {
-            if let Some((replacement, copied)) = &mut self.growth {
-                check(cancel)?;
-                if *copied < self.nodes.len() {
-                    let count = work.take((self.nodes.len() - *copied).min(64) as u64) as usize;
-                    if count == 0 {
-                        return Ok(ParseStep::Yield);
-                    }
-                    replacement
-                        .try_extend_from_slice(&self.nodes.as_slice()[*copied..*copied + count])?;
-                    *copied += count;
-                    continue;
-                }
-                if let Some((replacement, _)) = self.growth.take() {
-                    self.nodes = replacement;
-                }
+            if !finish_growth(&mut self.nodes, &mut self.growth, work, cancel)? {
+                return Ok(ParseStep::Yield);
             }
             loop {
                 check(cancel)?;
@@ -445,16 +565,14 @@ impl DocumentJob {
                                 n.checked_add(size_of::<Document>() + 2 * size_of::<usize>())
                             })
                             .ok_or(Error::Overflow)?;
-                        if lower > self.storage_limit {
-                            return Err(Error::Policy("metadata retained storage"));
-                        }
+                        crate::step::check_byte_limit(lower, self.storage_limit)?;
                         let mut replacement = BudgetVec::new(&self.pool);
                         replacement.try_reserve_exact(target)?;
-                        if self.retained_with_capacity(replacement.capacity())? > self.storage_limit
-                        {
-                            return Err(Error::Policy("metadata retained storage"));
-                        }
-                        self.growth = Some((replacement, 0));
+                        crate::step::check_byte_limit(
+                            self.retained_with_capacity(replacement.capacity())?,
+                            self.storage_limit,
+                        )?;
+                        self.growth = Some(replacement);
                         *phase = Phase::NodeAppend;
                         continue 'document;
                     }
@@ -462,8 +580,8 @@ impl DocumentJob {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        self.pending_index = u16::try_from(self.nodes.len())
-                            .map_err(|_| Error::Policy("metadata index space"))?;
+                        self.pending_index =
+                            u16::try_from(self.nodes.len()).map_err(|_| Error::Overflow)?;
                         self.nodes
                             .try_push(self.pending)
                             .map_err(|error| error.error)?;
@@ -483,6 +601,13 @@ impl DocumentJob {
                             self.stack[self.stack_len] = Some(Frame::Parse {
                                 node: self.pending_index,
                                 cursor: ChildCursor::new(self.pending_range.clone()),
+                                uid: match id {
+                                    ATTACHED_FILE => FILE_UID,
+                                    CHAPTER_ATOM => CHAPTER_UID,
+                                    EDITION_ENTRY => EDITION_UID,
+                                    _ => 0,
+                                },
+                                seen_uid: false,
                             });
                             self.stack_len += 1;
                             *phase = Phase::Parse;
@@ -495,32 +620,39 @@ impl DocumentJob {
                             } else {
                                 ebml::uint(payload)?
                             };
-                            if id == 0x2ad7b1
+                            if id == TIMESTAMP_SCALE
                                 && self.timestamp_scale.is_none()
                                 && self.nodes.as_slice()[index].parent == 0
                                 && u64::from(self.nodes.as_slice()[0].id) == INFO
                             {
-                                self.timestamp_scale = Some(value);
+                                self.timestamp_scale = Some(
+                                    NonZeroU64::new(value)
+                                        .ok_or(Error::Invalid("zero TimestampScale"))?,
+                                );
                             }
                             if boolean(id) && value > 1 {
                                 return Err(Error::Invalid("metadata boolean"));
                             }
-                            if matches!(id, 0x46ae | 0x73c4 | 0x45bc | 0x6ebc | 0x68ca)
-                                && value == 0
+                            if matches!(
+                                id,
+                                FILE_UID
+                                    | CHAPTER_UID
+                                    | EDITION_UID
+                                    | CHAPTER_SEGMENT_EDITION_UID
+                                    | TARGET_TYPE_VALUE
+                            ) && value == 0
                             {
                                 return Err(Error::Invalid("zero metadata UID/type"));
                             }
-                            if id == 0x6922 && value > 2 {
+                            if id == CHAP_PROCESS_TIME && value > 2 {
                                 return Err(Error::Invalid("chapter process time"));
                             }
                         }
-                        // Every scalar is visited here once. Count UID namespaces
-                        // now, while retaining the original post-validation
-                        // workspace admission and complete duplicate checks.
+                        // Count the UID namespaces that need duplicate validation.
                         let uid_kind = match id {
-                            0x46ae => 1,
-                            0x73c4 => 2,
-                            0x45bc => 4,
+                            FILE_UID => 1,
+                            CHAPTER_UID => 2,
+                            EDITION_UID => 4,
                             _ => 0,
                         };
                         if uid_kind != 0 {
@@ -528,42 +660,34 @@ impl DocumentJob {
                                 self.uid_count.checked_add(1).ok_or(Error::Overflow)?;
                             self.uid_kinds |= uid_kind;
                         }
-                        if id == 0x4489 {
-                            let value = match payload.len() {
-                                0 => 0.,
-                                4 => f64::from(f32::from_be_bytes(
-                                    payload
-                                        .try_into()
-                                        .map_err(|_| Error::Invalid("metadata float width"))?,
-                                )),
-                                8 => f64::from_be_bytes(
-                                    payload
-                                        .try_into()
-                                        .map_err(|_| Error::Invalid("metadata float width"))?,
-                                ),
-                                _ => return Err(Error::Invalid("metadata float width")),
-                            };
+                        if id == DURATION {
+                            let value = ebml::float(payload, 0., "metadata float width")?;
                             if !value.is_finite() || value <= 0. {
                                 return Err(Error::Invalid("Segment duration range"));
                             }
                         }
-                        if id == 0x4461 && !matches!(payload.len(), 0 | 8) {
+                        if id == DATE_UTC && !matches!(payload.len(), 0 | 8) {
                             return Err(Error::Invalid("DateUTC width"));
                         }
-                        if id == 0x6e67 && payload.len() != 16 {
+                        if id == CHAPTER_SEGMENT_UUID && payload.len() != 16 {
                             return Err(Error::Invalid("chapter SegmentUUID length"));
                         }
-                        if id == 0x465c {
+                        if id == FILE_DATA {
                             self.attachment_bytes = self
                                 .attachment_bytes
                                 .checked_add(payload.len())
                                 .ok_or(Error::Overflow)?;
-                            if self.attachment_bytes > self.attachment_limit {
-                                return Err(Error::Policy("attachment payload bytes"));
-                            }
+                            crate::step::check_byte_limit(
+                                self.attachment_bytes,
+                                self.attachment_limit,
+                            )?;
                         }
                         if utf8(id) || ascii(id) {
-                            self.text = TextCheck::new(raw, self.pending_range.clone(), ascii(id))?;
+                            self.leaf = LeafCheck::Text(TextCheck::new(
+                                raw,
+                                self.pending_range.clone(),
+                                ascii(id),
+                            )?);
                             *phase = Phase::Text;
                         } else {
                             let next =
@@ -572,28 +696,43 @@ impl DocumentJob {
                             *phase = Phase::Parse;
                         }
                     }
-                    Phase::Text => match self.text.step(raw, work, cancel)? {
-                        ParseStep::Event(_) => {
-                            let next =
-                                u16::try_from(self.nodes.len()).map_err(|_| Error::Overflow)?;
-                            self.nodes.as_mut_slice()[usize::from(self.pending_index)].next = next;
+                    Phase::Text => match &mut self.leaf {
+                        LeafCheck::Text(text) => match text.step(raw, work, cancel)? {
+                            ParseStep::Event(_) => {
+                                let next =
+                                    u16::try_from(self.nodes.len()).map_err(|_| Error::Overflow)?;
+                                self.nodes.as_mut_slice()[usize::from(self.pending_index)].next =
+                                    next;
+                                *phase = Phase::Parse;
+                            }
+                            other => return crate::step::pending(other),
+                        },
+                        LeafCheck::Repeated(proof) => {
+                            if !proof.step(
+                                self.nodes.as_mut_slice(),
+                                self.pending_index,
+                                work,
+                                cancel,
+                            )? {
+                                return Ok(ParseStep::Yield);
+                            }
                             *phase = Phase::Parse;
                         }
-                        other => return crate::step::pending(other),
                     },
                     Phase::Parse => {
-                        let Some(Frame::Parse { node, cursor }) =
-                            &mut self.stack[self.stack_len - 1]
+                        let Some(Some(Frame::Parse {
+                            node,
+                            cursor,
+                            uid,
+                            seen_uid,
+                        })) = self.stack[..self.stack_len].last_mut()
                         else {
-                            return Err(Error::Invalid("missing metadata parse frame"));
+                            return Err(Error::Internal("missing metadata parse frame"));
                         };
                         match cursor.step(raw, work, cancel) {
-                            Err(Error::Invalid("unknown size inside metadata")) => {
-                                return Err(Error::Invalid("unknown metadata child size"));
-                            }
                             Err(error) => return Err(error),
-                            Ok(ParseStep::Yield) => return Ok(ParseStep::Yield),
-                            Ok(ParseStep::Event(None)) => {
+                            Ok(ChildStep::Yield) => return Ok(ParseStep::Yield),
+                            Ok(ChildStep::End) => {
                                 if !work.try_charge(1) {
                                     return Ok(ParseStep::Yield);
                                 }
@@ -607,9 +746,13 @@ impl DocumentJob {
                                     *phase = Phase::ValidateStart;
                                 }
                             }
-                            Ok(ParseStep::Event(Some(child))) => {
+                            Ok(ChildStep::Child(child)) => {
+                                let mut id = child.id as u32;
+                                if child.id == *uid && std::mem::replace(seen_uid, true) {
+                                    id |= super::REPEATED_UID;
+                                }
                                 self.pending = Node {
-                                    id: child.id as u32,
+                                    id,
                                     header: child.header as u32,
                                     next: 0,
                                     parent: *node,
@@ -617,7 +760,6 @@ impl DocumentJob {
                                 self.pending_range = child.payload;
                                 *phase = Phase::NodeReserve;
                             }
-                            _ => return Err(Error::Invalid("invalid metadata parse transition")),
                         }
                     }
                     Phase::ValidateStart => {
@@ -630,10 +772,9 @@ impl DocumentJob {
                             };
                             continue;
                         }
-                        if self.stack_len != 0 {
-                            let Some(Frame::Validate { end, .. }) = &self.stack[self.stack_len - 1]
-                            else {
-                                return Err(Error::Invalid("missing metadata validation context"));
+                        if let Some(frame) = self.stack[..self.stack_len].last() {
+                            let Some(Frame::Validate { end, .. }) = frame else {
+                                return Err(Error::Internal("missing metadata validation context"));
                             };
                             if usize::from(*end) <= self.validate {
                                 if !work.try_charge(1) {
@@ -693,34 +834,44 @@ impl DocumentJob {
                         let id = u64::from(self.nodes.as_slice()[self.validate].id);
                         let fields = self.fields;
                         match id {
-                            ATTACHMENTS => require(fields, &[0x61a7])?,
-                            CHAPTERS => require(fields, &[0x45b9])?,
-                            TAGS => require(fields, &[0x7373])?,
-                            0x61a7 => require(fields, &[0x46ae, 0x466e, 0x4660, 0x465c])?,
-                            0x45b9 => {
-                                require(fields, &[0xb6])?;
+                            ATTACHMENTS => require(fields, &[ATTACHED_FILE])?,
+                            CHAPTERS => require(fields, &[EDITION_ENTRY])?,
+                            TAGS => require(fields, &[TAG])?,
+                            ATTACHED_FILE => {
+                                require(
+                                    fields,
+                                    &[FILE_UID, FILE_NAME, FILE_MEDIA_TYPE, FILE_DATA],
+                                )?;
+                            }
+                            EDITION_ENTRY => {
+                                require(fields, &[CHAPTER_ATOM])?;
                                 self.opened = Context {
                                     ordered: fields.ordered == Some(1),
                                     ..NO_CONTEXT
                                 };
                             }
-                            0xb6 => {
-                                require(fields, &[0x73c4])?;
+                            CHAPTER_ATOM => {
+                                require(fields, &[CHAPTER_UID])?;
                                 let Some(start) = fields.start else {
                                     return Err(Error::Invalid("missing metadata field"));
                                 };
                                 if fields.end.is_some_and(|end| end < start) {
                                     return Err(Error::Invalid("chapter time range"));
                                 }
-                                if fields.presence & bit(0x6ebc) != 0 {
-                                    require(fields, &[0x6e67])?;
+                                if fields
+                                    .presence
+                                    .contains_any(bit(CHAPTER_SEGMENT_EDITION_UID))
+                                {
+                                    require(fields, &[CHAPTER_SEGMENT_UUID])?;
                                 }
                                 let context = self.validation_context()?;
                                 if start < context.lower || start > context.upper {
                                     return Err(Error::Invalid("nested chapter time range"));
                                 }
-                                if context.ordered && fields.presence & bit(0xb6) == 0 {
-                                    require(fields, &[0x92])?;
+                                if context.ordered
+                                    && !fields.presence.contains_any(bit(CHAPTER_ATOM))
+                                {
+                                    require(fields, &[CHAPTER_TIME_END])?;
                                 }
                                 self.opened = Context {
                                     lower: context.lower.max(start),
@@ -728,20 +879,22 @@ impl DocumentJob {
                                     ordered: context.ordered,
                                 };
                             }
-                            0x80 => require(fields, &[0x85])?,
-                            0x7373 => require(fields, &[0x67c8])?,
-                            0x67c8 => {
-                                require(fields, &[0x45a3])?;
-                                if fields.presence & bit(0x4487) != 0
-                                    && fields.presence & bit(0x4485) != 0
+                            CHAPTER_DISPLAY => require(fields, &[CHAP_STRING])?,
+                            TAG => require(fields, &[SIMPLE_TAG])?,
+                            SIMPLE_TAG => {
+                                require(fields, &[TAG_NAME])?;
+                                if fields.presence.contains_any(bit(TAG_STRING))
+                                    && fields.presence.contains_any(bit(TAG_BINARY))
                                 {
                                     return Err(Error::Invalid("text and binary tag"));
                                 }
                             }
-                            0x6911 => require(fields, &[0x6922, 0x6933])?,
+                            CHAP_PROCESS_COMMAND => {
+                                require(fields, &[CHAP_PROCESS_TIME, CHAP_PROCESS_DATA])?;
+                            }
                             _ => (),
                         }
-                        if matches!(id, 0x45b9 | 0xb6)
+                        if matches!(id, EDITION_ENTRY | CHAPTER_ATOM)
                             && usize::from(self.nodes.as_slice()[self.validate].next)
                                 > self.validate + 1
                         {
@@ -775,18 +928,14 @@ impl DocumentJob {
                             .uid_count
                             .checked_mul(size_of::<u64>())
                             .ok_or(Error::Overflow)?;
-                        if self
-                            .retained_with_capacity(self.nodes.capacity())?
-                            .checked_add(workspace)
-                            .ok_or(Error::Overflow)?
-                            > self.storage_limit
-                        {
-                            return Err(Error::Policy("metadata validation storage"));
-                        }
+                        crate::step::check_byte_limit(
+                            self.retained_with_capacity(self.nodes.capacity())?
+                                .checked_add(workspace)
+                                .ok_or(Error::Overflow)?,
+                            self.storage_limit,
+                        )?;
                         self.uids.try_reserve_exact(self.uid_count)?;
-                        // The completed count proves which independent UID namespaces
-                        // are populated. Keep the original full-u64 arena and kind
-                        // order; absent kinds need no second walk of every node.
+                        // Start with the first populated UID namespace.
                         self.uid_kind = self.uid_kinds.trailing_zeros() as usize;
                         self.uid_at = 0;
                         *phase = Phase::UidFill;
@@ -794,7 +943,7 @@ impl DocumentJob {
                     Phase::UidFill => {
                         // One charged visit and one cancellation check per node, as
                         // one outer iteration per node would do, without re-dispatch.
-                        let kind = [0x46ae, 0x73c4, 0x45bc][self.uid_kind];
+                        let kind = [FILE_UID, CHAPTER_UID, EDITION_UID][self.uid_kind];
                         let mut first = true;
                         while self.uid_at < self.nodes.len() {
                             if !first {
@@ -856,7 +1005,7 @@ impl DocumentJob {
                             std::mem::replace(&mut self.owner, Reservation::empty(&self.pool));
                         let document = Document {
                             raw: self.raw.clone(),
-                            nodes: StorageVec(nodes),
+                            nodes,
                             attachment_bytes: self.attachment_bytes,
                             source_offset: self.source_offset,
                             _pool: self.pool.clone(),
@@ -872,151 +1021,49 @@ impl DocumentJob {
     }
 }
 
-/// Own specification-level heapsort of scalar UID workspace. No sorted order is
-/// exported: it proves duplicate rejection only. At most one bounded heap move
-/// and two comparisons occur per work unit; no std whole-vector sort is hidden.
-#[derive(Debug, Clone, Copy)]
-enum HeapPhase {
-    Build,
-    Sift {
-        root: usize,
-        end: usize,
-        building: bool,
-    },
-    Extract,
-    Done,
-}
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Heap {
-    build: usize,
-    end: usize,
-    phase: HeapPhase,
-}
-impl Heap {
-    pub(crate) fn new(len: usize) -> Self {
-        Self {
-            build: len / 2,
-            end: len,
-            phase: HeapPhase::Build,
-        }
-    }
-    pub(crate) fn step(
-        &mut self,
-        values: &mut [u64],
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
-        // The phase stays local while the sort runs and is stored on every return.
-        let mut phase = self.phase;
-        let result = self.run(&mut phase, values, work, cancel);
-        self.phase = phase;
-        result
-    }
-    fn run(
-        &mut self,
-        phase: &mut HeapPhase,
-        values: &mut [u64],
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
-        loop {
-            check(cancel)?;
-            match *phase {
-                HeapPhase::Build => {
-                    if self.build == 0 {
-                        *phase = HeapPhase::Extract;
-                        continue;
-                    }
-                    if !work.try_charge(1) {
-                        return Ok(false);
-                    }
-                    self.build -= 1;
-                    *phase = HeapPhase::Sift {
-                        root: self.build,
-                        end: values.len(),
-                        building: true,
-                    };
-                }
-                HeapPhase::Sift {
-                    root,
-                    end,
-                    building,
-                } => {
-                    let left = root
-                        .checked_mul(2)
-                        .and_then(|n| n.checked_add(1))
-                        .ok_or(Error::Overflow)?;
-                    if left >= end {
-                        *phase = if building {
-                            HeapPhase::Build
-                        } else {
-                            HeapPhase::Extract
-                        };
-                        continue;
-                    }
-                    if !work.try_charge(1) {
-                        return Ok(false);
-                    }
-                    let child = if left + 1 < end && values[left + 1] > values[left] {
-                        left + 1
-                    } else {
-                        left
-                    };
-                    if values[child] > values[root] {
-                        values.swap(root, child);
-                        *phase = HeapPhase::Sift {
-                            root: child,
-                            end,
-                            building,
-                        };
-                    } else {
-                        *phase = if building {
-                            HeapPhase::Build
-                        } else {
-                            HeapPhase::Extract
-                        };
-                    }
-                }
-                HeapPhase::Extract => {
-                    if self.end <= 1 {
-                        *phase = HeapPhase::Done;
-                        continue;
-                    }
-                    if !work.try_charge(1) {
-                        return Ok(false);
-                    }
-                    self.end -= 1;
-                    values.swap(0, self.end);
-                    *phase = HeapPhase::Sift {
-                        root: 0,
-                        end: self.end,
-                        building: false,
-                    };
-                }
-                HeapPhase::Done => return Ok(true),
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct CatalogueCommit {
     pub document: SharedDocument,
     pub structural_bytes: usize,
-    pub timestamp_scale: Option<u64>,
+    pub timestamp_scale: Option<NonZeroU64>,
+}
+
+/// The next catalogue capacity, if inserting requires an allocation. One document at
+/// a time: the storage limit counts the capacity, and there are few documents.
+#[inline(always)]
+fn catalogue_growth(catalogue: &Catalogue, storage_limit: usize) -> Result<Option<usize>> {
+    const MAX_DOCUMENTS: usize = 256;
+    let documents = catalogue.documents.len();
+    if documents >= MAX_DOCUMENTS {
+        return Err(Error::Policy("metadata documents"));
+    }
+    if documents < catalogue.documents.capacity() {
+        return Ok(None);
+    }
+    let target = documents.checked_add(1).ok_or(Error::Overflow)?;
+    let pointers = target
+        .checked_mul(size_of::<SharedDocument>())
+        .ok_or(Error::Overflow)?;
+    crate::step::check_byte_limit(
+        catalogue
+            .retained
+            .checked_add(pointers)
+            .ok_or(Error::Overflow)?,
+        storage_limit,
+    )?;
+    Ok(Some(target))
 }
 
 #[derive(Debug)]
 pub(crate) struct CataloguePrepareJob {
+    // The larger list, holding the documents copied so far.
     replacement: Option<BudgetVec<SharedDocument>>,
-    at: usize,
     ready: bool,
 }
 impl CataloguePrepareJob {
     pub(crate) fn new() -> Self {
         Self {
             replacement: None,
-            at: 0,
             ready: false,
         }
     }
@@ -1030,73 +1077,56 @@ impl CataloguePrepareJob {
         loop {
             check(cancel)?;
             if self.ready {
-                return Ok(ParseStep::Event(
-                    limits
-                        .metadata_storage_bytes
-                        .checked_sub(catalogue.retained_bytes())
-                        .ok_or(Error::Policy("metadata retained storage"))?,
-                ));
-            }
-            let copied = self.at == catalogue.documents.len();
-            if let Some(replacement) = self.replacement.take_if(|_| copied) {
-                catalogue.documents = StorageVec(replacement);
-                self.ready = true;
-                continue;
+                return Ok(ParseStep::Event(crate::step::byte_allowance(
+                    limits.metadata_storage_bytes,
+                    catalogue.retained_bytes(),
+                )?));
             }
             if let Some(replacement) = &mut self.replacement {
+                let Some(document) = catalogue.documents.get(replacement.len()) else {
+                    std::mem::swap(&mut catalogue.documents, replacement);
+                    self.replacement = None;
+                    self.ready = true;
+                    continue;
+                };
                 if !work.try_charge(1) {
                     return Ok(ParseStep::Yield);
                 }
                 replacement
-                    .try_push(catalogue.documents[self.at].clone())
+                    .try_push(document.clone())
                     .map_err(|e| e.error)?;
-                self.at += 1;
                 continue;
             }
             if !work.try_charge(1) {
                 return Ok(ParseStep::Yield);
             }
-            if catalogue.documents.len() >= 256 {
-                return Err(Error::Policy("metadata documents"));
-            }
-            if catalogue.documents.len() < catalogue.documents.capacity() {
+            let Some(target) = catalogue_growth(catalogue, limits.metadata_storage_bytes)? else {
                 self.ready = true;
                 continue;
-            }
-            let target = catalogue
-                .documents
-                .len()
-                .checked_add(1)
-                .ok_or(Error::Overflow)?;
-            let pointers = target
-                .checked_mul(size_of::<SharedDocument>())
-                .ok_or(Error::Overflow)?;
-            if catalogue
-                .retained
-                .checked_add(pointers)
-                .ok_or(Error::Overflow)?
-                > limits.metadata_storage_bytes
-            {
-                return Err(Error::Policy("metadata retained storage"));
-            }
+            };
             let mut replacement = BudgetVec::new(&catalogue.pool);
             replacement.try_reserve_exact(target)?;
             self.replacement = Some(replacement);
         }
     }
 }
-/// Where the commit of a document to the catalogue stands. The document job
-/// runs in `CatalogueJob::job` between Copy and Commit.
+/// Where the commit of a document to the catalogue stands.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the job holds its document workspace inline; a box would allocate per document"
+)]
 enum CommitPhase {
-    /// Refusing a second Attachments document.
-    Duplicate,
+    /// Refusing a second Attachments document: compared so far with `at` documents.
+    Duplicate {
+        at: usize,
+    },
     /// Making room in the catalogue for one more document.
-    Prepare,
-    /// Copying the catalogue into the larger `replacement`.
-    Copy,
+    Prepare(CataloguePrepareJob),
+    /// Parsing and validating the document.
+    Document(DocumentJob),
     /// Adding the validated document to the catalogue.
-    Commit(SharedDocument),
+    Commit(SharedDocument, Option<NonZeroU64>),
     Done,
 }
 #[derive(Debug)]
@@ -1108,11 +1138,6 @@ pub(crate) struct CatalogueJob {
     limits: crate::Limits,
     pool: Budget,
     phase: CommitPhase,
-    at: usize,
-    replacement: BudgetVec<SharedDocument>,
-    /// The document job; it finishes before the phase goes on.
-    job: Option<DocumentJob>,
-    timestamp_scale: Option<u64>,
     failed: bool,
 }
 impl CatalogueJob {
@@ -1134,11 +1159,7 @@ impl CatalogueJob {
             source_offset,
             limits,
             pool: pool.clone(),
-            phase: CommitPhase::Duplicate,
-            at: 0,
-            replacement: BudgetVec::new(pool),
-            job: None,
-            timestamp_scale: None,
+            phase: CommitPhase::Duplicate { at: 0 },
             failed: false,
         })
     }
@@ -1149,28 +1170,12 @@ impl CatalogueJob {
         cancel: &AtomicBool,
     ) -> Result<ParseStep<CatalogueCommit>> {
         if self.failed {
-            return Err(Error::Invalid(
-                "catalogue job requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if !catalogue.pool.same_pool(&self.pool) {
             return Err(Error::ForeignPool);
         }
-        let result = self.advance(catalogue, work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(catalogue, work, cancel))
     }
     fn advance(
         &mut self,
@@ -1180,84 +1185,33 @@ impl CatalogueJob {
     ) -> Result<ParseStep<CatalogueCommit>> {
         loop {
             check(cancel)?;
-            if let Some(job) = &mut self.job {
-                match job.step(work, cancel)? {
-                    ParseStep::Event(document) => {
-                        self.timestamp_scale = job.timestamp_scale();
-                        self.job = None;
-                        self.phase = CommitPhase::Commit(document);
-                        continue;
-                    }
-                    other => return crate::step::pending(other),
-                }
-            }
             match &mut self.phase {
-                CommitPhase::Duplicate => {
-                    if self.at == catalogue.documents.len() {
-                        self.phase = CommitPhase::Prepare;
+                CommitPhase::Duplicate { at } => {
+                    let Some(document) = catalogue.documents.get(*at) else {
+                        self.phase = CommitPhase::Prepare(CataloguePrepareJob::new());
                         continue;
-                    }
+                    };
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    if self.kind == ATTACHMENTS
-                        && catalogue.documents[self.at].kind() == ATTACHMENTS
-                    {
+                    if self.kind == ATTACHMENTS && document.kind() == ATTACHMENTS {
                         return Err(Error::Invalid("duplicate Attachments"));
                     }
-                    self.at += 1;
+                    *at += 1;
                 }
-                CommitPhase::Prepare => {
-                    if !work.try_charge(1) {
-                        return Ok(ParseStep::Yield);
+                CommitPhase::Prepare(job) => {
+                    match job.step(catalogue, self.limits, work, cancel)? {
+                        ParseStep::Event(storage) => self.start_document(catalogue, storage)?,
+                        other => return crate::step::pending(other),
                     }
-                    if catalogue.documents.len() >= 256 {
-                        return Err(Error::Policy("metadata documents"));
-                    }
-                    if catalogue.documents.len() == catalogue.documents.capacity() {
-                        let target = catalogue
-                            .documents
-                            .len()
-                            .checked_add(1)
-                            .ok_or(Error::Overflow)?;
-                        let pointers = target
-                            .checked_mul(size_of::<SharedDocument>())
-                            .ok_or(Error::Overflow)?;
-                        if catalogue
-                            .retained
-                            .checked_add(pointers)
-                            .ok_or(Error::Overflow)?
-                            > self.limits.metadata_storage_bytes
-                        {
-                            return Err(Error::Policy("metadata retained storage"));
-                        }
-                        self.replacement.try_reserve_exact(target)?;
-                        self.at = 0;
-                        self.phase = CommitPhase::Copy;
-                        continue;
-                    }
-                    self.start_document(catalogue)?;
                 }
-                CommitPhase::Copy => {
-                    if self.at == catalogue.documents.len() {
-                        // Old shared handles have fixed-size drop; document/data
-                        // owners stay retained by the copied handles. At most the
-                        // explicit 256-document policy can be present here.
-                        let replacement =
-                            std::mem::replace(&mut self.replacement, BudgetVec::new(&self.pool));
-                        catalogue.documents = StorageVec(replacement);
-                        self.start_document(catalogue)?;
-                        continue;
+                CommitPhase::Document(job) => match job.step(work, cancel)? {
+                    ParseStep::Event(document) => {
+                        self.phase = CommitPhase::Commit(document, job.timestamp_scale);
                     }
-                    if !work.try_charge(1) {
-                        return Ok(ParseStep::Yield);
-                    }
-                    self.replacement
-                        .try_push(catalogue.documents[self.at].clone())
-                        .map_err(|e| e.error)?;
-                    self.at += 1;
-                }
-                CommitPhase::Commit(document) => {
+                    other => return crate::step::pending(other),
+                },
+                CommitPhase::Commit(document, timestamp_scale) => {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
@@ -1266,9 +1220,7 @@ impl CatalogueJob {
                         .len()
                         .checked_sub(document.attachment_bytes)
                         .ok_or(Error::Overflow)?;
-                    if structural_bytes > self.structural_limit {
-                        return Err(Error::Policy("metadata"));
-                    }
+                    crate::step::check_byte_limit(structural_bytes, self.structural_limit)?;
                     let nodes = catalogue
                         .nodes
                         .checked_add(document.node_count())
@@ -1281,14 +1233,17 @@ impl CatalogueJob {
                         .retained
                         .checked_add(document.retained_bytes())
                         .ok_or(Error::Overflow)?;
-                    catalogue.documents.push(document.clone())?;
+                    catalogue
+                        .documents
+                        .try_push(document.clone())
+                        .map_err(|error| error.error)?;
                     catalogue.nodes = nodes;
                     catalogue.attachments = attachments;
                     catalogue.retained = retained;
                     let result = CatalogueCommit {
                         document: document.clone(),
                         structural_bytes,
-                        timestamp_scale: self.timestamp_scale,
+                        timestamp_scale: *timestamp_scale,
                     };
                     self.phase = CommitPhase::Done;
                     return Ok(ParseStep::Event(result));
@@ -1297,23 +1252,17 @@ impl CatalogueJob {
             }
         }
     }
-    fn start_document(&mut self, catalogue: &Catalogue) -> Result<()> {
-        let storage = self
-            .limits
-            .metadata_storage_bytes
-            .checked_sub(catalogue.retained_bytes())
-            .ok_or(Error::Policy("metadata retained storage"))?;
+    // Keep construction of the document workspace out of the catalogue loop.
+    #[inline(never)]
+    fn start_document(&mut self, catalogue: &Catalogue, storage: usize) -> Result<()> {
         let nodes = self
             .limits
             .metadata_nodes
             .checked_sub(catalogue.nodes)
             .ok_or(Error::Policy("metadata nodes"))?;
-        let attachments = self
-            .limits
-            .attachment_bytes
-            .checked_sub(catalogue.attachments)
-            .ok_or(Error::Policy("attachment payload bytes"))?;
-        self.job = Some(DocumentJob::new(
+        let attachments =
+            crate::step::byte_allowance(self.limits.attachment_bytes, catalogue.attachments)?;
+        self.phase = CommitPhase::Document(DocumentJob::new(
             self.kind,
             self.raw.clone(),
             DocumentLimits {
@@ -1354,40 +1303,19 @@ impl crate::storage::usage::Storage for SharedDocument {
     }
 }
 crate::storage::usage::storage!(Catalogue, |s| [
-    s.documents.0,
+    s.documents,
     crate::storage::usage::Documents(&s.documents)
 ]);
-crate::storage::usage::storage!(DocumentJob, |s| [
-    s.raw,
-    s.nodes,
-    s.owner,
-    s.growth.as_ref().map(|(buffer, _)| buffer),
-    s.uids
-]);
+crate::storage::usage::storage!(DocumentJob, |s| [s.raw, s.nodes, s.owner, s.growth, s.uids]);
 crate::storage::usage::storage!(CataloguePrepareJob, |s| [
     s.replacement,
     crate::storage::usage::Documents(s.replacement.as_ref().map_or(&[][..], BudgetVec::as_slice))
 ]);
 crate::storage::usage::storage!(CatalogueCommit, |s| [s.document]);
-crate::storage::usage::storage!(CatalogueJob, |s| [
-    s.raw,
-    s.replacement,
-    crate::storage::usage::Documents(s.replacement.as_slice()),
-    s.job,
-    s.phase
-]);
-/// The validated document waiting for its commit.
-impl crate::storage::usage::Storage for CommitPhase {
-    fn storage_slots(&self) -> Result<usize> {
-        match self {
-            Self::Commit(document) => document.storage_slots(),
-            _ => Ok(0),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        match self {
-            Self::Commit(document) => document.storage_owner(index),
-            _ => Ok(None),
-        }
-    }
-}
+crate::storage::usage::storage!(CatalogueJob, |s| [s.raw, s.phase]);
+crate::storage::usage::storage_union!(CommitPhase {
+    Self::Prepare(job) => [job],
+    Self::Document(job) => [job],
+    Self::Commit(document, _) => [document],
+    Self::Duplicate { .. } | Self::Done => [],
+});

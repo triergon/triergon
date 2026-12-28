@@ -12,12 +12,9 @@ const CC_DATA: u8 = 0x03;
 /// The `cc_data()` of one `ATSC_user_data()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AtscCaptions<'a> {
-    pub process_em_data: bool,
     pub process_cc_data: bool,
-    pub additional_data: bool,
     /// `cc_count` as sent.
     pub cc_count: u8,
-    pub em_data: u8,
     /// The constructs present, at most `cc_count` (see [`cc_data::constructs`](super::cc_data::constructs)).
     pub cc_data: &'a [u8],
 }
@@ -35,18 +32,15 @@ impl AtscCaptions<'_> {
 #[must_use]
 pub(crate) fn atsc_captions(user_data: &[u8]) -> Option<AtscCaptions<'_>> {
     let rest = user_data.strip_prefix(&ATSC_IDENTIFIER)?;
-    let (&[kind, flags, em_data], rest) = rest.split_first_chunk::<3>()?;
+    let (&[kind, flags, _em_data], rest) = rest.split_first_chunk::<3>()?;
     if kind != CC_DATA {
         return None;
     }
     let cc_count = flags & 0x1f;
     let present = rest.len() / 3 * 3;
     Some(AtscCaptions {
-        process_em_data: flags & 0x80 != 0,
         process_cc_data: flags & 0x40 != 0,
-        additional_data: flags & 0x20 != 0,
         cc_count,
-        em_data,
         cc_data: &rest[..present.min(usize::from(cc_count) * 3)],
     })
 }
@@ -67,7 +61,6 @@ pub(crate) fn t35_atsc_user_data(payload: &[u8]) -> Option<&[u8]> {
 /// One caption pair of SCTE 20 user data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Scte20Caption {
-    pub priority: u8,
     /// `field_number`: 1 odd field, 2 even field, 3 the repeated field (0 is forbidden).
     pub field: u8,
     /// `line_offset` from line 10.
@@ -123,14 +116,13 @@ impl Iterator for Scte20Captions<'_> {
         self.remaining -= 1;
         let bits = &mut self.bits;
         let caption = (|| {
-            let priority = bits.read(2).ok()? as u8;
+            bits.read(2).ok()?; // cc_priority
             let field = bits.read(2).ok()? as u8;
             let line_offset = bits.read(5).ok()? as u8;
             let first = (bits.read(8).ok()? as u8).reverse_bits();
             let second = (bits.read(8).ok()? as u8).reverse_bits();
             bits.read(1).ok()?;
             Some(Scte20Caption {
-                priority,
                 field,
                 line_offset,
                 data: [first, second],

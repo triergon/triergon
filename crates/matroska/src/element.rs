@@ -15,18 +15,11 @@ use triergon_core::{
     SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
 };
 
+pub(crate) use crate::ids::{BLOCK_GROUP, CRC32, EBML, SIMPLE_BLOCK, TIMESTAMP, VOID};
 use crate::metadata::{
     ATTACHMENTS, CHAPTERS, CLUSTER, CUES, INFO, SEEK_HEAD, SEGMENT, TAGS, TRACKS,
     is_segment_metadata,
 };
-/// The EBML header, the two elements valid anywhere (RFC 8794 §11), and the Cluster
-/// children the reader collects (RFC 9559 §5.1.3).
-pub(crate) const EBML: u64 = 0x1a45dfa3;
-pub(crate) const VOID: u64 = 0xec;
-pub(crate) const CRC32: u64 = 0xbf;
-pub(crate) const TIMESTAMP: u64 = 0xe7;
-pub(crate) const BLOCK_GROUP: u64 = 0xa0;
-pub(crate) const SIMPLE_BLOCK: u64 = 0xa3;
 
 /// One decoded EBML element header (RFC 8794 §§4–6) and where it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +65,8 @@ pub enum ElementEvent {
         /// The element ID of the Segment or Cluster.
         id: u64,
         /// Source byte offset where it ended: the end of its payload, or for an
-        /// unknown size the start of the element that closed it or the end of the source.
+        /// unknown size the enclosing Segment's end, the start of the element that
+        /// closed it, or the end of the source.
         offset: u64,
         /// The reader input generation it ended in.
         generation: u64,
@@ -99,6 +93,102 @@ impl HeaderState {
             start,
         }
     }
+
+    // Partial headers stay outside the buffered envelope loop.
+    #[inline(never)]
+    fn advance(
+        &mut self,
+        input: &mut InputCursor,
+        scan_left: &mut u64,
+        document: &Document,
+        pause_for_admission: bool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<ElementHeader>> {
+        if self.have == 0 && self.id_width == 0 {
+            // A complete, well-formed header already buffered needs
+            // no separate width discovery reads. The same bytes, work
+            // and scan bounds are consumed by the one read below;
+            // malformed or partial headers keep the byte-wise path.
+            if let Some((id_width, size_width)) =
+                ebml::header_widths(input.buffered()).filter(|(i, s)| *scan_left >= (i + s) as u64)
+            {
+                self.id_width = id_width;
+                self.size_width = size_width;
+                self.target = id_width + size_width;
+            }
+        }
+        loop {
+            if self.have < self.target {
+                let old = input.position();
+                // The known ID/size width bounds this read to a header;
+                // InputCursor also caps it to available bytes and work.
+                // Keep the typed scan's failure position exact:
+                // at most one byte can expose an exhausted scan budget.
+                let target = if pause_for_admission {
+                    let scan = usize::try_from(*scan_left).unwrap_or(usize::MAX);
+                    self.target
+                        .min(self.have.saturating_add(scan.saturating_add(1)))
+                } else {
+                    self.target
+                };
+                match input.read_into(&mut self.bytes[self.have..target], work, cancel)? {
+                    Step::Ready(count) => {
+                        self.have += count;
+                    }
+                    Step::NeedInput(mut request) => {
+                        request.maximum = request.maximum.min(self.target - self.have);
+                        return Ok(ParseStep::NeedInput(request));
+                    }
+                    Step::Yield => return Ok(ParseStep::Yield),
+                    Step::End(_) => {
+                        if self.have != 0
+                            || match document {
+                                Document::Start | Document::Header => true,
+                                Document::Segment { segment: m, .. } => {
+                                    m.end.is_some_and(|end| input.position() < end)
+                                }
+                                Document::Ended => false,
+                            }
+                            || document
+                                .cluster()
+                                .is_some_and(|m| m.end.is_some_and(|end| input.position() < end))
+                        {
+                            return Err(Error::Truncated);
+                        }
+                        return Ok(ParseStep::Finished);
+                    }
+                }
+                *scan_left = crate::step::scan_left(*scan_left, input.position() - old)?;
+                ElementReader::check_input_cancel(input, cancel)?;
+                continue;
+            }
+            if self.id_width == 0 {
+                self.id_width = ebml::id_width(self.bytes[0])?;
+                self.target = self.id_width + 1;
+                ElementReader::check_input_cancel(input, cancel)?;
+                continue;
+            }
+            if self.size_width == 0 {
+                self.size_width = ebml::size_width(self.bytes[self.id_width])?;
+                self.target = self.id_width + self.size_width;
+                ElementReader::check_input_cancel(input, cancel)?;
+                continue;
+            }
+            if !work.try_charge(1) {
+                return Ok(ParseStep::Yield);
+            }
+            let (id, _, _) = ebml::vint(&self.bytes[..self.id_width], true)?;
+            let (size, _, unknown) = ebml::vint(&self.bytes[self.id_width..self.target], false)?;
+            return Ok(ParseStep::Event(ElementHeader {
+                id,
+                size: (!unknown).then_some(size),
+                start: self.start,
+                data: input.position(),
+                generation: input.generation(),
+            }));
+        }
+    }
 }
 #[derive(Debug)]
 struct BodyState {
@@ -107,12 +197,10 @@ struct BodyState {
     // Whether the payload is collected into a leaf or passed over unread.
     collect: bool,
     stage: BodyStage,
+    // The leaf as copied so far; absent until the first copy.
     buffer: Option<BudgetVec<u8>>,
-    span: Option<Bytes>,
-    direct: Option<Bytes>,
+    input: BodyInput,
     target: usize,
-    copied: usize,
-    transfer: BodyTransfer,
     scan: ScanBody,
 }
 /// How far a body is towards reading its payload.
@@ -125,12 +213,25 @@ enum BodyStage {
     /// A collected leaf's `target` capacity is set and paid for.
     Sized,
 }
-/// Which of the span and direct slots owns a body's bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BodyTransfer {
-    Copy,
-    Borrow,
-    Ready,
+/// The payload bytes a body holds outside its builder.
+#[derive(Debug)]
+enum BodyInput {
+    None,
+    /// A span whose first `copied` bytes are in the builder.
+    Copy {
+        span: Bytes,
+        copied: usize,
+    },
+    /// The whole leaf inside a larger input allocation, shared once its bytes are
+    /// charged.
+    Share {
+        span: Bytes,
+        charged: usize,
+    },
+    /// The whole leaf.
+    Leaf(Bytes),
+    /// The whole leaf, announced and awaiting its consumer.
+    Ready(Bytes),
 }
 
 // One parser and one set of work/error/byte rules. Only the leaf delivery
@@ -142,13 +243,6 @@ trait EnvelopeDelivery {
     fn end(id: u64, offset: u64, generation: u64) -> Self::Event;
     fn skipped(header: ElementHeader) -> Self::Event;
     fn leaf(body: &mut BodyState, bytes: Bytes) -> Self::Event;
-    fn retained_leaf(body: &mut BodyState) -> Result<Self::Event> {
-        let bytes = body
-            .direct
-            .take()
-            .ok_or(Error::Invalid("missing compact leaf owner"))?;
-        Ok(Self::leaf(body, bytes))
-    }
 }
 struct PublicDelivery;
 impl EnvelopeDelivery for PublicDelivery {
@@ -197,14 +291,31 @@ enum Document {
     /// After the EBML header, before the Segment.
     Header,
     /// Inside the Segment.
-    Segment(Master),
+    Segment {
+        segment: Master,
+        cluster: Option<Master>,
+    },
     /// After the end of a finite Segment.
     Ended,
 }
 impl Document {
-    fn segment_end(self) -> Option<u64> {
+    fn segment_end(&self) -> Option<u64> {
         match self {
-            Self::Segment(segment) => segment.end,
+            Self::Segment { segment, .. } => segment.end,
+            _ => None,
+        }
+    }
+    #[inline(always)]
+    fn cluster(&self) -> Option<Master> {
+        match self {
+            Self::Segment { cluster, .. } => *cluster,
+            _ => None,
+        }
+    }
+    #[inline(always)]
+    fn take_cluster(&mut self) -> Option<Master> {
+        match self {
+            Self::Segment { cluster, .. } => cluster.take(),
             _ => None,
         }
     }
@@ -247,7 +358,6 @@ pub(crate) struct ElementReader {
     limits: Limits,
     phase: Phase,
     document: Document,
-    cluster: Option<Master>,
     pending_header: Option<ElementHeader>,
     elements_left: u64,
     scan_left: u64,
@@ -291,7 +401,6 @@ impl ElementReader {
             limits,
             phase: Phase::Between,
             document: Document::Start,
-            cluster: None,
             pending_header: None,
             elements_left: limits.elements,
             scan_left: limits.scan_bytes,
@@ -340,11 +449,14 @@ impl ElementReader {
     }
     /// Whether the reader is inside a Cluster.
     pub(crate) fn in_cluster(&self) -> bool {
-        self.cluster.is_some()
+        self.document.cluster().is_some()
     }
     pub(crate) fn cluster_checkpoint(&self) -> Option<ClusterCheckpoint> {
-        let cluster = self.cluster?;
-        let Document::Segment(segment) = self.document else {
+        let Document::Segment {
+            segment,
+            cluster: Some(cluster),
+        } = self.document
+        else {
             return None;
         };
         Some(ClusterCheckpoint {
@@ -361,39 +473,35 @@ impl ElementReader {
         &mut self,
         checkpoint: &ClusterCheckpoint,
     ) -> Result<InputRequest> {
-        if !checkpoint.pool.same_pool(self.input.budget()) {
-            return Err(Error::ForeignPool);
-        }
-        if checkpoint.parser != self.parser || checkpoint.source != self.input.source() {
-            return Err(Error::SourceMismatch);
-        }
-        if !self.input.capabilities().random_access {
-            return Err(Error::Unsupported("random-access input"));
-        }
+        self.check_anchor(checkpoint, checkpoint.offset)?;
         let request = self.input.reset(checkpoint.offset)?;
-        self.phase = Phase::Between;
-        self.document = Document::Segment(checkpoint.segment);
-        self.cluster = None;
-        self.pending_header = None;
-        self.elements_left = self.limits.elements;
-        self.scan_left = self.limits.scan_bytes;
-        self.failed = false;
-        self.expected_cluster = true;
+        self.restart_at_cluster(checkpoint);
         Ok(request)
     }
     /// Reset the logical document. Caller-retained earlier events remain valid
     /// and charged; their old range tokens are rejected by the core cursor.
     pub(crate) fn reset(&mut self) -> Result<InputRequest> {
         let request = self.input.reset(0)?;
+        self.restart(Document::Start);
+        Ok(request)
+    }
+    /// Continues at an element header inside `document`, with fresh limits.
+    fn restart(&mut self, document: Document) {
         self.phase = Phase::Between;
-        self.document = Document::Start;
-        self.cluster = None;
+        self.document = document;
         self.pending_header = None;
         self.elements_left = self.limits.elements;
         self.scan_left = self.limits.scan_bytes;
         self.failed = false;
         self.expected_cluster = false;
-        Ok(request)
+    }
+    /// Continues at the header of a Cluster in the Segment of `anchor`.
+    fn restart_at_cluster(&mut self, anchor: &ClusterCheckpoint) {
+        self.restart(Document::Segment {
+            segment: anchor.segment,
+            cluster: None,
+        });
+        self.expected_cluster = true;
     }
     fn ended<D: EnvelopeDelivery>(&self, master: Master) -> D::Event {
         D::end(master.id, self.position(), self.generation())
@@ -409,61 +517,67 @@ impl ElementReader {
         }
         Ok(())
     }
-    fn begin<D: EnvelopeDelivery>(&mut self, header: ElementHeader) -> Result<Option<D::Event>> {
+    fn begin<D: EnvelopeDelivery>(
+        &mut self,
+        header: ElementHeader,
+        epoch_range: bool,
+    ) -> Result<Option<D::Event>> {
         if self.expected_cluster {
             if header.id != CLUSTER {
                 return Err(Error::Invalid("range no longer starts at Cluster"));
             }
             self.expected_cluster = false;
         }
-        if matches!(self.document, Document::Ended) {
+        if matches!(self.document, Document::Ended) && header.id != VOID {
             return Err(Error::Unsupported("element after finite Segment"));
         }
         self.check_parent(header, self.document.segment_end())?;
         if (header.id == CLUSTER || is_segment_metadata(header.id))
-            && let Some(cluster) = self.cluster
+            && let Some(cluster) = self.document.cluster()
         {
             if cluster.end.is_some() {
                 return Err(Error::Invalid("level-one element in finite Cluster"));
             }
-            self.cluster = None;
+            let _ = self.document.take_cluster();
             self.pending_header = Some(header);
             return Ok(Some(D::end(cluster.id, header.start, self.generation())));
         }
-        self.check_parent(header, self.cluster.and_then(|m| m.end))?;
-        match self.document {
+        self.check_parent(header, self.document.cluster().and_then(|m| m.end))?;
+        match &mut self.document {
             Document::Start if header.id != EBML => {
                 return Err(Error::Invalid("missing EBML header"));
             }
             Document::Start => self.document = Document::Header,
             Document::Header if header.id == SEGMENT => {
-                self.document = Document::Segment(Master {
-                    id: SEGMENT,
-                    start: header.start,
-                    end: header.end()?,
-                });
+                self.document = Document::Segment {
+                    segment: Master {
+                        id: SEGMENT,
+                        start: header.start,
+                        end: header.end()?,
+                    },
+                    cluster: None,
+                };
                 return Ok(Some(D::start(header)));
             }
             Document::Header if !matches!(header.id, VOID | CRC32) => {
                 return Err(Error::Invalid("element before Segment"));
+            }
+            Document::Segment { cluster, .. } if header.id == CLUSTER => {
+                *cluster = Some(Master {
+                    id: CLUSTER,
+                    start: header.start,
+                    end: header.end()?,
+                });
+                return Ok(Some(D::start(header)));
             }
             _ if header.id == SEGMENT || header.id == EBML => {
                 return Err(Error::Unsupported("multiple EBML documents/Segments"));
             }
             _ => {}
         }
-        // Only the Segment admits a Cluster: every other document state failed above.
-        if header.id == CLUSTER {
-            self.cluster = Some(Master {
-                id: CLUSTER,
-                start: header.start,
-                end: header.end()?,
-            });
-            return Ok(Some(D::start(header)));
-        }
         let size = header
             .size
-            .ok_or(Error::Invalid("unknown non-master size"))?;
+            .ok_or(Error::Invalid("unknown size for this element"))?;
         let (collect, maximum) = match header.id {
             EBML | INFO | TRACKS | CUES | SEEK_HEAD | CHAPTERS | TAGS => {
                 (true, self.limits.metadata_bytes)
@@ -475,15 +589,21 @@ impl ElementReader {
                     .checked_add(self.limits.attachment_bytes)
                     .ok_or(Error::Overflow)?,
             ),
-            SIMPLE_BLOCK | BLOCK_GROUP if self.cluster.is_some() => (true, self.limits.block_bytes),
-            TIMESTAMP if self.cluster.is_some() => (true, 8),
+            SIMPLE_BLOCK | BLOCK_GROUP if self.in_cluster() => (true, self.limits.block_bytes),
+            TIMESTAMP if self.in_cluster() => (true, 8),
             _ => (false, usize::MAX),
         };
         if collect && size > maximum as u64 {
-            return Err(Error::Policy("element bytes"));
+            return Err(crate::step::byte_limit_error(size, maximum));
         }
         if size > self.scan_left {
-            return Err(Error::Policy("operation read bytes"));
+            if epoch_range && header.id == VOID {
+                // Void's payload is opaque to state reconstruction.
+                let end = header.data.checked_add(size).ok_or(Error::Overflow)?;
+                self.input.request_range(end)?;
+                return Ok(Some(D::skipped(header)));
+            }
+            return Err(crate::step::scan_limit_error(size, self.scan_left));
         }
         self.phase = Phase::Body(BodyState {
             header,
@@ -491,11 +611,8 @@ impl ElementReader {
             collect,
             stage: BodyStage::Pending,
             buffer: None,
-            span: None,
-            direct: None,
+            input: BodyInput::None,
             target: 0,
-            copied: 0,
-            transfer: BodyTransfer::Copy,
             scan: ScanBody::Off,
         });
         Ok(None)
@@ -528,24 +645,7 @@ impl ElementReader {
         cancel: &AtomicBool,
         admit: Admit,
     ) -> Result<ParseStep<D::Event>> {
-        if self.failed {
-            return Err(Error::Invalid("reader requires explicit reset after error"));
-        }
-        let result = self.advance::<D>(work, cancel, admit);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance::<D>(work, cancel, admit))
     }
     /// Checks cancellation between bounded operations after this uninterrupted
     /// call has checked sticky input health. No caller may suspend, supply input,
@@ -573,13 +673,14 @@ impl ElementReader {
     fn accept_header<D: EnvelopeDelivery>(
         &mut self,
         header: ElementHeader,
+        epoch_range: bool,
     ) -> Result<Option<D::Event>> {
         self.elements_left = self
             .elements_left
             .checked_sub(1)
             .ok_or(Error::Policy("element count"))?;
         self.phase = Phase::Between;
-        self.begin::<D>(header)
+        self.begin::<D>(header, epoch_range)
     }
 
     #[inline]
@@ -603,12 +704,12 @@ impl ElementReader {
         let (size, _, unknown) = ebml::vint(&bytes[id_width..width], false)?;
         let start = self.input.position();
         if !matches!(self.input.read_discard(width, work, cancel)?, Step::Ready(n) if n == width) {
-            return Err(Error::Invalid("buffered header length changed"));
+            return Err(Error::Internal("buffered header length changed"));
         }
         self.scan_left -= width as u64;
         Self::check_input_cancel(&mut self.input, cancel)?;
         if !work.try_charge(1) {
-            return Err(Error::Invalid("buffered header work changed"));
+            return Err(Error::Internal("buffered header work changed"));
         }
         Ok(Some(ElementHeader {
             id,
@@ -626,16 +727,23 @@ impl ElementReader {
         admit: Admit,
     ) -> Result<ParseStep<D::Event>> {
         let pause_for_admission = !matches!(admit, Admit::Never);
-        'advance: loop {
+        let epoch_range = matches!(admit, Admit::Epoch(_));
+        loop {
             // Cancellation also runs between every bounded inner operation.
             self.check_inner_cancel(work, cancel)?;
             match &mut self.phase {
                 Phase::Done => return Ok(ParseStep::Finished),
                 Phase::Eof => {
-                    if let Some(master) = self.cluster.take() {
+                    if let Some(master) = self.document.take_cluster() {
+                        if self.document.segment_end() == Some(self.position()) {
+                            self.phase = Phase::Between;
+                        }
                         return Ok(ParseStep::Event(self.ended::<D>(master)));
                     }
-                    if let Document::Segment(master) = self.document {
+                    if let Document::Segment {
+                        segment: master, ..
+                    } = self.document
+                    {
                         self.document = Document::Ended;
                         return Ok(ParseStep::Event(self.ended::<D>(master)));
                     }
@@ -643,134 +751,59 @@ impl ElementReader {
                 }
                 Phase::Between => {
                     if let Some(header) = self.pending_header.take() {
-                        if let Some(event) = self.begin::<D>(header)? {
+                        if let Some(event) = self.begin::<D>(header, epoch_range)? {
                             return Ok(ParseStep::Event(event));
                         }
                         continue;
                     }
-                    if let Some(master) = self.cluster
+                    if let Some(master) = self.document.cluster()
                         && master.end == Some(self.position())
                     {
-                        self.cluster = None;
+                        let _ = self.document.take_cluster();
                         return Ok(ParseStep::Event(self.ended::<D>(master)));
                     }
-                    if let Document::Segment(master) = self.document
+                    if let Document::Segment {
+                        segment: master,
+                        cluster,
+                    } = self.document
                         && master.end == Some(self.position())
                     {
+                        if cluster.is_some() {
+                            // A known parent boundary also ends an unknown-size child.
+                            self.phase = Phase::Eof;
+                            continue;
+                        }
                         self.document = Document::Ended;
                         return Ok(ParseStep::Event(self.ended::<D>(master)));
                     }
                     if let Some(header) = self.take_buffered_header(work, cancel)? {
-                        if let Some(event) = self.accept_header::<D>(header)? {
+                        if let Some(event) = self.accept_header::<D>(header, epoch_range)? {
                             return Ok(ParseStep::Event(event));
                         }
                     } else {
                         self.phase = Phase::Header(HeaderState::new(self.position()));
                     }
                 }
-                Phase::Header(state) => {
-                    if state.have == 0 && state.id_width == 0 {
-                        // A complete, well-formed header already buffered needs
-                        // no separate width discovery reads. The same bytes, work
-                        // and scan bounds are consumed by the one read below;
-                        // malformed or partial headers keep the byte-wise path.
-                        if let Some((id_width, size_width)) =
-                            ebml::header_widths(self.input.buffered())
-                                .filter(|(i, s)| self.scan_left >= (i + s) as u64)
-                        {
-                            state.id_width = id_width;
-                            state.size_width = size_width;
-                            state.target = id_width + size_width;
+                Phase::Header(state) => match state.advance(
+                    &mut self.input,
+                    &mut self.scan_left,
+                    &self.document,
+                    pause_for_admission,
+                    work,
+                    cancel,
+                )? {
+                    ParseStep::Event(header) => {
+                        if let Some(event) = self.accept_header::<D>(header, epoch_range)? {
+                            return Ok(ParseStep::Event(event));
                         }
                     }
-                    let header = loop {
-                        if state.have < state.target {
-                            let old = self.input.position();
-                            // The known ID/size width bounds this read to a header;
-                            // InputCursor also caps it to available bytes and work.
-                            // Keep the typed scan's failure position exact:
-                            // at most one byte can expose an exhausted scan budget.
-                            let target = if pause_for_admission {
-                                let scan = usize::try_from(self.scan_left).unwrap_or(usize::MAX);
-                                state
-                                    .target
-                                    .min(state.have.saturating_add(scan.saturating_add(1)))
-                            } else {
-                                state.target
-                            };
-                            match self.input.read_into(
-                                &mut state.bytes[state.have..target],
-                                work,
-                                cancel,
-                            )? {
-                                Step::Ready(count) => {
-                                    state.have += count;
-                                }
-                                Step::NeedInput(mut request) => {
-                                    request.maximum =
-                                        request.maximum.min(state.target - state.have);
-                                    return Ok(ParseStep::NeedInput(request));
-                                }
-                                Step::Yield => return Ok(ParseStep::Yield),
-                                Step::End(_) => {
-                                    if state.have != 0
-                                        || match self.document {
-                                            Document::Start | Document::Header => true,
-                                            Document::Segment(m) => {
-                                                m.end.is_some_and(|end| self.input.position() < end)
-                                            }
-                                            Document::Ended => false,
-                                        }
-                                        || self.cluster.is_some_and(|m| {
-                                            m.end.is_some_and(|end| self.input.position() < end)
-                                        })
-                                    {
-                                        return Err(Error::Truncated);
-                                    }
-                                    self.phase = Phase::Eof;
-                                    continue 'advance;
-                                }
-                            }
-                            self.scan_left = self
-                                .scan_left
-                                .checked_sub(self.input.position() - old)
-                                .ok_or(Error::Policy("operation read bytes"))?;
-                            Self::check_input_cancel(&mut self.input, cancel)?;
-                            continue;
-                        }
-                        if state.id_width == 0 {
-                            state.id_width = ebml::id_width(state.bytes[0])?;
-                            state.target = state.id_width + 1;
-                            Self::check_input_cancel(&mut self.input, cancel)?;
-                            continue;
-                        }
-                        if state.size_width == 0 {
-                            state.size_width = ebml::size_width(state.bytes[state.id_width])?;
-                            state.target = state.id_width + state.size_width;
-                            Self::check_input_cancel(&mut self.input, cancel)?;
-                            continue;
-                        }
-                        if !work.try_charge(1) {
-                            return Ok(ParseStep::Yield);
-                        }
-                        let (id, _, _) = ebml::vint(&state.bytes[..state.id_width], true)?;
-                        let (size, _, unknown) =
-                            ebml::vint(&state.bytes[state.id_width..state.target], false)?;
-                        break ElementHeader {
-                            id,
-                            size: (!unknown).then_some(size),
-                            start: state.start,
-                            data: self.input.position(),
-                            generation: self.input.generation(),
-                        };
-                    };
-                    if let Some(event) = self.accept_header::<D>(header)? {
-                        return Ok(ParseStep::Event(event));
-                    }
-                }
+                    ParseStep::Finished => self.phase = Phase::Eof,
+                    other => return crate::step::pending(other),
+                },
                 Phase::Body(body) => {
-                    if body.transfer == BodyTransfer::Ready {
-                        let event = D::retained_leaf(body)?;
+                    if let BodyInput::Ready(bytes) = &body.input {
+                        let bytes = bytes.clone();
+                        let event = D::leaf(body, bytes);
                         if !D::RETAIN_LEAF {
                             self.phase = Phase::Between;
                         }
@@ -810,41 +843,34 @@ impl ElementReader {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        body.target = usize::try_from(body.remaining)
-                            .map_err(|_| Error::Policy("address space"))?;
+                        body.target =
+                            usize::try_from(body.remaining).map_err(|_| Error::Overflow)?;
                         // Admit the exact output capacity before requesting data.
                         // A complete input owner of that capacity may become the
                         // leaf directly; partial/hidden owners use the builder.
                         body.stage = BodyStage::Sized;
                     }
-                    if let Some(span) = &body.span {
-                        let span_work = span.len() as u64;
-                        if body.transfer == BodyTransfer::Copy
-                            && span.len() == body.target
-                            && body.buffer.is_none()
-                            && work.remaining() > span_work
-                            && let Ok(bytes) = Bytes::copy_from_slice(self.input.budget(), span)
-                        {
-                            // The whole leaf fits this quantum. Copy and charge
-                            // the backing storage and header together, before
-                            // the publication step.
-                            work.take(span_work);
-                            body.direct = Some(bytes);
-                            body.span = None;
-                            continue;
-                        }
-                        let count = work.take(span_work - body.copied as u64) as usize;
-                        if count == 0 {
-                            return Ok(ParseStep::Yield);
-                        }
-                        if body.transfer == BodyTransfer::Borrow {
-                            // Commit the same bounded byte prefix as OwnedExact.
-                            // The checked immutable view stays unpublished until
-                            // all byte work and the final publication unit finish.
-                            span.get(body.copied..body.copied + count)
-                                .ok_or(Error::Invalid("borrowed body commit range"))?;
-                        } else {
-                            // Direct and discarded bodies need no empty pool
+                    // Copying and sharing have the same byte work and publication boundary.
+                    match &mut body.input {
+                        BodyInput::Copy { span, copied } => {
+                            let span_work = span.len() as u64;
+                            if span.len() == body.target
+                                && body.buffer.is_none()
+                                && work.remaining() > span_work
+                                && let Ok(bytes) = Bytes::copy_from_slice(self.input.budget(), span)
+                            {
+                                // The whole leaf fits this quantum. Copy and charge
+                                // the backing storage and header together, before
+                                // the publication step.
+                                work.take(span_work);
+                                body.input = BodyInput::Leaf(bytes);
+                                continue;
+                            }
+                            let count = work.take(span_work - *copied as u64) as usize;
+                            if count == 0 {
+                                return Ok(ParseStep::Yield);
+                            }
+                            // Shared and discarded bodies need no empty pool
                             // owner. Construct the exact builder only once the
                             // bounded copy work is available.
                             let buffer = body
@@ -855,20 +881,28 @@ impl ElementReader {
                             if buffer.capacity() < body.target {
                                 buffer.try_reserve_exact(body.target - buffer.len())?;
                             }
-                            buffer
-                                .try_extend_from_slice(&span[body.copied..body.copied + count])?;
-                        }
-                        body.copied += count;
-                        if body.copied == span.len() {
-                            if body.transfer == BodyTransfer::Borrow {
-                                body.direct = body.span.take();
-                                body.transfer = BodyTransfer::Copy;
-                            } else {
-                                body.span = None;
+                            buffer.try_extend_from_slice(&span[*copied..*copied + count])?;
+                            *copied += count;
+                            if *copied == span.len() {
+                                body.input = BodyInput::None;
                             }
-                            body.copied = 0;
+                            continue;
                         }
-                        continue;
+                        BodyInput::Share { span, charged } => {
+                            let count = work.take((span.len() - *charged) as u64) as usize;
+                            if count == 0 {
+                                return Ok(ParseStep::Yield);
+                            }
+                            *charged += count;
+                            if *charged == span.len()
+                                && let BodyInput::Share { span, .. } =
+                                    std::mem::replace(&mut body.input, BodyInput::None)
+                            {
+                                body.input = BodyInput::Leaf(span);
+                            }
+                            continue;
+                        }
+                        BodyInput::None | BodyInput::Leaf(_) | BodyInput::Ready(_) => {}
                     }
                     if body.remaining == 0 {
                         if !work.try_charge(1) {
@@ -884,7 +918,9 @@ impl ElementReader {
                             return Ok(ParseStep::Yield);
                         }
                         let event = if body.collect {
-                            let bytes = if let Some(bytes) = body.direct.take() {
+                            let bytes = if let BodyInput::Leaf(bytes) =
+                                std::mem::replace(&mut body.input, BodyInput::None)
+                            {
                                 bytes
                             } else {
                                 let buffer = match body.buffer.take() {
@@ -893,7 +929,7 @@ impl ElementReader {
                                     // Freeze still follows the one-unit
                                     // publication check and recovers on pressure.
                                     None if body.target == 0 => BudgetVec::new(self.input.budget()),
-                                    None => return Err(Error::Invalid("missing body builder")),
+                                    None => return Err(Error::Internal("missing body builder")),
                                 };
                                 match buffer.freeze() {
                                     Ok(bytes) => bytes,
@@ -916,14 +952,12 @@ impl ElementReader {
                             // Keep only the exhausted body's already-owned frozen
                             // Bytes; discard the empty builder at that boundary.
                             body.buffer = None;
-                            body.span = None;
                         } else {
                             self.phase = Phase::Between;
                         }
                         return Ok(ParseStep::Event(event));
                     }
-                    let maximum =
-                        usize::try_from(body.remaining.min(8192)).map_err(|_| Error::Overflow)?;
+                    let maximum = body.remaining.min(8192) as usize;
                     let old = self.input.position();
                     if !body.collect {
                         match self.input.read_discard(maximum, work, cancel)? {
@@ -935,10 +969,8 @@ impl ElementReader {
                             Step::Yield => return Ok(ParseStep::Yield),
                             Step::End(_) => return Err(Error::Truncated),
                         }
-                        self.scan_left = self
-                            .scan_left
-                            .checked_sub(self.input.position() - old)
-                            .ok_or(Error::Policy("operation read bytes"))?;
+                        self.scan_left =
+                            crate::step::scan_left(self.scan_left, self.input.position() - old)?;
                         continue;
                     }
                     let share_block = self.payload_ownership == PayloadOwnership::SharedBounded
@@ -963,34 +995,32 @@ impl ElementReader {
                             self.input.read_discard(maximum, work, cancel)?,
                             Step::Ready(count) if count == maximum
                         ) {
-                            return Err(Error::Invalid("complete buffered leaf"));
+                            return Err(Error::Internal("complete buffered leaf"));
                         }
                         self.scan_left -= byte_work;
                         body.remaining = 0;
-                        body.direct = Some(bytes);
+                        body.input = BodyInput::Leaf(bytes);
                         continue;
                     }
                     match self.input.read_span(maximum, work, cancel)? {
                         Step::Ready(bytes) => {
                             body.remaining -= bytes.len() as u64;
-                            if body.remaining == 0
-                                && bytes.len() == body.target
-                                && bytes.retained_capacity() == body.target
-                            {
+                            let whole = body.remaining == 0 && bytes.len() == body.target;
+                            body.input = if whole && bytes.retained_capacity() == body.target {
                                 // Equal visible length and full capacity
                                 // exclude a hidden prefix or suffix.
-                                body.direct = Some(bytes);
+                                BodyInput::Leaf(bytes)
+                            } else if whole && share_block {
+                                BodyInput::Share {
+                                    span: bytes,
+                                    charged: 0,
+                                }
                             } else {
-                                body.transfer = if body.remaining == 0
-                                    && bytes.len() == body.target
-                                    && share_block
-                                {
-                                    BodyTransfer::Borrow
-                                } else {
-                                    BodyTransfer::Copy
-                                };
-                                body.span = Some(bytes);
-                            }
+                                BodyInput::Copy {
+                                    span: bytes,
+                                    copied: 0,
+                                }
+                            };
                         }
                         Step::NeedInput(mut request) => {
                             request.maximum = request.maximum.min(maximum);
@@ -999,10 +1029,8 @@ impl ElementReader {
                         Step::Yield => return Ok(ParseStep::Yield),
                         Step::End(_) => return Err(Error::Truncated),
                     }
-                    self.scan_left = self
-                        .scan_left
-                        .checked_sub(self.input.position() - old)
-                        .ok_or(Error::Policy("operation read bytes"))?;
+                    self.scan_left =
+                        crate::step::scan_left(self.scan_left, self.input.position() - old)?;
                     if body.scan == ScanBody::FirstSpan {
                         body.scan = ScanBody::Prefix;
                     }

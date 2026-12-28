@@ -6,6 +6,7 @@
 //! the player's 90 kHz timeline.
 use crate::subtitles::bitmap::{BitmapInput, BitmapScope};
 use crate::subtitles::ts::{PesBinding, PesData, Taken, TakenPes};
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, TimeBase, WorkBudget};
 use triergon_mpegts::{clock::SourceTimestamp, psi::stream_type};
 use triergon_playback::Output;
@@ -26,10 +27,6 @@ pub struct TsPesFacts {
 }
 
 /// What a poll did.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the packet moves its charged owners inline, as the bitmap bridge takes it"
-)]
 #[derive(Debug)]
 pub enum PgsTsStep {
     /// Push the next PES.
@@ -44,10 +41,6 @@ pub enum PgsTsStep {
 }
 
 /// What a pushed output left for the next poll.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one pending PES per bridge, stepped in place; a box would be an allocation the pool does not charge"
-)]
 #[derive(Debug)]
 enum Pending {
     /// A PES being gathered, with its source facts.
@@ -96,14 +89,17 @@ impl PgsTsTrack {
     /// player reported for the PID in place of one, which the next poll returns
     /// as [`PgsTsStep::Discarded`]. A busy track returns `false`; a refused
     /// output stays in the mailbox.
-    pub fn push(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
+    pub fn provide(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
         if self.pending.is_some() {
             return Ok(false);
         }
-        self.pending = match self.binding.take(mailbox)? {
+        self.pending = match self.binding.take(mailbox, |_, pts, dts| Ok((pts, dts)))? {
             None => return Ok(false),
             Some(Taken::Discarded(error)) => Some(Pending::Discarded(error)),
-            Some(Taken::Pes(TakenPes { pes, pts, dts })) => {
+            Some(Taken::Pes(TakenPes {
+                pes,
+                timing: (pts, dts),
+            })) => {
                 let facts = TsPesFacts {
                     pid: pes.pid,
                     elementary_offset: pes.elementary_offset,
@@ -116,8 +112,12 @@ impl PgsTsTrack {
         Ok(true)
     }
 
-    /// Gather the pushed PES into one packet under `work`.
-    pub fn poll(&mut self, work: &mut WorkBudget) -> Result<PgsTsStep> {
+    /// Gather the pushed PES into one packet under `work`. `Cancelled` leaves
+    /// the pushed PES pending.
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PgsTsStep> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let (data, facts) = match &mut self.pending {
             None => return Ok(PgsTsStep::NeedPacket),
             Some(Pending::Discarded(error)) => {
@@ -140,11 +140,7 @@ impl PgsTsTrack {
             scope: self.scope,
             sequence: self.sequence,
             raw: raw.clone(),
-            clock: Clock {
-                pts: ticks(facts.pts)?,
-                dts: ticks(facts.dts)?,
-                timebase: TimeBase::HZ_90000,
-            },
+            clock: Clock::timestamps(ticks(facts.pts)?, ticks(facts.dts)?, TimeBase::HZ_90000),
             duration: None,
             metadata: *facts,
         };

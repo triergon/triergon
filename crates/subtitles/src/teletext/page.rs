@@ -158,22 +158,12 @@ impl Triplet {
         let address = (value & 0x3F) as u8;
         let mode = (value >> 6 & 0x1F) as u8;
         let data = (value >> 11 & 0x7F) as u8;
-        match address {
-            0..40 => Self::Column {
-                column: address,
-                mode,
-                data,
-            },
-            40 => Self::Row {
-                row: 24,
-                mode,
-                data,
-            },
-            _ => Self::Row {
-                row: address - 40,
-                mode,
-                data,
-            },
+        if address < 40 {
+            let column = address;
+            Self::Column { column, mode, data }
+        } else {
+            let row = if address == 40 { 24 } else { address - 40 };
+            Self::Row { row, mode, data }
         }
     }
 }

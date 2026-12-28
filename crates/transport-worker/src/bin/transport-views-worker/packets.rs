@@ -3,31 +3,22 @@ use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
 use triergon_core::{
-    Budget, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId, SourceLocation,
-    Step, WorkBudget,
+    Budget, Bytes, InputCursor, InputRequest, InputWindow, SourceLocation, Step, WorkBudget,
 };
 use triergon_mpegts::stream::{CompactTraceEvent, TraceEvent, TransportStream};
 use triergon_mpegts::transport::{
-    FrameState, PacketFormat, Pcr, TransportFramer, TransportInspection, TransportInspector,
+    FrameState, PacketFormat, Pcr, SliceTransportFramer, TransportInspection, TransportInspector,
     TransportObservation, TransportPacket, parse_transport,
 };
 use triergon_mpegts::{AssemblyStep, ParseLimits};
 
+use super::input::{SOURCE, capabilities, explain, packet_format};
 use triergon_harness_runner::{Operation, Totals};
 
-pub(super) const SOURCE: SourceId = SourceId(1);
 pub(super) const GRANT: u64 = 1 << 20;
 
-pub(super) fn format(value: &OsString) -> Result<PacketFormat, String> {
-    match value.to_str() {
-        Some("188") => Ok(PacketFormat::Ts188),
-        Some("192") => Ok(PacketFormat::M2ts192),
-        _ => Err("expected transport packet size 188 or 192".into()),
-    }
-}
-
 pub(super) fn budget() -> Result<Budget, String> {
-    Budget::new(64 * 1024 * 1024).map_err(|e| e.to_string())
+    Budget::new(64 * 1024 * 1024).map_err(explain)
 }
 
 pub(super) fn input_cursor(
@@ -35,16 +26,7 @@ pub(super) fn input_cursor(
     size: usize,
     window: usize,
 ) -> Result<InputCursor, String> {
-    InputCursor::new(
-        budget,
-        SOURCE,
-        SourceCapabilities {
-            length: Some(size as u64),
-            random_access: false,
-        },
-        window,
-    )
-    .map_err(|e| e.to_string())
+    InputCursor::new(budget, SOURCE, capabilities(size, false), window).map_err(explain)
 }
 
 pub(super) fn supply(
@@ -52,23 +34,21 @@ pub(super) fn supply(
     data: &[u8],
     request: InputRequest,
 ) -> Result<(), String> {
-    let offset = usize::try_from(request.offset).map_err(|e| e.to_string())?;
+    let offset = usize::try_from(request.offset).map_err(explain)?;
     let remaining = data
         .get(offset..)
         .ok_or("transport requested past the end of input")?;
     if remaining.is_empty() {
-        input
-            .finish(request.source, request.token)
-            .map_err(|e| e.to_string())
+        input.finish(request.source, request.token).map_err(explain)
     } else {
-        let bytes = triergon_core::Bytes::copy_from_slice(
+        let bytes = Bytes::copy_from_slice(
             input.budget(),
             &remaining[..remaining.len().min(request.maximum)],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(explain)?;
         let window = InputWindow::new(request.source, request.token, request.offset, bytes)
-            .map_err(|e| e.to_string())?;
-        input.provide_owned(window).map_err(|e| e.to_string())
+            .map_err(explain)?;
+        input.provide_owned(window).map_err(explain)
     }
 }
 
@@ -85,7 +65,7 @@ pub(super) fn walk(
     mut carrier: impl FnMut(Carrier) -> Result<(), String>,
 ) -> Result<bool, String> {
     let cancel = AtomicBool::new(false);
-    let mut framer = TransportFramer::new(budget.clone(), format);
+    let mut framer = SliceTransportFramer::new(budget.clone(), format);
     let mut offset = 0;
     for window_bytes in data.chunks(window) {
         let mut rest = window_bytes;
@@ -110,30 +90,6 @@ pub(super) fn walk(
     }
 }
 
-pub(super) fn record(
-    work: &mut Totals,
-    out: &mut Option<&mut dyn Write>,
-    kind: u64,
-    words: &[u64],
-    payload: &[u8],
-) -> Result<(), String> {
-    work.record(kind, words, payload);
-    if let Some(out) = out {
-        write!(out, "{kind}").map_err(|e| e.to_string())?;
-        for word in words {
-            write!(out, " {word}").map_err(|e| e.to_string())?;
-        }
-        if !payload.is_empty() {
-            write!(out, " ").map_err(|e| e.to_string())?;
-            for byte in payload {
-                write!(out, "{byte:02x}").map_err(|e| e.to_string())?;
-            }
-        }
-        writeln!(out).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 fn boundary(
     work: &mut Totals,
     out: &mut Option<&mut dyn Write>,
@@ -143,17 +99,17 @@ fn boundary(
 ) -> Result<(), String> {
     let prefix = format.prefix_bytes();
     let ts = &carrier[prefix..];
-    record(work, out, 6, &[offset + prefix as u64, ts.len() as u64], ts)
+    work.record_trace(out, 6, &[offset + prefix as u64, ts.len() as u64], ts)
 }
 
 fn clock(words: &mut Vec<u64>, pcr: Option<Pcr>) -> Result<(), String> {
     words.push(u64::from(pcr.is_some()));
     if let Some(pcr) = pcr {
-        let time = pcr.raw_time().map_err(|e| e.to_string())?;
+        let time = pcr.raw_time();
         words.extend([
             pcr.base,
             u64::from(pcr.extension),
-            pcr.ticks_27mhz(),
+            u64::try_from(pcr.ticks_27mhz()).map_err(explain)?,
             time.numerator() as u64,
             time.denominator() as u64,
         ]);
@@ -169,7 +125,7 @@ fn block(
     value: Option<&[u8]>,
 ) -> Result<(), String> {
     if let Some(value) = value {
-        record(work, out, 3, &[offset, field, value.len() as u64], value)?;
+        work.record_trace(out, 3, &[offset, field, value.len() as u64], value)?;
     }
     Ok(())
 }
@@ -185,9 +141,7 @@ fn fields(
     let mut words = vec![
         offset,
         packet.source.len() as u64,
-        u64::from(
-            packet.source.as_ref()[packet.prefix.as_ref().map_or(0, triergon_core::Bytes::len)],
-        ),
+        u64::from(packet.source.as_ref()[packet.prefix.as_ref().map_or(0, Bytes::len)]),
         packet.transport_error.into(),
         packet.payload_unit_start.into(),
         packet.transport_priority.into(),
@@ -196,7 +150,7 @@ fn fields(
         control,
         packet.continuity_counter.into(),
         packet.payload_source_offset,
-        packet.payload.as_ref().map_or(0, triergon_core::Bytes::len) as u64,
+        packet.payload.as_ref().map_or(0, Bytes::len) as u64,
     ];
     if let Some(field) = field {
         let flags = u64::from(field.discontinuity) * 128
@@ -217,7 +171,7 @@ fn fields(
             words.push(triergon_harness_protocol::digest::signed(i64::from(splice)));
         }
     }
-    record(work, out, 6, &words, &[])?;
+    work.record_trace(out, 6, &words, &[])?;
     block(work, out, offset, 0, packet.prefix.as_deref())?;
     if let Some(field) = field {
         block(work, out, offset, 1, field.private_data.as_deref())?;
@@ -235,19 +189,19 @@ fn compact_fields(
     out: &mut Option<&mut dyn Write>,
 ) -> Result<(), String> {
     let mut input = input_cursor(budget, data.len(), window)?;
-    let mut stream = TransportStream::new(budget.clone(), format, ParseLimits::default(), 1)
-        .map_err(|e| e.to_string())?;
+    let mut stream =
+        TransportStream::new(budget.clone(), format, ParseLimits::default(), 1).map_err(explain)?;
     let cancel = AtomicBool::new(false);
     let mut saw_run = false;
     loop {
         match stream
             .poll_compact(&mut input, &mut WorkBudget::new(GRANT), &cancel)
-            .map_err(|e| e.to_string())?
+            .map_err(explain)?
         {
             Step::Ready(CompactTraceEvent::NullRun(run)) => {
                 saw_run = true;
                 for index in 0..run.len() {
-                    let packet = run.packet(index).map_err(|e| e.to_string())?;
+                    let packet = run.packet(index).map_err(explain)?;
                     fields(work, out, &packet)?;
                 }
             }
@@ -262,7 +216,7 @@ fn compact_fields(
     if !saw_run {
         return Err("the compact control did not produce a null run".into());
     }
-    record(work, out, 7, &[], &[])
+    work.record_trace(out, 7, &[], &[])
 }
 
 #[derive(Clone, Copy)]
@@ -280,7 +234,7 @@ pub(super) fn operation<'a>(
     let [size, window, tail @ ..] = arguments else {
         return Err("ts-packets requires FORMAT WINDOW [grid|fields|compact]".into());
     };
-    let format = format(size)?;
+    let format = packet_format(size.to_str())?;
     let window = match window.to_str() {
         Some("1") => 1,
         Some("7") => 7,
@@ -316,10 +270,10 @@ pub(super) fn operation<'a>(
                     (View::Fields, Carrier::Packet(packet)) => {
                         let packet = TransportObservation::from(&packet)
                             .to_packet()
-                            .map_err(|e| e.to_string())?;
+                            .map_err(explain)?;
                         let detached =
                             parse_transport(packet.source.clone(), format, packet.source_offset)
-                                .map_err(|e| e.to_string())?;
+                                .map_err(explain)?;
                         // The independent parse must return the same public fields.
                         let mut detached_work = Totals::default();
                         let mut observed_work = Totals::default();
@@ -349,14 +303,14 @@ pub(super) fn operation<'a>(
                         let AssemblyStep::Output(TransportInspection::Rejected(rejected)) =
                             inspector
                                 .poll(&mut WorkBudget::new(GRANT), &cancel)
-                                .map_err(|e| e.to_string())?
+                                .map_err(explain)?
                         else {
                             return Err("attached inspector accepted a rejected carrier".into());
                         };
                         let range = rejected
                             .source_range()
                             .ok_or("attached rejection lacks a source range")?;
-                        record(work, &mut out, 8, &[range.offset, range.bytes as u64], &[])
+                        work.record_trace(&mut out, 8, &[range.offset, range.bytes as u64], &[])
                     }
                     (View::Compact, _) => unreachable!("compact view has its own source driver"),
                 }
@@ -364,16 +318,10 @@ pub(super) fn operation<'a>(
             if clean || matches!(view, View::Boundaries) {
                 // The boundary contract compares complete carriers. The field
                 // contract additionally compares the strict EOF result.
-                record(work, &mut out, 7, &[], &[])
+                work.record_trace(&mut out, 7, &[], &[])
             } else {
                 let tail = data.len() % format.bytes();
-                record(
-                    work,
-                    &mut out,
-                    8,
-                    &[(data.len() - tail) as u64, tail as u64],
-                    &[],
-                )
+                work.record_trace(&mut out, 8, &[(data.len() - tail) as u64, tail as u64], &[])
             }
         }),
     })

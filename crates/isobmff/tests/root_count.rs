@@ -8,7 +8,7 @@ use triergon_core::{Budget, Error, WorkBudget};
 use triergon_isobmff::{
     BuildStatus, Limits,
     compat::mov::recovery::{DescriptionContext, DescriptionRecoveryBuilder},
-    reference_trace::mov::transport::{RootWalkTransportBuilder, RootWalkTransportProfile},
+    reference_trace::mov::transport::RootWalkTransportBuilder,
 };
 
 const BASE: &[u8] = include_bytes!("fixtures/r-front-stco.mov");
@@ -46,7 +46,6 @@ fn excess_root_count_refuses_before_metadata_discovery_with_explicit_limit() {
                 physical_length: BASE.len() as u64,
                 custom_read_maximum: 1,
             },
-            RootWalkTransportProfile,
         )
         .unwrap_err();
         assert_eq!(

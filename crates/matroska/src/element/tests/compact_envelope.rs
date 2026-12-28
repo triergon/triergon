@@ -2,6 +2,8 @@
 //! single-use ready leaf, cancellation, transport, discard and freeze pressure.
 use crate::element::control::{CompactElementEvent, CompactEnvelopeProgress, EnvelopeProgress};
 use crate::element::*;
+use crate::test_kit;
+use crate::test_kit::window;
 
 // Envelope-only document: a three-byte EBML leaf, unknown Segment and Cluster,
 // Timestamp0, one five-byte SimpleBlock and one ignored three-byte Void.
@@ -11,17 +13,7 @@ const WIRE: &[u8] = &[
     0x75, 0xff, 0xe7, 0x81, 0, 0xa3, 0x85, 0x81, 0, 0, 0x80, b'B', 0xec, 0x83, b'a', b'b', b'c',
 ];
 fn new(pool: &Budget, policy: PayloadOwnership) -> ElementReader {
-    let mut reader = ElementReader::new(
-        pool,
-        SourceId(3012),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        32,
-    )
-    .unwrap();
+    let mut reader = test_kit::envelope(pool, SourceId(3012), None, true, 32);
     reader.set_payload_ownership(policy);
     reader
 }
@@ -49,125 +41,95 @@ fn step_view(
     work: &mut WorkBudget,
     cancel: &AtomicBool,
 ) -> Result<(String, Option<InputRequest>, bool)> {
-    if compact {
+    let progress = if compact {
         match reader.step_typed_compact(work, cancel)? {
-            CompactEnvelopeProgress::Header(header) => {
-                assert_eq!(header.generation, reader.generation());
-                reader.admit_typed_leaf(header, None, false)?;
-                Ok((
-                    format!(
-                        "admit {} {:?} {} {}",
-                        header.id, header.size, header.start, header.data
-                    ),
-                    None,
-                    false,
-                ))
+            CompactEnvelopeProgress::Header(header) => EnvelopeProgress::Header(header),
+            CompactEnvelopeProgress::Step(ParseStep::Event(event)) => {
+                let event = match event {
+                    CompactElementEvent::Leaf(header) => ElementEvent::Leaf {
+                        header,
+                        data: reader.take_compact_leaf(header)?,
+                    },
+                    CompactElementEvent::Start(header) => ElementEvent::Start(header),
+                    CompactElementEvent::Skipped(header) => ElementEvent::Skipped(header),
+                    CompactElementEvent::End {
+                        id,
+                        offset,
+                        generation,
+                    } => ElementEvent::End {
+                        id,
+                        offset,
+                        generation,
+                    },
+                };
+                EnvelopeProgress::Step(ParseStep::Event(event))
             }
-            CompactEnvelopeProgress::Step(step) => match step {
-                ParseStep::Event(CompactElementEvent::Leaf(header)) => {
-                    let data = reader.take_compact_leaf(header)?;
-                    Ok((leaf_view(header, data), None, false))
-                }
-                ParseStep::Event(CompactElementEvent::Start(header)) => {
-                    assert_eq!(header.generation, reader.generation());
-                    Ok((
-                        format!(
-                            "start {} {:?} {} {}",
-                            header.id, header.size, header.start, header.data
-                        ),
-                        None,
-                        false,
-                    ))
-                }
-                ParseStep::Event(CompactElementEvent::Skipped(header)) => Ok((
-                    format!(
-                        "skip {} {:?} {} {}",
-                        header.id, header.size, header.start, header.data
-                    ),
-                    None,
-                    false,
-                )),
-                ParseStep::Event(CompactElementEvent::End {
-                    id,
-                    offset,
-                    generation,
-                }) => {
-                    assert_eq!(generation, reader.generation());
-                    Ok((format!("end {id} {offset}"), None, false))
-                }
-                ParseStep::NeedInput(request) => Ok((
-                    format!("input {} {}", request.offset, request.maximum),
-                    Some(request),
-                    false,
-                )),
-                ParseStep::Yield => Ok(("yield".into(), None, false)),
-                ParseStep::Backpressure {
-                    requested,
-                    available,
-                } => Ok((format!("pressure {requested} {available}"), None, false)),
-                ParseStep::Finished => Ok(("finished".into(), None, true)),
-            },
+            CompactEnvelopeProgress::Step(wait) => {
+                EnvelopeProgress::Step(crate::step::pending(wait)?)
+            }
         }
     } else {
-        match reader.step_typed_envelope(work, cancel)? {
-            EnvelopeProgress::Header(header) => {
+        reader.step_typed_envelope(work, cancel)?
+    };
+    match progress {
+        EnvelopeProgress::Header(header) => {
+            assert_eq!(header.generation, reader.generation());
+            reader.admit_typed_leaf(header, None, false)?;
+            Ok((
+                format!(
+                    "admit {} {:?} {} {}",
+                    header.id, header.size, header.start, header.data
+                ),
+                None,
+                false,
+            ))
+        }
+        EnvelopeProgress::Step(step) => match step {
+            ParseStep::Event(ElementEvent::Leaf { header, data }) => {
+                Ok((leaf_view(header, data), None, false))
+            }
+            ParseStep::Event(ElementEvent::Start(header)) => {
                 assert_eq!(header.generation, reader.generation());
-                reader.admit_typed_leaf(header, None, false)?;
                 Ok((
                     format!(
-                        "admit {} {:?} {} {}",
+                        "start {} {:?} {} {}",
                         header.id, header.size, header.start, header.data
                     ),
                     None,
                     false,
                 ))
             }
-            EnvelopeProgress::Step(step) => match step {
-                ParseStep::Event(ElementEvent::Leaf { header, data }) => {
-                    Ok((leaf_view(header, data), None, false))
-                }
-                ParseStep::Event(ElementEvent::Start(header)) => {
-                    assert_eq!(header.generation, reader.generation());
-                    Ok((
-                        format!(
-                            "start {} {:?} {} {}",
-                            header.id, header.size, header.start, header.data
-                        ),
-                        None,
-                        false,
-                    ))
-                }
-                ParseStep::Event(ElementEvent::Skipped(header)) => Ok((
-                    format!(
-                        "skip {} {:?} {} {}",
-                        header.id, header.size, header.start, header.data
-                    ),
-                    None,
-                    false,
-                )),
-                ParseStep::Event(ElementEvent::End {
-                    id,
-                    offset,
-                    generation,
-                }) => {
-                    assert_eq!(generation, reader.generation());
-                    Ok((format!("end {id} {offset}"), None, false))
-                }
-                ParseStep::NeedInput(request) => Ok((
-                    format!("input {} {}", request.offset, request.maximum),
-                    Some(request),
-                    false,
-                )),
-                ParseStep::Yield => Ok(("yield".into(), None, false)),
-                ParseStep::Backpressure {
-                    requested,
-                    available,
-                } => Ok((format!("pressure {requested} {available}"), None, false)),
-                ParseStep::Finished => Ok(("finished".into(), None, true)),
-            },
-        }
+            ParseStep::Event(ElementEvent::Skipped(header)) => Ok((
+                format!(
+                    "skip {} {:?} {} {}",
+                    header.id, header.size, header.start, header.data
+                ),
+                None,
+                false,
+            )),
+            ParseStep::Event(ElementEvent::End {
+                id,
+                offset,
+                generation,
+            }) => {
+                assert_eq!(generation, reader.generation());
+                Ok((format!("end {id} {offset}"), None, false))
+            }
+            ParseStep::NeedInput(request) => Ok((
+                format!("input {} {}", request.offset, request.maximum),
+                Some(request),
+                false,
+            )),
+            ParseStep::Yield => Ok(("yield".into(), None, false)),
+            ParseStep::Backpressure(triergon_core::Backpressure {
+                requested,
+                available,
+            }) => Ok((format!("pressure {requested} {available}"), None, false)),
+            ParseStep::Finished => Ok(("finished".into(), None, true)),
+        },
     }
 }
+
 fn trace(
     compact: bool,
     quantum: u64,
@@ -225,13 +187,7 @@ fn trace(
                     raw.extend_from_slice(b"suffix");
                     let root = Bytes::try_from_vec(&pool, raw).unwrap();
                     let view = root.slice(3..3 + count).unwrap();
-                    reader
-                        .input
-                        .provide_owned(
-                            InputWindow::new(request.source, request.token, request.offset, view)
-                                .unwrap(),
-                        )
-                        .unwrap();
+                    reader.input.provide_owned(window(request, view)).unwrap();
                 } else {
                     inline(&mut reader, &wire[offset..offset + count]);
                 }
@@ -250,8 +206,10 @@ fn compact_envelope_preserves_all_request_work_scan_and_storage_rows() {
         for quantum in [1, 7, 8192] {
             for chunk in [1, 3, 17] {
                 for owned in [false, true] {
+                    let reference = trace(false, quantum, chunk, WIRE, policy, owned);
+                    assert!(reference.last().unwrap().starts_with("finished"));
                     assert_eq!(
-                        trace(false, quantum, chunk, WIRE, policy, owned),
+                        reference,
                         trace(true, quantum, chunk, WIRE, policy, owned),
                         "{policy:?}/{quantum}/{chunk}/{owned}"
                     );
@@ -317,7 +275,7 @@ fn compact_envelope_ready_owns_exact_bytes_and_take_is_single_use() {
     wrong.start += 1;
     assert!(matches!(
         reader.take_compact_leaf(wrong),
-        Err(Error::Invalid("compact leaf identity changed"))
+        Err(Error::Internal("compact leaf identity changed"))
     ));
     assert_eq!(pool.used(), held);
     let mut zero = WorkBudget::new(0);
@@ -382,7 +340,7 @@ fn compact_envelope_transport_at_ready_precedes_cancel_and_reset_changes_generat
     assert_eq!(pool.used(), baseline);
 }
 #[test]
-fn compact_envelope_discard_drops_the_pending_leaf_at_old_error_boundary() {
+fn discarding_a_pending_leaf_releases_its_owner_once() {
     let pool = Budget::new(4096).unwrap();
     let baseline = pool.used();
     let mut reader = new(&pool, PayloadOwnership::OwnedExact);
@@ -404,7 +362,7 @@ fn compact_envelope_freeze_pressure_retains_builder_and_retries_once() {
         &[0x1a, 0x45, 0xdf, 0xa3, 0x83, b'a', b'b', b'c'],
     );
     for _ in 0..128 {
-        if matches!(&reader.phase, Phase::Body(body) if body.remaining==0 && body.span.is_none() && body.direct.is_none() && body.stage == BodyStage::Sized)
+        if matches!(&reader.phase, Phase::Body(body) if body.remaining==0 && matches!(body.input, BodyInput::None) && body.stage == BodyStage::Sized)
         {
             break;
         }
@@ -422,7 +380,7 @@ fn compact_envelope_freeze_pressure_retains_builder_and_retries_once() {
         }
     }
     assert!(
-        matches!(&reader.phase, Phase::Body(body) if body.buffer.as_ref().is_some_and(|b| b.as_slice()==b"abc") && body.direct.is_none())
+        matches!(&reader.phase, Phase::Body(body) if body.buffer.as_ref().is_some_and(|b| b.as_slice()==b"abc") && matches!(body.input, BodyInput::None))
     );
     let blocker = pool.reserve(pool.available()).unwrap();
     let held = pool.used();
@@ -431,12 +389,12 @@ fn compact_envelope_freeze_pressure_retains_builder_and_retries_once() {
         reader
             .step_typed_compact(&mut one, &AtomicBool::new(false))
             .unwrap(),
-        CompactEnvelopeProgress::Step(ParseStep::Backpressure { .. })
+        CompactEnvelopeProgress::Step(ParseStep::Backpressure(_))
     ));
     assert_eq!(one.spent(), 1);
     assert_eq!(pool.used(), held);
     assert!(
-        matches!(&reader.phase, Phase::Body(body) if body.transfer!=BodyTransfer::Ready && body.buffer.as_ref().is_some_and(|b| b.as_slice()==b"abc"))
+        matches!(&reader.phase, Phase::Body(body) if !matches!(body.input, BodyInput::Ready(_)) && body.buffer.as_ref().is_some_and(|b| b.as_slice()==b"abc"))
     );
     drop(blocker);
     let result = reader
@@ -454,36 +412,18 @@ fn compact_envelope_freeze_pressure_retains_builder_and_retries_once() {
 }
 #[test]
 fn compact_envelope_progress_has_no_leaf_owner_and_uses_bounded_existing_state() {
-    assert_eq!(size_of::<BodyTransfer>(), 1);
+    assert!(size_of::<BodyInput>() <= size_of::<Bytes>() + 2 * size_of::<usize>());
     assert!(size_of::<CompactEnvelopeProgress>() < size_of::<EnvelopeProgress>());
     // At most one 8-byte word beyond the header (a `usize` on 64-bit targets; on 32-bit
     // targets the event keeps the header's 8-byte alignment).
     assert!(size_of::<CompactElementEvent>() <= size_of::<ElementHeader>() + size_of::<u64>());
-    println!(
-        "COMPACT_ENVELOPE_LAYOUT old={} new={} body={} header={} transfer={}",
-        size_of::<EnvelopeProgress>(),
-        size_of::<CompactEnvelopeProgress>(),
-        size_of::<BodyState>(),
-        size_of::<ElementHeader>(),
-        size_of::<BodyTransfer>()
-    );
 }
 
 #[test]
 fn compact_envelope_shared_hidden_parent_is_charged_once_through_reset_and_aliases() {
     let pool = Budget::new(4096).unwrap();
     let baseline = pool.used();
-    let mut reader = ElementReader::new(
-        &pool,
-        SourceId(3012),
-        SourceCapabilities {
-            length: None,
-            random_access: true,
-        },
-        Limits::default(),
-        128,
-    )
-    .unwrap();
+    let mut reader = test_kit::envelope(&pool, SourceId(3012), None, true, 128);
     reader.set_payload_ownership(PayloadOwnership::SharedBounded);
     let mut raw = Vec::with_capacity(128);
     raw.extend_from_slice(b"pre");

@@ -8,7 +8,7 @@ use std::{
 use triergon_core::{
     Budget, Bytes, Error, InputWindow, Result, SourceCapabilities, SourceId, Step, WorkBudget,
 };
-use triergon_framing::dts::{Dts14SyncFrame, DtsWordOrder};
+use triergon_framing::dts::{DtsPackedFrame, DtsWordOrder, probe_core_header};
 use triergon_framing::reference_trace::dts::{
     ParserClockDisposition, ParserOperation, ParserOperationContext, ParserOperationEvent,
     ParserOperationLane, ParserOperationStep, ParserOperationTerminal, ParserPacket,
@@ -109,17 +109,15 @@ fn full_source_facts_are_not_discarded_when_native_packet_is_opaque() {
             assert_eq!(packets[0].source_bytes().as_ref(), VARIABLE);
             assert_eq!(packets[0].physical_range(), 0..400);
             for (frame, size) in frames.iter().zip([98, 112, 140]) {
-                assert_eq!(frame.facts().header.frame_bytes, size);
-                assert_eq!(
-                    frame.facts().header.window,
-                    triergon_core::Time::new(2, 375).unwrap()
-                );
+                let header = probe_core_header(frame.storage_bytes().as_ref()).unwrap();
+                assert_eq!(header.frame_bytes, size);
+                assert_eq!(header.window, triergon_core::Time::new(2, 375).unwrap());
             }
             let context = job.context();
             assert_ne!(context.source_generation(), context.parser_generation());
             drop(job);
             assert_eq!(packets[0].source_bytes().as_ref(), VARIABLE);
-            assert_eq!(frames[0].physical_bytes().as_ref(), &VARIABLE[..112]);
+            assert_eq!(frames[0].source_bytes().as_ref(), &VARIABLE[..112]);
             drop(frames);
             drop(packets);
             drop(events);
@@ -192,7 +190,7 @@ fn foreign_response_and_wrong_lane_token_do_not_mutate_requests() {
     let q = job.request(ParserOperationLane::Source).unwrap();
     let bad = InputWindow::new(
         q.source,
-        q.token.clone(),
+        q.token,
         q.offset,
         Bytes::copy_from_slice(&foreign, b"x").unwrap(),
     )
@@ -203,7 +201,7 @@ fn foreign_response_and_wrong_lane_token_do_not_mutate_requests() {
     );
     let wrong = InputWindow::new(
         q.source,
-        q.token.clone(),
+        q.token,
         q.offset,
         Bytes::copy_from_slice(&pool, b"x").unwrap(),
     )
@@ -270,8 +268,8 @@ fn every_source_frame_has_a_byte_proved_association_without_filling_native_heade
         assert_eq!(clock.disposition, ParserClockDisposition::OpaqueOrShort);
         drop(proof);
         assert_eq!(
-            association.source_frame().physical_bytes().as_ref(),
-            frame.physical_bytes().as_ref()
+            association.source_frame().source_bytes().as_ref(),
+            frame.source_bytes().as_ref()
         );
     }
 }
@@ -585,24 +583,24 @@ fn native_clock_latches_initial_rate_with_nearest_rounding_and_keeps_source_time
             .collect::<Vec<_>>(),
         vec![(256, 48000), (1115, 48000)]
     );
-    let facts: Vec<_> = events
+    let headers: Vec<_> = events
         .iter()
         .filter_map(|e| {
             if let ParserOperationEvent::SourceFrame(f) = e {
-                Some(f.facts())
+                Some(probe_core_header(f.storage_bytes().as_ref()).unwrap())
             } else {
                 None
             }
         })
         .collect();
-    assert_eq!(facts[1].header.core_rate_hz, 44100);
-    assert_eq!(facts[1].header.coding_window_samples, 1024);
+    assert_eq!(headers[1].core_rate_hz, 44100);
+    assert_eq!(headers[1].coding_window_samples, 1024);
     assert_eq!(
-        facts[1].header.window,
+        headers[1].window,
         triergon_core::Time::new(256, 11025).unwrap()
     );
     assert_ne!(
-        facts[1].header.window,
+        headers[1].window,
         triergon_core::Time::new(1115, 48000).unwrap()
     );
     drop(job);
@@ -713,7 +711,7 @@ fn association_requires_literal_source_bytes_not_header_or_gold_agreement() {
         Err(Error::Invalid("DTS associated source bytes differ"))
     ));
     assert_ne!(
-        frames[0].physical_bytes().as_ref()[30],
+        frames[0].source_bytes().as_ref()[30],
         packets[0].source_bytes().as_ref()[30]
     );
 }
@@ -793,7 +791,7 @@ fn ready_slot_repeated_poll_is_idempotent_without_work_or_allocation() {
     ));
     drop(op);
     if let ParserOperationEvent::SourceFrame(f) = event {
-        assert_eq!(f.physical_bytes().as_ref(), &VARIABLE[..112]);
+        assert_eq!(f.source_bytes().as_ref(), &VARIABLE[..112]);
     } else {
         panic!("first complete Source frame must remain owned");
     }
@@ -823,14 +821,14 @@ fn cancellation_drops_ready_slot_without_publishing_its_owner() {
 /// the packet reader found, and an opaque packet is not taken for one source frame.
 #[derive(Clone, Debug)]
 struct FactAssociation {
-    source_frame: Dts14SyncFrame,
+    source_frame: DtsPackedFrame,
     parser_packet: ParserPacket,
     source_range: Range<u64>,
     packet_range: Range<u64>,
 }
 impl FactAssociation {
     /// The source frame.
-    fn source_frame(&self) -> &Dts14SyncFrame {
+    fn source_frame(&self) -> &DtsPackedFrame {
         &self.source_frame
     }
     /// The parser packet that contains the frame.
@@ -853,7 +851,7 @@ impl FactAssociation {
 /// for each byte compared, and the result keeps the bytes of both.
 #[derive(Debug)]
 struct FactAssociationJob {
-    source: Option<Dts14SyncFrame>,
+    source: Option<DtsPackedFrame>,
     packet: Option<ParserPacket>,
     source_range: Range<u64>,
     packet_range: Range<u64>,
@@ -873,10 +871,10 @@ impl FactAssociationJob {
     fn new(
         pool: &Budget,
         context: ParserOperationContext,
-        source: &Dts14SyncFrame,
+        source: &DtsPackedFrame,
         packet: &ParserPacket,
     ) -> Result<Self> {
-        if !source.physical_bytes().belongs_to(pool) || !packet.source_bytes().belongs_to(pool) {
+        if !source.source_bytes().belongs_to(pool) || !packet.source_bytes().belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
         let fact = source.facts();
@@ -889,7 +887,7 @@ impl FactAssociationJob {
         let end = fact
             .identity
             .offset
-            .checked_add(u64::try_from(source.physical_bytes().len()).map_err(|_| Error::Overflow)?)
+            .checked_add(u64::try_from(source.source_bytes().len()).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
         let source_range = fact.identity.offset..end;
         let packet_range = packet.physical_range();
@@ -943,7 +941,7 @@ impl FactAssociationJob {
             .source
             .as_ref()
             .ok_or(Error::Invalid("DTS association source absent"))?
-            .physical_bytes();
+            .source_bytes();
         let packet = self
             .packet
             .as_ref()

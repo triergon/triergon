@@ -5,7 +5,7 @@ pub mod startup;
 pub use triergon_mpegts::compat::pes::Carriage;
 
 use crate::engine::ts::{Delivery, TsEngine};
-use crate::{Engine, Result, TrackKey};
+use crate::{Engine, ProgramOptions, Result};
 use triergon_core::InputCursor;
 use triergon_mpegts::{
     PacketFormat, ParseLimits,
@@ -17,15 +17,6 @@ use triergon_mpegts::{
 /// The most PIDs [`open`] selects.
 pub const MAXIMUM_SELECTIONS: usize = 64;
 
-/// Private audio PID and carriage to check against the active program map.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PrivateAudioSelection {
-    /// Elementary stream PID.
-    pub pid: u16,
-    /// Packet framing associated with this PID.
-    pub carriage: PrivateAudioCarriage,
-}
-
 /// The source events of one TS188 `program` and the demux PES of the selected
 /// PIDs, cut and timed as FFmpeg's demuxer does. The input carrier order sets
 /// the order of completed packets; at the logical end the rest drain by
@@ -35,25 +26,13 @@ pub struct PrivateAudioSelection {
 /// # Errors
 ///
 /// `Invalid` for no selection, a PID outside 1 to 0x1ffe or a PID selected twice;
-/// `Limit` for more than [`MAXIMUM_SELECTIONS`]; allocation failures.
+/// `Policy` for more than [`MAXIMUM_SELECTIONS`]; allocation failures.
 pub fn open(
     input: InputCursor,
-    program: u16,
-    limits: ParseLimits,
-    policy: SourceTimePolicy,
-    namespace: DescriptorNamespace,
+    options: ProgramOptions,
     selections: &[PidSelection],
 ) -> Result<Engine> {
-    TsEngine::with_selections(
-        input,
-        PacketFormat::Ts188,
-        program,
-        limits,
-        policy,
-        namespace,
-        selections,
-    )
-    .map(Engine::Ts)
+    TsEngine::with_selections(input, PacketFormat::Ts188, options, selections).map(Engine::Ts)
 }
 
 /// The source events of one independent TS188 media segment with an in-band PAT
@@ -69,33 +48,27 @@ pub fn open_segment(
     TsEngine::segment(input, limits, policy, namespace, Delivery::Segment).map(Engine::Ts)
 }
 
-/// [`open`] for one private-audio PID, its carriage checked against each active
-/// program map.
-pub fn open_private_audio(
-    input: InputCursor,
-    program: u16,
-    limits: ParseLimits,
-    policy: SourceTimePolicy,
-    selection: PrivateAudioSelection,
-) -> Result<Engine> {
-    open(
-        input,
-        program,
-        limits,
-        policy,
-        DescriptorNamespace::Unspecified,
-        &[PidSelection {
-            pid: selection.pid,
-            carriage: Carriage::PrivateAudio(selection.carriage),
-        }],
-    )
+/// An elementary stream identified by its program number and PID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgramTrack {
+    /// Program number as carried by the PAT.
+    pub program: u16,
+    /// Elementary stream PID.
+    pub pid: u16,
+}
+
+impl ProgramTrack {
+    /// Identifies the stream carried on `pid` of `program`.
+    pub const fn new(program: u16, pid: u16) -> Self {
+        Self { program, pid }
+    }
 }
 
 /// Snapshot of a track's admitted carriage for one active source PMT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdmittedCarriage {
     /// The program and PID of the admitted track.
-    pub track: TrackKey,
+    pub track: ProgramTrack,
     /// The PMT epoch the carriage was admitted in.
     pub configuration_epoch: u64,
     /// The resolved registered or private-audio carriage.
@@ -117,6 +90,14 @@ impl PidSelection {
         Self {
             pid,
             carriage: Carriage::Registered(carriage),
+        }
+    }
+
+    /// A private-audio PID whose carriage must match each active program map.
+    pub const fn private_audio(pid: u16, carriage: PrivateAudioCarriage) -> Self {
+        Self {
+            pid,
+            carriage: Carriage::PrivateAudio(carriage),
         }
     }
 }

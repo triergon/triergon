@@ -1,20 +1,13 @@
 use std::path::Path;
 
-use crate::json::{self, Value};
+use crate::fixtures::{Rows, Writer};
 
-pub(super) fn fixtures(dir: &Path) -> Result<Vec<Value>, String> {
-    let mut cases = Vec::new();
+pub(super) fn fixtures(dir: &Path) -> Result<Rows, String> {
+    let writer = Writer::new(dir.to_path_buf(), "");
+    let mut cases = Rows::default();
     let mut add = |id: &str, profile, data: &[u8]| -> Result<(), String> {
-        let file = format!("signature-{id}.case");
-        super::write(dir, &file, data)?;
-        cases.push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(file)),
-            ("sha256", Value::str(crate::sha256::hex(data))),
-            ("rights", Value::str("authored-synthetic")),
-            ("arguments", Value::Array(Vec::new())),
-        ]));
+        let input = writer.write(&format!("signature-{id}.case"), data)?;
+        cases.case(&input, id, profile, std::iter::empty::<&str>());
         Ok(())
     };
     for (id, bytes) in [
@@ -55,13 +48,34 @@ pub(super) fn write_manifest(root: &Path) -> Result<(), String> {
     let directory = ".research/fixtures-transport-views";
     let dir = root.join(directory);
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let rows = Value::object([
-        ("schema", Value::int(1)),
-        ("directory", Value::str(directory)),
-        ("cases", Value::Array(fixtures(&dir)?)),
-    ]);
-    json::write(
-        &root.join("harness/features/source-signatures/corpus.json"),
-        &rows,
-    )
+    fixtures(&dir)?.draft(&dir.join("source-signatures-draft.json"), directory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::{self, Value};
+
+    #[test]
+    fn author_preserves_the_pinned_manifest_and_writes_a_draft() {
+        let scratch = crate::process::TempDir::new(None).unwrap();
+        let pinned = scratch
+            .0
+            .join("harness/features/source-signatures/corpus.json");
+        std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
+        let original = b"{\"cases\":[{\"expected\":{\"trace_sha256\":\"pin\"}}]}\n";
+        std::fs::write(&pinned, original).unwrap();
+
+        write_manifest(&scratch.0).unwrap();
+
+        assert_eq!(std::fs::read(pinned).unwrap(), original);
+        let draft = scratch
+            .0
+            .join(".research/fixtures-transport-views/source-signatures-draft.json");
+        let draft = json::read(&draft).unwrap();
+        assert_eq!(
+            draft.get("cases").and_then(Value::as_array).unwrap().len(),
+            14
+        );
+    }
 }

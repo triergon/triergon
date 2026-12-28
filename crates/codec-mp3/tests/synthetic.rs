@@ -1,6 +1,6 @@
 //! Behaviour through the public API: output shape, budgets, and malformed input.
 
-use triergon_codec::{AudioDecoder, AudioFrame, Budget, Error, Speaker};
+use triergon_codec::{AudioDecoder, AudioFrame, Budget, Concealment, Error, Speaker};
 use triergon_codec_mp3::{DecodeError, Decoder, Limits};
 use triergon_framing::mpeg_audio::MpegAudioHeader;
 
@@ -24,6 +24,110 @@ const LAYER3_LSF: u32 = 0xfff3_80c0;
 const LAYER2: u32 = 0xfffd_a400;
 /// MPEG-1 Layer I, 384 kbit/s, 44.1 kHz, dual channel.
 const LAYER1: u32 = 0xffff_c080;
+
+/// One MPEG-2 mono granule containing the positive Huffman pair (1, 0).
+fn one_pair(backstep: u8) -> Vec<u8> {
+    let mut frame = silent_frame(LAYER3_LSF);
+    // Nine side-information bytes: part2_3_length 3, big_values 1,
+    // global_gain 210, scalefac_compress 0 and Huffman table 1.
+    frame[4..13].copy_from_slice(&[backstep, 0, 0x18, 7, 0x48, 0, 8, 0, 0]);
+    frame[13] = 0x40; // code 01 followed by the positive sign bit
+    frame
+}
+
+#[test]
+fn layer_iii_positive_pair_matches_known_pcm() {
+    let mut decoder = Decoder::new();
+    let mut out = AudioFrame {
+        sample_format: triergon_codec::SampleFormat::S32,
+        ..AudioFrame::default()
+    };
+    decoder.decode(&one_pair(0), &mut out).unwrap();
+    assert_eq!(out.sample_format, triergon_codec::SampleFormat::Float);
+    assert_eq!(out.samples_per_channel, 576);
+    // Float PCM for the authored bitstream, before any container trim.
+    for (index, expected) in [
+        (128, 0.001_351_902_1),
+        (256, 0.076_166_5),
+        (384, 0.135_906_01),
+        (512, -0.044_271_11),
+        (575, -0.194_688_22),
+    ] {
+        let sample = out.planes[0][index];
+        assert!((sample - expected).abs() < 2e-6, "{index}: {sample}");
+    }
+}
+
+#[test]
+fn a_big_value_pair_cannot_borrow_bits_past_its_granule() {
+    let mut au = one_pair(0);
+    au[6] = 0x08; // part2_3_length is one bit.
+    let mut decoder = Decoder::new();
+    let mut out = AudioFrame::default();
+    let report = AudioDecoder::decode(&mut decoder, &au, &mut out).unwrap();
+    assert_eq!(report.concealment, Concealment::DATA_MISSING);
+    assert_eq!(out.samples_per_channel, 576);
+    assert!(out.planes[0].iter().all(|&sample| sample == 0.0));
+
+    let mut reference =
+        Decoder::new().with_policy(triergon_codec_mp3::compat::ffmpeg::Policy::Reference);
+    let report = AudioDecoder::decode(&mut reference, &au, &mut out).unwrap();
+    assert!(report.concealment.is_clean());
+    assert!(out.planes[0].iter().any(|&sample| sample != 0.0));
+}
+
+#[test]
+fn reservoir_supplies_main_data_until_reset() {
+    let mut decoder = Decoder::new();
+    let mut out = AudioFrame::default();
+    let mut previous = silent_frame(LAYER3_LSF);
+    *previous.last_mut().unwrap() = 0x40;
+    let mut borrowed = one_pair(1);
+    borrowed[13] = 0;
+    decoder.decode(&previous, &mut out).unwrap();
+    decoder.decode(&borrowed, &mut out).unwrap();
+    let mut expected = AudioFrame::default();
+    Decoder::new().decode(&one_pair(0), &mut expected).unwrap();
+    assert_eq!(out.planes, expected.planes);
+
+    decoder.reset();
+    let decoded = AudioDecoder::decode(&mut decoder, &borrowed, &mut out).unwrap();
+    assert_eq!(decoded.concealment, Concealment::DATA_MISSING);
+    assert!(out.planes[0].iter().all(|&sample| sample == 0.0));
+}
+
+#[test]
+fn a_short_crc_protected_frame_reports_both_conditions() {
+    let mut decoder = Decoder::new();
+    let mut out = AudioFrame::default();
+    let mut unit = silent_frame(LAYER2 & !(1 << 16));
+    unit.truncate(unit.len() - 1);
+    let decoded = AudioDecoder::decode(&mut decoder, &unit, &mut out).unwrap();
+    let mut report = Concealment::INPUT_TRUNCATED;
+    report.insert(Concealment::CHECKSUM_UNVERIFIED);
+    assert_eq!(decoded.concealment, report);
+    assert_ne!(out.samples_per_channel, 0);
+}
+
+#[test]
+fn layer_i_reserved_allocation_requires_reference_policy() {
+    use triergon_codec_mp3::compat::ffmpeg::Policy;
+
+    let mut unit = silent_frame(LAYER1);
+    unit[4] = 0xf0;
+    let mut out = AudioFrame::default();
+    let mut decoder = Decoder::new();
+    decoder.decode(&silent_frame(LAYER1), &mut out).unwrap();
+    assert_eq!(
+        decoder.decode(&unit, &mut out),
+        Err(DecodeError::Invalid("Layer I allocation 15"))
+    );
+    assert_eq!(out.samples_per_channel, 0);
+
+    let mut decoder = decoder.with_policy(Policy::Reference);
+    decoder.decode(&unit, &mut out).unwrap();
+    assert_eq!(out.samples_per_channel, 384);
+}
 
 #[test]
 fn frames_decode_to_their_layer_and_version_shape() {
@@ -52,7 +156,7 @@ fn frames_decode_to_their_layer_and_version_shape() {
     ] {
         assert_eq!(
             AudioDecoder::decode(&mut decoder, &silent_frame(header), &mut out).unwrap(),
-            None
+            triergon_codec::Decoded::default()
         );
         assert_eq!((out.samples_per_channel, out.sample_rate), (samples, rate));
         assert_eq!(out.layout.speakers(), speakers);
@@ -185,7 +289,8 @@ impl Lcg {
 #[test]
 fn random_bodies_and_truncations_never_panic_and_leave_the_decoder_usable() {
     let mut random = Lcg(7);
-    let mut decoder = Decoder::new();
+    let mut decoder =
+        Decoder::new().with_policy(triergon_codec_mp3::compat::ffmpeg::Policy::Reference);
     let mut out = AudioFrame::default();
     // Every version, layer, bit rate, sample rate, mode and CRC flag.
     for version in [0, 2, 3] {

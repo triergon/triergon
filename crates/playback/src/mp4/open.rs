@@ -9,6 +9,7 @@ pub(crate) use triergon_isobmff::open::{
 };
 pub use triergon_isobmff::open::{MetadataReadScope, Movie, MovieTrack, OpenLimits};
 use triergon_isobmff::{
+    compat::mov::edits::DemuxMovie,
     open::{MovieOpen, OpenStep},
     table::TimingRunPolicy,
 };
@@ -17,7 +18,7 @@ use triergon_isobmff::{
 #[derive(Debug)]
 pub struct OpenedMp4<S: Source> {
     /// The movie's metadata.
-    pub movie: Movie,
+    pub movie: DemuxMovie,
     /// The input cursor, after the metadata.
     pub input: InputCursor,
     /// The source, which the player of this movie takes over.
@@ -33,22 +34,16 @@ pub enum OpenProgress {
     /// The movie is open: call `finish`.
     Ready,
 }
-pub(crate) fn word(b: &[u8], at: usize) -> Result<u32> {
-    Ok(u32::from_be_bytes(
-        b.get(at..at.checked_add(4).ok_or(Error::Overflow)?)
-            .ok_or(Error::Truncated)?
-            .try_into()
-            .map_err(|_| Error::Truncated)?,
-    ))
-}
 /// Opens the movie of a selected MP4 input: reads its metadata within work budgets.
 #[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct Mp4Open<S: Source> {
-    input: Option<InputCursor>,
-    source: Option<SourceOwner<S>>,
-    opener: MovieOpen,
+    source: SourceOwner<S>,
+    input: InputCursor,
     request: Option<triergon_core::InputRequest>,
     failed: bool,
+    // Keep the transport fields at fixed offsets as the movie opener changes size.
+    opener: MovieOpen,
 }
 impl<S: Source> Mp4Open<S> {
     /// An opener that refuses out-of-source, truncated and zero-timescale media. Fails
@@ -80,7 +75,11 @@ impl<S: Source> Mp4Open<S> {
     /// admits media declared outside the source, truncated or in a zero timescale,
     /// which that view recovers as FFmpeg does. [`Self::new`] refuses such media.
     pub fn new_recovery(selected: SelectedInput<S>, limits: OpenLimits) -> Result<Self> {
-        Self::open_selected(selected, limits, MovieOpen::new_recovery)
+        Self::open_selected(
+            selected,
+            limits,
+            triergon_isobmff::compat::mov::recovery::open_movie,
+        )
     }
 
     #[inline]
@@ -94,71 +93,65 @@ impl<S: Source> Mp4Open<S> {
         }
         let opener = open(&selected.input, limits)?;
         Ok(Self {
-            input: Some(selected.input),
-            source: Some(selected.source),
+            input: selected.input,
+            source: selected.source,
             opener,
             request: None,
             failed: false,
         })
     }
-    /// Reads metadata within `w`. A failure other than backpressure closes the source
-    /// and is final.
-    pub fn advance(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<OpenProgress> {
+    /// Reads metadata within `work`. A failure other than backpressure closes the
+    /// source and is final.
+    pub fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<OpenProgress> {
         if self.failed {
             return Err(Error::Closed);
         }
-        let result = self.advance_inner(w, c);
+        let result = self.advance_inner(work, cancel);
         if result.is_err() && !matches!(&result, Err(Error::Backpressure { .. })) {
             self.failed = true;
-            if let Some(source) = self.source.as_mut() {
-                source.close();
-            }
+            self.source.close();
         }
         result
     }
-    fn advance_inner(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<OpenProgress> {
-        if c.load(Ordering::Relaxed) {
-            self.source
-                .as_mut()
-                .ok_or(Error::Invalid("opener closed"))?
-                .close();
+
+    fn advance_inner(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<OpenProgress> {
+        if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         if !self.opener.is_ready()
-            && w.remaining() != 0
-            && let Some(r) = self.request.clone()
+            && work.remaining() != 0
+            && let Some(request) = self.request.clone()
         {
-            let reply = self
-                .source
-                .as_mut()
-                .ok_or(Error::Invalid("source missing"))?
-                .poll(&r, w, c)?;
-            if reply.provide_to(self.input.as_mut().ok_or(Error::Invalid("input missing"))?)? {
+            let reply = self.source.poll(&request, work, cancel)?;
+            if reply.provide_to(&mut self.input)? {
                 self.request = None;
             }
             return Ok(OpenProgress::Yield);
         }
-        let input = self.input.as_mut().ok_or(Error::Invalid("input missing"))?;
-        Ok(match self.opener.advance(input, w, c)? {
+        Ok(match self.opener.advance(&mut self.input, work, cancel)? {
             OpenStep::Yield | OpenStep::Root(_) => OpenProgress::Yield,
-            OpenStep::NeedInput(r) => {
-                self.request = Some(r.clone());
-                OpenProgress::NeedInput(r)
+            OpenStep::NeedInput(request) => {
+                self.request = Some(request.clone());
+                OpenProgress::NeedInput(request)
             }
             OpenStep::Ready => OpenProgress::Ready,
         })
     }
+
     /// The opened movie. Fails with `Closed` after a failure and as the opener does
     /// before `Ready`.
     pub fn finish(mut self) -> Result<OpenedMp4<S>> {
         if self.failed {
             return Err(Error::Closed);
         }
-        let input = self.input.take().ok_or(Error::Invalid("input missing"))?;
         Ok(OpenedMp4 {
-            movie: self.opener.finish(&input)?,
-            input,
-            source: self.source.take().ok_or(Error::Invalid("source missing"))?,
+            movie: DemuxMovie::new(self.opener.finish(&self.input)?),
+            input: self.input,
+            source: self.source,
         })
     }
 }

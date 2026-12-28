@@ -1774,7 +1774,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma format 4:2:2 / 4:4:4"
+          }
+        ]
       }
     },
     {
@@ -1794,7 +1800,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -1814,7 +1826,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma format 4:2:2 / 4:4:4"
+          }
+        ]
       }
     },
     {
@@ -1834,7 +1852,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -1854,7 +1878,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -1874,7 +1904,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -1894,7 +1930,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -1914,7 +1956,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -1934,7 +1982,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -1954,7 +2008,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -1974,7 +2034,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -1994,7 +2060,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -2014,7 +2086,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -2034,7 +2112,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -2054,7 +2138,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -2074,7 +2164,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -2094,7 +2190,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -2114,7 +2216,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)"
+          }
+        ]
       }
     },
     {
@@ -3044,7 +3152,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma_format_idc 2 (4:2:2, RExt)"
+          }
+        ]
       }
     },
     {
@@ -3889,7 +4003,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma_format_idc 2 (4:2:2, RExt)"
+          }
+        ]
       }
     },
     {
@@ -3909,7 +4029,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma_format_idc 3 (4:4:4, RExt)"
+          }
+        ]
       }
     },
     {
@@ -4304,7 +4430,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma_format_idc 2 (4:2:2, RExt)"
+          }
+        ]
       }
     },
     {
@@ -4324,7 +4456,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma_format_idc 2 (4:2:2, RExt)"
+          }
+        ]
       }
     },
     {
@@ -4449,7 +4587,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma_format_idc 3 (4:4:4, RExt)"
+          }
+        ]
       }
     },
     {
@@ -4469,7 +4613,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma_format_idc 3 (4:4:4, RExt)"
+          }
+        ]
       }
     },
     {
@@ -4684,7 +4834,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma_format_idc 3 (4:4:4, RExt)"
+          }
+        ]
       }
     },
     {
@@ -5004,7 +5160,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "chroma_format_idc 3 (4:4:4, RExt)"
+          }
+        ]
       }
     },
     {
@@ -5669,7 +5831,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "transform_skip_rotation_enabled_flag (RExt)"
+          }
+        ]
       }
     },
     {

@@ -5,9 +5,10 @@ use crate::SliceError;
 use crate::cabac::Cabac;
 use crate::cavlc::{self, CavlcTables};
 use crate::mbdec::Cavlc;
-use crate::mbinfo::*;
-use crate::picture::*;
+use crate::mbinfo::{Kind, MbInfo, MbWidth, SliceDbk};
+use crate::picture::{Field, FrameBuf, FrameStore, Motion, RefPic, Structure};
 use crate::slice::{SliceHeader, SliceType};
+use core::num::NonZeroU16;
 use triergon_bitstream::BitReader;
 use triergon_codec::BudgetVec;
 
@@ -23,18 +24,18 @@ pub(crate) enum Wp {
 pub(crate) type WeightTable = [[[(i32, i32); 3]; 32]; 2];
 
 /// Immutable per-slice decoding parameters.
-pub(crate) struct SliceCtx {
+pub(crate) struct SliceCtx<'scale> {
     pub(crate) sh: SliceHeader,
-    pub(crate) slice_num: u16,
+    pub(crate) slice_tag: NonZeroU16,
     pub(crate) cabac: bool,
     pub(crate) constrained_intra: bool,
     pub(crate) t8x8_mode: bool,
     pub(crate) chroma: bool,
     pub(crate) chroma_qp_off: [i32; 2],
     /// LevelScale4x4: [iYCbCr + 3 * inter][qP % 6][raster].
-    pub(crate) ls4: Box<[[[i32; 16]; 6]; 6]>,
+    pub(crate) ls4: &'scale [[[i32; 16]; 6]; 6],
     /// LevelScale8x8: [inter][qP % 6][raster].
-    pub(crate) ls8: Box<[[[i32; 64]; 6]; 2]>,
+    pub(crate) ls8: &'scale [[[i32; 64]; 6]; 2],
     pub(crate) ref_list: [Vec<RefPic>; 2],
     pub(crate) direct_8x8_inference: bool,
     pub(crate) wp: Wp,
@@ -81,6 +82,46 @@ pub(crate) struct CurPic {
 }
 
 impl CurPic {
+    /// Gives macroblock `addr` the samples of a new frame buffer. A reused buffer holds
+    /// an earlier picture, which a macroblock that is never decoded would show.
+    pub(crate) fn blank_mb(&mut self, addr: usize) {
+        // Column, then the first line and the line step in lines of this picture, in
+        // luma and chroma (6.4.1; chroma is 4:2:0 or absent).
+        let (column, luma, chroma, step) = if self.mbaff {
+            let (column, pair) = self.w.split(addr / 2);
+            let field = [addr, addr ^ 1]
+                .iter()
+                .any(|&mb| self.mbs.as_slice().get(mb).is_some_and(|mb| mb.field));
+            if field {
+                (column, pair * 32 + (addr & 1), pair * 16 + (addr & 1), 2)
+            } else {
+                let second = addr & 1;
+                (column, pair * 32 + second * 16, pair * 16 + second * 8, 1)
+            }
+        } else {
+            let (column, row) = self.w.split(addr);
+            (column, row * 16, row * 8, 1)
+        };
+        // A field picture holds every second line of the frame buffer.
+        let (first, lines) = self.structure.field().map_or((0, 1), |f| (f.index(), 2));
+        let planes = if self.chroma { 3 } else { 1 };
+        for (index, plane) in self.buf.planes.iter_mut().enumerate().take(planes) {
+            let (size, origin, value) = if index == 0 {
+                (16, luma, 0)
+            } else {
+                (8, chroma, 128)
+            };
+            let stride = plane.stride;
+            let data: &mut [u8] = &mut plane.data;
+            for line in 0..size {
+                let start = (first + (origin + line * step) * lines) * stride + column * size;
+                if let Some(row) = data.get_mut(start..start + size) {
+                    row.fill(value);
+                }
+            }
+        }
+    }
+
     pub(crate) fn pic_poc(&self) -> i32 {
         match self.structure {
             Structure::Top => self.poc[0],
@@ -102,7 +143,10 @@ pub(crate) struct Refs<'a> {
 impl<'a> Refs<'a> {
     #[inline(always)]
     pub(crate) fn samples(&self, i: usize) -> &'a FrameBuf {
-        self.dpb[i].buf.as_deref().unwrap_or(self.no_samples)
+        self.dpb[i]
+            .buf
+            .as_deref()
+            .map_or(self.no_samples, |frame| &**frame)
     }
 }
 
@@ -131,11 +175,25 @@ pub(crate) struct NbAddr {
     pub(crate) d: Option<usize>,
 }
 
+/// Reference indices and vectors for both prediction lists of a macroblock.
+#[derive(Clone, Copy)]
+pub(crate) struct MbMotion {
+    pub(crate) ref_idx: [i32; 2],
+    pub(crate) vectors: [[i32; 2]; 2],
+}
+
+/// Spatial direct predictions and the inferred directZeroPredictionFlag.
+#[derive(Clone, Copy)]
+pub(crate) struct SpatialMotion {
+    pub(crate) prediction: MbMotion,
+    pub(crate) zero: bool,
+}
+
 // repr(C) in the measured field order: the macroblock functions load neighbouring fields together.
 #[repr(C)]
 pub(crate) struct SliceDecoder<'a> {
     pub(crate) nb: NbAddr,
-    pub(crate) s: &'a SliceCtx,
+    pub(crate) s: &'a SliceCtx<'a>,
     pub(crate) pic: &'a mut CurPic,
     pub(crate) refs: Refs<'a>,
     pub(crate) vlc: &'static CavlcTables,
@@ -149,10 +207,9 @@ pub(crate) struct SliceDecoder<'a> {
     pub(crate) mc_tmp: crate::inter::McTmp,
     /// Whole-MB motion (refIdx and vector per list, refIdx -1 = list unused) when the MB is
     /// predicted as one 16x16 block, recorded while deriving it for motion compensation.
-    pub(crate) mb_motion: Option<([i32; 2], [[i32; 2]; 2])>,
+    pub(crate) mb_motion: Option<MbMotion>,
     pub(crate) mb: crate::mbdec::MbData,
-    /// Spatial direct (refIdx, mvp, directZero) of the current MB.
-    pub(crate) spatial_cache: Option<([i32; 2], [[i32; 2]; 2], bool)>,
+    pub(crate) spatial_cache: Option<SpatialMotion>,
     pub(crate) qp: i32,
     pub(crate) prev_qp_delta_nz: bool,
     /// Some reference is the first field of the current frame (second-field decoding).
@@ -163,7 +220,7 @@ pub(crate) struct SliceDecoder<'a> {
 
 impl<'a> SliceDecoder<'a> {
     pub(crate) fn new(
-        s: &'a SliceCtx,
+        s: &'a SliceCtx<'a>,
         pic: &'a mut CurPic,
         refs: Refs<'a>,
         rbsp: &'a [u8],
@@ -202,13 +259,8 @@ impl<'a> SliceDecoder<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn slice_tag(&self) -> u16 {
-        self.s.slice_num + 1
-    }
-
-    #[inline(always)]
     pub(crate) fn avail(&self, addr: usize) -> bool {
-        self.pic.mbs[addr].slice == self.slice_tag()
+        self.pic.mbs[addr].slice == Some(self.s.slice_tag)
     }
 
     pub(crate) fn pic_size(&self) -> usize {
@@ -219,40 +271,22 @@ impl<'a> SliceDecoder<'a> {
     pub(crate) fn compute_nb(&mut self) {
         let cols = self.pic.w;
         let w = cols.get();
-        let cur = self.cur;
+        // MBAFF addresses macroblock pairs by their top macroblock.
+        let k = 1 + usize::from(self.pic.mbaff);
+        let unit = self.cur / k;
+        let x = cols.split(unit).0;
+        let at = |unit: usize| (self.avail(k * unit)).then_some(k * unit);
         let mut nb = NbAddr::default();
-        if !self.pic.mbaff {
-            let x = cols.split(cur).0;
-            if x > 0 && self.avail(cur - 1) {
-                nb.a = Some(cur - 1);
+        if x > 0 {
+            nb.a = at(unit - 1);
+        }
+        if unit >= w {
+            nb.b = at(unit - w);
+            if x + 1 < w {
+                nb.c = at(unit - w + 1);
             }
-            if cur >= w {
-                if self.avail(cur - w) {
-                    nb.b = Some(cur - w);
-                }
-                if x + 1 < w && self.avail(cur - w + 1) {
-                    nb.c = Some(cur - w + 1);
-                }
-                if x > 0 && self.avail(cur - w - 1) {
-                    nb.d = Some(cur - w - 1);
-                }
-            }
-        } else {
-            let pair = cur / 2;
-            let x = cols.split(pair).0;
-            if x > 0 && self.avail(2 * (pair - 1)) {
-                nb.a = Some(2 * (pair - 1));
-            }
-            if pair >= w {
-                if self.avail(2 * (pair - w)) {
-                    nb.b = Some(2 * (pair - w));
-                }
-                if x + 1 < w && self.avail(2 * (pair - w + 1)) {
-                    nb.c = Some(2 * (pair - w + 1));
-                }
-                if x > 0 && self.avail(2 * (pair - w - 1)) {
-                    nb.d = Some(2 * (pair - w - 1));
-                }
+            if x > 0 {
+                nb.d = at(unit - w - 1);
             }
         }
         self.nb = nb;
@@ -261,56 +295,45 @@ impl<'a> SliceDecoder<'a> {
     /// Geometry of macroblock `addr` in the current picture (uses mbs[addr].field for MBAFF).
     pub(crate) fn geom_of(&self, addr: usize) -> MbGeom {
         let p = &*self.pic;
-        let sy = p.buf.width;
-        let sc = p.buf.cwidth;
-        if p.mbaff {
+        let sy = p.buf.planes[0].stride;
+        let sc = p.buf.planes[1].stride;
+        // The MB's column, its first luma row in its own frame or field, its first luma and
+        // chroma rows in the frame buffer, the row step (2 in a field) and its field.
+        let (mbx, y_pic, row_y, row_c, step, field_parity) = if p.mbaff {
             let (mbx, py) = p.w.split(addr / 2);
             let bot = addr & 1;
             if p.mbs[addr].field {
-                MbGeom {
-                    mbx,
-                    y_pic: py * 16,
-                    off_y: (py * 32 + bot) * sy + mbx * 16,
-                    stride_y: sy * 2,
-                    off_c: (py * 16 + bot) * sc + mbx * 8,
-                    stride_c: sc * 2,
-                    field_parity: Structure::FIELDS[bot],
-                }
+                let parity = Field::ALL[bot].structure();
+                (mbx, py * 16, py * 32 + bot, py * 16 + bot, 2, parity)
             } else {
-                MbGeom {
-                    mbx,
-                    y_pic: py * 32 + bot * 16,
-                    off_y: (py * 32 + bot * 16) * sy + mbx * 16,
-                    stride_y: sy,
-                    off_c: (py * 16 + bot * 8) * sc + mbx * 8,
-                    stride_c: sc,
-                    field_parity: Structure::Frame,
-                }
+                let y = py * 32 + bot * 16;
+                (mbx, y, y, py * 16 + bot * 8, 1, Structure::Frame)
             }
         } else {
             let (mbx, mby) = p.w.split(addr);
-            if p.structure == Structure::Frame {
-                MbGeom {
-                    mbx,
-                    y_pic: mby * 16,
-                    off_y: mby * 16 * sy + mbx * 16,
-                    stride_y: sy,
-                    off_c: mby * 8 * sc + mbx * 8,
-                    stride_c: sc,
-                    field_parity: Structure::Frame,
+            match p.structure.field() {
+                Some(f) => {
+                    let par = f.index();
+                    (
+                        mbx,
+                        mby * 16,
+                        mby * 32 + par,
+                        mby * 16 + par,
+                        2,
+                        p.structure,
+                    )
                 }
-            } else {
-                let par = p.structure.index();
-                MbGeom {
-                    mbx,
-                    y_pic: mby * 16,
-                    off_y: (mby * 32 + par) * sy + mbx * 16,
-                    stride_y: sy * 2,
-                    off_c: (mby * 16 + par) * sc + mbx * 8,
-                    stride_c: sc * 2,
-                    field_parity: p.structure,
-                }
+                None => (mbx, mby * 16, mby * 16, mby * 8, 1, Structure::Frame),
             }
+        };
+        MbGeom {
+            mbx,
+            y_pic,
+            off_y: row_y * sy + mbx * 16,
+            stride_y: sy * step,
+            off_c: row_c * sc + mbx * 8,
+            stride_c: sc * step,
+            field_parity,
         }
     }
 
@@ -342,31 +365,14 @@ impl<'a> SliceDecoder<'a> {
     /// Clause 6.4.12: neighbouring location (xN, yN) relative to the current MB, for luma
     /// (max 16x16) or chroma (max 8x8). Returns (mbAddrN, xW, yW).
     #[inline]
+    // The branches follow the neighbour locations and pair cases of Table 6-4.
     pub(crate) fn loc(&self, xn: i32, yn: i32, maxw: i32, maxh: i32) -> Option<(usize, i32, i32)> {
         // xW and yW (6-34, 6-35) as masks: maxW and maxH are 16 or 8 here.
         debug_assert!(maxw.count_ones() == 1 && maxh.count_ones() == 1);
         let cur = self.cur;
         let nb = &self.nb;
         if !self.pic.mbaff {
-            let addr = if yn < 0 {
-                if xn < 0 {
-                    nb.d
-                } else if xn < maxw {
-                    nb.b
-                } else {
-                    nb.c
-                }
-            } else if yn < maxh {
-                if xn < 0 {
-                    nb.a
-                } else if xn < maxw {
-                    Some(cur)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }?;
+            let addr = self.nb_mb_simple(xn, yn, maxw, maxh)?;
             return Some((addr, (xn + maxw) & (maxw - 1), (yn + maxh) & (maxh - 1)));
         }
         if yn >= maxh {
@@ -520,43 +526,31 @@ impl<'a> SliceDecoder<'a> {
         self.loc(0, -1, 16, 16).map(|v| v.0)
     }
 
-    /// MBAFF inference of mb_field_decoding_flag when absent for the pair (7.4.4).
-    fn infer_field(&self) -> bool {
-        let pair = self.cur / 2;
-        let w = self.pic.w.get();
-        let x = self.pic.w.split(pair).0;
-        if x > 0 && self.avail(2 * (pair - 1)) {
-            return self.pic.mbs[2 * (pair - 1)].field;
-        }
-        if pair >= w && self.avail(2 * (pair - w)) {
-            return self.pic.mbs[2 * (pair - w)].field;
-        }
-        false
-    }
-
     fn begin_mb(&mut self, addr: usize) -> Result<(), SliceError> {
         if addr >= self.pic_size() {
             return Err(SliceError::Invalid("slice runs past picture end"));
         }
-        if self.pic.mbs[addr].slice != 0 {
+        if self.pic.mbs[addr].slice.is_some() {
             return Err(SliceError::Invalid("macroblock decoded twice"));
         }
         self.cur = addr;
-        let mut info = MbInfo {
-            slice: self.slice_tag(),
+        self.compute_nb();
+        let field = if !self.pic.mbaff {
+            self.pic.structure.is_field()
+        } else if addr & 1 == 0 {
+            // Inferred from pair A, else pair B, when the pair does not code it (7.4.4).
+            self.nb
+                .a
+                .or(self.nb.b)
+                .is_some_and(|n| self.pic.mbs[n].field)
+        } else {
+            self.pic.mbs[addr - 1].field
+        };
+        self.pic.mbs[addr] = MbInfo {
+            slice: Some(self.s.slice_tag),
+            field,
             ..MbInfo::default()
         };
-        if self.pic.mbaff {
-            info.field = if addr & 1 == 0 {
-                self.infer_field()
-            } else {
-                self.pic.mbs[addr - 1].field
-            };
-        } else {
-            info.field = self.pic.structure.is_field();
-        }
-        self.pic.mbs[addr] = info;
-        self.compute_nb();
         Ok(())
     }
 
@@ -567,6 +561,21 @@ impl<'a> SliceDecoder<'a> {
             self.pic.mbs[addr - 1].field = f;
         }
         self.compute_nb();
+    }
+
+    /// Blanks the macroblocks this slice began and did not finish, after `run` failed.
+    /// `decoded_before` is the picture's count of decoded macroblocks before the slice.
+    pub(crate) fn blank_unfinished(&mut self, decoded_before: usize) {
+        let from = if self.pic.decoded_mbs == decoded_before {
+            self.s.sh.first_mb as usize * (1 + self.pic.mbaff as usize)
+        } else {
+            self.last_mb_in_slice + 1
+        };
+        for addr in from..self.pic_size() {
+            if self.pic.mbs[addr].slice == Some(self.s.slice_tag) {
+                self.pic.blank_mb(addr);
+            }
+        }
     }
 
     /// Decode all macroblocks of the slice (7.3.4 slice_data()).
@@ -725,7 +734,7 @@ impl<'a> SliceDecoder<'a> {
             Kind::PSkip
         };
         self.pic.mbs[bot] = MbInfo {
-            slice: self.slice_tag(),
+            slice: Some(self.s.slice_tag),
             field: saved_top.field,
             ..MbInfo::default()
         };

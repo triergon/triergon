@@ -25,8 +25,10 @@ use triergon_core::{
     WorkBudget,
 };
 use triergon_mpegts::reader::AudioEofPolicy;
+use triergon_mpegts::reader::ObservationKind;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::TraceEvent;
-use triergon_mpegts::{AccessUnit, Packet, PacketFormat, Reader, ReaderEvent, ReaderLimits};
+use triergon_mpegts::{AccessUnit, Packet, PacketFormat, Reader, ReaderConfig, ReaderEvent};
 
 const ID: SourceId = SourceId(77);
 const PROGRAM: u16 = 7;
@@ -112,10 +114,13 @@ impl Transport {
     fn pes(&mut self, pid: u16, stream_id: u8, body: &[u8], pts: Option<u64>, dts: Option<u64>) {
         let mut optional = Vec::new();
         if let Some(pts) = pts {
-            timestamp(&mut optional, if dts.is_some() { 3 } else { 2 }, pts);
+            optional.extend_from_slice(&crate::support::timestamp(
+                if dts.is_some() { 3 } else { 2 },
+                pts,
+            ));
         }
         if let Some(dts) = dts {
-            timestamp(&mut optional, 1, dts);
+            optional.extend_from_slice(&crate::support::timestamp(1, dts));
         }
         let length = u16::try_from(body.len() + optional.len() + 3).unwrap();
         let mut pes = vec![
@@ -172,16 +177,6 @@ impl Transport {
         self.bytes.extend_from_slice(&packet);
     }
 }
-fn timestamp(out: &mut Vec<u8>, prefix: u8, value: u64) {
-    out.extend_from_slice(&[
-        (prefix << 4) | ((value >> 29) as u8 & 0x0e) | 1,
-        (value >> 22) as u8,
-        ((value >> 14) as u8 & 0xfe) | 1,
-        (value >> 7) as u8,
-        ((value << 1) as u8 & 0xfe) | 1,
-    ]);
-}
-
 struct Drive<'a> {
     reader: Reader,
     pool: Budget,
@@ -192,7 +187,7 @@ struct Drive<'a> {
     catalogue_epoch_override: Option<u64>,
 }
 impl<'a> Drive<'a> {
-    fn new(raw: &'a [u8], limits: ReaderLimits, chunk: usize, work: u64) -> Self {
+    fn new(raw: &'a [u8], limits: ReaderConfig, chunk: usize, work: u64) -> Self {
         let pool = Budget::new(32 << 20).unwrap();
         let reader = Reader::new(
             &pool,
@@ -223,7 +218,7 @@ impl<'a> Drive<'a> {
             match step {
                 Step::Ready(event) => {
                     if let Event::Other(ReaderEvent::Source(source)) = &event
-                        && let TraceEvent::ProgramMap {
+                        && let SourceEventView::ProgramMap {
                             map,
                             active: true,
                             configuration_epoch,
@@ -238,12 +233,12 @@ impl<'a> Drive<'a> {
                                     stream.pid,
                                     self.catalogue_epoch_override
                                         .filter(|_| stream.pid == PID)
-                                        .unwrap_or(*configuration_epoch),
+                                        .unwrap_or(configuration_epoch),
                                 )
                             })
                             .collect();
                     } else if matches!(&event, Event::Other(ReaderEvent::Source(source))
-                        if matches!(source.event(), TraceEvent::Pat(_)))
+                        if matches!(source.event(), SourceEventView::Pat(_)))
                         && self.reader.tracks().is_empty()
                     {
                         self.catalogue.clear();
@@ -319,9 +314,9 @@ fn avc_and_hevc_are_full_source_aus_across_pes_and_carriers() {
             };
             let mut drive = Drive::new(
                 input,
-                ReaderLimits {
+                ReaderConfig {
                     format,
-                    ..ReaderLimits::default()
+                    ..ReaderConfig::default()
                 },
                 chunk,
                 work,
@@ -338,9 +333,9 @@ fn avc_and_hevc_are_full_source_aus_across_pes_and_carriers() {
                     }
                     Event::Other(ReaderEvent::Transport(_)) => transports += 1,
                     Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                        TraceEvent::Pes(_) => pes_count += 1,
-                        TraceEvent::Finished => finished = true,
-                        TraceEvent::Diagnostic(fault) => {
+                        SourceEventView::Pes(_) => pes_count += 1,
+                        SourceEventView::Other(TraceEvent::Finished) => finished = true,
+                        SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
                             panic!("unexpected source fault: {fault:?}")
                         }
                         _ => (),
@@ -363,7 +358,7 @@ fn avc_and_hevc_are_full_source_aus_across_pes_and_carriers() {
                 assert_eq!(packet.payload(), &raw[range.clone()]);
                 let mut from_pes = Vec::new();
                 for source in packet.sources() {
-                    let TraceEvent::Pes(pes) = source.pes.event() else {
+                    let SourceEventView::Pes(pes) = source.pes.event() else {
                         unreachable!()
                     };
                     let bytes: Vec<_> = pes.payload().flatten().copied().collect();
@@ -433,7 +428,7 @@ fn tables_are_read_whatever_their_reserved_bits() {
         pmt.extend(avc);
         ts.section(4096, pmt);
         ts.pes(PID, 0xe0, raw, Some(90_000), None);
-        let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 4096, 8192);
+        let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 4096, 8192);
         let mut packets = Vec::new();
         while let Some(event) = drive.next().unwrap() {
             if let Event::Packet(packet) = event {
@@ -490,7 +485,7 @@ fn complete_carriers_share_only_bounded_input_storage() {
                 length: None,
                 random_access: false,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             ts.bytes.len(),
         )
         .unwrap();
@@ -503,7 +498,7 @@ fn complete_carriers_share_only_bounded_input_storage() {
             match reader.step(&mut WorkBudget::new(4096), &OFF).unwrap() {
                 Step::Ready(Event::Packet(packet)) => {
                     assert_eq!(packet.payload(), frame);
-                    let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+                    let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                         panic!("expected original PES");
                     };
                     assert!(pes.spans().len() > 1);
@@ -531,7 +526,7 @@ fn audio_anchors_wait_for_the_next_frame_start_and_missing_dts_stays_absent() {
     ts.pes(PID, 0xc0, &body[..5], Some(90_000), None);
     ts.pes(PID, 0xc0, &body[5..second_cut], Some(180_000), None);
     ts.pes(PID, 0xc0, &body[second_cut..], Some(270_000), None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
     let mut packets = Vec::new();
     let mut pressure = None;
     let mut refused = 0;
@@ -539,7 +534,7 @@ fn audio_anchors_wait_for_the_next_frame_start_and_missing_dts_stays_absent() {
         match drive.next() {
             Ok(Some(Event::Packet(packet))) => packets.push(packet),
             Ok(Some(Event::Other(ReaderEvent::Source(event))))
-                if matches!(event.event(), TraceEvent::Pes(_)) =>
+                if matches!(event.event(), SourceEventView::Pes(_)) =>
             {
                 pressure = Some(drive.pool.reserve(drive.pool.available()).unwrap());
             }
@@ -574,9 +569,9 @@ fn retained_carrier_keeps_only_its_source_storage_after_close() {
     let mut ts = Transport::new();
     ts.payload(PID, b"payload");
     let raw = ts.m2ts();
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         format: PacketFormat::M2ts192,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let mut drive = Drive::new(&raw, limits, 7, 1);
     let Some(Event::Other(ReaderEvent::Transport(packet))) = drive.next().unwrap() else {
@@ -604,7 +599,7 @@ fn unknown_and_private_carriages_keep_every_source_fact_and_report_a_gap() {
     let mut ts = Transport::new();
     ts.tables(&[(0x99, PID, &descriptors), (0x81, PID + 1, &[])], 0);
     ts.pes(PID, 0xbd, b"opaque private body", None, None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 3);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 3);
     let mut gaps = 0;
     let mut pes = None;
     while let Some(event) = drive.next().unwrap() {
@@ -615,7 +610,7 @@ fn unknown_and_private_carriages_keep_every_source_fact_and_report_a_gap() {
                 gaps += 1;
             }
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::Pes(_)) =>
+                if matches!(source.event(), SourceEventView::Pes(_)) =>
             {
                 pes = Some(source);
             }
@@ -631,7 +626,7 @@ fn unknown_and_private_carriages_keep_every_source_fact_and_report_a_gap() {
         (CodecId::Other, &[0x99][..])
     );
     let pes = pes.unwrap();
-    let TraceEvent::Pes(body) = pes.event() else {
+    let SourceEventView::Pes(body) = pes.event() else {
         unreachable!()
     };
     assert_eq!(
@@ -643,7 +638,7 @@ fn unknown_and_private_carriages_keep_every_source_fact_and_report_a_gap() {
     let alias = pes.clone();
     assert_eq!(used, drive.pool.used());
     drive.reader.close();
-    assert!(matches!(alias.event(), TraceEvent::Pes(_)));
+    assert!(matches!(alias.event(), SourceEventView::Pes(_)));
 }
 
 #[test]
@@ -656,7 +651,7 @@ fn zero_work_cancel_reset_and_old_completions_preserve_input_identity() {
             length: None,
             random_access: false,
         },
-        ReaderLimits::default(),
+        ReaderConfig::default(),
         4096,
     )
     .unwrap();
@@ -688,7 +683,8 @@ fn zero_work_cancel_reset_and_old_completions_preserve_input_identity() {
     );
     reader.reset().unwrap();
     reader.close();
-    assert!(reader.request().is_err());
+    assert_eq!(reader.request().unwrap_err(), Error::Closed);
+    assert_eq!(reader.reset().unwrap_err(), Error::Closed);
     assert_eq!(pool.used(), Budget::control_storage_bytes());
 }
 
@@ -698,7 +694,7 @@ fn a_partial_audio_frame_at_eof_is_an_error_and_is_never_a_packet() {
     let mut ts = Transport::new();
     ts.tables(&[(0x0f, PID, &[])], 0);
     ts.pes(PID, 0xc0, &frame[..frame.len() - 1], Some(0), None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 1);
     loop {
         match drive.next() {
             Ok(Some(Event::Packet(_)) | None) => panic!("partial AU certified at EOF"),
@@ -722,7 +718,7 @@ fn audio_eof_frame(ac3: bool) -> Vec<u8> {
     }
 }
 
-fn audio_eof_transport(ac3: bool) -> (Transport, ReaderLimits) {
+fn audio_eof_transport(ac3: bool) -> (Transport, ReaderConfig) {
     let mut ts = Transport::new();
     ts.tables(
         &[(
@@ -732,21 +728,28 @@ fn audio_eof_transport(ac3: bool) -> (Transport, ReaderLimits) {
         )],
         0,
     );
-    let limits = ReaderLimits {
-        audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+    let limits = ReaderConfig {
+        audio_eof_policy: AudioEofPolicy::Report,
         descriptor_namespace: if ac3 {
             audio_eof_namespace()
         } else {
             triergon_mpegts::psi::DescriptorNamespace::Unspecified
         },
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     (ts, limits)
 }
 
+fn audio_eof_limits() -> ReaderConfig {
+    ReaderConfig {
+        descriptor_namespace: audio_eof_namespace(),
+        ..ReaderConfig::default()
+    }
+}
+
 fn audio_eof_namespace() -> triergon_mpegts::psi::DescriptorNamespace {
-    use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile)
+    use triergon_mpegts::psi::DescriptorNamespace;
+    DescriptorNamespace::Dvb
 }
 
 #[test]
@@ -784,7 +787,10 @@ fn audio_eof_reports_only_original_fragments_and_keeps_them_after_reset_and_drop
                                 ));
                                 packets += 1;
                             }
-                            Event::Other(ReaderEvent::IncompleteAudio(packet)) => {
+                            Event::Other(ReaderEvent::FramedObservation {
+                                kind: ObservationKind::IncompleteAudio,
+                                source: packet,
+                            }) => {
                                 assert!(fragment.is_none());
                                 assert_eq!(packet.payload(), tail);
                                 assert_eq!(
@@ -805,7 +811,7 @@ fn audio_eof_reports_only_original_fragments_and_keeps_them_after_reset_and_drop
                                 assert_eq!(packet.dts(), None);
                                 let mut recovered = Vec::new();
                                 for origin in packet.sources() {
-                                    let TraceEvent::Pes(pes) = origin.pes.event() else {
+                                    let SourceEventView::Pes(pes) = origin.pes.event() else {
                                         panic!("original PES missing");
                                     };
                                     let raw: Vec<u8> = pes.payload().flatten().copied().collect();
@@ -815,7 +821,7 @@ fn audio_eof_reports_only_original_fragments_and_keeps_them_after_reset_and_drop
                                 fragment = Some(packet);
                             }
                             Event::Other(ReaderEvent::Source(source)) => {
-                                if let TraceEvent::Pes(pes) = source.event() {
+                                if let SourceEventView::Pes(pes) = source.event() {
                                     source_bytes.extend(pes.payload().flatten().copied());
                                 }
                             }
@@ -865,9 +871,12 @@ fn audio_eof_copy_spans_every_validated_pes_and_uses_each_anchor_once() {
                     assert_eq!(packet.pts(), Some(90_000));
                     completed += 1;
                 }
-                Event::Other(ReaderEvent::IncompleteAudio(packet)) => fragment = Some(packet),
+                Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: packet,
+                }) => fragment = Some(packet),
                 Event::Other(ReaderEvent::Source(source)) => {
-                    if let TraceEvent::Pes(pes) = source.event() {
+                    if let SourceEventView::Pes(pes) = source.event() {
                         source_bytes.extend(pes.payload().flatten().copied());
                     }
                 }
@@ -913,7 +922,10 @@ fn audio_eof_policy_never_reports_a_clock_program_or_loss_boundary_as_eof() {
                     assert_eq!(packet.payload(), frame);
                     complete += 1;
                 }
-                Event::Other(ReaderEvent::IncompleteAudio(_)) => panic!("boundary treated as EOF"),
+                Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: _,
+                }) => panic!("boundary treated as EOF"),
                 Event::Other(ReaderEvent::Interrupted { .. }) => interrupted += 1,
                 _ => (),
             }
@@ -937,8 +949,8 @@ fn audio_eof_default_stays_truncated_and_reporting_retries_after_pressure() {
         );
         let mut strict = Drive::new(
             &ts.bytes,
-            ReaderLimits {
-                audio_eof_policy: AudioEofPolicy::RejectIncomplete,
+            ReaderConfig {
+                audio_eof_policy: AudioEofPolicy::Refuse,
                 ..limits
             },
             1,
@@ -950,7 +962,13 @@ fn audio_eof_default_stays_truncated_and_reporting_retries_after_pressure() {
                     assert_eq!(error, Error::Truncated);
                     break;
                 }
-                Ok(Some(Event::Other(ReaderEvent::IncompleteAudio(_))) | None) => {
+                Ok(
+                    Some(Event::Other(ReaderEvent::FramedObservation {
+                        kind: ObservationKind::IncompleteAudio,
+                        source: _,
+                    }))
+                    | None,
+                ) => {
                     panic!("default accepted a fragment")
                 }
                 Ok(_) => (),
@@ -963,7 +981,7 @@ fn audio_eof_default_stays_truncated_and_reporting_retries_after_pressure() {
         loop {
             match drive.next() {
                 Ok(Some(Event::Other(ReaderEvent::Source(source))))
-                    if matches!(source.event(), TraceEvent::Pes(_)) =>
+                    if matches!(source.event(), SourceEventView::Pes(_)) =>
                 {
                     pressure = Some(drive.pool.reserve(drive.pool.available()).unwrap());
                 }
@@ -971,7 +989,10 @@ fn audio_eof_default_stays_truncated_and_reporting_retries_after_pressure() {
                     drop(pressure.take());
                     retried = true;
                 }
-                Ok(Some(Event::Other(ReaderEvent::IncompleteAudio(packet)))) => {
+                Ok(Some(Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: packet,
+                }))) => {
                     assert_eq!(packet.payload(), &frame[..7]);
                     reported += 1;
                 }
@@ -991,7 +1012,7 @@ fn audio_eof_reporting_preserves_frame_and_count_limits() {
         let frame = audio_eof_frame(ac3);
         for tail in [&frame[..3], &frame[..7]] {
             let (mut ts, mut limits) = audio_eof_transport(ac3);
-            limits.maximum_access_units = 1;
+            limits.maximum_access_units = std::num::NonZeroUsize::new(1);
             let body = [frame.as_slice(), tail].concat();
             ts.pes(PID, if ac3 { 0xbd } else { 0xc0 }, &body, None, None);
             let mut drive = Drive::new(&ts.bytes, limits, 1, 1);
@@ -999,18 +1020,23 @@ fn audio_eof_reporting_preserves_frame_and_count_limits() {
             loop {
                 match drive.next() {
                     Ok(Some(Event::Packet(_))) => completed += 1,
-                    Ok(Some(Event::Other(ReaderEvent::IncompleteAudio(_))) | None) => {
+                    Ok(
+                        Some(Event::Other(ReaderEvent::FramedObservation {
+                            kind: ObservationKind::IncompleteAudio,
+                            source: _,
+                        }))
+                        | None,
+                    ) => {
                         panic!("fragment exceeded the output count limit")
                     }
                     Ok(_) => (),
                     Err(error) => {
-                        assert_eq!(
-                            error,
-                            Error::Limit {
-                                requested: 2,
-                                maximum: 1
-                            }
-                        );
+                        let expected = match (ac3, tail.len()) {
+                            (false, 7) => Error::Policy("ADTS frame count"),
+                            (true, 7) => Error::Policy("AC-3 frame count"),
+                            _ => Error::Policy("MPEG-TS access unit count"),
+                        };
+                        assert_eq!(error, expected);
                         assert_eq!(drive.next().unwrap_err(), error);
                         break;
                     }
@@ -1025,7 +1051,14 @@ fn audio_eof_reporting_preserves_frame_and_count_limits() {
         loop {
             match drive.next() {
                 Ok(
-                    Some(Event::Packet(_) | Event::Other(ReaderEvent::IncompleteAudio(_))) | None,
+                    Some(
+                        Event::Packet(_)
+                        | Event::Other(ReaderEvent::FramedObservation {
+                            kind: ObservationKind::IncompleteAudio,
+                            source: _,
+                        }),
+                    )
+                    | None,
                 ) => {
                     panic!("oversized frame was reported")
                 }
@@ -1074,7 +1107,13 @@ fn audio_eof_reporting_never_converts_source_failure_into_a_fragment() {
                         )
                         .unwrap();
                 }
-                Step::Ready(Event::Packet(_) | Event::Other(ReaderEvent::IncompleteAudio(_)))
+                Step::Ready(
+                    Event::Packet(_)
+                    | Event::Other(ReaderEvent::FramedObservation {
+                        kind: ObservationKind::IncompleteAudio,
+                        source: _,
+                    }),
+                )
                 | Step::End(_) => panic!("interrupted source treated as logical EOF"),
                 Step::Yield | Step::Ready(_) => (),
                 Step::Backpressure(pressure) => panic!("unexpected pressure: {pressure:?}"),
@@ -1103,9 +1142,9 @@ fn audio_eof_reports_each_track_before_finished_and_preserves_retained_fragments
     ts.pes(PID + 1, 0xc1, &frame[..7], Some(180_000), None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
-            audio_eof_policy: AudioEofPolicy::ReportIncomplete,
-            ..ReaderLimits::default()
+        ReaderConfig {
+            audio_eof_policy: AudioEofPolicy::Report,
+            ..ReaderConfig::default()
         },
         1,
         1,
@@ -1114,13 +1153,16 @@ fn audio_eof_reports_each_track_before_finished_and_preserves_retained_fragments
     let mut finished = false;
     while let Some(event) = drive.next().unwrap() {
         match event {
-            Event::Other(ReaderEvent::IncompleteAudio(packet)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::IncompleteAudio,
+                source: packet,
+            }) => {
                 assert!(!finished);
                 assert_eq!(packet.payload(), &frame[..7]);
                 fragments.push(packet);
             }
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::Finished) =>
+                if matches!(source.event(), SourceEventView::Other(TraceEvent::Finished)) =>
             {
                 assert_eq!(fragments.len(), 2);
                 finished = true;
@@ -1150,14 +1192,17 @@ fn pmt_change_reports_interrupted_bytes_and_publishes_an_atomic_new_catalogue() 
     ts.pes(PID, 0xc0, &frame[..4], Some(90_000), None);
     ts.tables(&[(0x0f, PID + 1, &[])], 1);
     ts.pes(PID + 1, 0xc0, &frame, Some(180_000), None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
     let mut interrupted = false;
     let mut maps = 0;
     let mut packet = None;
     while let Some(event) = drive.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::ProgramMap { active: true, .. }) =>
+                if matches!(
+                    source.event(),
+                    SourceEventView::ProgramMap { active: true, .. }
+                ) =>
             {
                 maps += 1;
                 assert_eq!(drive.reader.track_count(), 1);
@@ -1204,7 +1249,7 @@ fn adding_audio_to_a_pmt_keeps_the_existing_avc_access_units() {
     ts.pes(PID + 1, 0xc0, &frame, Some(100_000), None);
     ts.pes(PID, 0xe0, &raw[first_end..], Some(180_000), None);
 
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 1);
     drive.catalogue_epoch_override = Some(2);
     let mut video = Vec::new();
     let mut audio = 0;
@@ -1265,10 +1310,10 @@ fn a_pat_route_change_interrupts_pending_audio_and_clears_tracks() {
             ],
         );
 
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             program: Some(PROGRAM),
-            audio_eof_policy: AudioEofPolicy::ReportIncomplete,
-            ..ReaderLimits::default()
+            audio_eof_policy: AudioEofPolicy::Report,
+            ..ReaderConfig::default()
         };
         let mut drive = Drive::new(&ts.bytes, limits, 7, 1);
         let mut interrupted = false;
@@ -1280,20 +1325,24 @@ fn a_pat_route_change_interrupts_pending_audio_and_clears_tracks() {
                     elementary_range,
                     ..
                 }) => {
-                    assert!(matches!(cause.event(), TraceEvent::Pat(_)));
+                    assert!(matches!(cause.event(), SourceEventView::Pat(_)));
                     assert_eq!(elementary_range, 0..7);
                     assert_eq!(drive.reader.tracks().len(), 1);
                     interrupted = true;
                 }
                 Event::Other(ReaderEvent::Source(source))
-                    if matches!(source.event(), TraceEvent::Pat(table)
+                    if matches!(source.event(), SourceEventView::Pat(table)
                         if table.header.version == 1) =>
                 {
                     assert!(interrupted);
                     assert!(drive.reader.tracks().is_empty());
                     invalidated = true;
                 }
-                Event::Packet(_) | Event::Other(ReaderEvent::IncompleteAudio(_)) => {
+                Event::Packet(_)
+                | Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: _,
+                }) => {
                     panic!("invalidated route emitted a packet")
                 }
                 _ => (),
@@ -1312,9 +1361,9 @@ fn retained_pes_and_au_limits_are_enforced_without_pes_fallback() {
     ts.pes(PID, 0xc0, &frame[3..], None, None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             maximum_pes_per_access_unit: 1,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         7,
         1,
@@ -1324,13 +1373,7 @@ fn retained_pes_and_au_limits_are_enforced_without_pes_fallback() {
             Ok(Some(Event::Packet(_)) | None) => panic!("limit bypass"),
             Ok(Some(_)) => (),
             Err(error) => {
-                assert_eq!(
-                    error,
-                    Error::Limit {
-                        requested: 2,
-                        maximum: 1
-                    }
-                );
+                assert_eq!(error, Error::Policy("MPEG-TS PES per access unit"));
                 break;
             }
         }
@@ -1339,7 +1382,7 @@ fn retained_pes_and_au_limits_are_enforced_without_pes_fallback() {
 
 #[test]
 fn corroborated_dvb_ac3_reports_the_signalled_codec_and_preserves_the_private_tag() {
-    use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
+    use triergon_mpegts::psi::DescriptorNamespace;
     let mut frame = [0; 192];
     // Authored AC-3 envelope: 48 kHz, stereo, 48 kbit/s; opaque coded body.
     frame[..8].copy_from_slice(&[0x0b, 0x77, 0, 0, 4, 0x40, 0x40, 0x1f]);
@@ -1352,11 +1395,9 @@ fn corroborated_dvb_ac3_reports_the_signalled_codec_and_preserves_the_private_ta
     ts.pes(PID, 0xbd, &frame[17..], None, None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
-            descriptor_namespace: DescriptorNamespace::Dvb(
-                DvbNamespaceEvidence::CallerDeclaredTransportProfile,
-            ),
-            ..ReaderLimits::default()
+        ReaderConfig {
+            descriptor_namespace: DescriptorNamespace::Dvb,
+            ..ReaderConfig::default()
         },
         1,
         1,
@@ -1379,7 +1420,7 @@ fn corroborated_dvb_ac3_reports_the_signalled_codec_and_preserves_the_private_ta
     assert_eq!(packet.track_info().kind(), MediaKind::Audio);
     assert_eq!(packet.sources().len(), 2);
 
-    let mut opaque = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 7);
+    let mut opaque = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 7);
     let mut refused = false;
     while let Some(event) = opaque.next().unwrap() {
         match event {
@@ -1401,9 +1442,9 @@ fn fractional_audio_duration_and_unanchored_source_time_remain_explicit() {
     ts.pes(PID, 0xc0, &frame, Some((1 << 33) - 1), None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             time_policy: SourceTimePolicy::Unanchored,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         7,
         1,
@@ -1443,7 +1484,7 @@ fn clock_and_continuity_boundaries_never_flush_an_interrupted_frame_as_complete(
             ts.counters[usize::from(PID)] += 2;
         }
         ts.pes(PID, 0xc0, &frame, Some(180_000), None);
-        let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+        let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
         let mut interrupted = 0;
         let mut packet = None;
         let mut timeline = false;
@@ -1456,7 +1497,10 @@ fn clock_and_continuity_boundaries_never_flush_an_interrupted_frame_as_complete(
                     interrupted += 1;
                 }
                 Event::Other(ReaderEvent::Source(source))
-                    if matches!(source.event(), TraceEvent::Timeline { .. }) =>
+                    if matches!(
+                        source.event(),
+                        SourceEventView::Other(TraceEvent::Timeline { .. })
+                    ) =>
                 {
                     timeline = true;
                 }
@@ -1508,13 +1552,13 @@ fn quarantined_clock_retains_raw_fields_but_never_uses_a_matching_bound() {
     };
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             time_policy: SourceTimePolicy::Bounded(SourceClockAnchor {
                 key,
                 sample: SourceClockSample::Pts90(180_000),
                 maximum_distance27: 0,
             }),
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         1,
         1,
@@ -1524,7 +1568,7 @@ fn quarantined_clock_retains_raw_fields_but_never_uses_a_matching_bound() {
     while let Some(event) = drive.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::Diagnostic(d)
+                if matches!(source.event(), SourceEventView::Other(TraceEvent::Diagnostic(d))
                 if d.error == Error::Invalid("clock discontinuity before two PCR samples")) =>
             {
                 fault = true;
@@ -1553,12 +1597,15 @@ fn header_only_video_is_retained_outside_the_neutral_packet_stream() {
     let mut ts = Transport::new();
     ts.tables(&[(0x24, PID, &[])], 0);
     ts.pes(PID, 0xe0, &headers, Some(90_000), None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
     let mut retained = None;
     while let Some(event) = drive.next().unwrap() {
         match event {
             Event::Packet(_) => panic!("headers are not a coded picture"),
-            Event::Other(ReaderEvent::VideoHeaders(unit)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::VideoHeaders,
+                source: unit,
+            }) => {
                 assert_eq!(unit.payload(), headers);
                 retained = Some(unit);
             }
@@ -1577,14 +1624,18 @@ fn in_band_sps_changes_do_not_advance_the_pmt_source_configuration_epoch() {
     ts.tables(&[(0x1b, PID, &[])], 0);
     ts.pes(PID, 0xe0, first, Some(90_000), None);
     ts.pes(PID, 0xe0, second, Some(180_000), None);
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 1);
     let mut sps = std::collections::BTreeSet::new();
     let mut epoch = None;
     let mut bytes = Vec::new();
     while let Some(event) = drive.next().unwrap() {
-        let (Event::Packet(packet) | Event::Other(ReaderEvent::VideoHeaders(packet))) = event
-        else {
-            continue;
+        let packet = match event {
+            Event::Packet(packet) => packet.into_framed_source(),
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::VideoHeaders,
+                source,
+            }) => source,
+            _ => continue,
         };
         let config = packet.track_info().configuration_epoch();
         assert_eq!(*epoch.get_or_insert(config), config);
@@ -1617,7 +1668,7 @@ fn signalled_counter_break_before_eof_interrupts_an_incomplete_avc_au() {
     boundary[..6].copy_from_slice(&[0x47, (PID >> 8) as u8, PID as u8, 0x28, 183, 0x80]);
     ts.bytes.extend_from_slice(&boundary);
 
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 1);
     let mut interruption = None;
     let mut counter_break = false;
     let mut finished = false;
@@ -1632,14 +1683,14 @@ fn signalled_counter_break_before_eof_interrupts_an_incomplete_avc_au() {
                 assert_eq!(track.stream().pid, PID);
                 assert_eq!(elementary_range, 0..partial.len() as u64);
                 assert!(
-                    matches!(cause.event(), TraceEvent::Continuity { pid, outcome }
+                    matches!(cause.event(), SourceEventView::Other(TraceEvent::Continuity { pid, outcome })
                     if *pid == PID
                         && *outcome == triergon_mpegts::transport::ContinuityOutcome::SignalledDiscontinuity)
                 );
                 assert!(interruption.replace(cause).is_none());
             }
             Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                TraceEvent::Continuity { pid, outcome }
+                SourceEventView::Other(TraceEvent::Continuity { pid, outcome })
                     if *pid == PID
                         && *outcome
                             == triergon_mpegts::transport::ContinuityOutcome::SignalledDiscontinuity =>
@@ -1647,10 +1698,10 @@ fn signalled_counter_break_before_eof_interrupts_an_incomplete_avc_au() {
                     let cause = interruption
                         .as_ref()
                         .expect("interruption before source event");
-                    assert!(std::ptr::eq(cause.event(), source.event()));
+                    assert!(crate::support::same_event(cause.event(), source.event()));
                     counter_break = true;
                 }
-                TraceEvent::Finished => finished = true,
+                SourceEventView::Other(TraceEvent::Finished) => finished = true,
                 _ => (),
             },
             _ => (),
@@ -1709,13 +1760,13 @@ fn pmt_pcr_rebind_interrupts_old_pes_and_admits_a_fresh_pes() {
     };
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             time_policy: SourceTimePolicy::Bounded(SourceClockAnchor {
                 key,
                 sample: SourceClockSample::Pts90(180_000),
                 maximum_distance27: 0,
             }),
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         7,
         1,
@@ -1730,27 +1781,27 @@ fn pmt_pcr_rebind_interrupts_old_pes_and_admits_a_fresh_pes() {
     while let Some(event) = drive.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source)) => {
-                if let TraceEvent::ProgramMap {
+                if let SourceEventView::ProgramMap {
                     map,
                     active: true,
                     configuration_epoch,
                 } = source.event()
                 {
                     if map.header.version == 0 {
-                        original_epoch = Some(*configuration_epoch);
+                        original_epoch = Some(configuration_epoch);
                     } else {
                         assert_eq!(map.header.version, 1);
                         assert_eq!(map.pcr_pid, PID + 1);
-                        assert_eq!(*configuration_epoch, 3);
+                        assert_eq!(configuration_epoch, 3);
                         rebound = true;
                     }
-                } else if matches!(source.event(), TraceEvent::Pes(_)) {
+                } else if matches!(source.event(), SourceEventView::Pes(_)) {
                     source_pes.push(source);
                 }
             }
             Event::Other(ReaderEvent::InterruptedPes { source, boundary }) => {
                 assert!(rebound);
-                assert!(matches!(boundary.event(), TraceEvent::ProgramMap {
+                assert!(matches!(boundary.event(), SourceEventView::ProgramMap {
                     map,
                     active: true,
                     configuration_epoch: 3,
@@ -1770,10 +1821,10 @@ fn pmt_pcr_rebind_interrupts_old_pes_and_admits_a_fresh_pes() {
     assert_eq!(original_epoch, Some(2));
     assert_eq!(source_pes.len(), 2);
     let interrupted = interrupted.expect("crossing PES must report the PMT boundary");
-    let TraceEvent::Pes(original) = source_pes[0].event() else {
+    let SourceEventView::Pes(original) = source_pes[0].event() else {
         unreachable!()
     };
-    let TraceEvent::Pes(rejected) = interrupted.event() else {
+    let SourceEventView::Pes(rejected) = interrupted.event() else {
         panic!("interruption must retain the original PES");
     };
     for pes in [original, rejected] {
@@ -1787,7 +1838,7 @@ fn pmt_pcr_rebind_interrupts_old_pes_and_admits_a_fresh_pes() {
         rejected.header_source_ranges.as_slice(),
         original.header_source_ranges.as_slice()
     );
-    let TraceEvent::Pes(fresh) = source_pes[1].event() else {
+    let SourceEventView::Pes(fresh) = source_pes[1].event() else {
         unreachable!()
     };
     assert_eq!(fresh.header.pts_raw33, Some(180_000));
@@ -1829,7 +1880,7 @@ fn pcr_discontinuity_with_pusi_admits_a_fresh_adts_pes_in_the_same_carrier() {
     carrier[6..12].copy_from_slice(&[0, 0, 0, 0, 0x7e, 0]);
     let header_offset = (carrier_offset + 5 + usize::from(carrier[4])) as u64;
 
-    let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 7, 1);
     let mut timeline = false;
     let mut pes_count = 0;
     let mut retained = None;
@@ -1843,17 +1894,17 @@ fn pcr_discontinuity_with_pusi_admits_a_fresh_adts_pes_in_the_same_carrier() {
                 assert_eq!(packet.payload_source_offset, header_offset);
             }
             Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                TraceEvent::Timeline {
+                SourceEventView::Other(TraceEvent::Timeline {
                     program,
                     clock_epoch,
-                } => {
+                }) => {
                     assert_eq!(*program, PROGRAM);
                     assert_eq!(*clock_epoch, 1);
                     assert_eq!(pes_count, 0);
                     assert!(!timeline);
                     timeline = true;
                 }
-                TraceEvent::Pes(pes) => {
+                SourceEventView::Pes(pes) => {
                     assert!(timeline);
                     assert_eq!(pes.epochs.clock, 1);
                     assert_eq!(pes.header_source_ranges.as_slice()[0].offset, header_offset);
@@ -1898,7 +1949,7 @@ fn packet_track_selection_requires_distinct_elementary_pids() {
                 length: None,
                 random_access: false,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             4096,
             tracks,
         )
@@ -1936,7 +1987,7 @@ fn packet_track_selection_keeps_source_events_and_survives_reset() {
     source.pes(PID, 0xc0, &complete, Some(90_000), None);
     source.pes(OTHER_PID, 0xc0, &complete[..8], Some(90_000), None);
 
-    let limits = ReaderLimits::default();
+    let limits = ReaderConfig::default();
     let mut all = Drive::new(&source.bytes, limits, 1536, 2048);
     loop {
         match all.next() {
@@ -1968,7 +2019,7 @@ fn packet_track_selection_keeps_source_events_and_survives_reset() {
                     payloads += 1;
                 }
                 Event::Other(ReaderEvent::Source(event)) => {
-                    if let TraceEvent::Pes(pes) = event.event() {
+                    if let SourceEventView::Pes(pes) = event.event() {
                         source_pids.push(pes.pid);
                     }
                 }

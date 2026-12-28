@@ -23,9 +23,10 @@ mod rate;
 mod syntax;
 mod tables;
 
+use std::num::NonZeroU8;
+
 use analysis::Decision;
 use bits::BitWriter;
-use block::Quantizer;
 pub use error::{EncodeError, Result};
 use motion::Mv;
 use planes::Planes;
@@ -58,7 +59,8 @@ pub enum FrameRate {
 }
 
 impl FrameRate {
-    const fn ratio(self) -> (u32, u32) {
+    /// The exact picture rate as a numerator and denominator in pictures per second.
+    pub const fn ratio(self) -> (u32, u32) {
         match self {
             Self::Fps24Ntsc => (24_000, 1_001),
             Self::Fps24 => (24, 1),
@@ -163,9 +165,8 @@ pub struct Encoder {
     writer: BitWriter,
     /// Writer of the first I picture's trial pass, dropped once it has run.
     probe: Option<BitWriter>,
-    quant: Box<Quantizer>,
     rc: RateControl,
-    /// The analysis of every macroblock of the picture being coded.
+    /// Motion decisions for the P picture being analysed or coded.
     analysis: BudgetVec<Decision>,
     /// Rate-model activity of every macroblock row.
     row_activity: BudgetVec<f64>,
@@ -178,13 +179,8 @@ pub struct Encoder {
     /// Chroma (Cb, then Cr) of the previous source picture: with the luma, it
     /// tells a repeated picture.
     previous_chroma: BudgetVec<u8>,
-    /// Per macroblock, the quantiser at which the previous picture skipped it
-    /// after its residual quantised to zero; 0 (no quantiser) where it did not.
-    // Option<NonZeroU8> spilled macroblock-loop registers and added up to 0.37% instructions.
-    skipped_at: BudgetVec<u8>,
-    /// Macroblocks skipped again from `skipped_at` without coding a residual.
-    #[cfg(test)]
-    reused_skips: usize,
+    /// The previous picture's quantiser for a block skipped after quantising its residual to zero.
+    skipped_at: BudgetVec<Option<NonZeroU8>>,
     /// Macroblocks identical to the previous source (scene-score scratch).
     unchanged: BudgetVec<u32>,
     /// Per-block quantised levels of the macroblock being coded; entries are
@@ -234,7 +230,6 @@ impl Encoder {
                 budget,
                 (g.macroblock_width() * MB_BITS).div_ceil(8) + 8,
             )?),
-            quant: Quantizer::new(),
             rc: RateControl::new(cfg.bit_rate, cfg.max_rate, cfg.vbv_bits, cfg.gop, fps),
             analysis: BudgetVec::try_filled(budget, Decision::default(), mbs)?,
             row_activity: BudgetVec::try_filled(budget, 0.0, g.macroblock_height())?,
@@ -250,9 +245,7 @@ impl Encoder {
                 0,
                 2 * g.chroma_stride() * g.macroblock_height() * 8,
             )?,
-            skipped_at: BudgetVec::try_filled(budget, 0, mbs)?,
-            #[cfg(test)]
-            reused_skips: 0,
+            skipped_at: BudgetVec::try_filled(budget, None, mbs)?,
             unchanged: BudgetVec::try_filled(budget, 0, mbs)?,
             levels: [[0; 64]; 6],
             index: 0,
@@ -268,7 +261,8 @@ impl Encoder {
     }
 
     /// Bits by which pictures so far exceeded the modelled VBV occupancy, summed;
-    /// 0 while every picture fitted.
+    /// 0 while every picture fitted. A fraction, as the buffer's refill per picture
+    /// (`max_rate` over the picture rate) is one.
     pub fn vbv_underflow_bits(&self) -> f64 {
         self.rc.underflow_bits
     }

@@ -6,6 +6,7 @@
 //! The fraction counts milliseconds whatever its width (`1,5` is 1.005 seconds).
 
 use super::TimestampFieldWidth;
+use crate::{c_text::signed_start, is_space};
 
 /// A cursor over one line.
 struct Scan<'a> {
@@ -33,12 +34,8 @@ impl Scan<'_> {
 
     /// A number, as its sign and the magnitude of its digits.
     fn signed(&mut self) -> Option<(bool, u64)> {
-        self.space();
-        let negative = self.peek() == Some(b'-');
-        if matches!(self.peek(), Some(b'-' | b'+')) {
-            self.at += 1;
-        }
-        let start = self.at;
+        let (negative, start) = signed_start(self.bytes, self.at);
+        self.at = start;
         let mut magnitude = 0_u64;
         while let Some(digit) = self.peek().filter(u8::is_ascii_digit) {
             magnitude = magnitude
@@ -75,11 +72,6 @@ impl Scan<'_> {
         let fraction = self.integer(width)?;
         Some(milliseconds(hours, minutes, seconds, fraction))
     }
-}
-
-/// C's `isspace` in the C locale.
-pub(super) fn is_space(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
 fn milliseconds(hours: i64, minutes: i64, seconds: i64, fraction: i64) -> i64 {

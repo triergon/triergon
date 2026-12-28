@@ -8,7 +8,7 @@ pub(crate) mod terminal;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, InputCursor, Result, SourceCapabilities, SourceId, WorkBudget};
 use triergon_playback::{
-    mp4::{Movie, Mp4Event, Mp4IndexJob, Mp4Open, Mp4Packet, OpenProgress, PlanLimits},
+    mp4::{Mp4Event, Mp4IndexJob, Mp4Open, Mp4Packet, OpenProgress, PlanLimits},
     probe::SelectedInput,
     *,
 };
@@ -50,7 +50,11 @@ pub enum View {
 }
 
 /// The index job of `movie` in `view`.
-pub fn index_job(movie: &Movie, view: View, limits: PlanLimits) -> Result<Mp4IndexJob<'_>> {
+pub fn index_job(
+    movie: &triergon_isobmff::compat::mov::edits::DemuxMovie,
+    view: View,
+    limits: PlanLimits,
+) -> Result<Mp4IndexJob<'_>> {
     match view {
         View::Source => Mp4IndexJob::new(movie, limits),
         View::Demux => compat::mov::index(movie, limits),
@@ -82,13 +86,13 @@ pub fn byte_input(
 }
 
 /// Advance a player to its end one work unit at a time, appending what it delivers.
-pub fn read<S: Source>(player: &mut Player<S>, out: &mut Vec<Output>) -> Result<()> {
+pub fn read<S: Source>(player: &mut QueuedPlayer<S>, out: &mut Vec<Output>) -> Result<()> {
     read_units(player, 1, out)
 }
 
 /// Advance a player to its end `units` at a time, appending what it delivers.
 pub fn read_units<S: Source>(
-    player: &mut Player<S>,
+    player: &mut QueuedPlayer<S>,
     units: u64,
     out: &mut Vec<Output>,
 ) -> Result<()> {
@@ -102,7 +106,7 @@ pub fn read_units<S: Source>(
 }
 
 /// Advance a player to its end and return what it delivered.
-pub fn collect<S: Source>(player: &mut Player<S>, units: u64) -> Result<Vec<Output>> {
+pub fn collect<S: Source>(player: &mut QueuedPlayer<S>, units: u64) -> Result<Vec<Output>> {
     let mut out = Vec::new();
     read_units(player, units, &mut out)?;
     Ok(out)

@@ -1,6 +1,6 @@
 //! Bounded retention of a selected track's already validated seek suffix.
-use super::{Packet, ReaderEvent, TraceEvent};
-use crate::reader::{SourceEvent, Track};
+use super::{Packet, ReaderEvent};
+use crate::reader::{SourceEvent, SourceEventView, Track};
 use triergon_core::container::{Event, SeekReceipt};
 use triergon_core::{Budget, BudgetVec, BudgetVecIntoIter};
 
@@ -51,17 +51,17 @@ impl Retain {
         if let ReaderEvent::Source(source) = &event {
             let table = match source.event() {
                 // A map from another epoch rejects the entire event.
-                TraceEvent::ProgramMap {
+                SourceEventView::ProgramMap {
                     active: true,
                     configuration_epoch,
                     ..
-                } if *self.map_epoch.get_or_insert(*configuration_epoch)
-                    != *configuration_epoch =>
-                {
+                } if *self.map_epoch.get_or_insert(configuration_epoch) != configuration_epoch => {
                     return false;
                 }
-                TraceEvent::Pat(_) if self.map_epoch.is_some() && !tracks_present => return false,
-                TraceEvent::Pat(_) | TraceEvent::ProgramMap { .. } => true,
+                SourceEventView::Pat(_) if self.map_epoch.is_some() && !tracks_present => {
+                    return false;
+                }
+                SourceEventView::Pat(_) | SourceEventView::ProgramMap { .. } => true,
                 _ => false,
             };
             if table && (self.tables.len() == 32 || self.tables.try_push(source.clone()).is_err()) {
@@ -93,8 +93,10 @@ impl Retain {
 impl RetainedOutput {
     pub(super) fn next(&mut self, tracks: &mut BudgetVec<Track>) -> Option<Output> {
         if let Some(table) = self.tables.next() {
-            if matches!(table.event(), TraceEvent::ProgramMap { active: true, .. })
-                && let Some(snapshot) = self.tracks.take()
+            if matches!(
+                table.event(),
+                SourceEventView::ProgramMap { active: true, .. }
+            ) && let Some(snapshot) = self.tracks.take()
             {
                 *tracks = snapshot;
             }

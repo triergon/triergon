@@ -2,13 +2,16 @@ use crate::support::players::*;
 use crate::support::*;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Error as C, InputCursor, SourceCapabilities, Step, WorkBudget};
+use triergon_framing::nal::RawAnnexBLimits;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
+use triergon_playback::ProgramOptions;
 use triergon_playback::{
     SourceOwner,
     mp4::{Mp4Open, OpenLimits},
-    probe::{Probe, ProbeProgress, SelectedInput},
+    probe::{PlaybackProbe, Probe, ProbeProgress, SelectedInput},
     *,
 };
+use triergon_raw_video::RawVideoProbeLimits;
 
 #[test]
 fn actual_signature_probe_selects_mp4_ts_and_m2ts_without_file_names() {
@@ -43,13 +46,15 @@ fn sequential_ts_probe_replays_owned_prefix_without_transport_rewind() {
         let engine = Engine::ts(
             input,
             PacketFormat::Ts188,
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            SourceTimePolicy::RelativeEpochZero,
-            triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: SourceTimePolicy::RelativeEpochZero,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
         )
         .unwrap();
-        let mut player = Player::new(
+        let mut player = QueuedPlayer::new_queued(
             engine,
             selected.source,
             Selection::All,
@@ -172,6 +177,31 @@ fn cancelled_opener_and_probe_cannot_later_publish_ready() {
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
 
+#[test]
+fn combined_probe_finish_distinguishes_pending_and_closed() {
+    let pool = pool();
+    let (source, _, _) = observed(&pool, b"not a movie", 7, false);
+    let mut probe = PlaybackProbe::new(
+        &pool,
+        ID,
+        SourceCapabilities {
+            length: None,
+            random_access: false,
+        },
+        64,
+        source,
+        RawVideoProbeLimits::default(),
+    )
+    .unwrap();
+    let limits = RawAnnexBLimits::default();
+    assert!(matches!(probe.finish(limits), Err(C::Invalid(_))));
+    assert!(matches!(
+        probe.advance(&mut WorkBudget::new(0), &AtomicBool::new(true)),
+        Err(C::Cancelled)
+    ));
+    assert!(matches!(probe.finish(limits), Err(C::Closed)));
+}
+
 /// The format a sequential `raw` of unknown length selects, and the bytes its
 /// selected input delivers through the end.
 fn probe_to_end(raw: &[u8], quantum: usize) -> Result<(Format, Vec<u8>)> {
@@ -184,7 +214,7 @@ fn probe_to_end(raw: &[u8], quantum: usize) -> Result<(Format, Vec<u8>)> {
     let mut probe = Probe::new(&b, ID, caps, 4096, source)?;
     while !matches!(
         probe.advance(&mut WorkBudget::new(1), &off())?,
-        ProbeProgress::Selected(_)
+        ProbeProgress::Detected(_)
     ) {}
     let SelectedInput {
         mut input,
@@ -234,6 +264,22 @@ fn a_transport_stream_that_ends_before_the_signature_is_selected_by_the_sync_byt
                 "short or unknown source signature; explicit format required"
             ))
         );
+    }
+}
+
+#[test]
+fn displaced_transport_is_selected_and_replayed_from_a_pipe() {
+    let ts = include_bytes!("../fixtures/ts/ts188-basic.ts").as_slice();
+    let m2ts = include_bytes!("../fixtures/ts/m2ts192-opaque-prefix.m2ts").as_slice();
+    for (packets, data) in [(PacketFormat::Ts188, ts), (PacketFormat::M2ts192, m2ts)] {
+        for len in [376, data.len()] {
+            let capture = [&[0x21; 128][..], &data[..len]].concat();
+            for quantum in [1, 7, 4096] {
+                let (format, replay) = probe_to_end(&capture, quantum).unwrap();
+                assert_eq!(format, Format::Ts(packets));
+                assert_eq!(replay, capture);
+            }
+        }
     }
 }
 

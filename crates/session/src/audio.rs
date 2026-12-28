@@ -1,17 +1,18 @@
 //! Audio lane: compressed frames in, clock-paced PCM out, by default interleaved stereo
 //! s16 ([`PcmForm`]).
 //!
-//! Each access unit is held until the sink clock is within `lead` of its PTS;
-//! `pull` then decodes exactly those units and returns their samples for
-//! the caller's device writer. A paused clock
-//! therefore yields nothing, and `flush` and `load` discard everything queued.
+//! `pull` decodes queued access units once their PTS is within `lead` of the
+//! sink clock. Units without a PTS are due immediately. `reset` and `load`
+//! discard the queue.
 use crate::Discard;
 use crate::SessionState;
 use crate::discard::decode_discarding;
 use crate::lane::{OnRefusal, Phase, Refusals};
 use crate::mix::Downmix;
-use crate::queue::{FeedError, QueueLimits, UnitQueue, packet_pts};
-use triergon_codec::{AudioFrame, ChannelLayout, DownmixLevels, DynAudioDecoder, Error};
+use crate::queue::{QueueLimits, UnitQueue, packet_pts};
+use triergon_codec::{
+    AudioFrame, ChannelLayout, Concealment, Decoded, DownmixLevels, DynAudioDecoder, Error,
+};
 use triergon_core::container::PacketInfo;
 
 /// One block of output at one sample rate, its samples in the lane's [`PcmForm`]: by
@@ -25,6 +26,8 @@ pub struct PcmBlock<S = Vec<i16>> {
     pub pts: Option<i64>,
     /// The samples; for the default form left and right samples in turn.
     pub samples: S,
+    /// Combined reports from the access units whose samples are in this block.
+    pub concealment: Concealment,
 }
 
 /// How an audio lane turns decoded frames into the samples of its [`PcmBlock`]s.
@@ -168,43 +171,43 @@ impl<F: PcmForm> AudioSession<F> {
     /// A new stream: queued input goes and `decoder` takes over; `None` unloads the lane
     /// ([`SessionState::Idle`]).
     pub fn load(&mut self, decoder: Option<Box<DynAudioDecoder>>) {
-        self.reset();
+        self.clear();
         self.delay = decoder.as_ref().map_or(0, |decoder| decoder.delay());
         self.decoder = decoder;
     }
     /// Seek: queued audio is discarded and the decoder drops its signal history; the lane
     /// keeps its decoder and takes input again.
-    pub fn flush(&mut self) {
-        self.reset();
+    pub fn reset(&mut self) {
+        self.clear();
         if let Some(decoder) = self.decoder.as_mut() {
             decoder.reset();
         }
     }
-    fn reset(&mut self) {
+    fn clear(&mut self) {
         self.generation += 1;
         self.queue.clear();
         self.output.carry = None;
         self.phase = Phase::Open;
         self.refusals.clear();
     }
-    /// Increases with every [`load`](Self::load) and [`flush`](Self::flush).
+    /// Increases with every [`load`](Self::load) and [`reset`](Self::reset).
     pub fn generation(&self) -> u64 {
         self.generation
     }
     /// Queue one access unit with its PTS in nanoseconds on the caller's clock (`None`
     /// when unknown), the clock [`pull`](Self::pull) is given. Refused without a
-    /// decoder or after a failure ([`FeedError::Idle`]), after
-    /// [`end_of_stream`](Self::end_of_stream) or for an empty or oversized unit
-    /// ([`FeedError::Invalid`]), and while the queue is full ([`FeedError::Backpressure`]:
-    /// keep the unit and retry).
-    pub fn feed(&mut self, au: &[u8], pts: Option<i64>) -> Result<(), FeedError> {
+    /// decoder or after a failure ([`Error::Closed`]), after
+    /// [`finish`](Self::finish) or for empty input ([`Error::Invalid`]),
+    /// and beyond permanent byte or unit bounds ([`Error::Limit`] or [`Error::Policy`]).
+    /// On [`Error::Backpressure`], keep the unit and retry after output progresses.
+    pub fn feed(&mut self, au: &[u8], pts: Option<i64>) -> Result<(), Error> {
         self.feed_discarding(au, pts, Discard::default())
     }
     /// Queue a decoder-ready packet and apply its container trim to the decoded
     /// samples. Its PTS is rounded down to nanoseconds, with no timestamp queued
-    /// when none is supplied. A PTS outside `i64` nanoseconds is [`FeedError::Invalid`].
+    /// when none is supplied. A PTS outside `i64` nanoseconds is [`Error::Overflow`].
     /// Other refusals follow [`Self::feed`].
-    pub fn feed_packet(&mut self, packet: &impl PacketInfo) -> Result<(), FeedError> {
+    pub fn feed_packet(&mut self, packet: &impl PacketInfo) -> Result<(), Error> {
         self.feed_discarding(packet.payload(), packet_pts(packet)?, Discard::of(packet))
     }
     /// [`feed`](Self::feed) a container packet's payload, whose decoded output then drops
@@ -214,7 +217,7 @@ impl<F: PcmForm> AudioSession<F> {
         au: &[u8],
         pts: Option<i64>,
         discard: Discard,
-    ) -> Result<(), FeedError> {
+    ) -> Result<(), Error> {
         self.phase.admit(self.decoder.is_some())?;
         self.queue.push_discarding(au, pts, discard)
     }
@@ -223,7 +226,7 @@ impl<F: PcmForm> AudioSession<F> {
     /// [`SessionState::Ended`] when they are delivered.
     ///
     /// [`AudioDecoder::flush`]: triergon_codec::AudioDecoder::flush
-    pub fn end_of_stream(&mut self) {
+    pub fn finish(&mut self) {
         if self.decoder.is_none() || self.phase != Phase::Open {
             return;
         }
@@ -237,7 +240,8 @@ impl<F: PcmForm> AudioSession<F> {
         }
     }
     /// Decode every queued unit that is due at `clock_ns` (PTS minus `lead_ns`
-    /// reached, or unknown PTS) into `out`. A sample-rate change, or a frame the form
+    /// reached, or unknown PTS) into `out`. With no clock all timestamps are due.
+    /// A sample-rate change, or a frame the form
     /// does not continue a block with, ends the block early so one block never mixes
     /// rates. Returns the units consumed. `lead_ns` applies as given; see
     /// [`DEFAULT_LEAD_NS`].
@@ -265,19 +269,21 @@ impl<F: PcmForm> AudioSession<F> {
         let mut consumed = 0;
         // A failed lane's queue is empty.
         while self.output.carry.is_none()
-            && let Some(unit) = self.queue.pop_if(due)
+            && let Some(decoded) = self.queue.pop_if(due, |data, pts, discard| {
+                decode_discarding(
+                    decoder.as_mut(),
+                    data,
+                    &mut self.frame,
+                    &mut self.delay,
+                    || discard,
+                )
+                .map(|(decoded, skipped)| (decoded, skipped, pts))
+            })
         {
             consumed += 1;
-            match decode_discarding(
-                decoder.as_mut(),
-                &unit.data,
-                &mut self.frame,
-                &mut self.delay,
-                || unit.discard,
-            ) {
-                Ok((levels, skipped)) => {
-                    self.output
-                        .append(&self.frame, levels, unit.pts, skipped, out);
+            match decoded {
+                Ok((decoded, skipped, pts)) => {
+                    self.output.append(&self.frame, decoded, pts, skipped, out);
                 }
                 Err(error) => {
                     if self.refusals.refuse(error) == OnRefusal::Fail {
@@ -300,7 +306,8 @@ impl<F: PcmForm> AudioSession<F> {
         };
         self.phase = match decoder.flush(&mut self.frame) {
             Ok(()) => {
-                self.output.append(&self.frame, None, None, 0, out);
+                self.output
+                    .append(&self.frame, Decoded::default(), None, 0, out);
                 Phase::Drained
             }
             Err(error) => match self.refusals.refuse(error) {
@@ -315,7 +322,7 @@ impl<F: PcmForm> AudioSession<F> {
         self.phase.state(self.decoder.is_some(), pending)
     }
     /// Access units the decoder refused since the last [`load`](Self::load) or
-    /// [`flush`](Self::flush), the end-of-stream drain included.
+    /// [`reset`](Self::reset), the end-of-stream drain included.
     pub fn refusals(&self) -> u64 {
         self.refusals.count
     }
@@ -339,7 +346,7 @@ impl<F: PcmForm> Output<F> {
     fn append(
         &mut self,
         frame: &AudioFrame,
-        levels: Option<DownmixLevels>,
+        decoded: Decoded,
         pts: Option<i64>,
         skipped: usize,
         out: &mut PcmBlock<F::Samples>,
@@ -355,6 +362,7 @@ impl<F: PcmForm> Output<F> {
             self.carry.get_or_insert_with(PcmBlock::default)
         };
         if F::is_empty(&target.samples) {
+            target.concealment = Concealment::default();
             target.sample_rate = frame.sample_rate;
             target.pts = if skipped == 0 {
                 pts
@@ -362,8 +370,12 @@ impl<F: PcmForm> Output<F> {
                 pts.map(|pts| retained_pts(pts, skipped, frame.sample_rate))
             };
         }
-        self.form
-            .append(frame, levels.unwrap_or_default(), &mut target.samples);
+        self.form.append(
+            frame,
+            decoded.downmix.unwrap_or_default(),
+            &mut target.samples,
+        );
+        target.concealment.insert(decoded.concealment);
     }
 }
 

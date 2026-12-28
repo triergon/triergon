@@ -6,11 +6,10 @@ and an optional submission clock.
 
 | Area | Entry points |
 |---|---|
-| Probe | `PlaybackProbe`: Matroska, MP4, TS188, M2TS192, AVC and HEVC Annex B; `RawVideoProbe` for raw input alone |
-| Source | `RawVideoSource`, `PlaybackInput` (a container `SelectedInput` or a `RawVideoSource`) |
-| Configuration | `RawVideoConfigTracker`, `RawVideoConfiguration`, `AvcVuiTiming`, `HevcVuiTiming` |
+| Probe | `RawVideoProbe` for Annex B. `SignatureProbe` can also recognise container signatures under a caller-supplied policy |
+| Source | `RawVideoSource`, `ProbeReplay` |
+| Configuration | `RawVideoConfigTracker`, `RawVideoConfiguration`, `RawVideoTiming` |
 | Feed | `RawVideoFeed`, `RawVideoFeedPacket`, `RawFeedClock` |
-| HEVC startup | `hevc_startup`: the parameter-set chain a feed starts from |
 
 ## Usage
 
@@ -52,12 +51,23 @@ fn read_annex_b(
 
 ## Behaviour and limits
 
-`PlaybackProbe` shares the [container signatures](../playback/README.md) and
-replays the read prefix. The raw Annex B probe selects AVC or HEVC at the
-first slice after its parameter sets, charging one work unit per scanned byte.
-The packet carries its active SPS timing. An optional submission clock uses
-the caller's cadence. Borrow the NAL slices in order with
-`RawAccessUnit::segments`.
+`RawVideoProbe` selects AVC or HEVC at the first slice after its parameter
+sets, charging one work unit per scanned byte. A probe that exceeds its
+configured NAL count returns `Error::Policy`. `SignatureProbe` can look
+for container signatures before it scans for Annex B. It replays every
+byte it read to the selected source. After failure or a successful handoff
+the probe returns `Error::Closed`. `detect_container_signature` applies
+the same policy to an available prefix or a complete source without driving
+an input cursor.
+Each packet carries the active configuration with its revision, once known.
+A caller-supplied cadence assigns submission times to coded pictures. A packet
+without an assigned time returns `None` from `submission_timestamp_ns`.
+Borrow the NAL slices in order with `triergon_framing::nal::RawAccessUnit::segments`.
+
+The active configuration exposes its VPS, SPS and PPS as NAL bodies.
+`RawVideoConfiguration::timing` reports the active SPS's AVC or HEVC VUI
+timing when present. It reads HEVC timing on demand and can fail if that
+part of the SPS is malformed.
 
 ## Conformance
 

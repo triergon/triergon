@@ -10,8 +10,8 @@
 //! `long`, and every conversion through `long` is here. One `lrint` is
 //! deliberately not: a drawing coordinate's (`lrint(v * 64)` narrowed from
 //! `long` to `int`) follows libass on 32-bit ARM with GCC on every
-//! target, as do the casts from `double` to `int` C leaves undefined out of
-//! range; see the crate's documentation.
+//! target. The crate's documentation lists the casts from `double` to `int`
+//! that C leaves undefined out of range.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use core::ffi::c_long;

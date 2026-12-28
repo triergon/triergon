@@ -26,11 +26,15 @@
 //!
 //! Where brackets pair within one isolating run sequence, as in every case of
 //! BidiCharacterTest.txt, this is UAX #9's N0.
+//!
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::charge;
 use super::class::{BidiClass, Bracket, Level, fill};
 use super::explicit::{MAX_ISOLATE_DEPTH, Partner};
-use super::sequence::{NONE, Paragraph};
+use super::sequence::{Paragraph, SequenceId};
+use std::num::NonZeroU32;
 use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 
 /// The opening brackets a depth keeps unpaired at most.
@@ -51,8 +55,8 @@ struct Depth {
     open: u8,
     /// The last level at this depth until a shallower character follows.
     level: u8,
-    /// Where its stack starts in [`Storage::slots`], [`NONE`] until it is used.
-    start: u32,
+    /// Where its stack starts in [`Storage::slots`], `None` until it is used.
+    start: Option<NonZeroU32>,
     /// The paragraph it was last used in, so that a new paragraph starts it
     /// afresh without clearing every depth.
     paragraph: u32,
@@ -64,7 +68,7 @@ impl Depth {
     const UNUSED: Self = Self {
         open: 0,
         level: Self::NO_LEVEL,
-        start: NONE,
+        start: None,
         paragraph: 0,
     };
 
@@ -133,48 +137,46 @@ impl Storage {
 
     /// Where the stack of `depth` starts, giving deep stacks room of their own.
     fn start(&mut self, depth: usize) -> Result<usize> {
-        if self.depths[depth].start == NONE {
-            let start = if depth < SHARED_DEPTHS {
-                depth * SHARED_ROW
-            } else {
-                let start = self.slots.len();
-                self.slots
-                    .try_resize(start + MAX_OPEN_BRACKETS, ('\0', 0))?;
-                start
-            };
-            self.depths[depth].start = start as u32;
+        if let Some(start) = self.depths[depth].start {
+            return Ok(start.get() as usize - 1);
         }
-        Ok(self.depths[depth].start as usize)
+        let start = if depth < SHARED_DEPTHS {
+            depth * SHARED_ROW
+        } else {
+            let start = self.slots.len();
+            self.slots
+                .try_resize(start + MAX_OPEN_BRACKETS, ('\0', 0))?;
+            start
+        };
+        self.depths[depth].start = NonZeroU32::new(start as u32 + 1);
+        Ok(start)
     }
 }
 
-/// BD16 and N0 over a paragraph whose weak types are resolved: `levels` are
-/// the explicit levels, `sequence_of` the isolating run sequence of each
-/// character and `absorbed` the characters W1 joined to a run before marks.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the paragraph and run data live in separate slices"
-)]
+/// The run and bracket data after weak-type resolution.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BracketRuns<'a> {
+    pub(super) levels: &'a [Level],
+    pub(super) sequence_of: &'a [SequenceId],
+    pub(super) absorbed: &'a [bool],
+    pub(super) brackets: &'a [Option<Bracket>],
+}
+
+/// BD16 and N0 over a paragraph whose weak types are resolved.
 pub(super) fn resolve_brackets(
     storage: &mut Storage,
     types: &mut [BidiClass],
-    levels: &[Level],
-    sequence_of: &[u32],
-    absorbed: &[bool],
     paragraph: &Paragraph<'_>,
-    brackets: &[Option<Bracket>],
+    runs: BracketRuns<'_>,
     work: &mut WorkBudget,
 ) -> Result<()> {
-    pair(
-        storage,
-        types,
+    pair(storage, types, paragraph, runs, work)?;
+    let BracketRuns {
         levels,
         sequence_of,
-        paragraph,
         absorbed,
-        brackets,
-        work,
-    )?;
+        ..
+    } = runs;
     for p in 0..storage.pairs.len() {
         let (open, close) = storage.pairs[p];
         let (open, close) = (open as usize, close as usize);
@@ -187,7 +189,7 @@ pub(super) fn resolve_brackets(
             // Marks after a bracket in its sequence follow it, and so do the
             // characters W1 joined to its run.
             for at in bracket + 1..end {
-                if sequence_of[at] == NONE {
+                if sequence_of[at] == SequenceId::NONE {
                     continue;
                 }
                 let joined =
@@ -205,18 +207,16 @@ pub(super) fn resolve_brackets(
 /// BD16 as FriBidi pairs brackets: the pairs, in order of their opening
 /// brackets, into `storage.pairs`. Only brackets of class ON that W1 did not
 /// join to another run pair.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "pairing reads paragraph and run data separately"
-)]
 fn pair(
     storage: &mut Storage,
     types: &[BidiClass],
-    levels: &[Level],
-    sequence_of: &[u32],
     paragraph: &Paragraph<'_>,
-    absorbed: &[bool],
-    brackets: &[Option<Bracket>],
+    BracketRuns {
+        levels,
+        sequence_of,
+        absorbed,
+        brackets,
+    }: BracketRuns<'_>,
     work: &mut WorkBudget,
 ) -> Result<()> {
     let depths = paragraph.depths;
@@ -228,7 +228,7 @@ fn pair(
     let mut deepest = 0;
     let mut last = None;
     for (at, &class) in types.iter().enumerate() {
-        if sequence_of[at] == NONE {
+        if sequence_of[at] == SequenceId::NONE {
             continue;
         }
         let depth = usize::from(depths[at]);
@@ -310,21 +310,15 @@ fn pair_direction(
     }
     // N0c: the brackets take the opposite direction where the context before
     // them has it, else the embedding direction.
-    let mut before = None;
-    let mut looked = 0;
     for at in (0..open).rev() {
-        looked += 1;
-        if depths[at] != depth || types[at] == BidiClass::Bn {
-            continue;
-        }
-        if let Some(rtl) = types[at].strong_rtl() {
-            before = Some(rtl);
-            break;
+        charge(work, 1)?;
+        if depths[at] == depth
+            && let Some(rtl) = types[at].strong_rtl()
+        {
+            return Ok(Some(rtl));
         }
     }
-    charge(work, looked)?;
-    let opposite = before == Some(!embedding);
-    Ok(Some(if opposite { !embedding } else { embedding }))
+    Ok(Some(embedding))
 }
 
 /// The class a neutral stretch compares on one side of it in N1: L, or R for

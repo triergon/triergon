@@ -44,7 +44,7 @@ pub const DEGREES: [&str; 6] = [
 /// The counts of `data`, the parsed JSON files under `harness/` by their path from
 /// the repository root. An open entry counts once for each case it names, under
 /// every gate target it is open on (both, when it names none).
-pub fn counted(data: &[(String, Value)]) -> Value {
+pub fn counted(data: &[(String, Value)], case_counts: &BTreeMap<String, usize>) -> Value {
     let contracts: Vec<&Value> = data
         .iter()
         .filter(|(path, _)| is_contract(path))
@@ -53,7 +53,7 @@ pub fn counted(data: &[(String, Value)]) -> Value {
     let with = |key: &str, value: &str| {
         let count = contracts
             .iter()
-            .filter(|contract| contract.get(key).and_then(Value::as_str) == Some(value))
+            .filter(|contract| crate::json::string_field(contract, key) == Some(value))
             .count();
         Value::int(count as i64)
     };
@@ -66,7 +66,14 @@ pub fn counted(data: &[(String, Value)]) -> Value {
         let lists: Vec<(String, Value)> = members
             .iter()
             .filter(|(key, _)| key.starts_with("open_"))
-            .filter_map(|(key, list)| Some((key.clone(), per_target(list.as_array()?)?)))
+            .filter_map(|(key, list)| {
+                let covered = if key == "open_unmeasured" {
+                    case_counts.get(path).copied().unwrap_or(1)
+                } else {
+                    1
+                };
+                Some((key.clone(), per_target(list.as_array()?, covered)?))
+            })
             .collect();
         if !lists.is_empty() {
             open.push((path.clone(), Value::Object(lists)));
@@ -106,7 +113,7 @@ fn elementary_reader_deviations(data: &[(String, Value)]) -> Option<Value> {
         .iter()
         .filter(|row| {
             matches!(
-                row.get("lane").and_then(Value::as_str),
+                crate::json::string_field(row, "lane"),
                 Some("reader-flac" | "reader-mp3" | "reader-aac" | "reader-ac3" | "reader-eac3")
             )
         })
@@ -168,7 +175,7 @@ pub fn not_compared_errors(root: &Path, list: Option<&Value>) -> Vec<String> {
         };
         let mut names = BTreeSet::new();
         for feature in features {
-            let text = |key: &str| feature.get(key).and_then(Value::as_str);
+            let text = |key: &str| crate::json::string_field(feature, key);
             let Some(feature_name) = text("name").filter(|n| is_name(n)) else {
                 errors.push(format!(
                     "{at}: a feature's name is lowercase letters, digits and `-`"
@@ -245,17 +252,14 @@ fn is_evidence(path: &str) -> bool {
 }
 
 /// The entries of one open list by gate target, or `None` for an empty list.
-fn per_target(entries: &[Value]) -> Option<Value> {
+fn per_target(entries: &[Value], covered: usize) -> Option<Value> {
     let mut counts: BTreeMap<&str, i64> = BTreeMap::new();
     for entry in entries {
         let cases = entry
             .get("cases")
             .and_then(Value::as_array)
-            .map_or(1, <[Value]>::len) as i64;
-        let named: Vec<&str> = entry
-            .get("targets")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+            .map_or(covered, <[Value]>::len) as i64;
+        let named: Vec<&str> = crate::json::items(entry, "targets")
             .iter()
             .filter_map(Value::as_str)
             .collect();
@@ -278,11 +282,32 @@ fn per_target(entries: &[Value]) -> Option<Value> {
 }
 
 /// Every count that the record and `data` state differently.
-pub fn check(recorded: Option<&Value>, data: &[(String, Value)]) -> Vec<String> {
+pub fn check(root: &Path, recorded: Option<&Value>, data: &[(String, Value)]) -> Vec<String> {
     let Some(recorded) = recorded.and_then(|record| record.get("counts")) else {
         return vec![format!("{FILE}: no recorded counts")];
     };
-    let (recorded, counted) = (leaves(recorded), leaves(&counted(data)));
+    let mut case_counts = BTreeMap::new();
+    for (path, document) in data.iter().filter(|(path, _)| is_contract(path)) {
+        if !document
+            .get("open_unmeasured")
+            .and_then(Value::as_array)
+            .is_some_and(|entries| entries.iter().any(|entry| entry.get("cases").is_none()))
+        {
+            continue;
+        }
+        let manifest = root.join(path).with_file_name("corpus.json");
+        match crate::harness::manifest::read(root, &manifest) {
+            Ok((document, _)) => {
+                let count = document
+                    .get("cases")
+                    .and_then(Value::as_array)
+                    .map_or(0, <[Value]>::len);
+                case_counts.insert(path.clone(), count);
+            }
+            Err(error) => return vec![format!("{path}: {error}")],
+        }
+    }
+    let (recorded, counted) = (leaves(recorded), leaves(&counted(data, &case_counts)));
     let mut names: Vec<&String> = recorded.keys().chain(counted.keys()).collect();
     names.sort_unstable();
     names.dedup();
@@ -348,8 +373,11 @@ mod tests {
             ),
             ("harness/codecs/workloads.json", r#"{"open_workloads": []}"#),
         ]);
-        let record = Value::object([("counts", counted(&base))]);
-        assert_eq!(check(Some(&record), &base), Vec::<String>::new());
+        let record = Value::object([("counts", counted(&base, &BTreeMap::new()))]);
+        assert_eq!(
+            check(Path::new("."), Some(&record), &base),
+            Vec::<String>::new()
+        );
         for (path, loosened, changed) in [
             (
                 contract,
@@ -378,7 +406,7 @@ mod tests {
             let mut edited = base.clone();
             edited.retain(|(file, _)| file != path);
             edited.extend(data(&[(path, loosened)]));
-            let errors = check(Some(&record), &edited);
+            let errors = check(Path::new("."), Some(&record), &edited);
             assert!(
                 errors.iter().any(|e| e.contains(changed)),
                 "{changed}: {errors:?}"
@@ -389,7 +417,7 @@ mod tests {
             contract,
             r#"{"open_bounds": [{"bound": "heap", "cases": ["x", "y"], "targets": ["thumbv7neon-unknown-linux-gnueabihf"]}]}"#,
         )]);
-        let open = counted(&bounds);
+        let open = counted(&bounds, &BTreeMap::new());
         let entry = open.get("open").and_then(|o| o.get(contract)).unwrap();
         assert_eq!(
             entry.get("open_bounds"),
@@ -398,10 +426,10 @@ mod tests {
         // The evidence index is not a list of exceptions, and a missing record fails.
         let evidence = data(&[("harness/evidence/sets/s.json", r#"{"open_cases": ["x"]}"#)]);
         assert_eq!(
-            counted(&evidence).get("open"),
+            counted(&evidence, &BTreeMap::new()).get("open"),
             Some(&Value::Object(Vec::new()))
         );
-        assert_eq!(check(None, &base).len(), 1);
+        assert_eq!(check(Path::new("."), None, &base).len(), 1);
     }
 
     #[test]
@@ -414,9 +442,9 @@ mod tests {
         };
         let feature = r#"{"name": "a", "entry_points": ["A"], "degree": "step", "needs": "a reference of A"}"#;
         let base = list(feature);
-        let record = Value::object([("counts", counted(&base))]);
+        let record = Value::object([("counts", counted(&base, &BTreeMap::new()))]);
         assert_eq!(
-            counted(&base).get("not_compared"),
+            counted(&base, &BTreeMap::new()).get("not_compared"),
             Some(&Value::object([
                 ("triergon-core", Value::int(1)),
                 ("triergon-ogg", Value::int(0))
@@ -425,7 +453,7 @@ mod tests {
         let grown = list(&format!(
             r#"{feature}, {{"name": "b", "entry_points": ["B"], "degree": "untested", "needs": "x"}}"#
         ));
-        let errors = check(Some(&record), &grown);
+        let errors = check(Path::new("."), Some(&record), &grown);
         assert!(
             errors.len() == 1 && errors[0].contains("not_compared / triergon-core: records 1"),
             "{errors:?}"

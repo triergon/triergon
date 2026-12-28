@@ -26,72 +26,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cases": [
-        "ass-raw-order-overrides",
-        "ass-ssa-empty-layer",
-        "ass-private-verbatim",
-        "ass-unknown-charset-opaque",
-        "ass-empty-not-clear",
-        "ass-known-duration-unknown-start",
-        "ass-private-present-empty",
-        "ass-invalid-utf8-unvalidated",
-        "attachments",
-        "ass-stream-basic",
-        "ass-stream-fonts",
-        "ass-stream-read-order-overflow",
-        "ass-stream-read-order",
-        "ass-stream-styles",
-        "ass-render-stream-change",
-        "ass-render-stream-fallback",
-        "ass-render-stream-fonts"
-      ],
-      "cause": "paired runtime, heap and total RSS collections are pending on isolated gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cases": [
-        "ass-raw-order-overrides",
-        "ass-ssa-empty-layer",
-        "ass-private-verbatim",
-        "ass-unknown-charset-opaque",
-        "ass-empty-not-clear",
-        "ass-known-duration-unknown-start",
-        "ass-private-present-empty",
-        "ass-invalid-utf8-unvalidated",
-        "attachments",
-        "ass-stream-basic",
-        "ass-stream-fonts",
-        "ass-stream-read-order-overflow",
-        "ass-stream-read-order",
-        "ass-stream-styles",
-        "ass-render-stream-change",
-        "ass-render-stream-fallback",
-        "ass-render-stream-fonts"
-      ],
-      "cause": "paired runtime, heap and total RSS collections are pending on isolated gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cases": [
-        "ass-raw-order-overrides",
-        "ass-ssa-empty-layer",
-        "ass-private-verbatim",
-        "ass-unknown-charset-opaque",
-        "ass-empty-not-clear",
-        "ass-known-duration-unknown-start",
-        "ass-private-present-empty",
-        "ass-invalid-utf8-unvalidated",
-        "attachments",
-        "ass-stream-basic",
-        "ass-stream-fonts",
-        "ass-stream-read-order-overflow",
-        "ass-stream-read-order",
-        "ass-stream-styles",
-        "ass-render-stream-change",
-        "ass-render-stream-fallback",
-        "ass-render-stream-fonts"
-      ],
-      "cause": "paired runtime, heap and total RSS collections are pending on isolated gate hosts"
+      "cause": "Not collected on the gate hosts."
     }
   ]
 }

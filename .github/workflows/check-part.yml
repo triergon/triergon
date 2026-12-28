@@ -1,0 +1,223 @@
+name: Check part
+
+on:
+  workflow_call:
+    inputs:
+      part:
+        required: true
+        type: string
+
+jobs:
+  check-part:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.part == 'parity' && 90 || 40 }}
+    env:
+      PART: ${{ inputs.part }}
+      CARGO_INCREMENTAL: '0'
+      # Pinned downloads, kept under their SHA-256 so an upstream outage does not
+      # stop the checks. Every entry is verified against its pin before use.
+      TRIERGON_DOWNLOAD_CACHE: /home/runner/.cache/triergon-downloads
+      # The reference builds the parity part prepares; lint reads FreeType and HarfBuzz.
+      REFERENCES: ffmpeg-matroska ffmpeg-formats ffmpeg-framing-views ffmpeg-decode ffmpeg-transport-dts ffmpeg-transport-mpeg-video ffmpeg-video ffmpeg-subtitles freetype harfbuzz libass mpg123
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          # `cargo xtask check-revisions` needs every commit HEAD reaches.
+          fetch-depth: 0
+      - name: Restore pinned downloads
+        id: restored-downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: /home/runner/.cache/triergon-downloads
+          key: pinned-downloads-${{ inputs.part }}
+          restore-keys: |
+            pinned-downloads-${{ inputs.part }}-
+            pinned-downloads-
+      - name: Install check dependencies
+        run: |
+          # The image's package lists usually still serve these; refresh them only
+          # when they do not.
+          packages=(build-essential pkg-config zlib1g-dev nasm rsync zstd)
+          if [ "$PART" = lint ] || [ "$PART" = parity ]; then
+            packages+=(autoconf automake libtool autopoint gettext flac)
+          fi
+          sudo apt-get install -y "${packages[@]}" ||
+            { sudo apt-get update && sudo apt-get install -y "${packages[@]}"; }
+          rustup show active-toolchain || rustup toolchain install
+          rustc -vV
+          mkdir -p "$TRIERGON_DOWNLOAD_CACHE"
+          touch "$RUNNER_TEMP/downloads-start"
+      # The target directory of an earlier run of this part, made by the same Rust
+      # toolchain, C compiler, linker and C runtime, so that output cargo reuses
+      # (a linked test or worker included) is what this host would build.
+      # tools/target-cache.py makes cargo rebuild everything whose tracked sources
+      # differ from the ones that run built.
+      - name: Target cache key
+        id: target-key
+        run: |
+          {
+            rustc -vV
+            cc --version
+            ld --version
+            dpkg-query -W 'libc6*' 'libgcc*' 'gcc*' 'binutils*' || true
+          } > "$RUNNER_TEMP/toolchain"
+          cat "$RUNNER_TEMP/toolchain"
+          toolchain=$(sha256sum < "$RUNNER_TEMP/toolchain" | cut -c1-32)
+          echo "prefix=target-$PART-$ImageOS-$toolchain-" >> "$GITHUB_OUTPUT"
+      - name: Restore target directory
+        id: target
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          # The same paths as the save below: they are part of the cache's identity.
+          path: |
+            target
+            !target/harness
+            !target/tmp
+          key: ${{ steps.target-key.outputs.prefix }}${{ github.sha }}
+          restore-keys: ${{ steps.target-key.outputs.prefix }}
+      - name: Date sources by their content
+        run: python3 tools/target-cache.py apply target
+      # The packed reference builds, keyed by `cargo xtask references keys`: the
+      # pinned sources, configure flags, compilers and installed packages. Every
+      # pack is checked against its key and its installed tree when restored; one
+      # that fails is removed and the reference built from source.
+      - name: Reference cache key
+        id: references-key
+        if: inputs.part == 'lint' || inputs.part == 'parity'
+        run: |
+          read -r -a references <<< "$REFERENCES"
+          cargo xtask references keys "${references[@]}" | tee "$RUNNER_TEMP/references"
+          key=$(cut -d' ' -f1,2 "$RUNNER_TEMP/references" | sha256sum | cut -c1-32)
+          echo "prefix=references-$ImageOS-" >> "$GITHUB_OUTPUT"
+          echo "key=references-$ImageOS-$key" >> "$GITHUB_OUTPUT"
+      - name: Restore reference builds
+        id: references
+        if: steps.references-key.outputs.key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .research/reference-cache
+          key: ${{ steps.references-key.outputs.key }}
+          restore-keys: ${{ steps.references-key.outputs.prefix }}
+      - name: Prepare check inputs
+        id: prepare
+        run: |
+          args=("$PART")
+          if [ "$PART" = parity ]; then
+            args+=(--workers-only)
+          fi
+          cargo xtask prepare-check "${args[@]}" || cargo xtask prepare-check "${args[@]}"
+      - name: Verify the committed MP4 range manifest
+        if: inputs.part == 'test'
+        run: git diff --exit-code -- harness/features/mp4-range/corpus.json
+      - name: Verify workspace
+        if: inputs.part != 'parity'
+        run: cargo xtask check "$PART"
+      # Save the parity build before handing it to the comparison jobs. Other
+      # parts save on main or when a pull request had no cache to restore.
+      - name: Record target sources
+        id: target-record
+        if: >-
+          always() && steps.target-key.outcome == 'success' &&
+          steps.target.outputs.cache-hit != 'true' &&
+          ((inputs.part == 'parity' && steps.prepare.outcome == 'success') ||
+           (inputs.part != 'parity' &&
+            (github.event_name == 'push' || steps.target.outputs.cache-matched-key == '')))
+        run: |
+          python3 tools/target-cache.py record target
+          du -sh target
+      - name: Save target directory
+        if: always() && steps.target-record.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            target
+            !target/harness
+            !target/tmp
+          key: ${{ steps.target-key.outputs.prefix }}${{ github.sha }}
+      # Before the fixtures, so that a failure there keeps the builds.
+      - name: Pack reference builds
+        id: pack
+        if: >-
+          inputs.part == 'parity' && steps.prepare.outcome == 'success' &&
+          steps.references.outputs.cache-hit != 'true'
+        run: |
+          read -r -a references <<< "$REFERENCES"
+          cargo xtask references pack "${references[@]}"
+          # Keep only the packs of the current keys.
+          cargo xtask references keys "${references[@]}" |
+            awk '{ print ".research/reference-cache/" $1 "/" $2 ".tar.zst" }' > "$RUNNER_TEMP/packs"
+          find .research/reference-cache -type f | grep -vxF -f "$RUNNER_TEMP/packs" | xargs -r rm -v
+          du -sh .research/reference-cache
+      - name: Save reference builds
+        if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .research/reference-cache
+          key: ${{ steps.references-key.outputs.key }}
+      - name: Prepare pinned fixtures
+        id: parity-fixtures
+        if: inputs.part == 'parity'
+        run: |
+          cargo xtask prepare-check parity --fixtures-only ||
+            cargo xtask prepare-check parity --fixtures-only
+      - name: Record worker identity
+        if: inputs.part == 'parity'
+        run: |
+          {
+            echo '```'
+            sha256sum target/harness/identity.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload worker identity
+        if: inputs.part == 'parity'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: worker-identity-${{ github.run_attempt }}
+          path: target/harness/identity.json
+          if-no-files-found: error
+      - name: Pack parity workers
+        if: inputs.part == 'parity'
+        run: |
+          shopt -s nullglob
+          # The comparison jobs fetch the corpus themselves.
+          workers=(target/harness target/release/*-worker)
+          for path in .research/reference .research/reference-* .research/{freetype,harfbuzz,libass,mpg123}; do
+            if [ -d "$path/install" ]; then
+              workers+=("$path"/install "$path"/*.json "$path"/*.txt)
+            fi
+          done
+          tar --zstd -cf "$RUNNER_TEMP/parity.tar.zst" "${workers[@]}"
+          du -h "$RUNNER_TEMP/parity.tar.zst"
+      - name: Upload parity workers
+        if: inputs.part == 'parity'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: parity-workers-${{ github.sha }}
+          path: ${{ runner.temp }}/parity.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 30
+      - name: Keep only the downloads this run used
+        id: downloads
+        if: always()
+        run: |
+          # A run that stopped early may not have reached every download, so only
+          # a complete run drops the entries it did not use.
+          if [ "${{ job.status }}" = success ]; then
+            find "$TRIERGON_DOWNLOAD_CACHE" -type f ! -newer "$RUNNER_TEMP/downloads-start" -delete
+          fi
+          key=$(find "$TRIERGON_DOWNLOAD_CACHE" -maxdepth 1 -type f -printf '%f\n' |
+            LC_ALL=C sort | sha256sum | cut -c1-16)
+          echo "key=pinned-downloads-$PART-$key" >> "$GITHUB_OUTPUT"
+      # Prime the hash-checked download cache for the parity shards. Main also
+      # keeps the downloads used by the other parts.
+      - name: Save pinned downloads
+        if: >-
+          always() && steps.downloads.outputs.key != '' &&
+          steps.downloads.outputs.key != steps.restored-downloads.outputs.cache-matched-key &&
+          (github.event_name == 'push' || steps.parity-fixtures.outcome == 'success')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: /home/runner/.cache/triergon-downloads
+          key: ${{ steps.downloads.outputs.key }}

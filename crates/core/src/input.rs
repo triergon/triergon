@@ -2,9 +2,11 @@
 //! answer them, and the cursor that reads them. Nothing here performs I/O or
 //! knows a format's packet or segment boundaries.
 use crate::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const INLINE_INPUT_BYTES: usize = 12;
+const _: () = assert!(usize::BITS <= u64::BITS);
 
 /// The caller's name for one source entity: a file, or one segment of a
 /// playlist. The cursor only compares it.
@@ -27,7 +29,7 @@ pub struct SourceCapabilities {
 /// continuation, and no two cursors share one: each takes a generation from its
 /// pool, and pools have distinct identities. An equal token therefore means the
 /// same cursor, source and request.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct InputToken {
     pool: crate::budget::PoolId,
     generation: u64,
@@ -98,7 +100,7 @@ impl InputWindow {
     /// end exceeds `u64::MAX`.
     pub fn new(source: SourceId, token: InputToken, offset: u64, bytes: Bytes) -> Result<Self> {
         offset
-            .checked_add(u64::try_from(bytes.len()).map_err(|_| Error::Overflow)?)
+            .checked_add(bytes.len() as u64)
             .ok_or(Error::Overflow)?;
         Ok(Self {
             source,
@@ -122,8 +124,8 @@ pub enum SourceFailure {
     Cancelled,
 }
 
-/// The pool is full of output the caller still holds: `requested` bytes were
-/// needed and `available` were free. Release output, then step again.
+/// The pool had too little room for a request. A retry may succeed after enough
+/// charges are released. The pool tracks reader, caller and other charges together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Backpressure {
     /// Bytes the step needed.
@@ -132,8 +134,8 @@ pub struct Backpressure {
     pub available: usize,
 }
 
-/// The outcome of one bounded unit of resumable work. Every variant but
-/// `Ready` leaves the operation where it was, to be called again.
+/// The outcome of one unit of bounded work. Work already done is preserved
+/// when a caller resumes after `NeedInput`, `Yield`, or `Backpressure`.
 ///
 /// `B` is the backpressure payload. Operations that retain no output storage
 /// (input cursors, most framers) use the default uninhabited `Infallible`, so
@@ -147,7 +149,7 @@ pub enum Step<T, B = std::convert::Infallible> {
     NeedInput(InputRequest),
     /// The work budget is spent: call again with a new one.
     Yield,
-    /// The caller holds too much output: release some, then call again.
+    /// Too little output capacity is available. Retry after capacity becomes free.
     Backpressure(B),
     /// The source entity ended at this location. Whether that also ends the
     /// stream is for the parser above to decide: a playlist continues with its
@@ -191,7 +193,7 @@ pub struct InputCursor {
     token: InputToken,
     position: u64,
     maximum_window: usize,
-    // A single enum for shared and inline windows has not been measured on the read path.
+    // The shared-or-inline enum added 1,456,985 instructions on large Matroska attachments.
     window: Option<Bytes>,
     inline: [u8; INLINE_INPUT_BYTES],
     inline_len: usize,
@@ -212,9 +214,7 @@ impl InputCursor {
         capabilities: SourceCapabilities,
         maximum_window: usize,
     ) -> Result<Self> {
-        if maximum_window == 0 {
-            return Err(Error::Invalid("zero input window policy"));
-        }
+        Error::require(maximum_window != 0, "zero input window policy")?;
         let token = InputToken {
             pool: pool.identity(),
             generation: pool.next_generation()?,
@@ -265,7 +265,7 @@ impl InputCursor {
     }
     /// The token an answer must carry now.
     pub fn token(&self) -> InputToken {
-        self.token.clone()
+        self.token
     }
     /// The request for the bytes at [`position`](Self::position): at most the
     /// window limit, and no more than a known length leaves.
@@ -285,9 +285,8 @@ impl InputCursor {
             maximum,
         }
     }
-    /// The next request, when no byte is buffered and the source has not
-    /// ended; `None` otherwise. Fails as a read would on a failed or cancelled
-    /// cursor.
+    /// A request when no bytes are buffered and the source has not ended.
+    /// Before returning a request, checks for a recorded failure or cancellation.
     #[inline]
     pub fn pending_request(&mut self, cancel: &AtomicBool) -> Result<Option<InputRequest>> {
         if self.inline_len != 0 || self.window.is_some() || self.end.is_some() {
@@ -295,6 +294,15 @@ impl InputCursor {
         }
         self.check_cancel(cancel)?;
         Ok(Some(self.request()))
+    }
+
+    /// The end of the source after a successful `finish` and consumption of
+    /// all its bytes. A failed cursor or one still waiting for input gives `None`.
+    pub fn end_location(&self) -> Option<SourceLocation> {
+        (self.failure.is_none() && self.end == Some(self.position)).then_some(SourceLocation {
+            source: self.source,
+            offset: self.position,
+        })
     }
     fn verify(&self, source: SourceId, token: &InputToken) -> Result<()> {
         if self.pool.identity() != token.pool {
@@ -334,7 +342,7 @@ impl InputCursor {
         &bytes[self.consumed..]
     }
     fn validate_window(&self, offset: u64, length: usize, maximum: usize) -> Result<()> {
-        // A complete read clears either representation, including its consumed count.
+        // A consumed window clears its length and consumed count.
         if offset != self.position
             || self.inline_len != 0
             || self.window.is_some()
@@ -348,9 +356,7 @@ impl InputCursor {
                 maximum,
             });
         }
-        let end = offset
-            .checked_add(u64::try_from(length).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
+        let end = offset.checked_add(length as u64).ok_or(Error::Overflow)?;
         if self.capabilities.length.is_some_and(|length| end > length) {
             return Err(Error::Invalid("input window exceeds source length"));
         }
@@ -375,8 +381,6 @@ impl InputCursor {
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.validate_provision(window)?;
         self.window = (!window.bytes.is_empty()).then(|| window.bytes.clone());
-        self.inline_len = 0;
-        self.consumed = 0;
         Ok(())
     }
     /// [`provide`](Self::provide) for a window the caller gives away, which
@@ -384,8 +388,6 @@ impl InputCursor {
     pub fn provide_owned(&mut self, window: InputWindow) -> Result<()> {
         self.validate_provision(&window)?;
         self.window = (!window.bytes.is_empty()).then_some(window.bytes);
-        self.inline_len = 0;
-        self.consumed = 0;
         Ok(())
     }
     /// [`provide`](Self::provide) for at most [`INLINE_CAPACITY`](Self::INLINE_CAPACITY)
@@ -429,7 +431,7 @@ impl InputCursor {
         self.healthy()?;
         let end = self
             .position
-            .checked_add(u64::try_from(self.remaining()).map_err(|_| Error::Overflow)?)
+            .checked_add(self.remaining() as u64)
             .ok_or(Error::Overflow)?;
         if self.capabilities.length.is_some_and(|length| length != end) {
             self.failure = Some(Stopped::Truncated);
@@ -512,8 +514,7 @@ impl InputCursor {
         if buffered.is_empty() {
             return Ok(self.wait());
         }
-        let maximum =
-            u64::try_from(output.len().min(buffered.len())).map_err(|_| Error::Overflow)?;
+        let maximum = output.len().min(buffered.len()) as u64;
         let count = work.take(maximum) as usize; // bounded by the original slice length
         if count == 0 {
             return Ok(Step::Yield);
@@ -522,6 +523,28 @@ impl InputCursor {
         let complete = count == buffered.len();
         self.advance(count, complete);
         Ok(Step::Ready(count))
+    }
+
+    /// Copies one or more bytes, or reports why none are ready. An empty
+    /// destination is invalid. For a nonempty destination, cancellation and
+    /// work accounting follow [`Self::read_into`].
+    #[inline]
+    pub fn read_nonempty(
+        &mut self,
+        output: &mut [u8],
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Step<NonZeroUsize>> {
+        Error::require(!output.is_empty(), "empty read destination")?;
+        Ok(match self.read_into(output, work, cancel)? {
+            Step::Ready(count) => Step::Ready(
+                NonZeroUsize::new(count).ok_or(Error::Internal("nonempty cursor read"))?,
+            ),
+            Step::NeedInput(request) => Step::NeedInput(request),
+            Step::Yield => Step::Yield,
+            Step::Backpressure(never) => match never {},
+            Step::End(location) => Step::End(location),
+        })
     }
     /// [`read_into`](Self::read_into) without a destination: passes over at
     /// most `maximum` buffered bytes and returns how many.
@@ -540,7 +563,7 @@ impl InputCursor {
         if remaining == 0 {
             return Ok(self.wait());
         }
-        let maximum = u64::try_from(maximum.min(remaining)).map_err(|_| Error::Overflow)?;
+        let maximum = maximum.min(remaining) as u64;
         let count = work.take(maximum) as usize; // bounded by the buffered window
         if count == 0 {
             return Ok(Step::Yield);
@@ -577,12 +600,12 @@ impl InputCursor {
         if buffered.is_empty() {
             return Ok(self.wait());
         }
-        let maximum = u64::try_from(maximum.min(buffered.len())).map_err(|_| Error::Overflow)?;
+        let maximum = maximum.min(buffered.len()) as u64;
         let count = work.remaining().min(maximum) as usize; // bounded by the buffered slice
         if count == 0 {
             return Ok(Step::Yield);
         }
-        // BudgetVec reserves before extending; neither source nor work has moved.
+        // Sharing the slice-copy path added 45,750 instructions on a tiny ISO BMFF open.
         output.try_extend_from_slice(&buffered[..count])?;
         let complete = count == buffered.len();
         work.take(count as u64);
@@ -620,7 +643,7 @@ impl InputCursor {
 
     /// The next buffered bytes, at most `maximum` and the work left, as a
     /// span sharing the window's allocation: no copy. A `maximum` of zero is
-    /// [`Error::Invalid`].
+    /// [`Error::Misuse`].
     pub fn read_span(
         &mut self,
         maximum: usize,
@@ -628,13 +651,11 @@ impl InputCursor {
         cancel: &AtomicBool,
     ) -> Result<Step<Bytes>> {
         self.check_cancel(cancel)?;
-        if maximum == 0 {
-            return Err(Error::Invalid("zero span read"));
-        }
+        Error::require(maximum != 0, "zero span read")?;
         if self.remaining() == 0 {
             return Ok(self.wait());
         }
-        let maximum = u64::try_from(maximum.min(self.remaining())).map_err(|_| Error::Overflow)?;
+        let maximum = maximum.min(self.remaining()) as u64;
         if work.remaining() == 0 {
             return Ok(Step::Yield);
         }
@@ -648,25 +669,60 @@ impl InputCursor {
         }
         let count = work.take(maximum) as usize; // bounded by the original window length
         let complete = count == self.remaining();
+        let bytes = self.shared_span(count, complete)?;
+        self.advance(count, complete);
+        Ok(Step::Ready(bytes))
+    }
+
+    /// Takes exactly `length` bytes from a shared window, with no allocation.
+    /// Returns `None` without advancing or charging work when the requested
+    /// bytes are inline, unbuffered, or exceed the remaining work. Reports
+    /// a recorded failure or cancellation before inspecting the window.
+    pub fn take_buffered(
+        &mut self,
+        length: NonZeroUsize,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Bytes>> {
+        self.check_cancel(cancel)?;
+        let count = length.get();
+        let Some(window) = &self.window else {
+            return Ok(None);
+        };
+        let remaining = window.len() - self.consumed;
+        if count > remaining || work.remaining() < count as u64 {
+            return Ok(None);
+        }
+        let complete = count == remaining;
+        let bytes = self.shared_span(count, complete)?;
+        work.take(count as u64);
+        self.advance(count, complete);
+        Ok(Some(bytes))
+    }
+
+    #[inline(always)]
+    fn shared_span(&mut self, count: usize, complete: bool) -> Result<Bytes> {
         let range = self.consumed..self.consumed + count;
-        let bytes = if complete {
+        // Taking and restoring the window added 274,400 instructions on an ISO BMFF seek.
+        if complete {
             self.window
                 .take()
-                .ok_or(Error::Invalid("missing input window"))?
-                .into_slice(range)?
+                .ok_or(Error::Internal("missing input window"))?
+                .into_slice(range)
         } else {
             self.window
                 .as_ref()
-                .ok_or(Error::Invalid("missing input window"))?
-                .slice(range)?
-        };
-        self.advance(count, complete);
-        Ok(Step::Ready(bytes))
+                .ok_or(Error::Internal("missing input window"))?
+                .slice(range)
+        }
     }
     fn validate_offset(&self, offset: u64) -> Result<()> {
         if !self.capabilities.random_access && offset != 0 {
             return Err(Error::Unsupported("random-access input"));
         }
+        self.validate_length(offset)
+    }
+    fn validate_length(&self, offset: u64) -> Result<()> {
         if self
             .capabilities
             .length
@@ -702,7 +758,7 @@ impl InputCursor {
         if !self.capabilities.random_access {
             return Err(Error::Unsupported("random-access input"));
         }
-        self.validate_offset(offset)?;
+        self.validate_length(offset)?;
         let request = self.token.request.checked_add(1).ok_or(Error::Overflow)?;
         if reuse
             && let Some(window) = &self.window

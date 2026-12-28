@@ -3,23 +3,21 @@ use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
 use triergon_core::container::{Event, PacketInfo};
-use triergon_core::{
-    Budget, Bytes, InputRequest, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
-};
+use triergon_core::{Budget, Bytes, Step, WorkBudget};
 use triergon_mpegts::clock::{
     ClockKey, SourceClockAnchor, SourceClockSample, SourceTimePolicy, SourceTimeStatus,
     SourceTimestamp, source_timestamp,
 };
-use triergon_mpegts::reader::UnframedVideo;
-use triergon_mpegts::stream::TraceEvent;
-use triergon_mpegts::{Reader, ReaderEvent, ReaderLimits};
+use triergon_mpegts::reader::SourceEventView;
+use triergon_mpegts::reader::UnframedVideoPolicy;
+use triergon_mpegts::{Reader, ReaderConfig, ReaderEvent};
 
+use super::input::{SOURCE, capabilities, explain, supply};
 use triergon_harness_runner::{Operation, Totals};
 
 mod seek;
 mod views;
 
-const SOURCE: SourceId = SourceId(1);
 const WINDOW: usize = 32 * 1024;
 const WORK: u64 = 64 * 1024;
 const CAPACITY: usize = 128 * 1024 * 1024;
@@ -38,78 +36,6 @@ pub(super) fn operation<'a>(
         "ts-epoch-index-seek-" => seek::operation(input, &args),
         "ts-reader-views-" | "ts-reader-container-" => views::operation(prefix, input, &args),
         _ => Err(format!("unimplemented transport reader view {prefix}")),
-    }
-}
-
-pub(super) fn explain(error: impl std::fmt::Display) -> String {
-    error.to_string()
-}
-
-/// Why an operation stopped before its end: a typed library refusal, which the
-/// fold records, or a failure of the worker's own checks, which ends the worker.
-pub(super) enum Stop {
-    Refused(triergon_core::Error),
-    Failed(String),
-}
-
-/// The detail a registered refusal names: an unsupported feature's own detail,
-/// otherwise the refusal's text.
-pub(super) fn refusal_detail(error: &triergon_core::Error) -> &'static str {
-    match error {
-        triergon_core::Error::Unsupported(detail) => detail,
-        other => Box::leak(other.to_string().into_boxed_str()),
-    }
-}
-
-impl From<triergon_core::Error> for Stop {
-    fn from(error: triergon_core::Error) -> Self {
-        Self::Refused(error)
-    }
-}
-
-impl From<String> for Stop {
-    fn from(failure: String) -> Self {
-        Self::Failed(failure)
-    }
-}
-
-impl From<std::io::Error> for Stop {
-    fn from(error: std::io::Error) -> Self {
-        Self::Failed(error.to_string())
-    }
-}
-
-impl From<std::num::TryFromIntError> for Stop {
-    fn from(error: std::num::TryFromIntError) -> Self {
-        Self::Failed(error.to_string())
-    }
-}
-
-impl From<&str> for Stop {
-    fn from(failure: &str) -> Self {
-        Self::Failed(failure.into())
-    }
-}
-
-fn capabilities(len: usize, random_access: bool) -> SourceCapabilities {
-    SourceCapabilities {
-        length: Some(len as u64),
-        random_access,
-    }
-}
-
-fn supply(reader: &mut Reader, bytes: &Bytes, request: InputRequest) -> triergon_core::Result<()> {
-    let offset = usize::try_from(request.offset).map_err(|_| triergon_core::Error::Overflow)?;
-    if offset == bytes.len() {
-        reader.finish(request.source, request.token)
-    } else {
-        let data = bytes.slice(offset..bytes.len().min(offset.saturating_add(request.maximum)))?;
-        reader.provide(&InputWindow::new(
-            request.source,
-            request.token,
-            request.offset,
-            data,
-        )?)
     }
 }
 
@@ -180,11 +106,11 @@ impl ClockCase {
         mut trace: Option<&mut dyn Write>,
     ) -> Result<(), String> {
         let policy = SourceTimePolicy::Bounded(self.anchor);
-        let limits = ReaderLimits {
+        let limits = ReaderConfig {
             program: Some(self.anchor.key.program),
             time_policy: policy,
-            unframed_video_policy: UnframedVideo::Report,
-            ..ReaderLimits::default()
+            unframed_video_policy: UnframedVideoPolicy::Report,
+            ..ReaderConfig::default()
         };
         let mut reader = Reader::new(
             pool,
@@ -211,11 +137,11 @@ impl ClockCase {
                 }
                 Step::Ready(Event::Other(ReaderEvent::Source(source))) if self.pes => {
                     match source.event() {
-                        TraceEvent::Pat(pat) => tsid = Some(pat.header.extension),
-                        TraceEvent::ProgramMap {
+                        SourceEventView::Pat(pat) => tsid = Some(pat.header.extension),
+                        SourceEventView::ProgramMap {
                             map, active: true, ..
                         } => pcr_pid = Some(map.pcr_pid),
-                        TraceEvent::Pes(pes) if pes.pid == self.pid => {
+                        SourceEventView::Pes(pes) if pes.pid == self.pid => {
                             let key = ClockKey {
                                 tsid: tsid.ok_or("PES has no active PAT")?,
                                 program: limits.program.ok_or("no selected program")?,
@@ -237,7 +163,7 @@ impl ClockCase {
                 Step::Backpressure(pressure) => {
                     return Err(explain(triergon_core::Error::Backpressure(pressure)));
                 }
-                Step::End(_) => return row(work, &mut trace, 7, &[], &[]),
+                Step::End(_) => return work.record_trace(&mut trace, 7, &[], &[]),
             }
         }
     }
@@ -258,7 +184,7 @@ impl ClockCase {
                 .ticks90
                 .ok_or("reference control requires a resolved clock")?;
             let ticks = i64::try_from(ticks).map_err(explain)?;
-            return row(work, trace, 3, &[pid, field, ticks as u64], &[]);
+            return work.record_trace(trace, 3, &[pid, field, ticks as u64], &[]);
         }
         let status = match stamp.status {
             SourceTimeStatus::Absent => "absent",
@@ -276,7 +202,7 @@ impl ClockCase {
         } else {
             8
         };
-        let exact = stamp.exact.map_or_else(
+        let exact = stamp.exact().map_or_else(
             || "-".into(),
             |time| format!("{}/{}", time.numerator(), time.denominator()),
         );
@@ -293,28 +219,4 @@ impl ClockCase {
         }
         Ok(())
     }
-}
-
-pub(super) fn row(
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    kind: u64,
-    words: &[u64],
-    data: &[u8],
-) -> Result<(), String> {
-    work.record(kind, words, data);
-    if let Some(trace) = trace {
-        write!(trace, "{kind}").map_err(explain)?;
-        for word in words {
-            write!(trace, " {word}").map_err(explain)?;
-        }
-        if !data.is_empty() {
-            write!(trace, " ").map_err(explain)?;
-            for byte in data {
-                write!(trace, "{byte:02x}").map_err(explain)?;
-            }
-        }
-        writeln!(trace).map_err(explain)?;
-    }
-    Ok(())
 }

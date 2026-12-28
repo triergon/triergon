@@ -1,6 +1,7 @@
 //! Segment-local AAC presentation clocks, separate from the original PES facts.
 
 use crate::aac::HlsAacFrame;
+use crate::compat::clock::{HlsAacDemuxClock90, step_on_frame_grid};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Error, Result, Rounding, Time, TimeBase};
 
@@ -30,19 +31,9 @@ pub struct HlsAacClock {
     pub demux90: HlsAacDemuxClock90,
 }
 
-/// The AAC demux clock in 90 kHz ticks. The reference reports the same decode
-/// and presentation tick for AAC. Source DTS stays available on the frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HlsAacDemuxClock90 {
-    /// The presentation and decode tick.
-    pub pts_and_dts: i64,
-    /// The frame duration in ticks, rounded down.
-    pub duration: i64,
-}
-
 /// Presentation and frame duration in integer nanoseconds before playlist mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HlsAudioClockNs {
+pub(crate) struct HlsAudioClockNs {
     /// The presentation time in nanoseconds.
     pub pts_ns: i64,
     /// The frame duration in nanoseconds.
@@ -54,20 +45,30 @@ pub struct HlsAudioClockNs {
 /// With no PES anchor, the first frame is segment-local zero. Each later PES
 /// timestamp keeps its own value. An absent DTS takes the selected AAC
 /// receiver's presentation time. The input frames retain their original facts.
+/// Returns `Error::Policy` above the configured frame count.
 pub fn resolve_hls_aac_clocks(
     pool: &Budget,
     frames: &[HlsAacFrame],
     maximum_frames: usize,
     cancel: &AtomicBool,
 ) -> Result<BudgetVec<HlsAacClock>> {
+    resolve_aac_clocks(pool, frames, maximum_frames, cancel, |frame| {
+        (frame.pts, frame.dts, frame.duration)
+    })
+}
+
+pub(crate) fn resolve_aac_clocks<F>(
+    pool: &Budget,
+    frames: &[F],
+    maximum_frames: usize,
+    cancel: &AtomicBool,
+    facts: impl Fn(&F) -> (Option<Time>, Option<Time>, Time),
+) -> Result<BudgetVec<HlsAacClock>> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
     if frames.len() > maximum_frames {
-        return Err(Error::Limit {
-            requested: frames.len(),
-            maximum: maximum_frames,
-        });
+        return Err(Error::Policy("HLS AAC frame count"));
     }
     let mut clocks = BudgetVec::new(pool);
     let tick = TimeBase::HZ_90000;
@@ -77,11 +78,12 @@ pub fn resolve_hls_aac_clocks(
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if let Some(pts) = frame.pts {
+        let (pts, _, duration) = facts(frame);
+        if let Some(pts) = pts {
             first_anchor = Some((index, pts));
             break;
         }
-        prefix_duration = prefix_duration.checked_add(frame.duration)?;
+        prefix_duration = prefix_duration.checked_add(duration)?;
     }
     let (mut next, mut next90) = match first_anchor {
         Some((index, pts)) => {
@@ -90,7 +92,7 @@ pub fn resolve_hls_aac_clocks(
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
-                projected = step_on_frame_grid(tick, projected, frame.duration, -1)?;
+                projected = step_on_frame_grid(tick, projected, facts(frame).2, -1)?;
             }
             (pts.checked_sub(prefix_duration)?, projected)
         }
@@ -107,10 +109,11 @@ pub fn resolve_hls_aac_clocks(
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if frame.duration.numerator() <= 0 {
+        let (pts, dts, duration) = facts(frame);
+        if duration.numerator() <= 0 {
             return Err(Error::Invalid("AAC segment frame duration"));
         }
-        let (pts, pts90, origin) = match frame.pts {
+        let (pts, pts90, origin) = match pts {
             Some(pts) => {
                 missing_origin = HlsAacPtsOrigin::AfterPes;
                 (
@@ -124,10 +127,10 @@ pub fn resolve_hls_aac_clocks(
         if previous.is_some_and(|previous| pts < previous) {
             return Err(Error::Invalid("AAC segment timestamps move backwards"));
         }
-        let dts = frame.dts.unwrap_or(pts);
+        let dts = dts.unwrap_or(pts);
         let demux90 = HlsAacDemuxClock90 {
             pts_and_dts: pts90,
-            duration: frame.duration.to_i64_ticks(tick, Rounding::Floor)?,
+            duration: duration.to_i64_ticks(tick, Rounding::Floor)?,
         };
         clocks
             .try_push(HlsAacClock {
@@ -138,12 +141,13 @@ pub fn resolve_hls_aac_clocks(
             })
             .map_err(|error| error.error)?;
         previous = Some(pts);
-        next = pts.checked_add(frame.duration)?;
-        next90 = step_on_frame_grid(tick, pts90, frame.duration, 1)?;
+        next = pts.checked_add(duration)?;
+        next90 = step_on_frame_grid(tick, pts90, duration, 1)?;
     }
     Ok(clocks)
 }
 
+#[cfg(test)]
 /// [`ns_audio_clocks`] of AAC frames.
 pub(crate) fn ns_aac_clocks(
     frames: &BudgetVec<HlsAacFrame>,
@@ -222,24 +226,6 @@ pub(crate) fn ns_audio_clocks<F>(
     Ok(output)
 }
 
-// Keep the tick displacement from the nearest rounded frame-grid point.
-// Observed libavformat packet timestamps use that phase across AAC frames.
-fn step_on_frame_grid(tick: TimeBase, pts: i64, duration: Time, step: i128) -> Result<i64> {
-    let numerator = u64::try_from(duration.numerator())
-        .map_err(|_| Error::Invalid("AAC segment frame duration"))?;
-    let denominator = u64::try_from(duration.denominator()).map_err(|_| Error::Overflow)?;
-    let frame = TimeBase::new(numerator, denominator)?;
-    let current =
-        Time::from_ticks(i128::from(pts), tick)?.to_ticks(frame, Rounding::NearestAway)?;
-    let adjacent = current.checked_add(step).ok_or(Error::Overflow)?;
-    let project = |index| Time::from_ticks(index, frame)?.to_ticks(tick, Rounding::NearestAway);
-    let delta = project(adjacent)?
-        .checked_sub(project(current)?)
-        .ok_or(Error::Overflow)?;
-    i64::try_from(i128::from(pts).checked_add(delta).ok_or(Error::Overflow)?)
-        .map_err(|_| Error::Overflow)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +247,10 @@ mod tests {
     fn exact_44100_clock_marks_leading_holes_explicit_anchors_and_discontinuities() {
         let pool = Budget::new(8192).unwrap();
         let frames = [None, Some(3), None, Some(8), None].map(|pts| frame(&pool, pts));
+        assert!(matches!(
+            resolve_hls_aac_clocks(&pool, &frames, 4, &AtomicBool::new(false)),
+            Err(Error::Policy("HLS AAC frame count"))
+        ));
         let result = resolve_hls_aac_clocks(&pool, &frames, 5, &AtomicBool::new(false)).unwrap();
         let expected = [
             (2, HlsAacPtsOrigin::BeforeFirstPes),

@@ -1,7 +1,8 @@
 use super::HlsSegmentLimits;
+use crate::feed::AdmittedCarriage;
 use crate::{
     aac::{HlsAac, HlsAacFrame, MAXIMUM_ADTS_BYTES},
-    avc::{AvcRaster, AvcTsAccessUnit, AvcTsClock, AvcTsReader, AvcTsStep},
+    avc::{AvcRaster, AvcTsAccessUnit, AvcTsClock, AvcTsReader},
     dolby::HlsDolby,
     hevc::{HlsHevc, HlsHevcPicture},
 };
@@ -9,114 +10,8 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, Result, Time, WorkBudget};
 use triergon_mpegts::{
     AssemblyStep,
-    compat::pes::{DemuxPacket, DemuxTimeView, RegisteredCarriage},
+    compat::pes::{Carriage, DemuxPacket, DemuxTimeView, RegisteredCarriage, SpentLists},
 };
-use triergon_playback::pes_feed::SpentLists;
-use triergon_playback::{compat::pes::AdmittedCarriage, compat::pes::Carriage};
-
-/// The AVC and AAC reader uses concrete lanes. Only the reader that takes its codecs
-/// from the PMT needs the variant dispatch and the larger lane and output storage.
-pub(super) trait LaneAssembler: Sized {
-    type Unit;
-
-    fn bind(pool: &Budget, config: AdmittedCarriage, limits: HlsSegmentLimits) -> Result<Self>;
-    fn push(&mut self, packet: &mut Option<DemuxPacket>, clock: DemuxTimeView) -> Result<bool>;
-    fn finish(&mut self);
-    fn poll(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<Self::Unit>>;
-    fn unit_bytes(unit: &Self::Unit) -> usize;
-    /// The lists of the last consumed PES, for its observer to reuse.
-    fn take_spent(&mut self) -> SpentLists {
-        SpentLists::default()
-    }
-}
-
-pub(super) trait VideoPicture {
-    fn raster(&self) -> AvcRaster;
-    fn pts90(&self) -> Option<i64>;
-}
-
-impl VideoPicture for AvcTsAccessUnit {
-    fn raster(&self) -> AvcRaster {
-        self.raster
-    }
-
-    fn pts90(&self) -> Option<i64> {
-        self.clock.and_then(|clock| clock.pts90)
-    }
-}
-
-impl LaneAssembler for AvcTsReader {
-    type Unit = AvcTsAccessUnit;
-
-    fn bind(pool: &Budget, config: AdmittedCarriage, limits: HlsSegmentLimits) -> Result<Self> {
-        Self::new(pool, config, limits.avc)
-    }
-
-    fn push(&mut self, packet: &mut Option<DemuxPacket>, clock: DemuxTimeView) -> Result<bool> {
-        Self::push(self, packet, clock)
-    }
-
-    fn finish(&mut self) {
-        Self::finish(self);
-    }
-
-    fn poll(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<Self::Unit>> {
-        Ok(match self.step(work, cancel)? {
-            AvcTsStep::Ready(unit) => AssemblyStep::Output(unit),
-            AvcTsStep::NeedInput => AssemblyStep::NeedPayload,
-            AvcTsStep::Yield => AssemblyStep::Yield,
-            AvcTsStep::End => AssemblyStep::Finished,
-        })
-    }
-
-    fn unit_bytes(unit: &Self::Unit) -> usize {
-        unit.feed_spans().map(<[u8]>::len).sum()
-    }
-
-    fn take_spent(&mut self) -> SpentLists {
-        Self::take_spent(self)
-    }
-}
-
-impl LaneAssembler for HlsAac {
-    type Unit = HlsAacFrame;
-
-    fn bind(pool: &Budget, config: AdmittedCarriage, _: HlsSegmentLimits) -> Result<Self> {
-        Self::new(pool, config, MAXIMUM_ADTS_BYTES)
-    }
-
-    fn push(&mut self, packet: &mut Option<DemuxPacket>, clock: DemuxTimeView) -> Result<bool> {
-        Self::push(self, packet, clock)
-    }
-
-    fn finish(&mut self) {
-        Self::finish(self);
-    }
-
-    fn poll(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<Self::Unit>> {
-        Self::poll(self, work, cancel)
-    }
-
-    fn unit_bytes(unit: &Self::Unit) -> usize {
-        unit.bytes.len()
-    }
-
-    fn take_spent(&mut self) -> SpentLists {
-        Self::take_spent(self)
-    }
-}
 
 #[derive(Debug)]
 enum Picture {
@@ -167,18 +62,31 @@ impl HlsMediaVideoUnit {
             Picture::Hevc(unit) => unit.contiguous_feed(pool),
         }
     }
-}
+    /// The source AVC access unit, if this is an AVC picture.
+    pub fn avc(&self) -> Option<&AvcTsAccessUnit> {
+        match &self.0 {
+            Picture::Avc(unit) => Some(unit),
+            Picture::Hevc(_) => None,
+        }
+    }
 
-impl VideoPicture for HlsMediaVideoUnit {
-    fn raster(&self) -> AvcRaster {
+    /// The decoded picture's raster.
+    pub fn raster(&self) -> AvcRaster {
         match &self.0 {
             Picture::Avc(unit) => unit.raster,
             Picture::Hevc(unit) => unit.raster,
         }
     }
 
-    fn pts90(&self) -> Option<i64> {
+    pub(super) fn pts90(&self) -> Option<i64> {
         self.clock().and_then(|clock| clock.pts90)
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        match &self.0 {
+            Picture::Avc(unit) => unit.feed_spans().map(<[u8]>::len).sum(),
+            Picture::Hevc(unit) => unit.feed_size(),
+        }
     }
 }
 
@@ -191,13 +99,15 @@ pub(super) enum VideoAssembler {
     Hevc(HlsHevc),
 }
 
-impl LaneAssembler for VideoAssembler {
-    type Unit = HlsMediaVideoUnit;
-
-    fn bind(pool: &Budget, config: AdmittedCarriage, limits: HlsSegmentLimits) -> Result<Self> {
+impl VideoAssembler {
+    pub(super) fn bind(
+        pool: &Budget,
+        config: AdmittedCarriage,
+        limits: HlsSegmentLimits,
+    ) -> Result<Self> {
         match config.carriage {
             Carriage::Registered(RegisteredCarriage::Avc) => {
-                AvcTsReader::bind(pool, config, limits).map(Self::Avc)
+                AvcTsReader::new(pool, config, limits.avc).map(Self::Avc)
             }
             Carriage::Registered(RegisteredCarriage::Hevc) => {
                 HlsHevc::new(pool, config, limits.avc).map(Self::Hevc)
@@ -206,28 +116,32 @@ impl LaneAssembler for VideoAssembler {
         }
     }
 
-    fn push(&mut self, packet: &mut Option<DemuxPacket>, clock: DemuxTimeView) -> Result<bool> {
+    pub(super) fn push(
+        &mut self,
+        packet: &mut Option<DemuxPacket>,
+        clock: DemuxTimeView,
+    ) -> Result<bool> {
         match self {
-            Self::Avc(reader) => reader.push(packet, clock),
+            Self::Avc(reader) => reader.push(packet, &clock),
             Self::Hevc(reader) => reader.push(packet, clock),
         }
     }
 
-    fn finish(&mut self) {
+    pub(super) fn finish(&mut self) {
         match self {
             Self::Avc(reader) => reader.finish(),
             Self::Hevc(reader) => reader.finish(),
         }
     }
 
-    fn poll(
+    pub(super) fn poll(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<Self::Unit>> {
+    ) -> Result<AssemblyStep<HlsMediaVideoUnit>> {
         match self {
             Self::Avc(reader) => Ok(reader
-                .poll(work, cancel)?
+                .step(work, cancel)?
                 .map(|unit| HlsMediaVideoUnit(Picture::Avc(unit)))),
             Self::Hevc(reader) => Ok(reader
                 .poll(work, cancel)?
@@ -235,14 +149,7 @@ impl LaneAssembler for VideoAssembler {
         }
     }
 
-    fn unit_bytes(unit: &Self::Unit) -> usize {
-        match &unit.0 {
-            Picture::Avc(unit) => AvcTsReader::unit_bytes(unit),
-            Picture::Hevc(unit) => unit.feed_size(),
-        }
-    }
-
-    fn take_spent(&mut self) -> SpentLists {
+    pub(super) fn take_spent(&mut self) -> SpentLists {
         match self {
             Self::Avc(reader) => reader.take_spent(),
             Self::Hevc(_) => SpentLists::default(),
@@ -264,13 +171,29 @@ pub struct HlsMediaAudioUnit {
     pub duration: Time,
 }
 
-impl From<HlsAacFrame> for HlsMediaAudioUnit {
-    fn from(frame: HlsAacFrame) -> Self {
-        Self {
-            bytes: frame.bytes,
-            pts: frame.pts,
-            dts: frame.dts,
-            duration: frame.duration,
+/// One complete audio frame retained by a segment.
+#[derive(Debug)]
+pub enum HlsSegmentAudioUnit {
+    /// An ADTS AAC frame.
+    Aac(HlsAacFrame),
+    /// An AC-3 or E-AC-3 syncframe.
+    Dolby(HlsMediaAudioUnit),
+}
+
+impl HlsSegmentAudioUnit {
+    /// Complete decoder feed bytes for this frame.
+    pub fn bytes(&self) -> &Bytes {
+        match self {
+            Self::Aac(frame) => &frame.bytes,
+            Self::Dolby(frame) => &frame.bytes,
+        }
+    }
+
+    /// Original PES presentation and decode times, and the duration of this frame.
+    pub fn clock_facts(&self) -> (Option<Time>, Option<Time>, Time) {
+        match self {
+            Self::Aac(frame) => (frame.pts, frame.dts, frame.duration),
+            Self::Dolby(frame) => (frame.pts, frame.dts, frame.duration),
         }
     }
 }
@@ -280,49 +203,47 @@ pub(super) enum AudioAssembler {
     Dolby(HlsDolby),
 }
 
-impl LaneAssembler for AudioAssembler {
-    type Unit = HlsMediaAudioUnit;
-
-    fn bind(pool: &Budget, config: AdmittedCarriage, limits: HlsSegmentLimits) -> Result<Self> {
+impl AudioAssembler {
+    pub(super) fn bind(pool: &Budget, config: AdmittedCarriage) -> Result<Self> {
         match config.carriage {
             Carriage::Registered(RegisteredCarriage::AacAdts) => {
-                HlsAac::bind(pool, config, limits).map(Self::Aac)
+                HlsAac::new(pool, config, MAXIMUM_ADTS_BYTES).map(Self::Aac)
             }
             Carriage::PrivateAudio(_) => HlsDolby::new(pool, config).map(Self::Dolby),
             _ => Err(Error::Unsupported("HLS audio carriage")),
         }
     }
 
-    fn push(&mut self, packet: &mut Option<DemuxPacket>, clock: DemuxTimeView) -> Result<bool> {
+    pub(super) fn push(
+        &mut self,
+        packet: &mut Option<DemuxPacket>,
+        clock: DemuxTimeView,
+    ) -> Result<bool> {
         match self {
-            Self::Aac(reader) => reader.push(packet, clock),
+            Self::Aac(reader) => reader.push(packet, &clock),
             Self::Dolby(reader) => reader.push(packet, clock),
         }
     }
 
-    fn finish(&mut self) {
+    pub(super) fn finish(&mut self) {
         match self {
             Self::Aac(reader) => reader.finish(),
             Self::Dolby(reader) => reader.finish(),
         }
     }
 
-    fn poll(
+    pub(super) fn poll(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<Self::Unit>> {
+    ) -> Result<AssemblyStep<HlsSegmentAudioUnit>> {
         match self {
-            Self::Aac(reader) => Ok(reader.poll(work, cancel)?.map(Into::into)),
-            Self::Dolby(reader) => reader.poll(work, cancel),
+            Self::Aac(reader) => Ok(reader.poll(work, cancel)?.map(HlsSegmentAudioUnit::Aac)),
+            Self::Dolby(reader) => Ok(reader.poll(work, cancel)?.map(HlsSegmentAudioUnit::Dolby)),
         }
     }
 
-    fn unit_bytes(unit: &Self::Unit) -> usize {
-        unit.bytes.len()
-    }
-
-    fn take_spent(&mut self) -> SpentLists {
+    pub(super) fn take_spent(&mut self) -> SpentLists {
         match self {
             Self::Aac(reader) => reader.take_spent(),
             Self::Dolby(_) => SpentLists::default(),

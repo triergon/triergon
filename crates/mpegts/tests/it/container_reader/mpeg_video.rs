@@ -1,5 +1,6 @@
-use super::{AccessUnit, Drive, Error, Event, PacketFormat, PacketInfo, ReaderLimits, TraceEvent};
+use super::{AccessUnit, Drive, Error, Event, PacketFormat, PacketInfo, ReaderConfig};
 use triergon_mpegts::reader::MpegPictureCoding;
+use triergon_mpegts::reader::SourceEventView;
 
 const TS1: &[u8] =
     include_bytes!("../../../../../harness/features/mpegts-mpeg-video/inputs/mpeg1-ts188-25.ts");
@@ -23,9 +24,9 @@ fn mpeg_video_original_pictures_headers_clocks_and_pes_scopes() {
         for (chunk, work) in [(1, 1), (7, 7), (4096, 4096)] {
             let mut drive = Drive::new(
                 raw,
-                ReaderLimits {
+                ReaderConfig {
                     format,
-                    ..ReaderLimits::default()
+                    ..ReaderConfig::default()
                 },
                 chunk,
                 work,
@@ -51,7 +52,7 @@ fn mpeg_video_original_pictures_headers_clocks_and_pes_scopes() {
                     let [origin] = packet.sources() else {
                         panic!("one original PES");
                     };
-                    let TraceEvent::Pes(pes) = origin.pes.event() else {
+                    let SourceEventView::Pes(pes) = origin.pes.event() else {
                         panic!("source PES");
                     };
                     assert!(pes.header.data_alignment_indicator);
@@ -69,7 +70,7 @@ fn mpeg_video_original_pictures_headers_clocks_and_pes_scopes() {
 }
 
 fn refuse(raw: &[u8]) {
-    let mut drive = Drive::new(raw, ReaderLimits::default(), 7, 1);
+    let mut drive = Drive::new(raw, ReaderConfig::default(), 7, 1);
     loop {
         match drive.next() {
             Ok(Some(Event::Packet(_))) => panic!("unsupported picture published"),
@@ -109,10 +110,10 @@ fn mpeg_video_refuses_unadmitted_headers_and_multiple_pictures() {
     refuse(&raw);
 }
 
-fn envelope(body: &[u8], pts: Option<u64>) -> Vec<u8> {
+fn envelope(body: &[u8], stream_type: u8) -> Vec<u8> {
     let mut ts = super::Transport::new();
-    ts.tables(&[(1, super::PID, &[])], 0);
-    ts.pes(super::PID, 0xe0, body, pts, None);
+    ts.tables(&[(stream_type, super::PID, &[])], 0);
+    ts.pes(super::PID, 0xe0, body, None, None);
     let at = ts
         .bytes
         .windows(4)
@@ -123,21 +124,21 @@ fn envelope(body: &[u8], pts: Option<u64>) -> Vec<u8> {
 }
 
 #[test]
-fn mpeg_video_requires_sequence_end_and_single_span_and_preserves_absent_clocks() {
+fn mpeg_video_requires_sequence_end_and_preserves_absent_clocks() {
     let start = TS1.windows(4).position(|b| b == [0, 0, 1, 0xb3]).unwrap();
     let body = &TS1[start..564];
     assert_eq!(&body[body.len() - 4..], &[0, 0, 1, 0xb7]);
-    refuse(&envelope(&body[..body.len() - 4], None));
-    refuse(&envelope(&body[..body.len() - 1], None));
+    refuse(&envelope(&body[..body.len() - 4], 1));
+    refuse(&envelope(&body[..body.len() - 1], 1));
     let mut multiple = body.to_vec();
     multiple.extend_from_slice(body);
-    refuse(&envelope(&multiple, None));
+    refuse(&envelope(&multiple, 1));
     let mut large = body[..body.len() - 4].to_vec();
     large.extend_from_slice(&[0x55; 400]);
     large.extend_from_slice(&[0, 0, 1, 0xb7]);
-    refuse(&envelope(&large, None));
-    let raw = envelope(body, None);
-    let mut drive = Drive::new(&raw, ReaderLimits::default(), 1, 1);
+    refuse(&envelope(&large, 1));
+    let raw = envelope(body, 1);
+    let mut drive = Drive::new(&raw, ReaderConfig::default(), 1, 1);
     let mut retained = Vec::new();
     while let Some(event) = drive.next().unwrap() {
         if let Event::Packet(packet) = event {
@@ -145,7 +146,7 @@ fn mpeg_video_requires_sequence_end_and_single_span_and_preserves_absent_clocks(
             let AccessUnit::MpegVideo(unit) = packet.access_unit() else {
                 panic!("MPEG picture");
             };
-            let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+            let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                 panic!("source PES");
             };
             assert!(
@@ -173,7 +174,7 @@ fn mpeg2_predictive_types_keep_decode_order_clocks_and_sync_flags() {
         (include_bytes!("../../../../../harness/features/mpegts-mpeg-video/inputs/mpeg2-ipb-m2ts192-30000-1001.m2ts").as_slice(), PacketFormat::M2ts192, 3003),
     ] {
         for (chunk, work) in [(1, 1), (7, 7), (4096, 4096)] {
-            let mut drive = Drive::new(raw, ReaderLimits { format, ..ReaderLimits::default() }, chunk, work);
+            let mut drive = Drive::new(raw, ReaderConfig { format, ..ReaderConfig::default() }, chunk, work);
             let mut index = 0;
             let mut end = 0;
             while let Some(event) = drive.next().unwrap() {
@@ -198,7 +199,7 @@ fn mpeg2_predictive_types_keep_decode_order_clocks_and_sync_flags() {
                         triergon_core::container::RandomAccess::Sync
                     } else { triergon_core::container::RandomAccess::NotSync });
                     let [origin] = packet.sources() else { panic!("one source"); };
-                    let TraceEvent::Pes(pes) = origin.pes.event() else { panic!("PES"); };
+                    let SourceEventView::Pes(pes) = origin.pes.event() else { panic!("PES"); };
                     assert_eq!(packet.payload(), pes.spans()[0].as_ref());
                     assert!(unit.bytes().shares_storage_with(pes.spans()[0].backing_bytes()));
                     assert_eq!(packet.elementary_range().start, end);
@@ -238,12 +239,12 @@ fn mpeg2_predictive_headers_reject_invalid_vectors_extra_bits_and_types() {
         for reserved in [0, 4, 7] {
             let mut changed = body.to_vec();
             changed[picture + 5] = (changed[picture + 5] & !0x38) | (reserved << 3);
-            refuse(&mpeg2_envelope(&changed));
+            refuse(&envelope(&changed, 2));
         }
         for length in 0..5 {
             let mut changed = body[..picture + 4 + length].to_vec();
             changed.extend_from_slice(&body[picture + 9..]);
-            refuse(&mpeg2_envelope(&changed));
+            refuse(&envelope(&changed, 2));
         }
         for &(bit, width) in fields {
             let mut changed = body.to_vec();
@@ -255,31 +256,14 @@ fn mpeg2_predictive_headers_reject_invalid_vectors_extra_bits_and_types() {
                     changed[picture + 4 + bit / 8] &= !(1 << (7 - bit % 8));
                 }
             }
-            refuse(&mpeg2_envelope(&changed));
+            refuse(&envelope(&changed, 2));
         }
     }
 }
 
-fn mpeg2_envelope(body: &[u8]) -> Vec<u8> {
-    let mut ts = super::Transport::new();
-    ts.tables(&[(2, super::PID, &[])], 0);
-    ts.pes(super::PID, 0xe0, body, None, None);
-    let at = ts
-        .bytes
-        .windows(4)
-        .position(|b| b == [0, 0, 1, 0xe0])
-        .unwrap();
-    ts.bytes[at + 6] |= 4;
-    ts.bytes
-}
-
 // Put an unchanged finite PES into exactly two adaptation-stuffed carriers.
 fn split_envelope(body: &[u8], mpeg2: bool, cut: usize, m2ts: bool) -> Vec<u8> {
-    let raw = if mpeg2 {
-        mpeg2_envelope(body)
-    } else {
-        envelope(body, None)
-    };
+    let raw = envelope(body, if mpeg2 { 2 } else { 1 });
     let start = raw.windows(4).position(|b| b == [0, 0, 1, 0xe0]).unwrap();
     let pes = &raw[start..start + 9 + body.len()];
     let mut ts = super::Transport::new();
@@ -314,9 +298,9 @@ fn mpeg_video_every_carrier_split_preserves_picture_and_physical_ranges() {
                 for (chunk, work) in [(1, 1), (7, 7), (4096, 4096)] {
                     let mut drive = Drive::new(
                         &raw,
-                        ReaderLimits {
+                        ReaderConfig {
                             format,
-                            ..ReaderLimits::default()
+                            ..ReaderConfig::default()
                         },
                         chunk,
                         work,
@@ -342,7 +326,7 @@ fn mpeg_video_every_carrier_split_preserves_picture_and_physical_ranges() {
                                 panic!("one PES");
                             };
                             assert_eq!(origin.payload_range, 0..body.len());
-                            let TraceEvent::Pes(pes) = origin.pes.event() else {
+                            let SourceEventView::Pes(pes) = origin.pes.event() else {
                                 panic!("PES");
                             };
                             assert_eq!(pes.spans().len(), 2);
@@ -390,9 +374,9 @@ fn mpeg_video_authored_split_controls_keep_exact_clocks_through_eof() {
         for (chunk, work) in [(1, 1), (7, 7), (4096, 4096)] {
             let mut drive = Drive::new(
                 raw,
-                ReaderLimits {
+                ReaderConfig {
                     format,
-                    ..ReaderLimits::default()
+                    ..ReaderConfig::default()
                 },
                 chunk,
                 work,
@@ -414,7 +398,7 @@ fn mpeg_video_authored_split_controls_keep_exact_clocks_through_eof() {
                     };
                     assert_eq!(unit.mpeg2, mpeg2);
                     assert_eq!(unit.temporal_reference, count as u16);
-                    let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+                    let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                         panic!("PES");
                     };
                     assert_eq!(pes.spans().len(), 2);
@@ -434,7 +418,7 @@ fn advance_to_split_pes(drive: &mut Drive<'_>) {
     loop {
         match drive.next().unwrap() {
             Some(Event::Other(super::ReaderEvent::Source(source)))
-                if matches!(source.event(), TraceEvent::Pes(_)) =>
+                if matches!(source.event(), SourceEventView::Pes(_)) =>
             {
                 return;
             }
@@ -449,7 +433,7 @@ fn mpeg_video_split_freeze_retries_without_duplicate_bytes_or_sources() {
     let start = TS2.windows(4).position(|b| b == [0, 0, 1, 0xb3]).unwrap();
     let body = &TS2[start..564];
     let raw = split_envelope(body, true, 23, false);
-    let mut drive = Drive::new(&raw, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&raw, ReaderConfig::default(), 1, 1);
     advance_to_split_pes(&mut drive);
     let pressure = drive
         .pool
@@ -494,7 +478,7 @@ fn mpeg_video_split_freeze_retries_without_duplicate_bytes_or_sources() {
 fn mpeg_video_split_cancellation_releases_pending_storage() {
     let start = TS2.windows(4).position(|b| b == [0, 0, 1, 0xb3]).unwrap();
     let raw = split_envelope(&TS2[start..564], true, 23, false);
-    let mut drive = Drive::new(&raw, ReaderLimits::default(), 1, 1);
+    let mut drive = Drive::new(&raw, ReaderConfig::default(), 1, 1);
     advance_to_split_pes(&mut drive);
     assert!(matches!(
         drive

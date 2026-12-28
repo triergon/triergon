@@ -5,14 +5,12 @@ use triergon_core::container::CodecId;
 use triergon_core::{Budget, Bytes, SourceId, WorkBudget};
 use triergon_mpegts::compat::stream::{self, Program, ProgramReader};
 use triergon_mpegts::psi::{
-    DescriptorNamespace, DvbNamespaceEvidence, ElementaryStream, PmtReader, PsiCrc32,
-    SectionAssembler, TableStep,
+    DescriptorNamespace, ElementaryStream, PmtReader, PsiCrc32, SectionAssembler, TableStep,
 };
 use triergon_mpegts::transport::parse_transport;
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits};
 
-const DVB: DescriptorNamespace =
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+const DVB: DescriptorNamespace = DescriptorNamespace::Dvb;
 /// Two subtitling services: "eng" type 0x10 pages 1/2, "deu" type 0x20 pages 0x0102/0x0304.
 const SUBTITLING: [u8; 18] = [
     0x59, 16, b'e', b'n', b'g', 0x10, 0, 1, 0, 2, b'd', b'e', b'u', 0x20, 1, 2, 3, 4,
@@ -214,6 +212,45 @@ fn demuxed(streams: &[(u8, u16, &[u8])]) -> Vec<ElementaryStream> {
     let found = programs(&ts);
     assert_eq!(found.len(), 1);
     found[0].streams.as_slice().to_vec()
+}
+
+#[test]
+fn refused_program_table_is_retried_before_its_crc_is_committed() {
+    use triergon_core::Error;
+    use triergon_mpegts::SourceRange;
+
+    let pat = section(0, 1, &[0, 1, 0xe0, 0x20], true);
+    let pmt = section(2, 1, &pmt_body(0x100, &[(0x1b, 0x101, &[])], true), true);
+    for refused_pid in [0, 0x20] {
+        let pool = Budget::new(1 << 20).unwrap();
+        let mut reader = ProgramReader::new(pool.clone(), ParseLimits::default()).unwrap();
+        for (pid, table) in [(0, &pat), (0x20, &pmt)] {
+            let raw = psi(pid, table, &mut 0);
+            let packet = parse_transport(
+                Bytes::copy_from_slice(&pool, &raw).unwrap(),
+                PacketFormat::Ts188,
+                0,
+            )
+            .unwrap();
+            reader.push(&packet).unwrap();
+            if pid == refused_pid {
+                // Room to publish the source section, with its bytes and one range.
+                let room = table.len() + Bytes::owner_overhead_bytes() + size_of::<SourceRange>();
+                let held = pool.reserve(pool.available() - room).unwrap();
+                assert!(matches!(reader.poll(), Err(Error::Backpressure(..))));
+                drop(held);
+            }
+            let program = reader.poll().unwrap();
+            if pid == 0 {
+                assert!(program.is_none());
+            } else {
+                let program = program.expect("allocation retry lost the PMT");
+                assert_eq!(program.number, 1);
+                assert_eq!(program.streams.as_slice()[0].pid, 0x101);
+            }
+            assert!(reader.poll().unwrap().is_none());
+        }
+    }
 }
 
 #[test]

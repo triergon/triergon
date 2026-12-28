@@ -21,6 +21,49 @@ fn parse(kind: u64, bytes: Vec<u8>) -> Result<Document> {
     Document::parse(kind, bytes, 4096, 32, 16 * 1024 * 1024, 8 * 1024 * 1024)
 }
 
+fn open_document(
+    raw: &[u8],
+    limits: build::DocumentLimits,
+    source_offset: Option<u64>,
+    pool: &Budget,
+) -> Result<build::DocumentJob> {
+    build::DocumentJob::new(
+        CHAPTERS,
+        SharedBytes::copy_from_slice(pool, raw)?,
+        limits,
+        source_offset,
+        pool,
+    )
+}
+
+fn finish_document(job: &mut build::DocumentJob, quantum: u64) -> Result<(SharedDocument, u64)> {
+    let cancel = AtomicBool::new(false);
+    let mut work = WorkBudget::new(0);
+    assert!(matches!(job.step(&mut work, &cancel)?, ParseStep::Yield));
+    assert_eq!(work.spent(), 0);
+
+    let mut spent = 0;
+    for _ in 0..1_000_000 {
+        let mut work = WorkBudget::new(quantum);
+        let step = job.step(&mut work, &cancel);
+        assert!(work.spent() <= quantum);
+        spent += work.spent();
+        match step? {
+            ParseStep::Event(document) => return Ok((document, spent)),
+            ParseStep::Yield => (),
+            other => panic!("bounded document source: {other:?}"),
+        }
+    }
+    panic!("bounded document validation did not finish");
+}
+
+const CHAPTER_LIMITS: build::DocumentLimits = build::DocumentLimits {
+    node_limit: 4096,
+    depth_limit: 32,
+    storage_limit: 64 * 1024,
+    attachment_limit: 4096,
+};
+
 #[test]
 fn completed_ranges_preserve_nested_opaque_and_final_empty_payloads_in_twelve_byte_nodes() {
     let opaque = e(0x4abc, &[0x91, 0x81, 42, 0, 255]);
@@ -63,11 +106,54 @@ fn completed_ranges_preserve_nested_opaque_and_final_empty_payloads_in_twelve_by
 }
 
 #[test]
+fn malformed_repeated_metadata_leaves_remain_in_the_tree() {
+    let elements = [
+        e(TIMESTAMP_SCALE, &[42]),
+        e(TIMESTAMP_SCALE, &[0xff; 9]),
+        e(TITLE, b"title"),
+        e(TITLE, &[0xff]),
+    ];
+    let pool = Budget::new(64 * 1024).unwrap();
+    let mut job = build::DocumentJob::new(
+        INFO,
+        SharedBytes::copy_from_slice(&pool, &elements.concat()).unwrap(),
+        CHAPTER_LIMITS,
+        None,
+        &pool,
+    )
+    .unwrap();
+    let (doc, _) = finish_document(&mut job, 1).unwrap();
+    assert_eq!(
+        doc.root().field(TIMESTAMP_SCALE).unwrap().uint().unwrap(),
+        42
+    );
+    assert_eq!(doc.root().field(TITLE).unwrap().text().unwrap(), "title");
+    assert_eq!(
+        doc.root()
+            .children()
+            .map(|child| (child.id(), child.raw()))
+            .collect::<Vec<_>>(),
+        [
+            (TIMESTAMP_SCALE, &[42][..]),
+            (TIMESTAMP_SCALE, &[0xff; 9][..]),
+            (TITLE, &b"title"[..]),
+            (TITLE, &[0xff][..]),
+        ]
+    );
+    for index in [1, 3] {
+        assert!(matches!(
+            parse(INFO, elements[index].clone()),
+            Err(Error::Invalid(_))
+        ));
+    }
+}
+
+#[test]
 fn incomplete_arena_tail_keeps_encoded_length_before_a_sibling_is_inserted() {
     let source = [e(0x7ba9, b"title"), e(0x4d80, b"muxer")].concat();
     let mut doc = parse(INFO, source).unwrap();
     let root = doc.nodes[0];
-    doc.nodes.0.try_resize(2, root).unwrap();
+    doc.nodes.try_resize(2, root).unwrap();
     doc.nodes[0].next = 1; // actual root state before child parsing completes
     assert_eq!(doc.nodes[1].next, 2); // completed child, but not final in raw source
     let title = Element {
@@ -106,11 +192,14 @@ fn structural_attachment_node_and_depth_limits_are_independent() {
             16 * 1024 * 1024,
             1023
         ),
-        Err(Error::Policy(_))
+        Err(Error::Limit {
+            requested: 1024,
+            maximum: 1023,
+        })
     ));
     assert!(matches!(
         Document::parse(ATTACHMENTS, payload.clone(), 2, 32, 16 * 1024 * 1024, 1024),
-        Err(Error::Policy(_))
+        Err(Error::Policy("metadata nodes"))
     ));
     assert!(matches!(
         Document::parse(
@@ -121,11 +210,13 @@ fn structural_attachment_node_and_depth_limits_are_independent() {
             16 * 1024 * 1024,
             1024
         ),
-        Err(Error::Policy(_))
+        Err(Error::Policy("metadata nesting"))
     ));
     assert!(matches!(
         Document::parse(ATTACHMENTS, payload.clone(), 4096, 32, 1024, 1024),
-        Err(Error::Policy(_))
+        Err(Error::Limit { requested, maximum: 1024 })
+            if requested == payload.len() + 8 * size_of::<Node>()
+                + size_of::<Document>() + 2 * size_of::<usize>()
     ));
     let mut c = Catalogue::new(&Budget::new(crate::Limits::default().live_storage_bytes).unwrap());
     let limits = crate::Limits::default();
@@ -193,7 +284,7 @@ fn invalid_cardinality_uids_utf8_binary_and_lengths_fail() {
                 0x7373,
                 &e(
                     0x67c8,
-                    &[e(0x45a3, b"X"), e(0x447a, b"en\0hidden")].concat()
+                    &[e(0x45a3, b"X"), e(0x447a, b"en\x01\0hidden")].concat()
                 )
             )
         )
@@ -333,7 +424,6 @@ fn info_preserves_signed_dates_and_exact_float_values() {
 
 #[test]
 fn document_job_preserves_the_validated_preorder_source_catalogue_under_work_one() {
-    use crate::metadata::{CHAPTERS, Document, build::DocumentJob};
     let chapter = |uid, start, end| {
         e(
             0xb6,
@@ -354,34 +444,8 @@ fn document_job_preserves_the_validated_preorder_source_catalogue_under_work_one
     let expected = Document::parse(CHAPTERS, raw.clone(), 4096, 32, 64 * 1024, 4096).unwrap();
     let pool = Budget::new(128 * 1024).unwrap();
     let baseline = pool.used();
-    let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = DocumentJob::new(
-        CHAPTERS,
-        source,
-        build::DocumentLimits {
-            node_limit: 4096,
-            depth_limit: 32,
-            storage_limit: 64 * 1024,
-            attachment_limit: 4096,
-        },
-        Some(123),
-        &pool,
-    )
-    .unwrap();
-    let mut result = None;
-    for _ in 0..100_000 {
-        let mut work = WorkBudget::new(1);
-        match job.step(&mut work, &AtomicBool::new(false)).unwrap() {
-            ParseStep::Yield => (),
-            ParseStep::Event(value) => {
-                result = Some(value);
-                break;
-            }
-            other => panic!("typed document: {other:?}"),
-        }
-        assert!(work.spent() <= 1);
-    }
-    let result = result.unwrap();
+    let mut job = open_document(&raw, CHAPTER_LIMITS, Some(123), &pool).unwrap();
+    let (result, _) = finish_document(&mut job, 1).unwrap();
     assert_eq!(result.source_offset(), Some(123));
     assert_eq!(result.raw(), raw.as_slice());
     assert_eq!(result.node_count(), expected.node_count());
@@ -408,7 +472,6 @@ fn document_job_preserves_the_validated_preorder_source_catalogue_under_work_one
 
 #[test]
 fn document_job_rejects_uid_reuse_ordered_missing_end_and_nested_start_range_atomically() {
-    use crate::metadata::{CHAPTERS, build::DocumentJob};
     let atom = |uid, start, end: &[u8], nested: &[u8]| {
         e(
             0xb6,
@@ -443,32 +506,11 @@ fn document_job_rejects_uid_reuse_ordered_missing_end_and_nested_start_range_ato
     ];
     for (raw, message) in invalids {
         let pool = Budget::new(128 * 1024).unwrap();
-        let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-        let mut job = DocumentJob::new(
-            CHAPTERS,
-            source,
-            build::DocumentLimits {
-                node_limit: 4096,
-                depth_limit: 32,
-                storage_limit: 64 * 1024,
-                attachment_limit: 4096,
-            },
-            None,
-            &pool,
-        )
-        .unwrap();
-        let mut error = None;
-        for _ in 0..100_000 {
-            match job.step(&mut WorkBudget::new(1), &AtomicBool::new(false)) {
-                Ok(ParseStep::Yield) => (),
-                Err(value) => {
-                    error = Some(value);
-                    break;
-                }
-                other => panic!("invalid catalogue published: {other:?}"),
-            }
-        }
-        assert!(matches!(error,Some(Error::Invalid(value)) if value==message));
+        let mut job = open_document(&raw, CHAPTER_LIMITS, None, &pool).unwrap();
+        assert!(matches!(
+            finish_document(&mut job, 1),
+            Err(Error::Invalid(value)) if value == message
+        ));
     }
 }
 
@@ -511,4 +553,10 @@ fn catalogue_job_keeps_cumulative_node_limits_and_prior_document_after_rejected_
         assert_eq!(catalogue.documents().len(), 1);
         assert_eq!(catalogue.documents()[0].source_offset(), Some(0));
     }
+}
+#[test]
+fn borrowed_metadata_text_ignores_the_terminated_suffix() {
+    let raw = b"value\0\xff\x01";
+    assert_eq!(text(raw, true).unwrap(), "value");
+    assert_eq!(text(raw, false).unwrap(), "value");
 }

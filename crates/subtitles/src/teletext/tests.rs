@@ -1,6 +1,9 @@
 //! Page assembly and presentation (EN 300 706).
 
-#[allow(unreachable_pub)]
+#[allow(
+    unreachable_pub,
+    reason = "The fixture is shared with integration tests."
+)]
 #[path = "../../tests/teletext_common/mod.rs"]
 mod teletext_common;
 
@@ -11,6 +14,30 @@ use super::presentation::{Designations, Presentation, Remapping, Rgb};
 use teletext_common::{
     Flags, NORMAL, SUBTITLE, designated_enhancement, enhancement, header, row, triplet,
 };
+
+#[test]
+fn teletext_work_yield_consumes_nothing() {
+    use super::receiver::{Decoder, Options};
+    use crate::PacketClock;
+    use triergon_core::{Budget, WorkBudget};
+
+    let pool = Budget::new(1 << 20).expect("pool");
+    let mut decoder = Decoder::new(&pool, Options::default()).expect("decoder");
+    let mut work = WorkBudget::new(Decoder::MAX_PACKET_WORK - 1);
+    assert!(
+        decoder
+            .decode(&[], PacketClock::from_microseconds(None), &mut work)
+            .is_ok()
+    );
+    assert_eq!(work.spent(), 0);
+}
+
+#[test]
+fn page_options_hold_the_selected_numbers_inline() {
+    use super::receiver::Options;
+
+    assert!(!std::mem::needs_drop::<Options>());
+}
 
 /// The pages each packet completes.
 fn assemble(packets: &[[u8; 42]]) -> Vec<Page> {

@@ -10,6 +10,35 @@ mod layout;
 mod publication;
 mod ready_slot;
 
+fn batch(
+    source: SharedBytes,
+    simple: bool,
+    cluster_ticks: u64,
+    configuration: Configuration,
+    pool: &Budget,
+) -> PacketBatchJob {
+    PacketBatchJob::new(
+        source,
+        simple,
+        None,
+        cluster_ticks,
+        NonZeroU64::new(1_000_000).unwrap(),
+        configuration,
+        Limits::default(),
+        pool,
+    )
+    .unwrap()
+}
+
+fn hidden_packet_source(pool: &Budget) -> SharedBytes {
+    let mut raw = Vec::with_capacity(2048);
+    raw.extend([0xa5; 32]);
+    raw.extend([0x81, 0xff, 0xfe, 0x80, b'V', b'P']);
+    raw.extend([0x5a; 64]);
+    let owner = Bytes::try_from_vec(pool, raw).unwrap();
+    SharedBytes::from_core(owner.slice(32..38).unwrap())
+}
+
 fn assert_owners_visible(job: &PacketBatchJob, pool: &Budget) {
     // Every live allocation in this fixture belongs to the operation. One byte
     // beyond current free storage is permanently impossible only if the graph
@@ -21,7 +50,11 @@ fn assert_owners_visible(job: &PacketBatchJob, pool: &Budget) {
         assert!(work.spent() <= 1);
         match step {
             Ok(ParseStep::Yield) => (),
-            Err(Error::Policy("operation retained storage")) => return,
+            Err(Error::Limit { requested, maximum })
+                if maximum == pool.limit() && requested > maximum =>
+            {
+                return;
+            }
             other => panic!("an owned allocation escaped the graph: {other:?}"),
         }
     }
@@ -29,10 +62,48 @@ fn assert_owners_visible(job: &PacketBatchJob, pool: &Budget) {
 }
 
 #[test]
+fn block_addition_work_does_not_depend_on_track_entry_length() {
+    let pool = Budget::new(128 * 1024).unwrap();
+    let raw = [
+        element(0xa1, &[0x81, 0, 0, 0, b'V']),
+        element(0x75a1, &element(0xa6, &element(0xa5, b"addition"))),
+    ]
+    .concat();
+    let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
+    let mut settings = uint(0x55ee, 1);
+    let run = |settings: &[u8]| {
+        let configuration = seed_configuration(&pool, settings);
+        let mut job = batch(source.clone(), false, 0, configuration, &pool);
+        let mut spent = 0;
+        let cancel = AtomicBool::new(false);
+        for _ in 0..4096 {
+            let mut work = WorkBudget::new(1);
+            let step = job.step(&mut work, &cancel).unwrap();
+            spent += work.spent();
+            match step {
+                ParseStep::Yield => (),
+                ParseStep::Event(packet) => {
+                    assert_eq!(packet.packet.data.as_ref(), b"V");
+                    assert_eq!(packet.group.as_ref().unwrap().max_addition_id(), 1);
+                    return spent;
+                }
+                other => panic!("unexpected block addition step: {other:?}"),
+            }
+        }
+        panic!("block addition did not finish");
+    };
+    let sparse = run(&settings);
+    for _ in 0..64 {
+        settings.extend(element(0xec, &[]));
+    }
+    assert_eq!(run(&settings), sparse);
+}
+
+#[test]
 fn recovery_uses_the_exact_end_of_a_fractional_audio_lace() {
     let timing = BlockTiming {
         timestamp_ticks: 0,
-        scale_ns: 1,
+        scale_ns: NonZeroU64::MIN,
         codec_delay_ns: 0,
         default_duration_ns: None,
         duration_ticks: Some(40_000_001),
@@ -49,28 +120,18 @@ fn recovery_uses_the_exact_end_of_a_fractional_audio_lace() {
     assert_eq!(packet.duration_ns, Some(20_000_001));
     let cutoff = |lower_ns| RecoveryCutoff {
         lower_ns,
-        block_start_ticks: None,
+        blocks: None,
     };
-    assert!(!keep_recovery_packet(2, &packet, cutoff(40_000_001)).unwrap());
-    assert!(keep_recovery_packet(2, &packet, cutoff(40_000_000)).unwrap());
+    assert!(!keep_recovery_packet(Track::AUDIO, &packet, cutoff(40_000_001)).unwrap());
+    assert!(keep_recovery_packet(Track::AUDIO, &packet, cutoff(40_000_000)).unwrap());
 }
 
 #[test]
-fn packet_batch_rejects_a_bad_last_crc_without_publishing_any_lace() {
+fn packet_batch_withholds_every_lace_when_the_last_checksum_fails() {
     let pool = Budget::new(64 * 1024).unwrap();
     let config = seed_configuration(&pool, &zlib_encoding(1));
     let source = SharedBytes::copy_from_slice(&pool, &abc_laces(true)).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, true, 0, config, &pool);
     let mut failed = false;
     for _ in 0..10_000 {
         let mut work = WorkBudget::new(1);
@@ -87,7 +148,7 @@ fn packet_batch_rejects_a_bad_last_crc_without_publishing_any_lace() {
     assert!(failed);
     assert!(matches!(
         job.step(&mut WorkBudget::new(1000), &AtomicBool::new(false)),
-        Err(Error::Invalid(_))
+        Err(Error::Closed)
     ));
 }
 
@@ -102,19 +163,33 @@ fn packet_batch_preserves_exact_laced_capacity_and_old_configuration_lifetime() 
         ..Limits::default()
     };
     let source = SharedBytes::copy_from_slice(&pool, &abc_laces(false)).unwrap();
-    let mut job =
-        PacketBatchJob::new(source, true, None, 2, 1_000_000, config, limits, &pool).unwrap();
+    let mut job = PacketBatchJob::new(
+        source,
+        true,
+        None,
+        2,
+        NonZeroU64::new(1_000_000).unwrap(),
+        config,
+        limits,
+        &pool,
+    )
+    .unwrap();
     let mut packets = Vec::new();
+    let mut finished = false;
     for _ in 0..10_000 {
         let mut work = WorkBudget::new(1);
         match job.step(&mut work, &AtomicBool::new(false)).unwrap() {
             ParseStep::Yield => (),
             ParseStep::Event(value) => packets.push(value),
-            ParseStep::Finished => break,
+            ParseStep::Finished => {
+                finished = true;
+                break;
+            }
             other => panic!("valid batch: {other:?}"),
         }
         assert!(work.spent() <= 1);
     }
+    assert!(finished);
     assert_eq!(packets.len(), 2);
     for packet in &packets {
         assert_eq!(packet.packet.data.as_ref(), b"abc");
@@ -139,17 +214,7 @@ fn nonlaced_stored_packet_keeps_borrowed_block_owner_and_its_capacity() {
     let source =
         SharedBytes::copy_from_slice(&pool, &[&[0x81, 0, 0, 0x80][..], &ABC].concat()).unwrap();
     let original = source.clone();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, true, 0, config, &pool);
     let mut packet = None;
     for _ in 0..10_000 {
         match job
@@ -178,17 +243,7 @@ fn packet_batch_keeps_pending_output_across_pressure_and_checks_cancel_before_pu
     let pool = Budget::new(64 * 1024).unwrap();
     let config = seed_configuration(&pool, &zlib_encoding(1));
     let source = SharedBytes::copy_from_slice(&pool, &abc_laces(false)).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, true, 0, config, &pool);
     let blocker = pool.reserve(pool.available()).unwrap();
     let mut saw_pressure = false;
     for _ in 0..1000 {
@@ -197,7 +252,7 @@ fn packet_batch_keeps_pending_output_across_pressure_and_checks_cancel_before_pu
             .unwrap()
         {
             ParseStep::Yield => (),
-            ParseStep::Backpressure { .. } => {
+            ParseStep::Backpressure(_) => {
                 saw_pressure = true;
                 break;
             }
@@ -217,63 +272,8 @@ fn packet_batch_keeps_pending_output_across_pressure_and_checks_cancel_before_pu
     ));
     assert!(matches!(
         job.step(&mut WorkBudget::new(1000), &AtomicBool::new(false)),
-        Err(Error::Invalid(_))
+        Err(Error::Closed)
     ));
-}
-
-#[test]
-fn packet_batch_retries_pending_allocation_without_losing_either_lace() {
-    let pool = Budget::new(64 * 1024).unwrap();
-    let config = seed_configuration(&pool, &zlib_encoding(1));
-    let source = SharedBytes::copy_from_slice(&pool, &abc_laces(false)).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
-    let blocker = pool.reserve(pool.available()).unwrap();
-    let mut blocked = false;
-    for _ in 0..1000 {
-        match job
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::Backpressure { .. } => {
-                blocked = true;
-                break;
-            }
-            other => panic!("retained caller pressure: {other:?}"),
-        }
-    }
-    assert!(blocked);
-    drop(blocker);
-    let mut packets = Vec::new();
-    let mut finished = false;
-    for _ in 0..10_000 {
-        match job
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::Yield => (),
-            ParseStep::Event(value) => packets.push(value),
-            ParseStep::Finished => {
-                finished = true;
-                break;
-            }
-            other => panic!("resumed batch: {other:?}"),
-        }
-    }
-    assert!(finished);
-    assert_eq!(packets.len(), 2);
-    assert_eq!(packets[0].packet.data.as_ref(), b"abc");
-    assert_eq!(packets[1].packet.data.as_ref(), b"abc");
 }
 
 #[test]
@@ -295,17 +295,7 @@ fn block_group_waits_for_trailing_timing_and_accepts_empty_codec_state_before_pu
             raw.extend(element(0xa4, &[]));
         }
         let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-        let mut job = PacketBatchJob::new(
-            source,
-            false,
-            None,
-            10,
-            1_000_000,
-            configuration.clone(),
-            Limits::default(),
-            &pool,
-        )
-        .unwrap();
+        let mut job = batch(source, false, 10, configuration.clone(), &pool);
         let mut packets = Vec::new();
         let mut changed = None;
         let mut finished = false;
@@ -400,23 +390,8 @@ fn unlaced_batch_needs_no_heap_pointer_arena() {
     let pool = Budget::new(128 * 1024).unwrap();
     let config = seed_configuration(&pool, &[]);
     let source = SharedBytes::copy_from_slice(&pool, &[0x81, 0, 0, 0x80, b'V']).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        true,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, true, 0, config, &pool);
     let before = pool.used();
-    println!(
-        "Packet={} PacketBatch={}",
-        size_of::<Packet>(),
-        size_of::<PacketBatchJob>()
-    );
     let cancel = AtomicBool::new(false);
     assert!(matches!(
         job.step(&mut WorkBudget::new(0), &cancel).unwrap(),

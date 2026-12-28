@@ -8,24 +8,39 @@
 //! How a listed case is judged when a comparison runs is in
 //! [`crate::harness::report::ratchet`]; these check the registry itself.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::api::{Api, Apis};
 use crate::files;
 use crate::harness::registry::{self, Form};
 use crate::json::Value;
+use crate::json::string_field as text;
 
 /// Every `compat::` path the `compat` text of a registry entry names, in any
 /// harness data file, that no workspace crate's `compat` module defines: one
 /// error per file.
 pub fn compat_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
     let modules = compat_roots(root);
+    let mut apis = BTreeMap::new();
     let mut errors = Vec::new();
     for (file, document) in data {
         let mut missing = Vec::new();
         for path in compat_mentions(document) {
-            if !modules.iter().any(|module| defines(module, &path)) && !missing.contains(&path) {
+            let exists = modules.iter().any(|module| {
+                if let Some((receiver, method)) = associated_name(&path) {
+                    let Some(source) = module.1.parent() else {
+                        return false;
+                    };
+                    apis.entry(source)
+                        .or_insert_with(|| Api::read(source))
+                        .associated(receiver, method)
+                } else {
+                    defines(module, &path)
+                }
+            });
+            if !exists && !missing.contains(&path) {
                 missing.push(path);
             }
         }
@@ -38,6 +53,16 @@ pub fn compat_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
         }
     }
     errors
+}
+
+fn associated_name(path: &str) -> Option<(&str, &str)> {
+    let (owner, name) = path.rsplit_once("::")?;
+    (owner
+        .rsplit("::")
+        .next()?
+        .starts_with(|c: char| c.is_ascii_uppercase())
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'))
+    .then_some((owner, name))
 }
 
 /// The `compat::…` paths in every `compat` string of `value`, in order.
@@ -186,10 +211,6 @@ fn defines_item(line: &str, name: &str) -> bool {
 /// The codec manifests' pins of both sides, by manifest path and lane.
 const CODEC_PINS: &str = "harness/codecs/open-pins.json";
 
-fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
 fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value.get(key).and_then(Value::as_array).unwrap_or_default()
 }
@@ -213,7 +234,12 @@ fn feature<'a>(file: &'a str, name: &str) -> Option<&'a str> {
 /// the reference, carries no reference pin.
 pub fn listing_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
     let mut errors = Vec::new();
+    let mut apis = Apis::new(root);
     for (file, document) in data {
+        if file == crate::exceptions::NOT_COMPARED {
+            errors.extend(entry_point_errors(root, document, &mut apis));
+            continue;
+        }
         let found = if let Some(id) = feature(file, "contract.json") {
             contract_errors(root, id, document)
         } else if feature(file, "container-pins.json").is_some() {
@@ -232,13 +258,90 @@ pub fn listing_errors(root: &Path, data: &[(String, Value)]) -> Vec<String> {
         for (form, entry) in registry::groups(document) {
             if matches!(form, Form::Policy | Form::Unimplemented)
                 && let Some(documented) = text(entry, "documented")
-                && let Some(error) = documented_error(root, documented)
+                && let Some(error) =
+                    documented_error(root, documented, text(entry, "states"), &mut apis)
             {
                 errors.push(format!("{file}: {}: {error}", form.list()));
+            }
+            for name in api_mentions(entry) {
+                let error = if workspace_qualified(name) {
+                    documented_error(root, name, None, &mut apis)
+                } else {
+                    (!apis.any_ends_in(name))
+                        .then(|| format!("no workspace crate has a public item {name}"))
+                };
+                errors.extend(error.map(|error| format!("{file}: {}: {error}", form.list())));
             }
         }
     }
     errors
+}
+
+fn entry_point_errors(root: &Path, document: &Value, apis: &mut Apis) -> Vec<String> {
+    let Some(Value::Object(crates)) = document.get("crates") else {
+        return Vec::new();
+    };
+    let mut errors = Vec::new();
+    for (krate, features) in crates {
+        let package = krate.replace('-', "_");
+        for entry in features.as_array().unwrap_or_default() {
+            for point in array(entry, "entry_points")
+                .iter()
+                .filter_map(Value::as_str)
+            {
+                let problem = if let Some(example) = point.strip_prefix("examples/") {
+                    let path = root
+                        .join("crates")
+                        .join(krate.strip_prefix("triergon-").unwrap_or(krate))
+                        .join("examples")
+                        .join(example);
+                    (!example
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                        || !(path.join("main.rs").is_file() || path.with_extension("rs").is_file()))
+                    .then(|| format!("{krate} has no example {example}"))
+                } else {
+                    documented_error(root, &format!("{package}::{point}"), None, apis)
+                };
+                errors.extend(problem.map(|problem| {
+                    format!(
+                        "{}: {krate} {point}: {problem}",
+                        crate::exceptions::NOT_COMPARED
+                    )
+                }));
+            }
+        }
+    }
+    errors
+}
+
+/// The API names (`Owner::item`, with or without the crate and modules before it) in
+/// an entry's statements about the candidate and the specification. What it says of
+/// the reference, and an error it quotes, may name anything.
+fn api_mentions(entry: &Value) -> BTreeSet<&str> {
+    [
+        "feature",
+        "reading",
+        "policy",
+        "reason",
+        "clause",
+        "undecided",
+        "candidate",
+        "rule",
+        "compat",
+    ]
+    .into_iter()
+    .filter_map(|field| text(entry, field))
+    .flat_map(|line| line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':')))
+    .map(|word| word.trim_matches(':'))
+    .filter(|word| word.contains("::"))
+    .collect()
+}
+
+/// Whether `name` starts at a workspace crate.
+fn workspace_qualified(name: &str) -> bool {
+    name.split_once("::")
+        .is_some_and(|(package, _)| package == "triergon" || package.starts_with("triergon_"))
 }
 
 /// Whether `document` holds an entry in any list of the registry.
@@ -259,7 +362,11 @@ fn contract_errors(root: &Path, id: &str, contract: &Value) -> Vec<String> {
         Ok((manifest, _)) => manifest,
         Err(error) => return vec![format!("its listed cases need its manifest: {error}")],
     };
-    let rows = array(&manifest, "cases");
+    listed_case_errors(contract, &manifest)
+}
+
+pub(crate) fn listed_case_errors(contract: &Value, manifest: &Value) -> Vec<String> {
+    let rows = array(manifest, "cases");
     let row = |case: &str| rows.iter().find(|row| text(row, "id") == Some(case));
     // The targets the feature runs on: those it requires, else the gate's.
     let required: Vec<&str> = array(contract, "required_targets")
@@ -273,7 +380,7 @@ fn contract_errors(root: &Path, id: &str, contract: &Value) -> Vec<String> {
     };
     let mut errors = BTreeSet::new();
     for target in targets {
-        let listed = match registry::read(contract, &manifest, target) {
+        let listed = match registry::read(contract, manifest, target) {
             Ok(listed) => listed,
             Err(error) => {
                 errors.insert(error);
@@ -440,7 +547,12 @@ fn codec_errors(document: &Value, pins: Option<&Value>) -> Vec<String> {
 /// Why `documented` does not name a place a consumer reads a rule: a section of a
 /// crate README (`crates/NAME/README.md#anchor`, the anchor of one of its headings)
 /// or a public item of a workspace crate (`triergon_core::signature::select`).
-fn documented_error(root: &Path, documented: &str) -> Option<String> {
+fn documented_error(
+    root: &Path,
+    documented: &str,
+    states: Option<&str>,
+    apis: &mut Apis,
+) -> Option<String> {
     if let Some((file, anchor)) = documented.split_once('#') {
         let readme = file.starts_with("crates/") && file.ends_with("/README.md");
         let Some(text) = readme
@@ -449,33 +561,96 @@ fn documented_error(root: &Path, documented: &str) -> Option<String> {
         else {
             return Some(format!("documented: {file} is not a crate README"));
         };
-        let mut fenced = false;
-        let found = text.lines().any(|line| {
-            fenced ^= line.starts_with("```");
-            !fenced && line.starts_with('#') && slug(line.trim_start_matches('#')) == anchor
-        });
-        return (!found).then(|| format!("documented: {file} has no section #{anchor}"));
+        let Some(section) = readme_section(&text, anchor) else {
+            return Some(format!("documented: {file} has no section #{anchor}"));
+        };
+        let Some(phrase) = states.map(normalise).filter(|phrase| !phrase.is_empty()) else {
+            return Some(format!("documented: {file}#{anchor} needs a states phrase"));
+        };
+        return (!normalise(&section).contains(&phrase))
+            .then(|| format!("documented: {file}#{anchor} does not state {phrase:?}"));
     }
-    let (Some((package, _)), Some(item)) =
-        (documented.split_once("::"), documented.rsplit("::").next())
-    else {
+    let Some((package, path)) = documented.split_once("::") else {
         return Some(format!(
             "documented: {documented} is neither crates/NAME/README.md#section nor a public item"
         ));
     };
-    let Some(source) = crate_sources(root, package) else {
+    let Some(source) = apis.source(package).map(Path::to_owned) else {
         return Some(format!("documented: no workspace crate is named {package}"));
     };
-    let defined = files::walk(&source, &|rel| rel.extension().is_some_and(|e| e == "rs"))
-        .iter()
-        .any(|file| {
-            read(file).lines().any(|line| {
-                // An enum variant has no visibility of its own.
-                defines_item(line, item)
-                    && (line.contains("pub") || line.trim_start().starts_with(item))
-            })
+    let name = path.rsplit("::").next().unwrap_or(path);
+    if !path.contains("::") || name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') {
+        let named = apis
+            .get(package)
+            .is_some_and(|api| api.names_public_item(path));
+        return (!named).then(|| {
+            format!("documented: {package} cannot resolve public item {path} in {documented}")
         });
-    (!defined).then(|| format!("documented: {package} defines no public item {item}"))
+    }
+    let mut missing: BTreeSet<&str> = path.split("::").collect();
+    for file in files::walk(&source, &|rel| rel.extension().is_some_and(|e| e == "rs")) {
+        for line in read(&file).lines().map(str::trim_start) {
+            if ["//", "/*", "*"]
+                .into_iter()
+                .any(|prefix| line.starts_with(prefix))
+            {
+                continue;
+            }
+            missing.retain(|name| {
+                let public_field = line.strip_prefix("pub ").is_some_and(|rest| {
+                    rest.split_once(':')
+                        .is_some_and(|(field, _)| field.trim() == *name)
+                });
+                !public_field
+                    && !(defines_item(line, name)
+                        && (line.contains("pub") || line.starts_with(*name)))
+            });
+            if missing.is_empty() {
+                return None;
+            }
+        }
+    }
+    path.split("::")
+        .find(|name| missing.contains(name))
+        .map(|name| format!("documented: {package} defines no public item {name} in {documented}"))
+}
+
+fn normalise(text: &str) -> String {
+    text.replace('`', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Prose under an ATX heading, including child sections and excluding code blocks.
+fn readme_section(text: &str, anchor: &str) -> Option<String> {
+    let mut fenced = false;
+    let mut level = None;
+    let mut section = String::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let depth = line.bytes().take_while(|byte| *byte == b'#').count();
+        if depth != 0 && line[depth..].starts_with(' ') {
+            if level.is_some_and(|level| depth <= level) {
+                break;
+            }
+            if level.is_none() && slug(&line[depth..]) == anchor {
+                level = Some(depth);
+                continue;
+            }
+        }
+        if level.is_some() {
+            section.push_str(line);
+            section.push('\n');
+        }
+    }
+    level.map(|_| section)
 }
 
 /// The anchor of a Markdown heading: lower case, spaces as hyphens, punctuation
@@ -491,31 +666,6 @@ fn slug(heading: &str) -> String {
             _ => None,
         })
         .collect()
-}
-
-/// The `src` directory of the workspace crate whose library is named `package`
-/// (its package name with `_` for `-`).
-fn crate_sources(root: &Path, package: &str) -> Option<PathBuf> {
-    fs::read_dir(root.join("crates"))
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|directory| {
-            fs::read_to_string(directory.join("Cargo.toml"))
-                .ok()
-                .and_then(|manifest| crate::toml::parse(&manifest).ok())
-                .and_then(|manifest| {
-                    Some(
-                        manifest
-                            .get("package")?
-                            .get("name")?
-                            .as_str()?
-                            .replace('-', "_"),
-                    )
-                })
-                .is_some_and(|name| name == package)
-        })
-        .map(|directory| directory.join("src"))
 }
 
 /// The line `check-design` prints of the cases `open_unpinned` registers: the
@@ -571,6 +721,7 @@ mod tests {
         let root = files::scratch("registry-compat");
         let compat = root.join("crates/demo/src/compat");
         fs::create_dir_all(compat.join("pes")).unwrap();
+        fs::write(root.join("crates/demo/src/lib.rs"), "pub mod compat;").unwrap();
         fs::write(
             root.join("crates/demo/src/compat.rs"),
             "pub mod clock;\npub mod pes;\n",
@@ -653,31 +804,159 @@ mod tests {
         .unwrap();
         fs::write(
             demo.join("README.md"),
-            "# Demo\n\n## Recovery from `bad` input\n\n```sh\n# Not a heading\n```\n",
+            "# Demo\n\n## Recovery from `bad` input\n\nChecks every\ncarrier.\n\n\
+             ```sh\n# Not a heading\n```\n\n## Scope\nUnrelated rule.\n",
         )
         .unwrap();
         fs::write(
             demo.join("src/lib.rs"),
-            "pub fn probe() {}\nfn hidden() {}\npub enum Probed {\n    Need(usize),\n}\n",
+            r#"
+pub fn probe() {}
+fn hidden() {}
+mod shadowed { pub fn shadowed() {} }
+pub use shadowed::shadowed;
+pub enum Probed {
+    Need(usize),
+}
+pub use inner::{Good as Exported, Wrong};
+pub use triergon_other::Foreign;
+pub type Alias = inner::Good<i32>;
+pub type GenericAlias<T> = inner::Good<T>;
+#[path = "elsewhere.rs"]
+pub mod alternative;
+pub mod compat {
+    pub use super::{Exported, Wrong};
+}
+mod inner {
+    pub struct Good<T> {
+        pub field: T,
+        #[cfg(test)]
+        pub test_field: T,
+    }
+    pub struct Wrong;
+    pub mod helpers {
+        use super::Good as Owner;
+        impl<T> Owner<T> { pub fn found(&self) {} }
+        impl<T> Named for Owner<T> { fn name(&self) {} }
+    }
+    impl Wrong {
+        pub const fn other(&self) {}
+        #[cfg(test)]
+        pub fn found(&self) {}
+    }
+}
+// pub fn mentioned() {}
+const STRING: &str = r"impl Wrong { pub fn found(&self) {} }";
+"#,
         )
         .unwrap();
+        fs::write(
+            demo.join("src/alternative.rs"),
+            "pub struct Claim; impl Claim { pub fn found(&self) {} }",
+        )
+        .unwrap();
+        let mut apis = Apis::new(&root);
         for (documented, holds) in [
             ("crates/demo/README.md#recovery-from-bad-input", true),
             ("crates/demo/README.md#not-a-heading", false),
             ("crates/demo/README.md#limits", false),
             ("docs/quality.md#gates", false),
             ("triergon_demo::probe", true),
+            ("triergon_demo::shadowed", true),
+            ("triergon_demo::shadowed::shadowed", false),
+            ("triergon_demo::Foreign", true),
+            ("triergon_demo::Foreign::found", false),
             ("triergon_demo::Probed::Need", true),
+            ("triergon_demo::Exported::found", true),
+            ("triergon_demo::Exported::field", true),
+            ("triergon_demo::Exported::name", true),
+            ("triergon_demo::Alias::found", true),
+            ("triergon_demo::GenericAlias::found", true),
+            ("triergon_demo::Wrong::other", true),
+            ("triergon_demo::Exported::other", false),
+            ("triergon_demo::Wrong::found", false),
+            ("triergon_demo::Wrong::field", false),
+            ("triergon_demo::Exported::test_field", false),
+            ("triergon_demo::inner::Good::found", false),
+            ("triergon_demo::alternative::Claim::found", false),
+            ("triergon_demo::unknown::Exported::found", false),
+            ("triergon_demo::Unknown::Need", false),
+            ("triergon_demo::unknown::probe", false),
+            ("triergon_demo::mentioned", false),
             ("triergon_demo::hidden", false),
             ("triergon_other::probe", false),
             ("the README says so", false),
         ] {
             assert_eq!(
-                documented_error(&root, documented).is_none(),
+                documented_error(&root, documented, Some("Checks every carrier."), &mut apis)
+                    .is_none(),
                 holds,
                 "{documented}"
             );
         }
+        for (name, holds) in [
+            ("Exported::found", true),
+            ("compat::Exported::found", true),
+            ("inner::Good::found", false),
+            ("Probed::Need", true),
+            ("Probed::Lost", false),
+            ("Lost::found", false),
+        ] {
+            assert_eq!(apis.any_ends_in(name), holds, "{name}");
+        }
+        let data = [(
+            "contract.json".to_owned(),
+            parse(r#"{"open_policies":[{"compat":"compat::Exported::found"},{"compat":"compat::Wrong::found"}]}"#).unwrap(),
+        )];
+        let errors = compat_errors(&root, &data);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].ends_with(": compat::Wrong::found"));
+        let recovery = "crates/demo/README.md#recovery-from-bad-input";
+        assert!(documented_error(&root, recovery, None, &mut apis).is_some());
+        assert!(
+            documented_error(&root, recovery, Some("Checks every carrier."), &mut apis).is_none()
+        );
+        assert!(documented_error(&root, recovery, Some("Not a heading"), &mut apis).is_some());
+        assert!(documented_error(&root, recovery, Some("Unrelated rule"), &mut apis).is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_entry_names_only_items_that_exist() {
+        let root = files::scratch("registry-names");
+        let demo = root.join("crates/demo");
+        fs::create_dir_all(demo.join("src")).unwrap();
+        fs::write(
+            demo.join("Cargo.toml"),
+            "[package]\nname = \"triergon-demo\"\n",
+        )
+        .unwrap();
+        fs::write(
+            demo.join("src/lib.rs"),
+            "pub struct Config { pub namespace: u8 }",
+        )
+        .unwrap();
+        let errors = |candidate: &str| {
+            let pins = format!(
+                r#"{{"pins": {{"a": "1"}}, "candidate_pins": {{"a": "2"}}, "open_deviations":
+                    [{{"reading": "r", "clause": "c", "candidate": "{candidate}",
+                       "reference": "Their::own", "cases": ["a"]}}]}}"#
+            );
+            let file = "harness/features/f/container-pins.json".to_owned();
+            listing_errors(&root, &[(file, parse(&pins).unwrap())])
+        };
+        assert_eq!(errors("reads Config::namespace"), Vec::<String>::new());
+        assert_eq!(
+            errors("triergon_demo::Config::namespace"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errors("reads Limits::namespace"),
+            [
+                "harness/features/f/container-pins.json: open_deviations: no workspace crate \
+                 has a public item Limits::namespace"
+            ]
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

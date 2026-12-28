@@ -280,7 +280,7 @@ fn index(opened: &OpenedMp4<ByteSource>, g: Geometry) -> Result<PreparedMp4> {
     job.finish()
 }
 
-fn attach(opened: OpenedMp4<ByteSource>, plan: PreparedMp4) -> Result<Player<ByteSource>> {
+fn attach(opened: OpenedMp4<ByteSource>, plan: PreparedMp4) -> Result<QueuedPlayer<ByteSource>> {
     let engine = if front(&opened) {
         let limits = ProgressiveLimits::default();
         compat::mov::open_front(opened.input, plan, 1 << 20, limits)?
@@ -288,7 +288,7 @@ fn attach(opened: OpenedMp4<ByteSource>, plan: PreparedMp4) -> Result<Player<Byt
         Engine::mp4(opened.input, plan, 1 << 20)?
     };
     let policy = PlayerPolicy::default();
-    Player::new(engine, opened.source, Selection::All, policy)
+    QueuedPlayer::new_queued(engine, opened.source, Selection::All, policy)
 }
 
 /// Open, index, attach and read one input, appending the planned tracks and
@@ -407,7 +407,7 @@ fn assert_matrix(opener: Opener, matches: usize, others: &[Row]) {
 /// a zero-size fragment sample, and the recovery opener refuses it while
 /// opening.
 #[test]
-fn recovery_native_view_matches_ffprobe_on_the_terminal_matrix() {
+fn recovery_demux_view_matches_reference_on_the_terminal_matrix() {
     assert_matrix(
         Opener::Recovery,
         497,
@@ -446,7 +446,7 @@ fn recovery_native_view_matches_ffprobe_on_the_terminal_matrix() {
 ///   whose declared size runs past a declared length is refused as
 ///   `Truncated` while opening, and while reading when the length is unknown.
 #[test]
-fn strict_native_view_refuses_malformed_media_on_the_terminal_matrix() {
+fn strict_demux_view_refuses_malformed_media_on_the_terminal_matrix() {
     use Mode::{File, Pipe};
     use Outcome::{Completed, Refused};
     use Stage::{Index, Open, Read};

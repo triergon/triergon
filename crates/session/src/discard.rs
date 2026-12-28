@@ -1,5 +1,5 @@
 //! The decoded samples a container marks for discarding.
-use triergon_codec::{AudioFrame, DownmixLevels, DynAudioDecoder, Error};
+use triergon_codec::{AudioFrame, Decoded, DynAudioDecoder, Error};
 use triergon_core::container::{PacketInfo, Trim};
 use triergon_core::{Rounding, TimeBase};
 
@@ -10,9 +10,9 @@ pub(crate) fn decode_discarding(
     frame: &mut AudioFrame,
     delay: &mut usize,
     discard: impl FnOnce() -> Discard,
-) -> Result<(Option<DownmixLevels>, usize), Error> {
-    let levels = decoder.decode(payload, frame)?;
-    Ok((levels, discard().apply(frame, delay)))
+) -> Result<(Decoded, usize), Error> {
+    let decoded = decoder.decode(payload, frame)?;
+    Ok((decoded, discard().apply(frame, delay)))
 }
 
 /// What a container says about discarding one packet's decoded output: its

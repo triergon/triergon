@@ -145,8 +145,12 @@ pub mod cc {
     //! demuxer produces.
     //!
     //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
-    pub use crate::cc::extraction::{CaptionExtractor, CaptionFrame, VideoCoding, VideoPacket};
-    pub use crate::cc::receiver::{ASS_HEADER, Clock, DataField, Decoder, Options, Subtitle};
+    pub use crate::cc::extraction::{
+        CaptionExtractor, CaptionFrame, InputProgress, VideoCoding, VideoInput, VideoPacket,
+    };
+    pub use crate::cc::receiver::{
+        ASS_HEADER, Clock, DataField, Decoder, Options, ReportLatency, Status, Subtitle,
+    };
     pub use crate::cc::scc::{SccPacket, SccPackets};
 }
 
@@ -163,6 +167,6 @@ pub mod teletext {
     //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch, with
     //! libzvbi 0.2.46.
     pub use crate::teletext::receiver::{
-        Decoded, Decoder, Format, Options, PageSelection, Refusal, Subtitle,
+        Decoded, Decoder, Format, Options, PageNumbers, PageSelection, Refusal, Subtitle,
     };
 }

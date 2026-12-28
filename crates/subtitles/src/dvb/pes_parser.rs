@@ -88,9 +88,15 @@ pub enum PesProgress {
 pub struct PesParser {
     pool: Budget,
     last_pts: Option<i128>,
-    active: bool,
-    tail: Option<Tail>,
+    group: Group,
     input: Option<Pending>,
+}
+
+#[derive(Debug)]
+enum Group {
+    Closed,
+    Active,
+    Partial(Tail),
 }
 
 #[derive(Debug)]
@@ -169,8 +175,7 @@ impl PesParser {
         Self {
             pool: pool.clone(),
             last_pts: None,
-            active: false,
-            tail: None,
+            group: Group::Closed,
             input: None,
         }
     }
@@ -179,8 +184,7 @@ impl PesParser {
     /// as after a seek.
     pub fn reset(&mut self) {
         self.last_pts = None;
-        self.active = false;
-        self.tail = None;
+        self.group = Group::Closed;
         self.input = None;
     }
 
@@ -205,9 +209,9 @@ impl PesParser {
     /// Cuts the pending field, at one work unit per segment scanned and per
     /// byte copied to join a split segment. `Error::Cancelled` when `cancel`
     /// is set, which also [`reset`](Self::reset)s the parser; a pool error
-    /// keeps the field pending for the next step.
-    // Out of line, so that a demuxer's per-PES loop, which the other streams'
-    // packets run through, does not carry the step's registers and spills.
+    /// keeps the field pending for the next step and spends nothing on the
+    /// refused storage.
+    // Inlining this step into the demuxer's PES loop adds 414–422 instructions on short H.264 transport streams.
     #[inline(never)]
     pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PesProgress> {
         if let Err(error) = cancelled(cancel) {
@@ -251,31 +255,38 @@ impl PesParser {
     /// fields left.
     fn open(&mut self, pes: &Bytes, pts: Option<i128>) -> Option<Scan> {
         let fresh = pts.is_some() && pts != self.last_pts;
-        if fresh {
-            self.tail = None;
+        if fresh && matches!(self.group, Group::Partial(_)) {
+            self.group = Group::Active;
         }
         let new_group = fresh && DataField::new(pes).is_some_and(|field| field.is_subtitling());
         let start = usize::from(new_group) * 2;
-        let prior_len = self.tail.as_ref().map_or(0, Tail::len);
+        let prior_len = match &self.group {
+            Group::Partial(tail) => tail.len(),
+            Group::Closed | Group::Active => 0,
+        };
         if new_group {
-            self.active = true;
+            self.group = Group::Active;
         }
         let body_len = pes.len() - start;
-        if (fresh && !new_group) || !self.active || body_len > MAX_GROUP_BYTES - prior_len {
+        if (fresh && !new_group)
+            || matches!(self.group, Group::Closed)
+            || body_len > MAX_GROUP_BYTES - prior_len
+        {
             return None;
         }
-        let join = self.tail.take().map(|tail| match tail {
-            Tail::Shared(bytes) => Join {
+        let join = match std::mem::replace(&mut self.group, Group::Active) {
+            Group::Partial(Tail::Shared(bytes)) => Some(Join {
                 prior_len,
                 shared: Some(bytes),
                 copy: BudgetVec::new(&self.pool),
-            },
-            Tail::Buffered(copy) => Join {
+            }),
+            Group::Partial(Tail::Buffered(copy)) => Some(Join {
                 prior_len,
                 shared: None,
                 copy,
-            },
-        });
+            }),
+            Group::Closed | Group::Active => None,
+        };
         Some(Scan {
             start,
             join,
@@ -317,8 +328,10 @@ impl PesParser {
         } else {
             (pes.clone(), PesFraming::Passthrough, None)
         };
-        self.tail = if end.active && end.complete < end.len {
-            Some(match scan.join {
+        self.group = if !end.active {
+            Group::Closed
+        } else if end.complete < end.len {
+            Group::Partial(match scan.join {
                 Some(join) => Tail::Buffered(join.copy),
                 None => Tail::Shared(view(
                     &pes,
@@ -328,9 +341,8 @@ impl PesParser {
                 )?),
             })
         } else {
-            None
+            Group::Active
         };
-        self.active = end.active;
         self.last_pts = pts.or(self.last_pts);
         Ok(PesProgress::Ready(PesPacket {
             pes,
@@ -388,7 +400,7 @@ impl Scan {
         };
         let joined = match self.join.take_if(|_| end.complete != 0) {
             Some(join) => {
-                if !work.try_charge(1) {
+                if work.remaining() == 0 {
                     self.join = Some(join);
                     return Ok(Cut::Yield);
                 }
@@ -398,11 +410,14 @@ impl Scan {
                     copy,
                 } = join;
                 match copy.freeze() {
-                    Ok(bytes) => Some(Joined {
-                        bytes,
-                        prior_len,
-                        shared,
-                    }),
+                    Ok(bytes) => {
+                        work.take(1);
+                        Some(Joined {
+                            bytes,
+                            prior_len,
+                            shared,
+                        })
+                    }
                     Err(error) => {
                         self.join = Some(Join {
                             prior_len,
@@ -426,12 +441,13 @@ impl Join {
         let total = self.prior_len + body.len();
         let copy = &mut self.copy;
         if copy.capacity() < total {
-            if !work.try_charge(1) {
+            if work.remaining() == 0 {
                 return Ok(false);
             }
             // Grow at most logarithmically over a fragmented segment. Each
             // allocation stays within the parser's admitted group ceiling.
             copy.try_reserve_exact(total.next_power_of_two() - copy.len())?;
+            work.take(1);
         }
         if let Some(shared) = &self.shared {
             let offset = copy.len();

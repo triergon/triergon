@@ -1,7 +1,6 @@
 //! The events a transport stream returns.
 use crate::SourceEpochs;
-use crate::compat::adts::UnboundedPes;
-use crate::pes::{Pes, stream_id};
+use crate::pes::{Pes, UnboundedPes};
 use crate::psi::{PatTable, ProgramMap, Section};
 use crate::transport::carrier::TransportObservation;
 use crate::transport::{ContinuityOutcome, NullCarrierRun, TransportPacket};
@@ -35,8 +34,9 @@ pub struct TraceFault {
     /// The PID the fault concerns, when there is one; `None` for a carrier the framer
     /// rejected.
     pub pid: Option<u16>,
-    /// Where the fault was found: the start of the carrier concerned, or the entity end
-    /// when no carrier is in hand.
+    /// Where the fault was found: the carrier start, or the entity end when no carrier
+    /// is in hand. A carrier with no entity uses `SourceId(0)` at its start offset. If
+    /// neither a carrier nor an entity end is available, both source ID and offset are zero.
     pub location: SourceLocation,
     /// What was wrong.
     pub error: Error,
@@ -138,10 +138,8 @@ impl TraceEvent {
         }
     }
 
-    pub(super) fn from_assembled_pes(pes: Pes) -> Self {
-        if pes.header.declared_packet_length == 0
-            && stream_id::AUDIO.contains(&pes.header.stream_id)
-        {
+    pub(crate) fn from_assembled_pes(pes: Pes) -> Self {
+        if pes.is_unbounded_adts() {
             Self::UnboundedAdtsPes(UnboundedPes(pes))
         } else {
             Self::Pes(pes)

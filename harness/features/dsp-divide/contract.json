@@ -21,8 +21,8 @@
   "worker_operation": "divide-",
   "oracle": "divide",
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["divisor-00001", "divisor-04097", "divisor-08193", "divisor-12289", "divisor-16385", "divisor-20481", "divisor-24577", "divisor-28673", "divisor-32769", "divisor-36865", "divisor-40961", "divisor-45057", "divisor-49153", "divisor-53249", "divisor-57345", "divisor-61441", "seeded-pairs"], "cause": "No public reference exposes these standalone operations. Codec workloads measure the division used by decoders."},
-    {"bound": "heap", "cases": ["divisor-00001", "divisor-04097", "divisor-08193", "divisor-12289", "divisor-16385", "divisor-20481", "divisor-24577", "divisor-28673", "divisor-32769", "divisor-36865", "divisor-40961", "divisor-45057", "divisor-49153", "divisor-53249", "divisor-57345", "divisor-61441", "seeded-pairs"], "cause": "No public reference exposes these standalone operations. Codec workloads measure the division used by decoders."},
-    {"bound": "total_rss", "cases": ["divisor-00001", "divisor-04097", "divisor-08193", "divisor-12289", "divisor-16385", "divisor-20481", "divisor-24577", "divisor-28673", "divisor-32769", "divisor-36865", "divisor-40961", "divisor-45057", "divisor-49153", "divisor-53249", "divisor-57345", "divisor-61441", "seeded-pairs"], "cause": "No public reference exposes these standalone operations. Codec workloads measure the division used by decoders."}
+    {"bound": "runtime", "cause": "No public reference exposes these standalone operations. Codec workloads measure the division used by decoders."},
+    {"bound": "heap", "cause": "No public reference exposes these standalone operations. Codec workloads measure the division used by decoders."},
+    {"bound": "total_rss", "cause": "No public reference exposes these standalone operations. Codec workloads measure the division used by decoders."}
   ]
 }

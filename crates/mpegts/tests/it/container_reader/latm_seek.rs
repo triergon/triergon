@@ -1,4 +1,7 @@
 use super::*;
+use crate::support::seek_options;
+use std::num::NonZeroUsize;
+use triergon_mpegts::reader::SourceEventView;
 
 // Author the syntax fields, including each length immediately before its payload.
 fn envelope(count: u8, payloads: &[&[u8]]) -> Vec<u8> {
@@ -113,7 +116,9 @@ fn check_split_suffixes(inherited: bool) {
             target: clock(95_000),
             policy: SeekPolicy::PlaybackPreroll,
         };
-        seeking.request_seek_and_index(request, 8).unwrap();
+        seeking
+            .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(8)))
+            .unwrap();
         for method in [SeekMethod::BoundedScan, SeekMethod::Index] {
             let mut announced = false;
             let mut index = 0;
@@ -149,10 +154,10 @@ fn check_split_suffixes(inherited: bool) {
                         for (actual, expected) in packet.sources().iter().zip(expected.sources()) {
                             assert_eq!(actual.payload_range, expected.payload_range);
                             assert_eq!(actual.elementary_range, expected.elementary_range);
-                            let TraceEvent::Pes(a) = actual.pes.event() else {
+                            let SourceEventView::Pes(a) = actual.pes.event() else {
                                 panic!("PES source");
                             };
-                            let TraceEvent::Pes(b) = expected.pes.event() else {
+                            let SourceEventView::Pes(b) = expected.pes.event() else {
                                 panic!("PES source");
                             };
                             assert_eq!(
@@ -271,7 +276,7 @@ fn entity_packet(packet: &Packet) -> EntityPacket {
             .sources()
             .iter()
             .map(|source| {
-                let TraceEvent::Pes(pes) = source.pes.event() else {
+                let SourceEventView::Pes(pes) = source.pes.event() else {
                     panic!("PES source")
                 };
                 EntityPacketSource {
@@ -330,9 +335,9 @@ fn entity_run(
         vec![TrackId(PID.into())]
     };
     let mut reader = if matches!(mode, EntityMode::Replay) {
-        Reader::new(&pool, ID, caps, ReaderLimits::default(), 4096).unwrap()
+        Reader::new(&pool, ID, caps, ReaderConfig::default(), 4096).unwrap()
     } else {
-        Reader::new_with_packet_tracks(&pool, ID, caps, ReaderLimits::default(), 4096, &tracks)
+        Reader::new_with_packet_tracks(&pool, ID, caps, ReaderConfig::default(), 4096, &tracks)
             .unwrap()
     };
     let seek = SeekRequest {
@@ -343,21 +348,29 @@ fn entity_run(
     let start = |reader: &mut Reader| {
         if matches!(mode, EntityMode::Epoch) {
             reader
-                .request_seek_in_entities_in_epoch(
+                .request_seek_with_options(
                     seek,
-                    &plan,
-                    triergon_mpegts::SourceEpochs {
-                        clock: 0,
-                        configuration: 2,
-                    },
+                    seek_options(
+                        Some(triergon_mpegts::SourceEpochs {
+                            clock: 0,
+                            configuration: 2,
+                        }),
+                        Some(&plan),
+                        None,
+                    ),
                 )
                 .unwrap();
         } else if matches!(mode, EntityMode::Indexed) {
             reader
-                .request_seek_in_entities_and_index(seek, &plan, 8)
+                .request_seek_with_options(
+                    seek,
+                    seek_options(None, Some(&plan), NonZeroUsize::new(8)),
+                )
                 .unwrap();
         } else {
-            reader.request_seek_in_entities(seek, &plan).unwrap();
+            reader
+                .request_seek_with_options(seek, seek_options(None, Some(&plan), None))
+                .unwrap();
         }
     };
     start(&mut reader);

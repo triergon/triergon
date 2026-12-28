@@ -2,99 +2,23 @@ use super::*;
 use crate::SourceEpochs;
 use crate::compat::pes::PacketCompletion;
 use crate::stream::TransportStream;
-use triergon_core::{InputWindow, SourceCapabilities, SourceFailure};
-const BAD_CRC: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/psi-crc-invalid.ts"
-));
-const BASIC: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/ts188-basic.ts"
-));
-const INACTIVE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/psi-pending-not-current.ts"
-));
-#[expect(
-    clippy::large_enum_variant,
-    reason = "test recorder retains the original inline owned source event; no extra boxed allocation"
-)]
-enum Item {
-    Event(TraceEvent, SourceContext, TraceOrigin),
-    End(MediaEntityEnd),
+use crate::stream::test_source::{Item, Run, new_source, record};
+use triergon_core::{Bytes, InputRequest, InputWindow, SourceCapabilities, SourceFailure, Step};
+macro_rules! fixture {
+    ($name:literal) => {
+        include_bytes!(concat!("../../../../tests/data/", $name))
+    };
 }
-struct Run {
-    items: Vec<Item>,
-    input: InputCursor,
-}
+
+const BAD_CRC: &[u8] = fixture!("psi-crc-invalid.ts");
+const BASIC: &[u8] = fixture!("ts188-basic.ts");
+const INACTIVE: &[u8] = fixture!("psi-pending-not-current.ts");
 fn source(data: &[u8], budget: &Budget) -> Run {
     source_in_format(data, budget, PacketFormat::Ts188)
 }
+
 fn source_in_format(data: &[u8], budget: &Budget, format: PacketFormat) -> Run {
-    let mut input = InputCursor::new(
-        budget,
-        SourceId(1),
-        SourceCapabilities {
-            length: None,
-            random_access: false,
-        },
-        4096,
-    )
-    .unwrap();
-    let mut stream =
-        TransportStream::new(budget.clone(), format, ParseLimits::default(), 1).unwrap();
-    let cancel = AtomicBool::new(false);
-    let mut ordinal = 0;
-    let mut items = Vec::new();
-    for _ in 0..500_000 {
-        match stream
-            .poll_observed(&mut input, &mut WorkBudget::new(17), &cancel)
-            .unwrap()
-        {
-            Step::Ready(event) => {
-                let finished = matches!(event.event(), TraceEvent::Finished);
-                let context = SourceContext {
-                    source_event_ordinal: ordinal,
-                    epochs: stream.source_epochs(),
-                    byte_run_epoch: None,
-                };
-                ordinal += 1;
-                items.push(Item::Event(event.event, context, event.origin));
-                if finished {
-                    return Run { items, input };
-                }
-            }
-            Step::Yield => {}
-            Step::NeedInput(r) => {
-                let at = usize::try_from(r.offset).unwrap();
-                if at == data.len() {
-                    input.finish(r.source, r.token).unwrap();
-                } else {
-                    let end = data.len().min(at + r.maximum.min(7));
-                    input
-                        .provide(
-                            &InputWindow::new(
-                                r.source,
-                                r.token,
-                                r.offset,
-                                Bytes::copy_from_slice(budget, &data[at..end]).unwrap(),
-                            )
-                            .unwrap(),
-                        )
-                        .unwrap();
-                }
-            }
-            Step::End(_) => {
-                let end = stream
-                    .media_entity_end(&mut input, &mut WorkBudget::new(1), &cancel)
-                    .unwrap()
-                    .unwrap();
-                items.push(Item::End(end));
-                stream.end_of_source().unwrap();
-            }
-        }
-    }
-    panic!("bounded source guard did not finish")
+    record(data, budget, format, None)
 }
 fn view(b: &Budget) -> PacketCompletion {
     PacketCompletion::new(b.clone(), ParseLimits::default(), 1).unwrap()
@@ -112,11 +36,31 @@ fn feed(v: &mut PacketCompletion, item: &Item, input: &mut InputCursor) -> Resul
         }
     }
 }
+fn observe(
+    view: &mut PacketCompletion,
+    event: &TraceEvent,
+    source: SourceId,
+    context: SourceContext,
+) -> Result<bool> {
+    view.observe(
+        event,
+        source,
+        context,
+        &mut WorkBudget::new(1_000_000),
+        &AtomicBool::new(false),
+    )
+}
 fn all(v: &mut PacketCompletion, run: &mut Run) -> Result<()> {
     for item in &run.items {
         assert!(feed(v, item, &mut run.input)?);
     }
     Ok(())
+}
+fn admitted(data: &[u8], budget: &Budget) -> (PacketCompletion, Run) {
+    let mut run = source(data, budget);
+    let mut completion = view(budget);
+    all(&mut completion, &mut run).unwrap();
+    (completion, run)
 }
 fn finish(
     v: &mut PacketCompletion,
@@ -129,11 +73,24 @@ fn finish(
 fn pmt_sections(v: &PacketCompletion) -> usize {
     v.routes.as_slice().iter().map(|route| route.sections).sum()
 }
+fn first_event(run: &Run) -> (&TraceEvent, &SourceContext, &TraceOrigin) {
+    let Item::Event(event, context, origin) = &run.items[0] else {
+        panic!("first source event");
+    };
+    (event, context, origin)
+}
 fn first(run: &Run) -> (&TransportPacket, SourceContext) {
-    match &run.items[0] {
-        Item::Event(TraceEvent::Transport(p), c, _) => (p, *c),
-        _ => panic!("first carrier fixture"),
-    }
+    let (event, context, _) = first_event(run);
+    let TraceEvent::Transport(packet) = event else {
+        panic!("first source carrier");
+    };
+    (packet, *context)
+}
+fn bad_crc_view() -> (Budget, Run, PacketCompletion) {
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    let run = source(BAD_CRC, &budget);
+    let completion = view(&budget);
+    (budget, run, completion)
 }
 #[test]
 fn control_completion_requires_the_same_cursor_and_parser_at_end() {
@@ -191,61 +148,19 @@ fn original_control_only_bytes_complete_without_a_pes_scope() {
     for data in [
         BAD_CRC,
         INACTIVE,
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-pointer-overrun.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-length-over-policy.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pat-incomplete-version.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pat-network-pid-not-track.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-pointer-finishes-old-starts-new.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-two-sections-one-payload.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pmt-descriptor-overrun.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pmt-multi-section-forbidden.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-stuffing-tail-invalid.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/psi-truncated-eof.ts"
-        ))
-        .as_slice(),
+        fixture!("psi-pointer-overrun.ts").as_slice(),
+        fixture!("psi-length-over-policy.ts").as_slice(),
+        fixture!("pat-incomplete-version.ts").as_slice(),
+        fixture!("pat-network-pid-not-track.ts").as_slice(),
+        fixture!("psi-pointer-finishes-old-starts-new.ts").as_slice(),
+        fixture!("psi-two-sections-one-payload.ts").as_slice(),
+        fixture!("pmt-descriptor-overrun.ts").as_slice(),
+        fixture!("pmt-multi-section-forbidden.ts").as_slice(),
+        fixture!("psi-stuffing-tail-invalid.ts").as_slice(),
+        fixture!("psi-truncated-eof.ts").as_slice(),
     ] {
         let b = Budget::new(8 * 1024 * 1024).unwrap();
-        let mut run = source(data, &b);
-        let mut v = view(&b);
-        all(&mut v, &mut run).unwrap();
+        let (mut v, mut run) = admitted(data, &b);
         let confirmation = finish(&mut v, &mut run.input).unwrap().unwrap();
         assert_eq!(confirmation.source_bytes(), data.len() as u64);
         assert_eq!(confirmation.physical_carriers(), data.len() / 188);
@@ -261,14 +176,9 @@ fn original_control_only_bytes_complete_without_a_pes_scope() {
 
 #[test]
 fn atomic_pat_sections_prove_control_only_without_creating_a_scope() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/pat-atomic-two-sections.ts"
-    ));
+    let data = fixture!("pat-atomic-two-sections.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut completion = view(&b);
-    all(&mut completion, &mut run).unwrap();
+    let (mut completion, mut run) = admitted(data, &b);
     let confirmation = finish(&mut completion, &mut run.input).unwrap().unwrap();
     assert_eq!(confirmation.physical_carriers(), 3);
     assert_eq!(completion.pat_facts, 2);
@@ -277,10 +187,7 @@ fn atomic_pat_sections_prove_control_only_without_creating_a_scope() {
 
 #[test]
 fn pmt_version_wrap_and_retyping_are_control_facts_without_media() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/pmt-version-wrap-retypes-pid.ts"
-    ));
+    let data = fixture!("pmt-version-wrap-retypes-pid.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut run = source(data, &b);
     let maps: Vec<_> = run
@@ -308,14 +215,9 @@ fn pmt_version_wrap_and_retyping_are_control_facts_without_media() {
 
 #[test]
 fn opaque_pmt_descriptors_remain_original_control_bytes() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/pmt-opaque-language-descriptors.ts"
-    ));
+    let data = fixture!("pmt-opaque-language-descriptors.ts");
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut completion = view(&b);
-    all(&mut completion, &mut run).unwrap();
+    let (mut completion, mut run) = admitted(data, &b);
     let confirmation = finish(&mut completion, &mut run.input).unwrap().unwrap();
     assert_eq!(confirmation.physical_carriers(), 2);
     assert_eq!(pmt_sections(&completion), 1);
@@ -327,46 +229,9 @@ fn opaque_pmt_descriptors_remain_original_control_bytes() {
 }
 
 #[test]
-fn rejected_transport_and_malformed_pes_cannot_confirm_no_media() {
-    for data in [
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/transport-afc-reserved.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/transport-adaptation-overrun.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pes-optional-header-overrun.ts"
-        ))
-        .as_slice(),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/pes-start-prefix-invalid.ts"
-        ))
-        .as_slice(),
-    ] {
-        let b = Budget::new(8 * 1024 * 1024).unwrap();
-        let mut run = source(data, &b);
-        let mut completion = view(&b);
-        let admitted = all(&mut completion, &mut run);
-        assert!(admitted.is_err() || finish(&mut completion, &mut run.input).is_err());
-        assert!(completion.confirmation().is_none());
-    }
-}
-
-#[test]
 fn storage_pressure_cannot_become_a_no_media_confirmation() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
-    let mut completion = view(&b);
-    let Item::Event(event, context, _) = &run.items[0] else {
-        panic!("first carrier")
-    };
+    let (b, run, mut completion) = bad_crc_view();
+    let (event, context, _) = first_event(&run);
     let before = b.used();
     let pressure = b.reserve(b.available()).unwrap();
     let work = completion.required_work(event).unwrap();
@@ -400,9 +265,7 @@ fn storage_pressure_cannot_become_a_no_media_confirmation() {
 #[test]
 fn inactive_pat_association_stays_inactive_and_raw() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(INACTIVE, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, mut run) = admitted(INACTIVE, &b);
     finish(&mut v, &mut run.input).unwrap().unwrap();
     // The PAT is not current, and its PMT PID still has a route from it.
     assert_eq!(v.pat_facts, 1);
@@ -411,12 +274,8 @@ fn inactive_pat_association_stays_inactive_and_raw() {
 }
 #[test]
 fn zero_event_work_is_unconsumed_and_retryable() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    let Item::Event(e, c, _) = &run.items[0] else {
-        panic!("carrier")
-    };
+    let (_budget, run, mut v) = bad_crc_view();
+    let (e, c, _) = first_event(&run);
     assert!(
         !v.observe(
             e,
@@ -442,12 +301,8 @@ fn zero_event_work_is_unconsumed_and_retryable() {
 }
 #[test]
 fn cancellation_before_event_cannot_allocate_or_consume() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    let Item::Event(e, c, _) = &run.items[0] else {
-        panic!("carrier")
-    };
+    let (b, run, mut v) = bad_crc_view();
+    let (e, c, _) = first_event(&run);
     let before = b.used();
     assert_eq!(
         v.observe(
@@ -468,92 +323,82 @@ fn foreign_pool_carrier_cannot_be_a_source_witness() {
     let run = source(BAD_CRC, &a);
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut v = view(&b);
-    let Item::Event(e, c, _) = &run.items[0] else {
-        panic!("carrier")
-    };
-    assert_eq!(
-        v.observe(
-            e,
-            SourceId(1),
-            *c,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        ),
-        Err(Error::ForeignPool)
-    );
+    let (e, c, _) = first_event(&run);
+    assert_eq!(observe(&mut v, e, SourceId(1), *c), Err(Error::ForeignPool));
 }
 #[test]
 fn decoded_pid_cannot_replace_actual_wire_pid() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
+    let (_budget, run, mut v) = bad_crc_view();
     let (p, c) = first(&run);
     let mut p = p.clone();
     p.pid = 4096;
-    let mut v = view(&b);
-    assert!(
-        v.observe(
-            &TraceEvent::Transport(p),
-            SourceId(1),
-            c,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    assert!(observe(&mut v, &TraceEvent::Transport(p), SourceId(1), c).is_err());
 }
 #[test]
 fn decoded_payload_cannot_replace_physical_bytes() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
+    let (budget, run, mut v) = bad_crc_view();
     let (p, c) = first(&run);
     let mut p = p.clone();
-    p.payload = Some(Bytes::copy_from_slice(&b, b"different").unwrap());
-    let mut v = view(&b);
-    assert!(
-        v.observe(
-            &TraceEvent::Transport(p),
-            SourceId(1),
-            c,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
+    p.payload = Some(Bytes::copy_from_slice(&budget, b"different").unwrap());
+    assert!(observe(&mut v, &TraceEvent::Transport(p), SourceId(1), c).is_err());
+}
+#[test]
+fn a_section_must_be_the_payload_of_its_carriers() {
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    let (completion, run) = admitted(BASIC, &budget);
+    let mut carriers = completion.carriers.as_slice().to_vec();
+    let section = run
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Event(TraceEvent::Section(section), _, _) => Some(section),
+            _ => None,
+        })
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut held = 0;
+    let count = |_: &ObservedCarrier| {
+        held += 1;
+        Ok(())
+    };
+    confirm_section(section, &carriers, &cancel, count).unwrap();
+    assert_eq!(held, 1);
+    assert_eq!(
+        confirm_section(section, &[], &cancel, |_| Ok(())),
+        Err(Error::Invalid("section source range has no carrier"))
+    );
+    let holder = carriers
+        .iter_mut()
+        .find(|carrier| carrier.packet.pid == section.pid())
+        .unwrap();
+    let mut payload = holder.packet.payload.as_deref().unwrap().to_vec();
+    for byte in &mut payload {
+        *byte ^= 0xff;
+    }
+    holder.packet.payload = Some(Bytes::copy_from_slice(&budget, &payload).unwrap());
+    assert_eq!(
+        confirm_section(section, &carriers, &cancel, |_| Ok(())),
+        Err(Error::Invalid("section differs from its carrier's payload"))
     );
 }
 #[test]
 fn repeated_source_ordinal_is_sticky() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     feed(&mut v, &run.items[0], &mut run.input).unwrap();
     assert!(feed(&mut v, &run.items[0], &mut run.input).is_err());
     assert!(v.fault.is_some());
 }
 #[test]
 fn foreign_entity_is_not_the_original_source() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    let Item::Event(e, c, _) = &run.items[0] else {
-        panic!("carrier")
-    };
-    assert!(
-        v.observe(
-            e,
-            SourceId(2),
-            *c,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    let (_budget, run, mut v) = bad_crc_view();
+    let (e, c, _) = first_event(&run);
+    assert!(observe(&mut v, e, SourceId(2), *c).is_err());
 }
 #[test]
 fn missing_physical_carrier_cannot_be_empty_completion() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    let Item::Event(TraceEvent::Transport(p), c, origin) = &run.items[0] else {
+    let (_budget, mut run, mut v) = bad_crc_view();
+    let (event, c, origin) = first_event(&run);
+    let TraceEvent::Transport(p) = event else {
         panic!("first carrier")
     };
     let mut shifted = p.clone();
@@ -578,118 +423,82 @@ fn missing_physical_carrier_cannot_be_empty_completion() {
 #[test]
 fn actual_nonempty_source_pes_requires_real_scoped_observer() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BASIC, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, mut run) = admitted(BASIC, &b);
     assert!(v.empty_refusal().is_some());
     assert!(finish(&mut v, &mut run.input).is_err());
 }
+
 #[test]
-fn unknown_pes_pid_does_not_select_empty_fallback() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/unknown-pid-pes-after-pat-control.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
-    assert!(finish(&mut v, &mut run.input).is_err());
+fn admitted_carriers_without_a_control_only_proof_fail_completion() {
+    for (case, data) in [
+        (
+            "unknown PES PID",
+            fixture!("packet-completion-v1/unknown-pid-pes-after-pat-control.ts").as_slice(),
+        ),
+        (
+            "unknown continuation",
+            fixture!("packet-completion-v1/unknown-pid-continuation-after-control.ts").as_slice(),
+        ),
+        (
+            "media after inactive PAT",
+            fixture!("packet-completion-v1/inactive-pat-then-unrouted-pes.ts").as_slice(),
+        ),
+        (
+            "unfinished PMT",
+            fixture!("packet-completion-v1/pmt-control-truncated-section.ts").as_slice(),
+        ),
+        (
+            "physical truncated tail",
+            fixture!("packet-completion-v1/physical-truncated-tail.ts").as_slice(),
+        ),
+    ] {
+        let budget = Budget::new(8 * 1024 * 1024).unwrap();
+        let (mut completion, mut run) = admitted(data, &budget);
+        assert!(finish(&mut completion, &mut run.input).is_err(), "{case}");
+        assert!(completion.confirmation().is_none(), "{case}");
+    }
 }
+
 #[test]
-fn unknown_continuation_without_pusi_is_still_uncertainty() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/unknown-pid-continuation-after-control.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
-    assert!(finish(&mut v, &mut run.input).is_err());
+fn pmt_pid_requires_an_actual_control_section_start() {
+    for data in [
+        fixture!("packet-completion-v1/pes-on-declared-pmt-pid.ts").as_slice(),
+        fixture!("packet-completion-v1/unanchored-pmt-control.ts").as_slice(),
+    ] {
+        let budget = Budget::new(8 * 1024 * 1024).unwrap();
+        let mut run = source(data, &budget);
+        let mut completion = view(&budget);
+        assert!(all(&mut completion, &mut run).is_err());
+        assert!(completion.confirmation().is_none());
+    }
 }
+
 #[test]
-fn later_media_after_inactive_pat_is_not_dropped_as_control() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/inactive-pat-then-unrouted-pes.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
-    assert!(finish(&mut v, &mut run.input).is_err());
+fn rejected_transport_and_malformed_pes_cannot_confirm_no_media() {
+    for data in [
+        fixture!("transport-afc-reserved.ts").as_slice(),
+        fixture!("transport-adaptation-overrun.ts").as_slice(),
+        fixture!("pes-optional-header-overrun.ts").as_slice(),
+        fixture!("pes-start-prefix-invalid.ts").as_slice(),
+        fixture!("packet-completion-v1/tei-rejected-control.ts").as_slice(),
+    ] {
+        let budget = Budget::new(8 * 1024 * 1024).unwrap();
+        let mut run = source(data, &budget);
+        let mut completion = view(&budget);
+        let admission = all(&mut completion, &mut run);
+        assert!(admission.is_err() || finish(&mut completion, &mut run.input).is_err());
+        assert!(completion.confirmation().is_none());
+    }
 }
-#[test]
-fn pes_signature_on_control_pid_is_an_explicit_refusal() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/pes-on-declared-pmt-pid.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    assert!(all(&mut v, &mut run).is_err());
-    assert!(v.confirmation().is_none());
-}
-#[test]
-fn pmt_continuation_requires_its_actual_start() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/unanchored-pmt-control.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    assert!(all(&mut v, &mut run).is_err());
-}
-#[test]
-fn incomplete_pmt_control_section_is_not_complete_empty() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/pmt-control-truncated-section.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
-    assert!(finish(&mut v, &mut run.input).is_err());
-}
-#[test]
-fn physical_truncated_tail_is_not_eof_coverage() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/physical-truncated-tail.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
-    assert!(finish(&mut v, &mut run.input).is_err());
-}
-#[test]
-fn rejected_unreadable_transport_is_not_control_only() {
-    let data = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/packet-completion-v1/tei-rejected-control.ts"
-    ));
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    let admission = all(&mut v, &mut run);
-    assert!(admission.is_err() || finish(&mut v, &mut run.input).is_err());
-    assert!(v.confirmation().is_none());
-}
+
 #[test]
 fn later_transport_failure_with_same_eof_token_remains_failure() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, mut run) = admitted(BAD_CRC, &b);
     let token = run.input.token();
     let position = run.input.position();
     run.input
-        .fail(SourceId(1), token.clone(), SourceFailure::Transport)
+        .fail(SourceId(1), token, SourceFailure::Transport)
         .unwrap();
     assert_eq!(run.input.token(), token);
     assert_eq!(run.input.position(), position);
@@ -699,9 +508,7 @@ fn later_transport_failure_with_same_eof_token_remains_failure() {
 #[test]
 fn cancellation_after_end_does_not_publish_a_confirmation() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, mut run) = admitted(BAD_CRC, &b);
     assert_eq!(
         v.confirm_no_media(
             &mut run.input,
@@ -716,9 +523,7 @@ fn cancellation_after_end_does_not_publish_a_confirmation() {
 #[test]
 fn actual_other_core_cursor_cannot_supply_end() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, _run) = admitted(BAD_CRC, &b);
     let mut other = InputCursor::new(
         &b,
         SourceId(2),
@@ -733,9 +538,7 @@ fn actual_other_core_cursor_cannot_supply_end() {
 }
 #[test]
 fn another_request_on_the_same_cursor_cannot_complete_the_first() {
-    let budget = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &budget);
-    let mut view = view(&budget);
+    let (_budget, mut run, mut view) = bad_crc_view();
     let end = run
         .items
         .iter()
@@ -755,9 +558,7 @@ fn another_request_on_the_same_cursor_cannot_complete_the_first() {
         )
         .unwrap();
     let request = run.input.request_range(end.location.offset).unwrap();
-    run.input
-        .finish(request.source, request.token.clone())
-        .unwrap();
+    run.input.finish(request.source, request.token).unwrap();
     assert_eq!(old_token.generation(), request.token.generation());
     assert_ne!(old_token, request.token);
 
@@ -767,7 +568,7 @@ fn another_request_on_the_same_cursor_cannot_complete_the_first() {
     };
     // Hold the issuer and all other facts constant to exercise the token check.
     let mut later_origin = origin.clone();
-    later_origin.token = request.token.clone();
+    later_origin.token = request.token;
     let mut work = WorkBudget::new(u64::MAX);
     let cancel = AtomicBool::new(false);
     assert_eq!(
@@ -796,9 +597,7 @@ fn another_request_on_the_same_cursor_cannot_complete_the_first() {
 
 #[test]
 fn source_finished_without_actual_physical_end_is_refused() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     let item = run
         .items
         .iter()
@@ -806,87 +605,68 @@ fn source_finished_without_actual_physical_end_is_refused() {
         .unwrap();
     assert!(feed(&mut v, item, &mut run.input).is_err());
 }
-#[test]
-fn advertised_length_and_drained_bytes_are_not_eof() {
-    for known in [false, true] {
-        let b = Budget::new(8 * 1024 * 1024).unwrap();
-        let mut input = InputCursor::new(
-            &b,
-            SourceId(1),
-            SourceCapabilities {
-                length: known.then_some(188),
-                random_access: false,
-            },
-            4096,
-        )
-        .unwrap();
-        let mut stream =
-            TransportStream::new(b.clone(), PacketFormat::Ts188, ParseLimits::default(), 1)
-                .unwrap();
-        let mut v = view(&b);
-        let mut ordinal = 0;
-        let mut supplied = false;
-        let mut waiting = false;
-        for _ in 0..500_000 {
-            match stream
-                .poll(
-                    &mut input,
-                    &mut WorkBudget::new(17),
-                    &AtomicBool::new(false),
-                )
-                .unwrap()
-            {
-                Step::Ready(event) => {
-                    let c = SourceContext {
-                        source_event_ordinal: ordinal,
-                        epochs: stream.source_epochs(),
-                        byte_run_epoch: None,
-                    };
-                    ordinal += 1;
-                    let cost = v.required_work(&event).unwrap();
-                    v.observe(
+fn waiting_for_source_tail(
+    budget: &Budget,
+    length: Option<u64>,
+) -> (PacketCompletion, TransportStream, InputCursor, InputRequest) {
+    let (mut stream, mut input) = new_source(budget, PacketFormat::Ts188, length);
+    let mut completion = view(budget);
+    let cancel = AtomicBool::new(false);
+    let mut ordinal = 0;
+    let mut supplied = false;
+    for _ in 0..500_000 {
+        match stream
+            .poll(&mut input, &mut WorkBudget::new(17), &cancel)
+            .unwrap()
+        {
+            Step::Ready(event) => {
+                let context = SourceContext {
+                    source_event_ordinal: ordinal,
+                    epochs: stream.source_epochs(),
+                    byte_run_epoch: None,
+                };
+                ordinal += 1;
+                let cost = completion.required_work(&event).unwrap();
+                completion
+                    .observe(
                         &event,
                         SourceId(1),
-                        c,
+                        context,
                         &mut WorkBudget::new(cost),
-                        &AtomicBool::new(false),
+                        &cancel,
                     )
                     .unwrap();
-                }
-                Step::Yield => {}
-                Step::NeedInput(r) => {
-                    if supplied {
-                        waiting = true;
-                        break;
-                    }
-                    input
-                        .provide(
-                            &InputWindow::new(
-                                r.source,
-                                r.token,
-                                r.offset,
-                                Bytes::copy_from_slice(&b, BAD_CRC).unwrap(),
-                            )
-                            .unwrap(),
-                        )
-                        .unwrap();
-                    supplied = true;
-                }
-                Step::End(_) => {
-                    panic!("advertised length cannot establish actual terminal state")
-                }
             }
+            Step::Yield => {}
+            Step::NeedInput(request) if supplied => return (completion, stream, input, request),
+            Step::NeedInput(request) => {
+                let bytes = Bytes::copy_from_slice(budget, BAD_CRC).unwrap();
+                input
+                    .provide(
+                        &InputWindow::new(request.source, request.token, request.offset, bytes)
+                            .unwrap(),
+                    )
+                    .unwrap();
+                supplied = true;
+            }
+            Step::End(_) => panic!("source has not established physical end"),
         }
-        assert!(waiting);
-        assert!(finish(&mut v, &mut input).is_err());
-        assert!(v.confirmation().is_none());
+    }
+    panic!("source did not reach the next input request");
+}
+
+#[test]
+fn advertised_length_and_drained_bytes_are_not_eof() {
+    for length in [None, Some(188)] {
+        let budget = Budget::new(8 * 1024 * 1024).unwrap();
+        let (mut completion, _stream, mut input, _) = waiting_for_source_tail(&budget, length);
+        assert!(finish(&mut completion, &mut input).is_err());
+        assert!(completion.confirmation().is_none());
     }
 }
 #[test]
 fn source_finished_is_required_after_sealed_physical_end() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     for item in &run.items {
         if matches!(item, Item::Event(TraceEvent::Finished, _, _)) {
             break;
@@ -897,9 +677,7 @@ fn source_finished_is_required_after_sealed_physical_end() {
 }
 #[test]
 fn zero_end_and_terminal_work_is_retryable() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     for item in &run.items {
         if let Item::End(end) = item {
             assert!(
@@ -927,26 +705,28 @@ fn zero_end_and_terminal_work_is_retryable() {
     assert!(v.confirmation().is_none());
     assert!(finish(&mut v, &mut run.input).unwrap().is_some());
 }
-#[test]
-fn duplicate_end_and_confirmation_cannot_replay_completion() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+fn seal_recorded_end(completion: &mut PacketCompletion, run: &mut Run) -> Result<bool> {
     let end = run
         .items
         .iter()
-        .find_map(|i| if let Item::End(e) = i { Some(e) } else { None })
+        .find_map(|item| match item {
+            Item::End(end) => Some(end),
+            Item::Event(..) => None,
+        })
         .unwrap();
-    assert!(
-        v.seal_physical_end(
-            end,
-            &mut run.input,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    completion.seal_physical_end(
+        end,
+        &mut run.input,
+        &mut WorkBudget::new(1_000_000),
+        &AtomicBool::new(false),
+    )
+}
+
+#[test]
+fn duplicate_end_and_confirmation_cannot_replay_completion() {
+    let b = Budget::new(8 * 1024 * 1024).unwrap();
+    let (mut v, mut run) = admitted(BAD_CRC, &b);
+    assert!(seal_recorded_end(&mut v, &mut run).is_err());
     finish(&mut v, &mut run.input).unwrap().unwrap();
     assert!(finish(&mut v, &mut run.input).is_err());
 }
@@ -970,14 +750,12 @@ fn bounded_retained_history_releases_all_new_backings() {
 }
 #[test]
 fn foreign_epoch_context_cannot_relabel_real_end() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
+    let (_budget, mut run, mut v) = bad_crc_view();
     let (p, mut c) = first(&run);
     c.epochs = SourceEpochs {
         clock: 9,
         configuration: 9,
     };
-    let mut v = view(&b);
     v.observe(
         &TraceEvent::Transport(p.clone()),
         SourceId(1),
@@ -986,92 +764,15 @@ fn foreign_epoch_context_cannot_relabel_real_end() {
         &AtomicBool::new(false),
     )
     .unwrap();
-    let end = run
-        .items
-        .iter()
-        .find_map(|i| if let Item::End(e) = i { Some(e) } else { None })
-        .unwrap();
-    assert!(
-        v.seal_physical_end(
-            end,
-            &mut run.input,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    assert!(seal_recorded_end(&mut v, &mut run).is_err());
 }
 #[test]
 fn real_transport_failure_before_core_end_is_not_eof() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut input = InputCursor::new(
-        &b,
-        SourceId(1),
-        SourceCapabilities {
-            length: None,
-            random_access: false,
-        },
-        4096,
-    )
-    .unwrap();
-    let mut stream =
-        TransportStream::new(b.clone(), PacketFormat::Ts188, ParseLimits::default(), 1).unwrap();
-    let mut v = view(&b);
-    let mut ordinal = 0;
-    let mut supplied = false;
-    let mut failed = false;
-    for _ in 0..500_000 {
-        match stream
-            .poll(
-                &mut input,
-                &mut WorkBudget::new(17),
-                &AtomicBool::new(false),
-            )
-            .unwrap()
-        {
-            Step::Ready(event) => {
-                let c = SourceContext {
-                    source_event_ordinal: ordinal,
-                    epochs: stream.source_epochs(),
-                    byte_run_epoch: None,
-                };
-                ordinal += 1;
-                let cost = v.required_work(&event).unwrap();
-                v.observe(
-                    &event,
-                    SourceId(1),
-                    c,
-                    &mut WorkBudget::new(cost),
-                    &AtomicBool::new(false),
-                )
-                .unwrap();
-            }
-            Step::Yield => {}
-            Step::NeedInput(r) => {
-                if supplied {
-                    input
-                        .fail(r.source, r.token, SourceFailure::Transport)
-                        .unwrap();
-                    failed = true;
-                    break;
-                }
-                input
-                    .provide(
-                        &InputWindow::new(
-                            r.source,
-                            r.token,
-                            r.offset,
-                            Bytes::copy_from_slice(&b, BAD_CRC).unwrap(),
-                        )
-                        .unwrap(),
-                    )
-                    .unwrap();
-                supplied = true;
-            }
-            Step::End(_) => panic!("transport failure never supplied an End"),
-        }
-    }
-    assert!(failed);
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    let (mut v, mut stream, mut input, request) = waiting_for_source_tail(&budget, None);
+    input
+        .fail(request.source, request.token, SourceFailure::Transport)
+        .unwrap();
     assert!(matches!(
         stream.poll(
             &mut input,
@@ -1087,14 +788,7 @@ fn real_transport_failure_before_core_end_is_not_eof() {
 fn changed_prefix_cannot_replace_original_physical_source() {
     let budget = Budget::new(8 * 1024 * 1024).unwrap();
     let format = PacketFormat::M2ts192;
-    let mut run = source_in_format(
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/m2ts192-opaque-prefix.m2ts"
-        )),
-        &budget,
-        format,
-    );
+    let mut run = source_in_format(M2TS, &budget, format);
     let Item::Event(event, context, origin) = &mut run.items[0] else {
         panic!("expected an issued carrier");
     };
@@ -1122,13 +816,7 @@ fn changed_prefix_cannot_replace_original_physical_source() {
 #[test]
 fn rejected_carrier_from_foreign_pool_cannot_escape_backing() {
     let a = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/transport-afc-reserved.ts"
-        )),
-        &a,
-    );
+    let run = source(fixture!("transport-afc-reserved.ts"), &a);
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let mut v = view(&b);
     let item = run
@@ -1140,21 +828,12 @@ fn rejected_carrier_from_foreign_pool_cannot_escape_backing() {
         panic!("actual rejection")
     };
     assert_eq!(
-        v.observe(
-            event,
-            SourceId(1),
-            *context,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        ),
+        observe(&mut v, event, SourceId(1), *context),
         Err(Error::ForeignPool)
     );
 }
 
-const M2TS: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/m2ts192-opaque-prefix.m2ts"
-));
+const M2TS: &[u8] = fixture!("m2ts192-opaque-prefix.m2ts");
 
 /// The first M2TS carrier of `data` observed by a fresh M2TS completion.
 fn observe_first_m2ts(budget: &Budget, run: &Run) -> PacketCompletion {
@@ -1165,9 +844,7 @@ fn observe_first_m2ts(budget: &Budget, run: &Run) -> PacketCompletion {
         PacketFormat::M2ts192,
     )
     .unwrap();
-    let Item::Event(e, c, origin) = &run.items[0] else {
-        panic!("first carrier fixture");
-    };
+    let (e, c, origin) = first_event(run);
     let n = v.required_work(e).unwrap();
     assert_eq!(n, 192 * 512 + 16384);
     assert!(
@@ -1207,4 +884,19 @@ fn caller_alias_keeps_full_charge_after_view_and_source_drop() {
     assert_eq!(held.as_ref(), &M2TS[..192]);
     drop(held);
     assert_eq!(b.used(), baseline);
+}
+
+#[test]
+fn a_configured_completion_carrier_bound_is_a_policy() {
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    let mut run = source(BASIC, &budget);
+    let limits = ParseLimits {
+        source_spans: 1,
+        ..ParseLimits::default()
+    };
+    let mut view = PacketCompletion::new(budget, limits, 1).unwrap();
+    assert_eq!(
+        all(&mut view, &mut run),
+        Err(Error::Policy("packet completion physical-carrier limit"))
+    );
 }

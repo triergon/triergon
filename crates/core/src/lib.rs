@@ -13,6 +13,7 @@
 pub mod blocking;
 mod budget;
 mod bytes;
+pub mod checked;
 pub mod container;
 mod error;
 mod input;
@@ -26,13 +27,13 @@ mod work;
 pub use budget::{Budget, Charged, Reservation};
 pub use bytes::{
     BudgetVec, BudgetVecIntoIter, ByteStorageAddress, Bytes, BytesView, BytesWriter,
-    OwnedInputBytes, Refused, nonzero_prefix_len,
+    OwnedInputBytes, Refused,
 };
 pub use error::{Error, Result};
 pub use input::{
     Backpressure, InputCursor, InputRequest, InputToken, InputWindow, SourceCapabilities,
     SourceFailure, SourceId, SourceLocation, Step,
 };
-pub use round::round_ties_even_i32;
+pub use round::ordered_max;
 pub use time::{Rounding, TickScale, Time, TimeBase};
 pub use work::WorkBudget;

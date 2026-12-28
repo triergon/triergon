@@ -10,14 +10,14 @@ use crate::{
     CursorStatus, Next, Sample,
     compat::mov::{
         clocks::ClockField,
-        view::{PacketProjector, PacketView, ProjectedEdit},
+        view::{PacketProjector, PacketView},
     },
-    movie::EditList,
+    movie::{EditList, ProjectedEdit},
     table::{DecodeDeltas, SampleCursor, SampleTable},
 };
 use triergon_core::{Error, Result, Rounding, Time, TimeBase, WorkBudget};
 
-/// Limits of an [`EditCursor`]; passing one is `Error::Limit`.
+/// Limits of an [`EditCursor`]; passing one is `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct EditLimits {
     /// Packets the cursor may emit in all.
@@ -93,12 +93,15 @@ pub struct EditCursor<'a> {
     movie_base: TimeBase,
     view: PacketProjector,
     limits: EditLimits,
+    // Separate finding and emitting payloads add 1.173% to an edited native index.
     phase: Phase,
     scan: SampleCursor<'a>,
     duration_scan: DecodeDeltas<'a>,
+    skipped_delta_pending: bool,
     staging: Option<EditOccurrence>,
     after_emit: Phase,
     next_edit: u32,
+    /// The sum of the entries' durations; one past the range of [`Time`] fails the walk.
     movie_cursor: Time,
     demux_movie_ticks: i128,
     demux_source_start: Time,
@@ -149,15 +152,16 @@ pub(crate) struct EmitStart<'a> {
     pub(crate) limits: EditLimits,
 }
 
-fn count_limit(value: u64, maximum: u64) -> Result<()> {
-    if value > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
+fn increment_count(value: &mut u64, maximum: u64, name: &'static str) -> Result<()> {
+    if *value < maximum {
+        *value += 1;
+        Ok(())
+    } else {
+        *value = value.checked_add(1).ok_or(Error::Overflow)?;
+        Err(Error::Policy(name))
     }
-    Ok(())
 }
+
 impl<'a> EditCursor<'a> {
     /// A cursor over `table` under `edits`, with the track's media time base and
     /// the movie's `mvhd` time base. `Error::Unsupported` for an empty table, an
@@ -185,6 +189,7 @@ impl<'a> EditCursor<'a> {
             phase: Phase::Advance,
             scan: table.cursor(),
             duration_scan: DecodeDeltas::new(table),
+            skipped_delta_pending: false,
             staging: None,
             after_emit: Phase::Emit,
             next_edit: 0,
@@ -221,17 +226,33 @@ impl<'a> EditCursor<'a> {
         if let Some(error) = self.failed {
             return Err(error);
         }
+        // Inspecting cursor errors through a closure adds 0.863% to an edited end seek.
         let result = self.poll_inner::<false>(work);
         if let Err(error) = result {
             self.failed = Some(error);
         }
         result
     }
+    fn count_read(&mut self) -> Result<()> {
+        increment_count(
+            &mut self.scanned,
+            self.limits.max_scanned_samples,
+            "edit source sample count",
+        )
+    }
+
+    fn count_occurrence(&mut self) -> Result<()> {
+        increment_count(
+            &mut self.generated,
+            self.limits.max_occurrences,
+            "edit occurrence count",
+        )
+    }
+
     fn scan_sample(&mut self, work: &mut WorkBudget) -> Result<Next<Sample>> {
         let step = self.scan.poll(work)?;
         if let Next::Item(sample) = &step {
-            self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-            count_limit(self.scanned, self.limits.max_scanned_samples)?;
+            self.count_read()?;
             if sample.partial_sync
                 || (sample.duration_ticks == 0 && sample.ordinal != self.table.sample_count())
             {
@@ -382,8 +403,8 @@ impl<'a> EditCursor<'a> {
     /// them. The next occurrence the cursor makes ready is then `ordinal`'s.
     ///
     /// Charges two work units per sample from the edit's first emitted sample,
-    /// one per sample before it, and returns `false` when fewer than two are
-    /// left; a later call continues. Fails, and keeps failing, where the cursor
+    /// one per sample before it. Returns `false` when the grant is exhausted;
+    /// a later call continues. Fails, and keeps failing, where the cursor
     /// is not so prepared, where `ordinal` precedes the edit's first emitted
     /// sample, where a skipped sample is a sync sample that reaches the edit's
     /// end, where the track has composition offsets or a dependency table, where
@@ -411,15 +432,15 @@ impl<'a> EditCursor<'a> {
         let ticks = self
             .active_ticks
             .ok_or(Error::Invalid("edit skip needs tick clocks"))?;
+        if self.skipped_delta_pending && !self.poll_skipped_delta(work)? {
+            return Ok(false);
+        }
         while self.scan.ordinal() + 1 < ordinal {
-            // A sample's scan and its decode delta; or, before the first, its scan.
-            if work.remaining() < 2 {
+            if !work.try_charge(1) {
                 return Ok(false);
             }
-            work.take(1);
             let sample = self.scan.skip()?;
-            self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-            count_limit(self.scanned, self.limits.max_scanned_samples)?;
+            self.count_read()?;
             if sample.ordinal < self.first {
                 continue;
             }
@@ -437,14 +458,24 @@ impl<'a> EditCursor<'a> {
             if sample.sync && end >= i128::from(ticks.end) {
                 return Err(Error::Invalid("edit skip target past its edit"));
             }
-            self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
-            count_limit(self.generated, self.limits.max_occurrences)?;
-            if let Next::Item(_) = self.duration_scan.poll(work)? {
-                self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-                count_limit(self.scanned, self.limits.max_scanned_samples)?;
+            self.count_occurrence()?;
+            if !self.poll_skipped_delta(work)? {
+                return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    fn poll_skipped_delta(&mut self, work: &mut WorkBudget) -> Result<bool> {
+        self.skipped_delta_pending = match self.duration_scan.poll(work)? {
+            Next::Yield => true,
+            Next::Item(_) => {
+                self.count_read()?;
+                false
+            }
+            Next::End => false,
+        };
+        Ok(!self.skipped_delta_pending)
     }
 
     fn poll_inner<const PREPARE: bool>(&mut self, work: &mut WorkBudget) -> Result<CursorStatus> {
@@ -465,8 +496,8 @@ impl<'a> EditCursor<'a> {
                     if entry.rate_integer != 1 || entry.rate_fraction != 0 {
                         return Err(Error::Unsupported("non-unit edit occurrence"));
                     }
-                    // Source movie_cursor remains the exact rational edit sum.
-                    // Demux edits accumulate separately rounded media ticks.
+                    // Check the exact source edit sum separately from the projected
+                    // clock, which accumulates rounded media ticks.
                     let movie_start = Time::from_ticks(self.demux_movie_ticks, self.media_base)?;
                     let duration = entry.duration(self.movie_base)?;
                     let demux_delta = duration.to_ticks(self.media_base, Rounding::NearestAway)?;
@@ -481,10 +512,8 @@ impl<'a> EditCursor<'a> {
                         if self.generated == 0 {
                             continue;
                         }
-                        // Observed expanded terminal gap appends a demux-only
-                        // endpoint using the retained source identity. The raw
-                        // empty edit is still an exact source gap. Other empty
-                        // edit/recovery combinations remain unreviewed.
+                        // An expanded terminal gap appends a packet using the
+                        // retained source identity and leaves the source gap exact.
                         let previous = self
                             .pending
                             .as_ref()
@@ -499,8 +528,7 @@ impl<'a> EditCursor<'a> {
                             return Err(Error::Unsupported("empty edit after the first"));
                         }
                         let mut endpoint = previous.clone();
-                        self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
-                        count_limit(self.generated, self.limits.max_occurrences)?;
+                        self.count_occurrence()?;
                         endpoint.sequence = self.generated;
                         endpoint.edit_ordinal = self.next_edit;
                         endpoint.duration_basis = DurationBasis::TerminalEmptyEndpointObservation;
@@ -584,8 +612,7 @@ impl<'a> EditCursor<'a> {
                                 return Ok(CursorStatus::Yield);
                             }
                             self.scan.skip()?;
-                            self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-                            count_limit(self.scanned, self.limits.max_scanned_samples)?;
+                            self.count_read()?;
                         }
                         let source = match self.scan_sample(work)? {
                             Next::Yield => return Ok(CursorStatus::Yield),
@@ -612,8 +639,7 @@ impl<'a> EditCursor<'a> {
                             };
                         let demux = self.project(&source, active)?;
                         self.staged_empty_endpoint = false;
-                        self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
-                        count_limit(self.generated, self.limits.max_occurrences)?;
+                        self.count_occurrence()?;
                         EditOccurrence {
                             sequence: self.generated,
                             edit_ordinal: self.next_edit,
@@ -632,8 +658,7 @@ impl<'a> EditCursor<'a> {
                             return Ok(CursorStatus::Yield);
                         }
                         Next::Item(delta) => {
-                            self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-                            count_limit(self.scanned, self.limits.max_scanned_samples)?;
+                            self.count_read()?;
                             Some(delta)
                         }
                         Next::End => None,

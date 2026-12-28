@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::sync::atomic::AtomicBool;
+use triergon_mpegts::reader::FramedSource;
 
 use triergon_core::container::{
-    CodecId, ContainerReader, Event, MediaKind, PacketInfo, RandomAccess, ReaderStep, TrackInfo,
+    CodecId, ContainerReader, Event, MediaKind, RandomAccess, ReaderStep, TrackInfo,
 };
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, Rounding, SourceId,
@@ -17,18 +18,20 @@ use triergon_mpegts::compat::input::{InputBootstrap, InputStep};
 use triergon_mpegts::compat::pes::{DemuxClock, PrivateAudioCarriage};
 use triergon_mpegts::compat::{adts, latm};
 use triergon_mpegts::pes::{Pes, PesHeader};
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
+use triergon_mpegts::psi::DescriptorNamespace;
+use triergon_mpegts::reader::SourceEventView::{self, Other};
 use triergon_mpegts::reader::{
     AudioEofPolicy, DvbSubtitleTailPolicy, EntityTransition, PacketClock, UnframedAudioPolicy,
-    UnframedVideo,
+    UnframedVideoPolicy,
 };
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
 use triergon_mpegts::{
-    AccessUnit, Packet, PacketFormat, Reader, ReaderEvent, ReaderLimits, SourceEpochs, Track,
+    AccessUnit, Packet, PacketFormat, Reader, ReaderConfig, ReaderEvent, SourceEpochs, Track,
 };
 
-use super::{CAPACITY, SOURCE, Stop, WINDOW, WORK, capabilities, explain, row};
+use super::{CAPACITY, WINDOW, WORK};
+use crate::input::{SOURCE, Stop, capabilities, explain, packet_format, supply};
 use triergon_harness_runner::{Operation, Totals};
 
 mod wire;
@@ -47,32 +50,25 @@ pub(super) fn operation<'a>(
     let [size, program, rest @ ..] = args else {
         return Err("expected SIZE PROGRAM [--dvb|--atsc] [[--discontinuity] ENTITY]...".into());
     };
-    let format = match *size {
-        "188" => PacketFormat::Ts188,
-        "192" => PacketFormat::M2ts192,
-        _ => return Err("expected TS188 or M2TS192".into()),
-    };
+    let format = packet_format(Some(size))?;
     let program = program.parse().map_err(explain)?;
     let (descriptor_namespace, mut rest) = match rest {
-        ["--dvb", rest @ ..] => (
-            DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile),
-            rest,
-        ),
+        ["--dvb", rest @ ..] => (DescriptorNamespace::Dvb, rest),
         ["--atsc", rest @ ..] => (DescriptorNamespace::Atsc, rest),
         _ => (DescriptorNamespace::Unspecified, rest),
     };
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         format,
         program: Some(program),
         descriptor_namespace,
-        audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+        audio_eof_policy: AudioEofPolicy::Report,
         unframed_audio_policy: UnframedAudioPolicy::Report,
         adts_packet_policy: adts::PacketPolicy::ReportFragments,
         adts_pes_policy: adts::PesPolicy::ReportUnbounded,
         latm_packet_policy: latm::PacketPolicy::PreservePes,
-        dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::ReportCompletePrefix,
-        unframed_video_policy: UnframedVideo::Report,
-        ..ReaderLimits::default()
+        dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
+        unframed_video_policy: UnframedVideoPolicy::Report,
+        ..ReaderConfig::default()
     };
     if input.len() > CAPACITY / 2 {
         return Err("TS sequence exceeds its input budget".into());
@@ -260,26 +256,18 @@ fn drain<R: ViewReader>(mut reader: R, out: &mut Output<'_, '_>) -> Result<(), S
                     }
                 }
                 let bytes = &out.entities[index].bytes;
-                let start = usize::try_from(request.offset)?;
-                if start == bytes.len() {
-                    if let Some(next) = out.entities.get(index + 1) {
-                        index += 1;
-                        reader.continue_entity(request, SourceId(1 + index as u64), next)?;
-                    } else {
-                        reader.finish(request.source, request.token)?;
-                    }
+                if request.offset == bytes.len() as u64
+                    && let Some(next) = out.entities.get(index + 1)
+                {
+                    index += 1;
+                    reader.continue_entity(request, SourceId(1 + index as u64), next)?;
                 } else {
-                    let data = bytes
-                        .slice(start..bytes.len().min(start.saturating_add(request.maximum)))?;
-                    reader.provide(&InputWindow::new(
-                        request.source,
-                        request.token,
-                        request.offset,
-                        data,
-                    )?)?;
+                    supply(&mut reader, bytes, request)?;
                 }
             }
-            Step::Ready(Event::Packet(packet)) => out.queue_packet(packet, &cancel)?,
+            Step::Ready(Event::Packet(packet)) => {
+                out.queue_packet(packet.into_framed_source(), &cancel)?;
+            }
             Step::Ready(Event::Other(event)) => match R::observation(event) {
                 ContinuityEvent::Source(event) | ContinuityEvent::Pending(event) => {
                     out.source(event, &cancel)?;
@@ -358,12 +346,12 @@ impl<'a> PacketPayload<'a> {
 
 #[derive(Default)]
 struct AudioLookahead {
-    ac3: Option<Packet>,
+    ac3: Option<FramedSource>,
     ac3_duration_known: bool,
     mpeg_audio_seen: bool,
 }
 
-fn ac3_header(packet: &Packet) -> Option<Ac3FrameHeader> {
+fn ac3_header(packet: &FramedSource) -> Option<Ac3FrameHeader> {
     match packet.access_unit() {
         AccessUnit::Ac3(unit) => Some(unit.facts().header),
         AccessUnit::IncompleteAudio { bytes, .. } => probe_header(bytes.as_ref()).ok(),
@@ -397,7 +385,7 @@ fn ac3_declared_extent(bytes: &[u8]) -> Option<usize> {
     Some(2 * words)
 }
 
-fn ac3_duration(packet: &Packet, known: bool) -> Result<i64, Stop> {
+fn ac3_duration(packet: &FramedSource, known: bool) -> Result<i64, Stop> {
     if !known {
         return Ok(0);
     }
@@ -442,7 +430,9 @@ fn codec(codec: CodecId) -> u64 {
 
 impl Output<'_, '_> {
     fn row(&mut self, kind: u64, words: &[u64], bytes: &[u8]) -> Result<(), Stop> {
-        Ok(row(self.work, &mut self.trace, kind, words, bytes)?)
+        Ok(self
+            .work
+            .record_trace(&mut self.trace, kind, words, bytes)?)
     }
 
     fn track(&mut self, track: &Track) -> Result<(), Stop> {
@@ -486,7 +476,7 @@ impl Output<'_, '_> {
         )
     }
 
-    fn queue_packet(&mut self, packet: Packet, cancel: &AtomicBool) -> Result<(), Stop> {
+    fn queue_packet(&mut self, packet: FramedSource, cancel: &AtomicBool) -> Result<(), Stop> {
         let pid = packet.track_info().stream().pid;
         let ac3 = matches!(packet.access_unit(), AccessUnit::Ac3(_))
             || matches!(packet.access_unit(), AccessUnit::IncompleteAudio { .. })
@@ -541,25 +531,24 @@ impl Output<'_, '_> {
         Ok(())
     }
 
-    fn packet(&mut self, packet: &Packet, duration: i64, cancel: &AtomicBool) -> Result<(), Stop> {
+    fn packet(
+        &mut self,
+        packet: &FramedSource,
+        duration: i64,
+        cancel: &AtomicBool,
+    ) -> Result<(), Stop> {
         let track = packet.track_info();
         self.track(track)?;
         let source = packet
             .sources()
             .first()
             .ok_or("unit has no PES provenance")?;
-        let pes = source
-            .pes
-            .event()
-            .pes_source()
-            .ok_or("unit provenance is not a PES")?;
+        let pes = source.pes.pes();
         let clock = packet.clock();
         let positioned = match packet.access_unit() {
             AccessUnit::DvbSubtitle(_) | AccessUnit::DtsExtension(_) => Some(pes),
             AccessUnit::Dts(frame) if frame.core_bytes().len() != frame.bytes().len() => Some(pes),
-            AccessUnit::MpegAudio(_) | AccessUnit::Dts(_) => {
-                clock.and_then(|clock| clock.pes.event().pes_source())
-            }
+            AccessUnit::MpegAudio(_) | AccessUnit::Dts(_) => clock.map(|clock| clock.pes.pes()),
             _ => (source.payload_range.start == 0).then_some(pes),
         };
         let flags = match packet.access_unit() {
@@ -614,19 +603,11 @@ impl Output<'_, '_> {
 
     fn source(&mut self, event: ReaderEvent, cancel: &AtomicBool) -> Result<(), Stop> {
         match event {
-            ReaderEvent::VideoHeaders(packet)
-            | ReaderEvent::IncompleteAudio(packet)
-            | ReaderEvent::DvbSubtitlePrefix(packet)
-            | ReaderEvent::AdtsFragment(packet)
-            | ReaderEvent::RecoveredAdts(packet) => self.queue_packet(packet, cancel),
-            ReaderEvent::IncompleteVideo(video) => {
+            ReaderEvent::FramedObservation { source, .. } => self.queue_packet(source, cancel),
+            ReaderEvent::UnframedVideo(video) => {
                 self.track(video.track_info())?;
                 let first = video.sources().first().ok_or("video has no PES")?;
-                let pes = first
-                    .pes
-                    .event()
-                    .pes_source()
-                    .ok_or("video source is not PES")?;
+                let pes = first.pes.pes();
                 let range = video.elementary_range();
                 if !self.container {
                     wire::payload(range.clone(), video.bytes().as_ref(), video.sources())?;
@@ -647,11 +628,7 @@ impl Output<'_, '_> {
             ReaderEvent::UnframedAudio(audio) => {
                 self.track(audio.track_info())?;
                 let first = audio.sources().first().ok_or("audio has no PES")?;
-                let pes = first
-                    .pes
-                    .event()
-                    .pes_source()
-                    .ok_or("audio source is not PES")?;
+                let pes = first.pes.pes();
                 let range = audio.elementary_range();
                 if !self.container {
                     wire::payload(range.clone(), audio.bytes().as_ref(), audio.sources())?;
@@ -698,7 +675,7 @@ impl Output<'_, '_> {
                         .ok_or("source PES clock yielded")?;
                 }
                 match source.event() {
-                    TraceEvent::ProgramMap {
+                    SourceEventView::ProgramMap {
                         map, active: true, ..
                     } => {
                         for stream in map.streams.as_slice() {
@@ -706,13 +683,13 @@ impl Output<'_, '_> {
                             self.indices.entry(stream.pid).or_insert(index);
                         }
                     }
-                    TraceEvent::Discontinuity { .. } => {
+                    Other(TraceEvent::Discontinuity { .. }) => {
                         for audio in self.audio.values_mut() {
                             audio.ac3 = None;
                             audio.ac3_duration_known = false;
                         }
                     }
-                    TraceEvent::UnboundedAdtsPes(pes) => {
+                    SourceEventView::UnboundedAdtsPes(pes) => {
                         if let Some(trace) = &mut self.trace {
                             writeln!(trace, "# unbounded ADTS PES {pes:?}")?;
                         }
@@ -896,7 +873,7 @@ impl Output<'_, '_> {
                 return Err("continuity residue changed its carrier provenance or context".into());
             }
             match evidence.event.event() {
-                TraceEvent::Continuity { pid, outcome }
+                Other(TraceEvent::Continuity { pid, outcome })
                     if *pid == carrier.pid && expected_fault.is_none() =>
                 {
                     expected_fault = match outcome {
@@ -915,17 +892,17 @@ impl Output<'_, '_> {
                         _ => return Err("unexpected continuity residue counter event".into()),
                     };
                 }
-                TraceEvent::Diagnostic(fault)
+                Other(TraceEvent::Diagnostic(fault))
                     if fault.kind == FaultKind::Continuity
                         && fault.pid == Some(carrier.pid)
                         && fault.location.source == source
                         && fault.location.offset == carrier.source_offset
                         && fault.rejected.is_none()
                         && Some(fault.error) == expected_fault.take() => {}
-                TraceEvent::Timeline {
+                Other(TraceEvent::Timeline {
                     program,
                     clock_epoch,
-                } if *program == first.program
+                }) if *program == first.program
                     && *clock_epoch == evidence.context.epochs.clock
                     && carrier.discontinuity_indicator() => {}
                 _ => return Err("continuity residue lost the confirming source event".into()),
@@ -950,12 +927,7 @@ impl Output<'_, '_> {
 fn clock_header(clock: Option<&PacketClock>) -> Result<Option<&PesHeader>, Stop> {
     match clock {
         Some(clock) if clock.quarantined => Err("clock is quarantined".into()),
-        Some(clock) => clock
-            .pes
-            .event()
-            .pes_source()
-            .map(|pes| Some(&pes.header))
-            .ok_or_else(|| "clock source is not a PES".into()),
+        Some(clock) => Ok(Some(&clock.pes.pes().header)),
         None => Ok(None),
     }
 }

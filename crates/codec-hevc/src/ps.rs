@@ -4,7 +4,7 @@
 use crate::bits::BitCursor;
 use crate::tables::{DEFAULT_SCALING_INTER, DEFAULT_SCALING_INTRA, DIAG_SCAN_4X4, DIAG_SCAN_8X8};
 use crate::{DecodeError, Result};
-use triergon_codec::{Budget, BudgetVec};
+use triergon_codec::{Budget, BudgetVec, SampleAspectRatio};
 
 /// A parameter set as the decoder keeps it: charged for its size, and shared with the
 /// pictures and layout that use it.
@@ -16,7 +16,7 @@ pub(crate) const MAX_PPS: usize = 64;
 pub(crate) const MAX_LUMA_PS: u64 = 35_651_584;
 pub(crate) const MAX_DIM: u32 = 16888;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ShortTermRps {
     pub(crate) num_negative: u8,
     pub(crate) num_positive: u8,
@@ -30,16 +30,12 @@ impl ShortTermRps {
     pub(crate) fn num_delta_pocs(&self) -> usize {
         self.num_negative as usize + self.num_positive as usize
     }
-    #[inline]
-    pub(crate) fn s0(&self, i: usize) -> (i32, bool) {
-        (self.delta_poc[i], self.used[i])
-    }
-    #[inline]
-    pub(crate) fn s1(&self, i: usize) -> (i32, bool) {
-        let j = self.num_negative as usize + i;
-        (self.delta_poc[j], self.used[j])
-    }
 }
+
+/// Most pictures of a short-term reference picture set. A set above the
+/// sps_max_dec_pic_buffering_minus1 pictures 7.4.8 allows is read, so that a stream which
+/// declares too small a buffer still decodes.
+const MAX_SET_PICTURES: u32 = 16;
 
 /// st_ref_pic_set( stRpsIdx ). `sets` holds candidate RPSs 0..stRpsIdx-1.
 pub(crate) fn parse_st_rps(
@@ -47,7 +43,6 @@ pub(crate) fn parse_st_rps(
     st_rps_idx: usize,
     num_short_term_ref_pic_sets: usize,
     sets: &[ShortTermRps],
-    max_dec_pic_buffering_minus1: u32,
 ) -> Result<ShortTermRps> {
     let mut out = ShortTermRps::default();
     let inter = if st_rps_idx != 0 { r.flag()? } else { false };
@@ -76,56 +71,34 @@ pub(crate) fn parse_st_rps(
             }
         }
         let nneg = rf.num_negative as usize;
-        let npos = rf.num_positive as usize;
-        // (7-61)
-        let mut s0: Vec<(i32, bool)> = Vec::with_capacity(16);
-        for j in (0..npos).rev() {
-            let dpoc = rf.delta_poc[nneg + j] + delta_rps;
-            if dpoc < 0 && use_delta[nneg + j] {
-                s0.push((dpoc, used_by_curr[nneg + j]));
+        // (7-61) then (7-62): each list takes the reference set's entries, and the set
+        // itself as entry n with a delta of 0, in its own order.
+        let mut count = 0;
+        for negative in [true, false] {
+            let order = if negative {
+                (nneg..n).rev().chain([n]).chain(0..nneg)
+            } else {
+                (0..nneg).rev().chain([n]).chain(nneg..n)
+            };
+            for j in order {
+                let dpoc = if j == n { 0 } else { rf.delta_poc[j] } + delta_rps;
+                if use_delta[j] && dpoc != 0 && (dpoc < 0) == negative {
+                    out.delta_poc[count] = dpoc;
+                    out.used[count] = used_by_curr[j];
+                    count += 1;
+                }
+            }
+            if negative {
+                out.num_negative = count as u8;
             }
         }
-        if delta_rps < 0 && use_delta[n] {
-            s0.push((delta_rps, used_by_curr[n]));
-        }
-        for j in 0..nneg {
-            let dpoc = rf.delta_poc[j] + delta_rps;
-            if dpoc < 0 && use_delta[j] {
-                s0.push((dpoc, used_by_curr[j]));
-            }
-        }
-        // (7-62)
-        let mut s1: Vec<(i32, bool)> = Vec::with_capacity(16);
-        for j in (0..nneg).rev() {
-            let dpoc = rf.delta_poc[j] + delta_rps;
-            if dpoc > 0 && use_delta[j] {
-                s1.push((dpoc, used_by_curr[j]));
-            }
-        }
-        if delta_rps > 0 && use_delta[n] {
-            s1.push((delta_rps, used_by_curr[n]));
-        }
-        for j in 0..npos {
-            let dpoc = rf.delta_poc[nneg + j] + delta_rps;
-            if dpoc > 0 && use_delta[nneg + j] {
-                s1.push((dpoc, used_by_curr[nneg + j]));
-            }
-        }
-        if s0.len() + s1.len() > 16 {
+        if count > MAX_SET_PICTURES as usize {
             return Err(DecodeError::Invalid("too many RPS entries"));
         }
-        out.num_negative = s0.len() as u8;
-        out.num_positive = s1.len() as u8;
-        for (i, &(d, u)) in s0.iter().chain(s1.iter()).enumerate() {
-            out.delta_poc[i] = d;
-            out.used[i] = u;
-        }
+        out.num_positive = count as u8 - out.num_negative;
     } else {
-        let nneg = r.ue_max(max_dec_pic_buffering_minus1.max(15), "num_negative_pics")?;
-        let npos = r.ue_max(max_dec_pic_buffering_minus1.max(15), "num_positive_pics")?;
-        if nneg + npos > 16 {
-            return Err(DecodeError::Invalid("too many RPS entries"));
-        }
+        let nneg = r.ue_max(MAX_SET_PICTURES, "num_negative_pics")?;
+        let npos = r.ue_max(MAX_SET_PICTURES - nneg, "num_positive_pics")?;
         out.num_negative = nneg as u8;
         out.num_positive = npos as u8;
         let mut poc = 0i32;
@@ -147,7 +120,7 @@ pub(crate) fn parse_st_rps(
 }
 
 /// Scaling factors (clause 7.4.5) expanded to full block sizes, stored as [y][x] row-major.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ScalingList {
     /// sizeId 0: 6 matrices of 16.
     pub(crate) sl4: [[u8; 16]; 6],
@@ -323,7 +296,7 @@ pub(crate) fn parse_vps(rbsp: &[u8]) -> Result<()> {
 }
 
 /// The VUI fields the output pictures carry (E.2.1).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Vui {
     pub(crate) sar: (u32, u32),
     pub(crate) video_signal_type_present: bool,
@@ -349,27 +322,6 @@ impl Default for Vui {
     }
 }
 
-/// Table E.1 sample aspect ratio indicators.
-const SAR_TABLE: [(u32, u32); 17] = [
-    (0, 1),
-    (1, 1),
-    (12, 11),
-    (10, 11),
-    (16, 11),
-    (40, 33),
-    (24, 11),
-    (20, 11),
-    (32, 11),
-    (80, 33),
-    (18, 11),
-    (15, 11),
-    (64, 33),
-    (160, 99),
-    (4, 3),
-    (3, 2),
-    (2, 1),
-];
-
 fn parse_sub_layer_hrd(r: &mut BitCursor<'_>, cpb_cnt: u32, sub_pic: bool) -> Result<()> {
     for _ in 0..cpb_cnt {
         r.ue()?;
@@ -383,24 +335,20 @@ fn parse_sub_layer_hrd(r: &mut BitCursor<'_>, cpb_cnt: u32, sub_pic: bool) -> Re
     Ok(())
 }
 
-fn parse_hrd(r: &mut BitCursor<'_>, common: bool, max_sub_layers_minus1: u32) -> Result<()> {
-    let mut nal = false;
-    let mut vcl = false;
+/// hrd_parameters() with its common information (E.2.2); nothing of it is used.
+fn parse_hrd(r: &mut BitCursor<'_>, max_sub_layers_minus1: u32) -> Result<()> {
+    let (nal, vcl) = (r.flag()?, r.flag()?);
     let mut sub_pic = false;
-    if common {
-        nal = r.flag()?;
-        vcl = r.flag()?;
-        if nal || vcl {
-            sub_pic = r.flag()?;
-            if sub_pic {
-                r.skip(8 + 5 + 1 + 5)?;
-            }
-            r.skip(8)?;
-            if sub_pic {
-                r.skip(4)?;
-            }
-            r.skip(15)?;
+    if nal || vcl {
+        sub_pic = r.flag()?;
+        if sub_pic {
+            r.skip(8 + 5 + 1 + 5)?;
         }
+        r.skip(8)?;
+        if sub_pic {
+            r.skip(4)?;
+        }
+        r.skip(15)?;
     }
     for _ in 0..=max_sub_layers_minus1 {
         let fixed_general = r.flag()?;
@@ -434,10 +382,8 @@ fn parse_vui(r: &mut BitCursor<'_>, max_sub_layers_minus1: u32) -> Result<Vui> {
             let w = r.read(16)?;
             let h = r.read(16)?;
             v.sar = (w, h);
-        } else if (idc as usize) < SAR_TABLE.len() {
-            v.sar = SAR_TABLE[idc as usize];
-        } else {
-            v.sar = (0, 1);
+        } else if let Some(sar) = SampleAspectRatio::from_avc_hevc_idc(idc as u8) {
+            v.sar = (sar.width.get(), sar.height.get());
         }
     }
     if r.flag()? {
@@ -458,9 +404,7 @@ fn parse_vui(r: &mut BitCursor<'_>, max_sub_layers_minus1: u32) -> Result<Vui> {
         r.ue()?;
         r.ue()?;
     }
-    r.skip(1)?; // neutral_chroma_indication_flag
-    r.skip(1)?; // field_seq_flag
-    r.skip(1)?; // frame_field_info_present_flag
+    r.skip(3)?; // neutral_chroma_indication, field_seq and frame_field_info_present flags
     if r.flag()? {
         // default_display_window offsets.
         for _ in 0..4 {
@@ -473,24 +417,21 @@ fn parse_vui(r: &mut BitCursor<'_>, max_sub_layers_minus1: u32) -> Result<Vui> {
             r.ue()?;
         }
         if r.flag()? {
-            parse_hrd(r, true, max_sub_layers_minus1)?;
+            parse_hrd(r, max_sub_layers_minus1)?;
         }
     }
     if r.flag()? {
         r.skip(3)?;
-        r.ue()?;
-        r.ue()?;
-        r.ue()?;
-        r.ue()?;
-        r.ue()?;
+        for _ in 0..5 {
+            r.ue()?;
+        }
     }
     Ok(v)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sps {
     pub(crate) id: u8,
-    pub(crate) max_sub_layers_minus1: u32,
     pub(crate) profile_idc: u8,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -499,9 +440,11 @@ pub(crate) struct Sps {
     pub(crate) bit_depth_luma: u32,
     pub(crate) bit_depth_chroma: u32,
     pub(crate) log2_max_poc_lsb: u32,
-    pub(crate) max_dec_pic_buffering: [u32; 8],
-    pub(crate) max_num_reorder: [u32; 8],
-    pub(crate) max_latency_increase_plus1: [u32; 8],
+    /// sps_max_dec_pic_buffering_minus1 + 1, sps_max_num_reorder_pics and
+    /// sps_max_latency_increase_plus1 of the highest sub-layer.
+    pub(crate) max_dec_pic_buffering: u32,
+    pub(crate) max_num_reorder: u32,
+    pub(crate) max_latency_increase_plus1: u32,
     pub(crate) log2_min_cb: u32,
     pub(crate) log2_ctb: u32,
     pub(crate) log2_min_tb: u32,
@@ -598,27 +541,19 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
     }
     let log2_max_poc_lsb = r.ue_max(12, "log2_max_pic_order_cnt_lsb_minus4")? + 4;
     let sub_layer_ordering_info = r.flag()?;
-    let mut max_dec_pic_buffering = [0u32; 8];
-    let mut max_num_reorder = [0u32; 8];
-    let mut max_latency_increase_plus1 = [0u32; 8];
+    let (mut max_dec_pic_buffering, mut max_num_reorder, mut max_latency_increase_plus1) =
+        (0, 0, 0);
+    // One entry per sub-layer, or the highest sub-layer's alone, which is the last read.
     let start = if sub_layer_ordering_info {
         0
     } else {
         max_sub_layers_minus1
     };
-    for i in start..=max_sub_layers_minus1 {
-        let i = i as usize;
-        max_dec_pic_buffering[i] = r.ue_max(15, "sps_max_dec_pic_buffering_minus1")? + 1;
-        max_num_reorder[i] = r.ue_max(15, "sps_max_num_reorder_pics")?;
-        max_latency_increase_plus1[i] = r.ue()?;
-    }
-    if !sub_layer_ordering_info {
-        for i in 0..max_sub_layers_minus1 as usize {
-            let s = max_sub_layers_minus1 as usize;
-            max_dec_pic_buffering[i] = max_dec_pic_buffering[s];
-            max_num_reorder[i] = max_num_reorder[s];
-            max_latency_increase_plus1[i] = max_latency_increase_plus1[s];
-        }
+    for _ in start..=max_sub_layers_minus1 {
+        max_dec_pic_buffering = r.ue_max(15, "sps_max_dec_pic_buffering_minus1")? + 1;
+        // Read above the declared buffer size too, as a reference picture set is.
+        max_num_reorder = r.ue_max(15, "sps_max_num_reorder_pics")?;
+        max_latency_increase_plus1 = r.ue()?;
     }
     let log2_min_cb = r.ue_max(3, "log2_min_luma_coding_block_size_minus3")? + 3;
     let log2_ctb = log2_min_cb + r.ue_max(3, "log2_diff_max_min_luma_coding_block_size")?;
@@ -677,16 +612,15 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
         log2_min_pcm = r.ue_max(2, "log2_min_pcm_luma_coding_block_size_minus3")? + 3;
         log2_max_pcm =
             log2_min_pcm + r.ue_max(2, "log2_diff_max_min_pcm_luma_coding_block_size")?;
-        if log2_max_pcm > 5.min(log2_ctb) {
+        if log2_max_pcm > log2_ctb.min(5) {
             return Err(DecodeError::Invalid("PCM size"));
         }
         pcm_lf = r.flag()?;
     }
     let num_st = r.ue_max(64, "num_short_term_ref_pic_sets")? as usize;
     let mut st_rps = [ShortTermRps::default(); 64];
-    let mdpb = max_dec_pic_buffering[max_sub_layers_minus1 as usize] - 1;
     for i in 0..num_st {
-        st_rps[i] = parse_st_rps(&mut r, i, num_st, &st_rps[..i], mdpb)?;
+        st_rps[i] = parse_st_rps(&mut r, i, num_st, &st_rps[..i])?;
     }
     let long_term_refs_present = r.flag()?;
     let mut lt_ref_pic_poc_lsb = [0; 32];
@@ -710,19 +644,18 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
     let ctb_size = 1 << log2_ctb;
     let pic_w_ctb = width.div_ceil(ctb_size);
     let pic_h_ctb = height.div_ceil(ctb_size);
-    let sub = 2; // SubWidthC == SubHeightC == 2 for 4:2:0
-    if (conf_win[0] + conf_win[1]) * sub >= width || (conf_win[2] + conf_win[3]) * sub >= height {
+    // SubWidthC == SubHeightC == 2 for 4:2:0. Each offset is any ue(v) value, so the
+    // window is checked in 64 bits before it is scaled (7.4.3.2.1).
+    let sub = 2;
+    let side = |a: u32, b: u32| (u64::from(a) + u64::from(b)) * sub;
+    if side(conf_win[0], conf_win[1]) >= u64::from(width)
+        || side(conf_win[2], conf_win[3]) >= u64::from(height)
+    {
         return Err(DecodeError::Invalid("conformance window"));
     }
-    let conf_win = [
-        conf_win[0] * sub,
-        conf_win[1] * sub,
-        conf_win[2] * sub,
-        conf_win[3] * sub,
-    ];
+    let conf_win = conf_win.map(|offset| offset * sub as u32);
     Ok(Sps {
         id,
-        max_sub_layers_minus1,
         profile_idc,
         width,
         height,
@@ -767,10 +700,9 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
 fn parse_sps_extensions(r: &mut BitCursor<'_>) -> Result<()> {
     if r.flag()? {
         let range = r.flag()?;
-        let _multilayer = r.flag()?;
-        let _3d = r.flag()?;
+        r.skip(2)?; // multilayer and 3D extension flags
         let scc = r.flag()?;
-        let _ext4 = r.read(4)?;
+        r.skip(4)?; // sps_extension_4bits
         if range {
             let names = [
                 "transform_skip_rotation_enabled_flag (RExt)",
@@ -917,10 +849,9 @@ pub(crate) fn parse_pps(rbsp: &[u8]) -> Result<Pps> {
     let mut scc_ext = false;
     if r.flag()? {
         let range = r.flag()?;
-        let _ml = r.flag()?;
-        let _3d = r.flag()?;
+        r.skip(2)?; // multilayer and 3D extension flags
         let scc = r.flag()?;
-        let _e4 = r.read(4)?;
+        r.skip(4)?; // pps_extension_4bits
         if range {
             // Parsed tolerantly; only refused at activation when the SPS signals a range
             // extensions (or higher) profile. For Main/Main 10 profiles the payload is ignored.
@@ -989,6 +920,45 @@ pub(crate) fn parse_pps(rbsp: &[u8]) -> Result<Pps> {
         range_ext_tool,
         scc_ext,
     })
+}
+
+/// A PPS, the SPS it refers to and the picture layout they give: the parameter sets of a
+/// coded picture, checked against each other.
+#[derive(Clone, Debug)]
+pub(crate) struct Active {
+    sps: Shared<Sps>,
+    pps: Shared<Pps>,
+    layout: std::sync::Arc<Layout>,
+}
+
+impl Active {
+    /// Refuses a PPS that uses a tool outside the SPS's profile or tiles that do not fit
+    /// its picture. Its other fields decode at any value read, also outside the ranges
+    /// 7.4.3.3.1 takes from the SPS.
+    pub(crate) fn new(sps: Shared<Sps>, pps: Shared<Pps>, budget: &Budget) -> Result<Self> {
+        if let Some(tool) = pps.range_ext_tool
+            && sps.profile_idc >= 4
+        {
+            return Err(DecodeError::Unsupported(tool));
+        }
+        if pps.scc_ext && sps.profile_idc >= 9 {
+            return Err(DecodeError::Unsupported("pps_scc_extension (SCC)"));
+        }
+        let layout = std::sync::Arc::new(Layout::new(&sps, &pps, budget)?);
+        Ok(Active { sps, pps, layout })
+    }
+
+    pub(crate) fn sps(&self) -> &Shared<Sps> {
+        &self.sps
+    }
+
+    pub(crate) fn pps(&self) -> &Shared<Pps> {
+        &self.pps
+    }
+
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
+    }
 }
 
 /// Picture-level layout derived from an (SPS, PPS) pair: tile scan conversion (6.5.1) and
@@ -1117,5 +1087,47 @@ impl Layout {
             min_tb_addr_zs: zs,
             min_tb_w: mtw,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_set(negative: &[i32], positive: &[i32]) -> ShortTermRps {
+        let mut set = ShortTermRps {
+            num_negative: negative.len() as u8,
+            num_positive: positive.len() as u8,
+            ..ShortTermRps::default()
+        };
+        for (i, &delta) in negative.iter().chain(positive).enumerate() {
+            set.delta_poc[i] = delta;
+            set.used[i] = true;
+        }
+        set
+    }
+
+    fn predicted(bits: u8, reference: ShortTermRps) -> ShortTermRps {
+        parse_st_rps(&mut BitCursor::new(&[bits]), 1, 2, &[reference]).unwrap()
+    }
+
+    /// inter_ref_pic_set_prediction_flag, deltaRps -1, then entry 0 used, entry 1
+    /// dropped and the reference set itself used: -1 and -2, nearest first (7-61).
+    #[test]
+    fn a_predicted_set_takes_the_reference_set_as_an_entry() {
+        let set = predicted(0b1111_0010, reference_set(&[-1, -2], &[]));
+        assert_eq!((set.num_negative, set.num_positive), (2, 0));
+        assert_eq!(set.delta_poc[..2], [-1, -2]);
+        assert_eq!(set.used[..2], [true, true]);
+    }
+
+    /// deltaRps +1 moves the entry at -1 onto the current picture, which no list takes,
+    /// and leaves the reference set (kept, unused) and the entry at +2 after it (7-62).
+    #[test]
+    fn a_predicted_set_drops_an_entry_moved_onto_the_picture() {
+        let set = predicted(0b1011_1010, reference_set(&[-1], &[1]));
+        assert_eq!((set.num_negative, set.num_positive), (0, 2));
+        assert_eq!(set.delta_poc[..2], [1, 2]);
+        assert_eq!(set.used[..2], [false, true]);
     }
 }

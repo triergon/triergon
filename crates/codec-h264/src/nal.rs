@@ -2,6 +2,12 @@
 
 use triergon_codec::{BudgetVec, Error};
 
+// NAL unit types in Table 7-1 that the decoder handles as refusals or delimiters.
+pub(crate) const PARTITION_A: u8 = 2;
+pub(crate) const PARTITION_C: u8 = 4;
+pub(crate) const END_OF_SEQUENCE: u8 = 10;
+pub(crate) const END_OF_STREAM: u8 = 11;
+
 /// Zero bytes kept after an RBSP, for `BitReader`'s eight-byte loads.
 pub(crate) const RBSP_PAD: usize = 16;
 
@@ -11,7 +17,7 @@ pub(crate) struct NalHeader {
     pub(crate) nal_unit_type: u8,
 }
 
-/// `None` for an empty unit or a set forbidden_zero_bit.
+/// `None` for a set forbidden_zero_bit, and for an empty unit.
 pub(crate) fn parse_header(nal: &[u8]) -> Option<NalHeader> {
     match triergon_framing::nal::NalHeader::parse(triergon_framing::nal::Codec::Avc, nal).ok()? {
         triergon_framing::nal::NalHeader::Avc {
@@ -49,7 +55,7 @@ mod tests {
     use triergon_codec::Budget;
 
     #[test]
-    fn split_and_unescape() {
+    fn annex_b_units_split_before_rbsp_unescaping() {
         let s = [
             0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 0, 0, 3, 1, 0, 0, 0, 0, 1, 0x65, 9,
         ];

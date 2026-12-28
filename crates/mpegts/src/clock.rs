@@ -3,6 +3,15 @@
 //! uses admitted same-clock bounds; the demux view uses its own fixed interval.
 use triergon_core::{Error, Result, Time};
 
+#[expect(
+    clippy::expect_used,
+    reason = "a positive denominator cannot make an i128 numerator overflow on reduction"
+)]
+pub(crate) fn raw_time<const RATE: u128>(ticks: i128) -> Time {
+    const { assert!(RATE != 0) };
+    Time::new(ticks, RATE).expect("positive fixed clock rate")
+}
+
 pub(crate) const PERIOD90: i128 = 1_i128 << 33;
 const SCALE27: i128 = 300;
 const HALF_PERIOD27: i128 = PERIOD90 * SCALE27 / 2;
@@ -80,10 +89,16 @@ pub struct SourceTimestamp {
     pub raw33: Option<u64>,
     /// The unwrapped tick count in 90 kHz ticks, when `status` resolved one.
     pub ticks90: Option<i128>,
-    /// `ticks90` as an exact time, when resolved.
-    pub exact: Option<Time>,
+    exact: Option<Time>,
     /// Interpretation outcome. Only a resolved status provides `ticks90` and `exact`.
     pub status: SourceTimeStatus,
+}
+
+impl SourceTimestamp {
+    /// The resolved tick count as an exact time.
+    pub fn exact(&self) -> Option<Time> {
+        self.exact
+    }
 }
 
 fn unresolved(raw33: Option<u64>, status: SourceTimeStatus) -> SourceTimestamp {

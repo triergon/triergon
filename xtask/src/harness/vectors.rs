@@ -19,13 +19,10 @@ use super::report::{
     PrefixFeature, case_arguments, expected_for, gate_target, resolved_case_arguments,
 };
 use super::timing::{Operation, Pairs, Work, benchmark};
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 
 type R<T> = Result<T, String>;
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
 
 fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
     match (a, b) {
@@ -126,10 +123,7 @@ fn qualify(root: &Path, options: &ExternalOptions) -> R<i32> {
         gate_build::describe(&identity, &gate_build::pinned_release(root)?)
     );
     let file = s(&spec, "file").unwrap_or_default().to_owned();
-    if Path::new(&file)
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
+    if !crate::files::plain(&file) {
         return Err("external vector path escapes the sample cache".into());
     }
     let path = root.join(".research/fate-samples").join(&file);
@@ -155,11 +149,8 @@ fn qualify(root: &Path, options: &ExternalOptions) -> R<i32> {
     let mut case = vec![
         ("id", Value::str(&file)),
         ("profile", Value::str(&file)),
-        (
-            "input_sha256",
-            spec.get("sha256").cloned().unwrap_or(Value::Null),
-        ),
-        ("rights", spec.get("rights").cloned().unwrap_or(Value::Null)),
+        ("input_sha256", json::or_null(&spec, "sha256")),
+        ("rights", json::or_null(&spec, "rights")),
         ("reference", summary.clone()),
         ("operation", operation.clone()),
         ("parity", result.clone()),
@@ -548,10 +539,7 @@ pub fn trace_identities(
     );
     if let Some(compare) = compare {
         let before = json::read(compare)?;
-        let earlier = before
-            .get("calls")
-            .and_then(Value::as_array)
-            .unwrap_or_default();
+        let earlier = json::items(&before, "calls");
         let changed: Vec<&Value> = earlier
             .iter()
             .zip(&calls)
@@ -659,7 +647,7 @@ fn matroska_traces(
             };
             verdicts.push((
                 format!("{id}/{}", s(case, "id").unwrap_or_default()),
-                result.get("status").cloned().unwrap_or(Value::Null),
+                json::or_null(&result, "status"),
             ));
         }
     }
@@ -792,7 +780,7 @@ fn prefix_traces(
             )?;
             verdicts.push((
                 format!("{}/{id}", feature.id),
-                result.get("status").cloned().unwrap_or(Value::Null),
+                json::or_null(&result, "status"),
             ));
         }
     }

@@ -82,7 +82,7 @@ fn laces_share_complete_addition_sources_and_mapping_fields_survive_reader_drop(
         .concat(),
     );
     let raw = file(&[u(0x55ee, 4), mapping.clone()].concat(), &[group]);
-    let mut reader = BlockingReader::open_source_in(
+    let mut reader = BlockingReader::open_in(
         BlockingSource::stream(Cursor::new(raw)),
         Limits::default(),
         &pool,
@@ -130,9 +130,8 @@ fn laces_share_complete_addition_sources_and_mapping_fields_survive_reader_drop(
         extensions.unknown_mapping_fields().next().unwrap().data(),
         b"unknown-map"
     );
-    use triergon_matroska::compat::block_additions::{
-        BlockAdditionContainer::Matroska, PacketSideData, packet_side_data,
-    };
+    use triergon_matroska::DocType::Matroska;
+    use triergon_matroska::compat::block_additions::{PacketSideData, packet_side_data};
     let before_projection = pool.used();
     for packet in [&a, &b] {
         assert!(matches!(
@@ -192,9 +191,8 @@ fn laces_share_complete_addition_sources_and_mapping_fields_survive_reader_drop(
 
 #[test]
 fn side_data_projection_keeps_lcevc_and_rejects_foreign_mapping_context() {
-    use triergon_matroska::compat::block_additions::{
-        BlockAdditionContainer::Matroska, PacketSideData, packet_side_data,
-    };
+    use triergon_matroska::DocType::Matroska;
+    use triergon_matroska::compat::block_additions::{PacketSideData, packet_side_data};
 
     let mapped = e(0x41e4, &[u(0x41f0, 4), u(0x41e7, 4)].concat());
     let config = [u(0x55ee, 4), mapped].concat();
@@ -212,11 +210,9 @@ fn side_data_projection_keeps_lcevc_and_rejects_foreign_mapping_context() {
     let raw = file(&config, &[packet]);
     let cancel = AtomicBool::new(false);
     let open = || {
-        let mut reader = BlockingReader::open_source(
-            BlockingSource::stream(Cursor::new(&raw)),
-            Limits::default(),
-        )
-        .unwrap();
+        let mut reader =
+            BlockingReader::open(BlockingSource::stream(Cursor::new(&raw)), Limits::default())
+                .unwrap();
         let packet = reader.next_typed_packet(&cancel).unwrap().unwrap();
         let extensions = finish_mapping(
             packet
@@ -269,9 +265,8 @@ fn side_data_projection_keeps_lcevc_and_rejects_foreign_mapping_context() {
 
 #[test]
 fn side_data_projection_keeps_opaque_additions_beside_hdr10_plus() {
-    use triergon_matroska::compat::block_additions::{
-        BlockAdditionContainer::Matroska, PacketSideData, packet_side_data,
-    };
+    use triergon_matroska::DocType::Matroska;
+    use triergon_matroska::compat::block_additions::{PacketSideData, packet_side_data};
 
     let mapped = e(0x41e4, &[u(0x41f0, 4), u(0x41e7, 4)].concat());
     let config = [u(0x55ee, 4), mapped].concat();
@@ -289,8 +284,7 @@ fn side_data_projection_keeps_opaque_additions_beside_hdr10_plus() {
     let raw = file(&config, &[packet]);
     let cancel = AtomicBool::new(false);
     let mut reader =
-        BlockingReader::open_source(BlockingSource::stream(Cursor::new(&raw)), Limits::default())
-            .unwrap();
+        BlockingReader::open(BlockingSource::stream(Cursor::new(&raw)), Limits::default()).unwrap();
     let packet = reader.next_typed_packet(&cancel).unwrap().unwrap();
     let extensions = finish_mapping(
         packet
@@ -341,7 +335,7 @@ fn codec_state_has_exact_owned_bytes_and_preserves_initial_track_evidence() {
         + timestamp.len() as u64;
     let group_data = group_header + (e(0xa0, &body).len() - body.len()) as u64;
     let state_header = group_data + (block().len() + e(0xec, &vec![0; 128 * 1024]).len()) as u64;
-    let mut reader = BlockingReader::open_source_in(
+    let mut reader = BlockingReader::open_in(
         BlockingSource::stream(Cursor::new(raw)),
         Limits::default(),
         &pool,
@@ -417,8 +411,7 @@ fn default_maximum_prohibits_additions_and_type_zero_conflict_is_not_normalized(
     );
     let raw = file(&mapping, &[e(0xa0, &block())]);
     let mut reader =
-        BlockingReader::open_source(BlockingSource::stream(Cursor::new(raw)), Limits::default())
-            .unwrap();
+        BlockingReader::open(BlockingSource::stream(Cursor::new(raw)), Limits::default()).unwrap();
     let packet = reader
         .next_typed_packet(&AtomicBool::new(false))
         .unwrap()
@@ -456,8 +449,7 @@ fn mapping_fields_are_reported_as_written_without_judging_their_values() {
     );
     let raw = file(&[u(0x55ee, 12), low, short].concat(), &[e(0xa0, &block())]);
     let mut reader =
-        BlockingReader::open_source(BlockingSource::stream(Cursor::new(raw)), Limits::default())
-            .unwrap();
+        BlockingReader::open(BlockingSource::stream(Cursor::new(raw)), Limits::default()).unwrap();
     let packet = reader
         .next_typed_packet(&AtomicBool::new(false))
         .unwrap()
@@ -496,8 +488,7 @@ fn a_repeated_single_occurrence_child_keeps_its_first_occurrence() {
         &[e(0xa0, &group)],
     );
     let mut reader =
-        BlockingReader::open_source(BlockingSource::stream(Cursor::new(raw)), Limits::default())
-            .unwrap();
+        BlockingReader::open(BlockingSource::stream(Cursor::new(raw)), Limits::default()).unwrap();
     let packet = reader
         .next_typed_packet(&AtomicBool::new(false))
         .unwrap()
@@ -579,11 +570,14 @@ fn state_revisions_are_track_local_and_do_not_change_parser_generation_or_clocks
         configurations[2].initialization(1).unwrap().data,
         b"audio-new"
     );
-    for event in &events {
-        if let Event::Packet(packet) = event {
-            assert_eq!(packet.packet.pts_ns, Some(7_000_000));
-        }
-    }
+    let packets: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Packet(packet) => Some((packet.packet.track, packet.packet.pts_ns)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(packets, [(0, Some(7_000_000)), (1, Some(7_000_000))]);
 }
 
 fn finish_mapping(
@@ -608,7 +602,11 @@ fn epoch_fixture(indexed: bool, forged: u8) -> Vec<u8> {
             0x114d9b74,
             &e(
                 0x4dbb,
-                &[u(0x53ab, 0x1c53bb6b), u(0x53ac, position)].concat(),
+                &[
+                    e(0x53ab, &0x1c53bb6b_u32.to_be_bytes()),
+                    u(0x53ac, position),
+                ]
+                .concat(),
             ),
         )
     };
@@ -706,8 +704,8 @@ fn epoch_fixture(indexed: bool, forged: u8) -> Vec<u8> {
 fn plain_and_preroll_seek_reconstruct_track_states_at_the_actual_replay_boundary() {
     for indexed in [false, true] {
         for after_eof in [false, true] {
-            let mut reader = BlockingReader::open_seekable(
-                Cursor::new(epoch_fixture(indexed, 0)),
+            let mut reader = BlockingReader::open(
+                Cursor::new(epoch_fixture(indexed, 0)).into(),
                 Limits::default(),
             )
             .unwrap();
@@ -765,23 +763,26 @@ fn plain_and_preroll_seek_reconstruct_track_states_at_the_actual_replay_boundary
 }
 
 #[test]
-fn cue_state_payload_wrong_track_and_false_initial_pointers_are_rejected_before_receipt() {
+fn cue_state_payload_wrong_track_and_false_initial_pointers_fall_back_to_a_scan() {
+    let cancel = AtomicBool::new(false);
     for forged in [1, 2, 3] {
-        let mut reader = BlockingReader::open_seekable(
-            Cursor::new(epoch_fixture(true, forged)),
+        let mut reader = BlockingReader::open(
+            Cursor::new(epoch_fixture(true, forged)).into(),
             Limits::default(),
         )
         .unwrap();
-        let result = reader.seek_previous(0, 25_000_000, &AtomicBool::new(false));
-        assert!(
-            matches!(
-                result,
-                Err(Error::Invalid(
-                    "cue CodecState does not match referenced block"
-                ))
-            ),
-            "forged pointer kind {forged}: {result:?}"
-        );
+        let receipt = reader.seek_previous(0, 25_000_000, &cancel).unwrap();
+        assert!(!receipt.used_index, "forged pointer kind {forged}");
+        assert_eq!(receipt.actual_ns, 20_000_000);
+        let packet = reader.next_typed_packet(&cancel).unwrap().unwrap();
+        assert_eq!(packet.packet.data.as_ref(), b"2");
+        for (track, state) in [(0, b"video-A"), (1, b"audio-A")] {
+            assert_eq!(
+                packet.configuration.initialization(track).unwrap().data,
+                state,
+                "the states come from the source, not from the Cue"
+            );
+        }
     }
 }
 
@@ -795,8 +796,7 @@ fn compatibility_packet_shape_explicitly_refuses_side_data_instead_of_discarding
         )],
     );
     let mut reader =
-        BlockingReader::open_source(BlockingSource::stream(Cursor::new(raw)), Limits::default())
-            .unwrap();
+        BlockingReader::open(BlockingSource::stream(Cursor::new(raw)), Limits::default()).unwrap();
     assert!(matches!(
         reader.next_packet(&AtomicBool::new(false)),
         Err(Error::Unsupported(
@@ -809,13 +809,13 @@ fn compatibility_packet_shape_explicitly_refuses_side_data_instead_of_discarding
 fn malformed_mapping_name_rejects_the_entire_initial_configuration_transaction() {
     let mapping = e(
         0x41e4,
-        &[u(0x41f0, 4), u(0x41e7, 1), e(0x41a4, b"bad\0tail")].concat(),
+        &[u(0x41f0, 4), u(0x41e7, 1), e(0x41a4, b"bad\x01\0tail")].concat(),
     );
     let raw = file(&[u(0x55ee, 4), mapping].concat(), &[e(0xa0, &block())]);
     let mut events = Vec::new();
     assert!(matches!(
         drive(&raw, false, &mut events),
-        Err(Error::Invalid("metadata string terminator"))
+        Err(Error::Invalid("ASCII metadata"))
     ));
     assert!(
         !events
@@ -843,8 +843,7 @@ fn unknown_more_children_preserve_scope_and_cannot_become_a_group_codec_state() 
         )],
     );
     let mut reader =
-        BlockingReader::open_source(BlockingSource::stream(Cursor::new(raw)), Limits::default())
-            .unwrap();
+        BlockingReader::open(BlockingSource::stream(Cursor::new(raw)), Limits::default()).unwrap();
     let packet = reader
         .next_typed_packet(&AtomicBool::new(false))
         .unwrap()
@@ -901,8 +900,7 @@ fn initial_private_encoding_does_not_imply_codec_state_or_additional_encoding() 
     ]
     .concat());
     let mut reader =
-        BlockingReader::open_source(BlockingSource::stream(Cursor::new(raw)), Limits::default())
-            .unwrap();
+        BlockingReader::open(BlockingSource::stream(Cursor::new(raw)), Limits::default()).unwrap();
     let packet = reader
         .next_typed_packet(&AtomicBool::new(false))
         .unwrap()
@@ -931,7 +929,11 @@ fn initial_epoch_fixture(video_state: bool, false_zero: bool) -> (Vec<u8>, usize
             0x114d9b74,
             &e(
                 0x4dbb,
-                &[u(0x53ab, 0x1c53bb6b), u(0x53ac, position)].concat(),
+                &[
+                    e(0x53ab, &0x1c53bb6b_u32.to_be_bytes()),
+                    u(0x53ac, position),
+                ]
+                .concat(),
             ),
         )
     };
@@ -1022,7 +1024,7 @@ fn whole_first_cluster_replay_restores_all_tracks_without_a_second_input_pass() 
         for after_eof in [false, true] {
             let (raw, first_cluster_bytes, index_bytes) = initial_epoch_fixture(video_state, false);
             let mut reader =
-                BlockingReader::open_seekable(Cursor::new(raw), Limits::default()).unwrap();
+                BlockingReader::open(Cursor::new(raw).into(), Limits::default()).unwrap();
             if after_eof {
                 while reader.next_typed_packet(&cancel).unwrap().is_some() {}
             }
@@ -1063,16 +1065,13 @@ fn whole_first_cluster_replay_restores_all_tracks_without_a_second_input_pass() 
         }
     }
     let (raw, _, _) = initial_epoch_fixture(true, true);
-    let mut reader = BlockingReader::open_seekable(Cursor::new(raw), Limits::default()).unwrap();
+    let mut reader = BlockingReader::open(Cursor::new(raw).into(), Limits::default()).unwrap();
+    let receipt = reader.seek_for_playback(0, 5_000_000, &cancel).unwrap();
     assert!(
-        matches!(
-            reader.seek_for_playback(0, 5_000_000, &cancel),
-            Err(Error::Invalid(
-                "cue CodecState does not match referenced block"
-            ))
-        ),
-        "a false initial-state Cue is still invalid in the first Cluster"
+        !receipt.used_index && receipt.replays_from_start,
+        "a false initial-state Cue is refuted in the first Cluster"
     );
+    assert_eq!(receipt.actual_ns, 5_000_000);
 }
 
 // Independently packed App 4 control with one window and a 2 × 3 peak grid.
@@ -1136,10 +1135,7 @@ fn hdr10_plus_preserves_wire_values_and_borrowed_grid() {
 #[test]
 fn implicit_vp9_hdr10_plus_admission_is_bound_to_the_webm_track() {
     use triergon_core::OwnedInputBytes;
-    use triergon_matroska::{
-        PayloadOwnership,
-        compat::{block_additions, block_additions::BlockAdditionContainer::WebM},
-    };
+    use triergon_matroska::{DocType::WebM, PayloadOwnership, compat::block_additions};
     let cancel = AtomicBool::new(false);
     for (doctype, codec, maximum, profile, admitted) in [
         (b"webm".as_slice(), b"V_VP9".as_slice(), None, true, true),
@@ -1178,13 +1174,50 @@ fn implicit_vp9_hdr10_plus_admission_is_bound_to_the_webm_track() {
         ]
         .concat();
         let pool = Budget::new(256 * 1024).unwrap();
+        if admitted {
+            let root = Bytes::copy_from_slice(&pool, &data).unwrap();
+            let options =
+                block_additions::reader_options(triergon_matroska::ReaderOptions::for_immutable(
+                    root.clone(),
+                    Limits::default(),
+                    64,
+                ));
+            let mut push = Reader::with_options(&pool, SourceId(29), options).unwrap();
+            let packet = (0..128)
+                .find_map(
+                    |_| match push.step(&mut WorkBudget::new(8192), &cancel).unwrap() {
+                        Step::NeedInput(request) => {
+                            let at = usize::try_from(request.offset).unwrap();
+                            let end = root.len().min(at + request.maximum);
+                            let bytes = root.slice(at..end).unwrap();
+                            let window = InputWindow::new(
+                                request.source,
+                                request.token,
+                                request.offset,
+                                bytes,
+                            )
+                            .unwrap();
+                            push.provide(&window).unwrap();
+                            None
+                        }
+                        Step::Ready(Event::Packet(packet)) => Some(packet),
+                        Step::Ready(_) | Step::Yield => None,
+                        other => panic!("unexpected immutable input step: {other:?}"),
+                    },
+                )
+                .expect("immutable WebM packet");
+            assert_eq!(
+                packet.group.unwrap().additions().next().unwrap().data(),
+                HDR10_PLUS
+            );
+        }
         let source = OwnedInputBytes::try_from_vec(&pool, data).unwrap();
         let source = if profile {
             block_additions::owned_source(source)
         } else {
             BlockingSource::owned(source)
         };
-        let mut reader = BlockingReader::open_source_in(
+        let mut reader = BlockingReader::open_in(
             source.with_payload_ownership(PayloadOwnership::SharedBounded),
             Limits::default(),
             &pool,
@@ -1225,12 +1258,11 @@ fn implicit_vp9_hdr10_plus_admission_is_bound_to_the_webm_track() {
 }
 
 #[test]
-fn control_ordinary_group_keeps_initial_private_and_timestamp() {
+fn ordinary_group_keeps_initial_private_and_timestamp() {
     let raw = file(&[], &[e(0xa0, &block())]);
     let cancel = AtomicBool::new(false);
     let mut reader =
-        BlockingReader::open_source(BlockingSource::stream(Cursor::new(raw)), Limits::default())
-            .unwrap();
+        BlockingReader::open(BlockingSource::stream(Cursor::new(raw)), Limits::default()).unwrap();
     let packet = reader.next_typed_packet(&cancel).unwrap().unwrap();
     assert_eq!(packet.packet.data.as_ref(), b"V");
     assert_eq!(packet.packet.pts_ns, Some(7_000_000));
@@ -1285,6 +1317,15 @@ fn unknown_addition_kind_and_default_id_do_not_discard_the_block() {
             .collect();
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].packet.data.as_ref(), b"V");
+        let group = packets[0].group.as_ref().unwrap();
+        let additions: Vec<_> = group
+            .additions()
+            .map(|entry| (entry.id(), entry.data()))
+            .collect();
+        assert_eq!(
+            additions,
+            [(1, b"default".as_slice()), (4, b"opaque-4".as_slice())]
+        );
     }
 }
 #[test]

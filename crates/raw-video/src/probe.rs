@@ -1,27 +1,29 @@
-//! Bounded playback format selection over one source and retained prefix.
+//! Bounded Annex B and optional container signature detection over a retained prefix.
 
 use super::RawVideoSource;
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_bitstream::nonzero_prefix_len;
+use triergon_core::signature::{
+    self, CAPTURE_SIGNATURE_BYTES, Container, Policy, Selection, TransportSync,
+    select_displaced_transport,
+};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, Result,
-    SourceCapabilities, SourceId, Step, WorkBudget, nonzero_prefix_len,
+    SourceCapabilities, SourceId, Step, WorkBudget,
 };
 use triergon_framing::nal::{Codec, NalHeader, RawAnnexBLimits, RawAnnexBReader};
-use triergon_playback::{
-    Format,
-    probe::{CONTAINER_SIGNATURE_BYTES, SelectedInput, detect_container, detect_container_whole},
-};
-
+use triergon_framing::{avc, hevc};
 const MAXIMUM_PROBE_WINDOW: usize = 4096;
+const CONTAINER_SIGNATURE_BYTES: usize = TransportSync::M2ts192.prefix_len();
+const MINIMUM_TRANSPORT_SIGNATURE_BYTES: usize = 189;
 
 /// Bounds of a raw video probe.
 #[derive(Clone, Copy, Debug)]
 pub struct RawVideoProbeLimits {
-    /// The most prefix bytes read and retained (64 KiB by default); nonzero, and for a
-    /// [`PlaybackProbe`] at least `CONTAINER_SIGNATURE_BYTES`.
+    /// The most prefix bytes read and retained (64 KiB by default); nonzero.
     pub maximum_bytes: usize,
-    /// The most NAL units scanned before the probe fails with `Limit` (64 by default);
+    /// The most NAL units scanned before the probe fails with `Policy` (64 by default);
     /// nonzero.
     pub maximum_nals: usize,
 }
@@ -35,22 +37,26 @@ impl Default for RawVideoProbeLimits {
     }
 }
 
-/// One step of a [`RawVideoProbe`].
+/// A probe's next input request or selection.
+// Returning core Step raises gated raw reads by 2.71% with backpressure and 2.92% without.
 #[derive(Debug)]
-pub enum RawVideoProbeStep {
-    /// The source is pending on this request: advance again once it can reply.
+pub enum ProbeStep<T> {
+    /// The source is pending on this request.
     NeedInput(InputRequest),
-    /// The work budget ran out: advance again with more work.
+    /// Continue detection with more work.
     Yield,
-    /// The prefix identifies this codec: call `finish`.
-    Detected(Codec),
+    /// The retained prefix identifies this input.
+    Detected(T),
 }
+
+/// One step of a [`RawVideoProbe`].
+pub type RawVideoProbeStep = ProbeStep<Codec>;
 
 /// Selects one codec from ordered parameter sets and a compatible slice
 /// prefix. The actual read prefix is replayed to the selected raw reader.
 #[derive(Debug)]
 pub struct RawVideoProbe<S: Source> {
-    driver: ProbeDriver<S>,
+    driver: SignatureProbe<S>,
     reader_limits: RawAnnexBLimits,
 }
 
@@ -66,14 +72,14 @@ impl<S: Source> RawVideoProbe<S> {
         reader_limits: RawAnnexBLimits,
     ) -> Result<Self> {
         Ok(Self {
-            driver: ProbeDriver::new(
+            driver: SignatureProbe::new(
                 pool,
                 id,
                 caps,
                 reader_limits.nal.maximum_input_window,
                 source,
                 limits,
-                ProbeMode::Raw,
+                None,
             )?,
             reader_limits,
         })
@@ -81,7 +87,7 @@ impl<S: Source> RawVideoProbe<S> {
 
     /// Reads and scans the prefix within `work`. Fails with `Unsupported` when no AVC
     /// or HEVC signature appears within `maximum_bytes` or before the source ends, and
-    /// with `Limit` after `maximum_nals` NAL units. A failure other than backpressure or
+    /// with `Policy` after `maximum_nals` NAL units. A failure other than backpressure or
     /// allocation closes the probe.
     pub fn advance(
         &mut self,
@@ -89,76 +95,57 @@ impl<S: Source> RawVideoProbe<S> {
         cancel: &AtomicBool,
     ) -> Result<RawVideoProbeStep> {
         Ok(match self.driver.advance(work, cancel)? {
-            PlaybackProbeStep::NeedInput(request) => RawVideoProbeStep::NeedInput(request),
-            PlaybackProbeStep::Yield => RawVideoProbeStep::Yield,
-            PlaybackProbeStep::Detected(PlaybackInputKind::RawVideo(codec)) => {
+            SignatureStep::NeedInput(request) => RawVideoProbeStep::NeedInput(request),
+            SignatureStep::Yield => RawVideoProbeStep::Yield,
+            SignatureStep::Detected(InputSignature::RawVideo(codec)) => {
                 RawVideoProbeStep::Detected(codec)
             }
-            PlaybackProbeStep::Detected(PlaybackInputKind::Container(_)) => {
-                // A typed signature policy that eliminates this arm raises probe counts by 0.81%.
-                return Err(Error::Invalid("raw probe selected a container"));
+            SignatureStep::Detected(InputSignature::Container(_)) => {
+                // Specializing the signature policy raises probe views by 0.81% and gated raw reads by 0.013%.
+                return Err(Error::Internal("raw probe selected a container"));
             }
         })
     }
 
     /// Replays the prefix into the selected reader. Fails with `Invalid` before
-    /// detection. Allocation pressure leaves the prefix and source retryable.
+    /// detection and `Closed` after failure or handoff. Allocation pressure
+    /// leaves the prefix and source retryable.
     pub fn finish(&mut self) -> Result<RawVideoSource<ProbeReplay<S>>> {
-        let Some(PlaybackInputKind::RawVideo(codec)) = self.driver.detected else {
-            return Err(Error::Invalid("raw video probe not ready"));
-        };
-        self.driver.finish_raw(codec, self.reader_limits)
+        self.driver.finish_raw(self.reader_limits)
     }
 }
 
-/// The kind of input a [`PlaybackProbe`] found.
+/// Signature identified by a [`SignatureProbe`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlaybackInputKind {
-    /// A Matroska, MP4 or transport stream container.
-    Container(Format),
+pub enum InputSignature {
+    /// A container matched by the configured policy.
+    Container(Container),
     /// Raw Annex B video of this codec.
     RawVideo(Codec),
 }
 
-/// One step of a [`PlaybackProbe`].
+/// One step of a [`SignatureProbe`].
+pub type SignatureStep = ProbeStep<InputSignature>;
+
+/// Detects raw Annex B and optionally container signatures over the same retained input.
+/// The source continues through a replay of every byte consumed by detection.
 #[derive(Debug)]
-pub enum PlaybackProbeStep {
-    /// The source is pending on this request: advance again once it can reply.
-    NeedInput(InputRequest),
-    /// The work budget ran out: advance again with more work.
-    Yield,
-    /// The input kind is known: call `finish`.
-    Detected(PlaybackInputKind),
+pub struct SignatureProbe<S: Source> {
+    source: Option<SourceOwner<S>>,
+    input: InputCursor,
+    prefix: BudgetVec<u8>,
+    scan: Signatures,
+    scanned: usize,
+    detected: Option<InputSignature>,
+    limits: RawVideoProbeLimits,
+    window: usize,
+    container_policy: Option<&'static Policy>,
+    end: Option<u64>,
 }
 
-/// The selected input. It replays the probed prefix, then reads on from the source.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the selected reader is held inline: boxing it adds an uncharged allocation"
-)]
-#[derive(Debug)]
-pub enum PlaybackInput<S: Source> {
-    /// A container input for the playback engine.
-    Container(SelectedInput<ProbeReplay<S>>),
-    /// A raw Annex B input.
-    RawVideo {
-        /// The codec its first parameter sets and slice belong to.
-        codec: Codec,
-        /// The raw source, from byte zero.
-        source: RawVideoSource<ProbeReplay<S>>,
-    },
-}
-
-/// Detects container or Annex B input within a retained prefix.
-#[derive(Debug)]
-pub struct PlaybackProbe<S: Source> {
-    driver: ProbeDriver<S>,
-}
-
-impl<S: Source> PlaybackProbe<S> {
-    /// A probe over `source`; `window` is the input window of a selected container
-    /// input. Fails with `Invalid` when a limit is zero or `limits.maximum_bytes` is
-    /// below `CONTAINER_SIGNATURE_BYTES`.
+impl<S: Source> SignatureProbe<S> {
+    /// A probe of `source` using windows up to `window` bytes. Fails with `Invalid`
+    /// for zero limits or when container detection is enabled with fewer than 389 bytes.
     pub fn new(
         pool: &Budget,
         id: SourceId,
@@ -166,91 +153,13 @@ impl<S: Source> PlaybackProbe<S> {
         window: usize,
         source: S,
         limits: RawVideoProbeLimits,
-    ) -> Result<Self> {
-        Ok(Self {
-            driver: ProbeDriver::new(pool, id, caps, window, source, limits, ProbeMode::Playback)?,
-        })
-    }
-
-    /// Reads and scans the prefix within `work`: container signatures first, then raw
-    /// Annex B parameter sets. Fails as [`RawVideoProbe::advance`] does.
-    pub fn advance(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<PlaybackProbeStep> {
-        self.driver.advance(work, cancel)
-    }
-
-    /// Hands over the source with the probed prefix replayed, as a container input or
-    /// as a raw source read with `raw_limits`. Fails with `Invalid` before detection
-    /// and with `Closed` after a failure or an earlier `finish`.
-    pub fn finish(&mut self, raw_limits: RawAnnexBLimits) -> Result<PlaybackInput<S>> {
-        let selection = self
-            .driver
-            .detected
-            .ok_or(Error::Invalid("playback probe not ready"))?;
-        match selection {
-            PlaybackInputKind::Container(format) => {
-                let driver = &mut self.driver;
-                let input = InputCursor::new(
-                    driver.input.budget(),
-                    driver.input.source(),
-                    driver.input.capabilities(),
-                    driver.window,
-                )?;
-                let source = SourceOwner::new(driver.take_replay()?);
-                Ok(PlaybackInput::Container(SelectedInput {
-                    input,
-                    source,
-                    format,
-                }))
-            }
-            PlaybackInputKind::RawVideo(codec) => Ok(PlaybackInput::RawVideo {
-                codec,
-                source: self.driver.finish_raw(codec, raw_limits)?,
-            }),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ProbeMode {
-    Raw,
-    Playback,
-}
-
-#[derive(Debug)]
-struct ProbeDriver<S: Source> {
-    source: Option<SourceOwner<S>>,
-    input: InputCursor,
-    prefix: BudgetVec<u8>,
-    scan: Signatures,
-    scanned: usize,
-    detected: Option<PlaybackInputKind>,
-    limits: RawVideoProbeLimits,
-    window: usize,
-    container_pending: bool,
-    end: Option<u64>,
-    failed: bool,
-}
-
-impl<S: Source> ProbeDriver<S> {
-    fn new(
-        pool: &Budget,
-        id: SourceId,
-        caps: SourceCapabilities,
-        window: usize,
-        source: S,
-        limits: RawVideoProbeLimits,
-        mode: ProbeMode,
+        container_policy: Option<&'static Policy>,
     ) -> Result<Self> {
         let source = SourceOwner::new(source);
         if limits.maximum_bytes == 0 || limits.maximum_nals == 0 {
             return Err(Error::Invalid("zero raw video probe limit"));
         }
-        let container_pending = mode == ProbeMode::Playback;
-        if container_pending && limits.maximum_bytes < CONTAINER_SIGNATURE_BYTES {
+        if container_policy.is_some() && limits.maximum_bytes < CONTAINER_SIGNATURE_BYTES {
             return Err(Error::Invalid(
                 "playback probe byte bound below container signature",
             ));
@@ -264,38 +173,38 @@ impl<S: Source> ProbeDriver<S> {
             detected: None,
             limits,
             window,
-            container_pending,
+            container_policy,
             end: None,
-            failed: false,
         })
     }
 
-    fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PlaybackProbeStep> {
-        if self.failed || self.source.is_none() {
+    /// Advance within `work`. Container signatures, when configured, take precedence
+    /// over raw Annex B. A failure other than backpressure or allocation closes the probe.
+    pub fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<SignatureStep> {
+        if self.source.is_none() {
             return Err(Error::Closed);
         }
         let result = self.read(work, cancel);
         if result.is_err() && !matches!(result, Err(Error::Backpressure { .. } | Error::Allocation))
         {
-            self.failed = true;
             self.prefix = BudgetVec::new(self.input.budget());
             self.source.take();
         }
         result
     }
 
-    fn read(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PlaybackProbeStep> {
+    fn read(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<SignatureStep> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             if let Some(kind) = self.detected {
-                return Ok(PlaybackProbeStep::Detected(kind));
+                return Ok(SignatureStep::Detected(kind));
             }
             // Drain the entire accepted window before choosing a codec. A
             // forward-only source already supplied its suffix as well.
             if work.remaining() == 0 {
-                return Ok(PlaybackProbeStep::Yield);
+                return Ok(SignatureStep::Yield);
             }
             let buffered = self.input.buffered().len();
             if buffered != 0 {
@@ -305,21 +214,31 @@ impl<S: Source> ProbeDriver<S> {
                     .read_append(&mut self.prefix, buffered, work, cancel)?
                 {
                     Step::Ready(_) if self.input.buffered().is_empty() => continue,
-                    Step::Ready(_) | Step::Yield => return Ok(PlaybackProbeStep::Yield),
+                    Step::Ready(_) | Step::Yield => return Ok(SignatureStep::Yield),
                     Step::NeedInput(_) | Step::End(_) => {
                         return Err(Error::Invalid("raw video probe lost buffered input"));
                     }
                 }
             }
-            if self.container_pending {
-                if let Some(format) = detect_container(self.prefix.as_slice())? {
-                    self.detected = Some(PlaybackInputKind::Container(format));
+            if let Some(policy) = self.container_policy {
+                if self.prefix.len() >= 4
+                    && let Some(format) =
+                        detect_container_signature(self.prefix.as_slice(), policy, false)?
+                {
+                    self.detected = Some(InputSignature::Container(format));
                     continue;
                 }
-                self.container_pending =
-                    self.prefix.len() < CONTAINER_SIGNATURE_BYTES && self.end.is_none();
+                if self.prefix.len() >= CAPTURE_SIGNATURE_BYTES.min(self.limits.maximum_bytes)
+                    || self.end.is_some()
+                    // At 389 bytes every possible second sync is already in range.
+                    || (self.prefix.len() == CONTAINER_SIGNATURE_BYTES
+                        && select_displaced_transport(self.prefix.as_slice(), policy.transport_tie)
+                            == Selection::Unrecognised)
+                {
+                    self.container_policy = None;
+                }
             }
-            if !self.container_pending && self.scanned < self.prefix.len() {
+            if self.container_policy.is_none() && self.scanned < self.prefix.len() {
                 // One work unit per scanned byte, as many as the budget allows.
                 let pending = &self.prefix.as_slice()[self.scanned..];
                 let allowed = usize::try_from(work.remaining())
@@ -330,7 +249,7 @@ impl<S: Source> ProbeDriver<S> {
                     .scan(&pending[..allowed], self.limits.maximum_nals)?;
                 work.take(scanned as u64);
                 self.scanned += scanned;
-                self.detected = codec.map(PlaybackInputKind::RawVideo);
+                self.detected = codec.map(InputSignature::RawVideo);
                 continue;
             }
             if self.end.is_some() {
@@ -344,11 +263,12 @@ impl<S: Source> ProbeDriver<S> {
             }
             let mut request = self.input.request();
             request.maximum = request.maximum.min(left);
-            if self.container_pending {
+            if self.container_policy.is_some() {
                 let next = match self.prefix.len() {
                     0..=3 => 4,
                     4..=7 => 8,
-                    _ => CONTAINER_SIGNATURE_BYTES,
+                    8..CONTAINER_SIGNATURE_BYTES => CONTAINER_SIGNATURE_BYTES,
+                    _ => CAPTURE_SIGNATURE_BYTES,
                 };
                 request.maximum = request.maximum.min(next - self.prefix.len());
             }
@@ -364,16 +284,18 @@ impl<S: Source> ProbeDriver<S> {
             }
             let ended = matches!(reply, SourceReply::End { .. });
             if !reply.provide_to(&mut self.input)? {
-                return Ok(PlaybackProbeStep::NeedInput(request));
+                return Ok(SignatureStep::NeedInput(request));
             }
             if ended {
-                if !self.container_pending {
+                let Some(policy) = self.container_policy.take() else {
                     return Err(Error::Unsupported("raw video signature absent at EOF"));
-                }
+                };
                 self.end = Some(self.input.position());
-                self.container_pending = false;
-                self.detected = detect_container_whole(self.prefix.as_slice())?
-                    .map(PlaybackInputKind::Container);
+                if self.prefix.len() >= MINIMUM_TRANSPORT_SIGNATURE_BYTES {
+                    self.detected =
+                        detect_container_signature(self.prefix.as_slice(), policy, true)?
+                            .map(InputSignature::Container);
+                }
             }
         }
     }
@@ -407,14 +329,41 @@ impl<S: Source> ProbeDriver<S> {
             })
     }
 
-    fn finish_raw(
-        &mut self,
-        codec: Codec,
-        limits: RawAnnexBLimits,
-    ) -> Result<RawVideoSource<ProbeReplay<S>>> {
+    /// The selected kind, once detection has succeeded. Fails with `Closed`
+    /// after failure or handoff.
+    pub fn detected(&self) -> Result<Option<InputSignature>> {
         if self.source.is_none() {
             return Err(Error::Closed);
         }
+        Ok(self.detected)
+    }
+
+    /// Opens a detected container at offset zero, replaying the retained prefix.
+    /// Fails with `Invalid` before container detection or `Closed` after failure
+    /// or handoff.
+    pub fn finish_container(&mut self) -> Result<(InputCursor, ProbeReplay<S>)> {
+        if !matches!(self.detected()?, Some(InputSignature::Container(_))) {
+            return Err(Error::Invalid("container signature not detected"));
+        }
+        let input = InputCursor::new(
+            self.input.budget(),
+            self.input.source(),
+            self.input.capabilities(),
+            self.window,
+        )?;
+        Ok((input, self.take_replay()?))
+    }
+
+    /// Opens the detected raw codec from offset zero. Fails with `Invalid` before
+    /// raw detection or `Closed` after failure or handoff. Allocation pressure
+    /// keeps the source.
+    pub fn finish_raw(
+        &mut self,
+        limits: RawAnnexBLimits,
+    ) -> Result<RawVideoSource<ProbeReplay<S>>> {
+        let Some(InputSignature::RawVideo(codec)) = self.detected()? else {
+            return Err(Error::Invalid("raw video probe not ready"));
+        };
         let reader = RawAnnexBReader::new(
             self.input.budget(),
             codec,
@@ -426,9 +375,6 @@ impl<S: Source> ProbeDriver<S> {
     }
 
     fn take_replay(&mut self) -> Result<ProbeReplay<S>> {
-        if self.source.is_none() {
-            return Err(Error::Closed);
-        }
         let prefix = std::mem::replace(&mut self.prefix, BudgetVec::new(self.input.budget()));
         let prefix = match prefix.freeze() {
             Ok(prefix) => prefix,
@@ -443,6 +389,35 @@ impl<S: Source> ProbeDriver<S> {
             end: self.end,
             source: self.source.take().ok_or(Error::Closed)?,
         })
+    }
+}
+
+/// The container that matches `policy`, or `None` for an inconclusive prefix.
+/// Set `whole` at physical EOF to permit a short transport signature.
+/// Fails with `Invalid` if the transport spacings tie under the policy.
+// Inlining detection into the Annex B scan raises its instruction count by 0.07–0.10%.
+#[inline(never)]
+pub fn detect_container_signature(
+    bytes: &[u8],
+    policy: &Policy,
+    whole: bool,
+) -> Result<Option<Container>> {
+    let selection = if whole {
+        signature::select_whole(bytes, policy)
+    } else {
+        signature::select(bytes, policy)
+    };
+    let selection = if selection == Selection::Unrecognised
+        && (whole || bytes.len() >= CAPTURE_SIGNATURE_BYTES)
+    {
+        select_displaced_transport(bytes, policy.transport_tie)
+    } else {
+        selection
+    };
+    match selection {
+        Selection::Container(container) => Ok(Some(container)),
+        Selection::Ambiguous => Err(Error::Invalid("ambiguous transport signature")),
+        Selection::Need(_) | Selection::Unrecognised => Ok(None),
     }
 }
 
@@ -478,7 +453,7 @@ impl<S: Source> Source for ProbeReplay<S> {
             let end = start + request.maximum.min(prefix.len() - start);
             return Ok(SourceReply::Data(InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 request.offset,
                 prefix.slice(start..end)?,
             )?));
@@ -490,7 +465,7 @@ impl<S: Source> Source for ProbeReplay<S> {
             }
             return Ok(SourceReply::End {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
             });
         }
         self.source.poll(request, work, cancel)
@@ -541,16 +516,32 @@ impl Head {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+enum AvcSignature {
+    #[default]
+    None = 0,
+    Sps = 1,
+    Pps = 2,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+enum HevcSignature {
+    #[default]
+    None = 0,
+    Vps = 1,
+    Sps = 2,
+    Pps = 3,
+}
+
 #[derive(Debug, Default)]
 struct Signatures {
     zeros: usize,
     count: usize,
     head: Option<Head>,
-    avc_sps: bool,
-    avc_pps: bool,
-    hevc_vps: bool,
-    hevc_sps: bool,
-    hevc_pps: bool,
+    avc: AvcSignature,
+    hevc: HevcSignature,
 }
 
 impl Signatures {
@@ -594,10 +585,7 @@ impl Signatures {
             }
             self.count = self.count.checked_add(1).ok_or(Error::Overflow)?;
             if self.count > maximum_nals {
-                return Err(Error::Limit {
-                    requested: self.count,
-                    maximum: maximum_nals,
-                });
+                return Err(nal_count_limit());
             }
             self.head = Some(Head::default());
             return Ok(None);
@@ -617,21 +605,24 @@ impl Signatures {
         }
         head.push(byte)?;
         if head.len <= 5 {
-            if self.avc_pps
+            if self.avc == AvcSignature::Pps
                 && head.len >= 2
                 && matches!(
                     head.header(Codec::Avc),
                     Some(NalHeader::Avc {
-                        nal_unit_type: 1 | 5,
+                        nal_unit_type: avc::SLICE | avc::IDR,
                         ..
                     })
                 )
             {
                 return Ok(Some(Codec::Avc));
             }
-            if self.hevc_pps
+            if self.hevc == HevcSignature::Pps
                 && head.len >= 3
-                && matches!(head.hevc_base_header(), Some((0..=9, _) | (16..=21, 1)))
+                && matches!(
+                    head.hevc_base_header(),
+                    Some((0..=hevc::RASL_R, _) | (hevc::BLA_W_LP..=hevc::CRA, 1))
+                )
                 && head.prefix[2] & 0x80 != 0
             {
                 return Ok(Some(Codec::Hevc));
@@ -650,28 +641,41 @@ impl Signatures {
         }) = head.header(Codec::Avc)
         {
             match nal_unit_type {
-                7 if head.len >= 5 && head.prefix[1] != 0 && head.prefix[2] & 3 == 0 => {
-                    self.avc_sps = true;
+                avc::SPS if head.len >= 5 && head.prefix[1] != 0 && head.prefix[2] & 3 == 0 => {
+                    self.avc = self.avc.max(AvcSignature::Sps);
                 }
-                8 if self.avc_sps && head.len >= 2 => self.avc_pps = true,
+                avc::PPS if self.avc >= AvcSignature::Sps && head.len >= 2 => {
+                    self.avc = AvcSignature::Pps;
+                }
                 _ => {}
             }
         }
         // H.265 7.4.2.2 requires temporal id zero on VPS/SPS. PPS
         // can carry a greater temporal id than the following picture.
         match head.hevc_base_header() {
-            Some((32, 1)) if head.len >= 3 => self.hevc_vps = true,
-            Some((33, 1)) if self.hevc_vps && head.len >= 4 => self.hevc_sps = true,
-            Some((34, _)) if self.hevc_sps && head.len >= 3 => self.hevc_pps = true,
+            Some((hevc::VPS, 1)) if head.len >= 3 => self.hevc = self.hevc.max(HevcSignature::Vps),
+            Some((hevc::SPS, 1)) if self.hevc >= HevcSignature::Vps && head.len >= 4 => {
+                self.hevc = self.hevc.max(HevcSignature::Sps);
+            }
+            Some((hevc::PPS, _)) if self.hevc >= HevcSignature::Sps && head.len >= 3 => {
+                self.hevc = HevcSignature::Pps;
+            }
             _ => {}
         }
-        if self.avc_pps && self.hevc_pps {
+        if self.avc == AvcSignature::Pps && self.hevc == HevcSignature::Pps {
             return Err(Error::Invalid(
                 "ambiguous raw Annex B parameter-set signatures",
             ));
         }
         Ok(())
     }
+}
+
+// Keep construction of the count refusal out of the per-byte signature scan.
+#[cold]
+#[inline(never)]
+fn nal_count_limit() -> Error {
+    Error::Policy("raw video probe NAL count")
 }
 
 #[cfg(test)]

@@ -19,35 +19,14 @@ const INVENTORY: &str = "harness/fate/transport-coverage.json";
 const OBSERVATION_CONTRACT: &str = "harness/fate/transport-observations-contract.json";
 const REVISION: &str = "d32b387f2b0a484599d4587d651891f0c63c4238";
 
-fn text<'a>(value: &'a Value, key: &str) -> R<&'a str> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing {key}"))
-}
-fn array<'a>(value: &'a Value, key: &str) -> R<&'a [Value]> {
-    value
-        .get(key)
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("missing {key}"))
-}
-fn strings(value: &Value, key: &str) -> R<Vec<String>> {
-    array(value, key)?
-        .iter()
-        .map(|v| {
-            v.as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("invalid {key}"))
-        })
-        .collect()
-}
 fn relevant(row: &Value) -> R<bool> {
-    Ok(text(row, "status")? == "unmapped"
-        && (text(row, "id")?.contains("mpegts")
-            || strings(row, "definition_files")?
+    Ok(row.text("status")? == "unmapped"
+        && (row.text("id")?.contains("mpegts")
+            || row
+                .texts("definition_files")?
                 .iter()
                 .any(|s| s.contains("mpegts.mak:"))
-            || strings(row, "sample_references")?.iter().any(|s| {
+            || row.texts("sample_references")?.iter().any(|s| {
                 Path::new(s).extension().is_some_and(|extension| {
                     ["ts", "m2ts", "mts"]
                         .iter()
@@ -127,20 +106,20 @@ fn inventory(root: &Path) -> R<Value> {
             ("file", Value::str(path)),
             ("sha256", Value::str(sha256::hex(&raw))),
         ]));
-        for row in array(&index, "cases")? {
+        for row in index.list("cases")? {
             if !relevant(row)? {
                 continue;
             }
-            let id = text(row, "id")?;
+            let id = row.text("id")?;
             classification(id)?;
             let (observed, samples) = rows.entry(id.to_owned()).or_default();
             observed.push(Value::object([
                 ("index", Value::str(path)),
                 ("identity", row.clone()),
             ]));
-            for sample in strings(row, "sample_references")? {
-                if !samples.contains(&sample) {
-                    samples.push(sample);
+            for sample in row.texts("sample_references")? {
+                if !samples.iter().any(|existing| existing == sample) {
+                    samples.push(sample.to_owned());
                 }
             }
         }
@@ -201,9 +180,9 @@ fn inventory(root: &Path) -> R<Value> {
 }
 
 fn pinned_file(root: &Path, spec: &Value) -> R<std::path::PathBuf> {
-    let path = root.join(text(spec, "file")?);
+    let path = root.join(spec.text("file")?);
     let bytes = read_bounded(&path, LIMIT)?;
-    if bytes.len() > LIMIT || sha256::hex(&bytes) != text(spec, "sha256")? {
+    if bytes.len() > LIMIT || sha256::hex(&bytes) != spec.text("sha256")? {
         return Err(format!(
             "missing, oversized or changed pin: {}",
             path.display()
@@ -242,7 +221,7 @@ fn probe_arguments(id: &str) -> R<Vec<String>> {
 fn packet_summary(raw: &[u8], operation: &str) -> R<Value> {
     let value = json::parse_strict(std::str::from_utf8(raw).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    if value.get("operation").and_then(Value::as_str) != Some(operation)
+    if json::string_field(&value, "operation") != Some(operation)
         || value.get("eof") != Some(&Value::Bool(true))
         || value.get("refusal").is_some()
         || value.get("iterations") != Some(&Value::int(1))
@@ -262,30 +241,31 @@ fn packet_summary(raw: &[u8], operation: &str) -> R<Value> {
 /// Reference metadata observations plus unmodified existing transport operations.
 /// The reference outputs are retained even when the candidate refuses the input.
 fn observe(root: &Path, spec: &Value, output: &Path) -> R<()> {
-    let id = text(spec, "id")?;
+    let id = spec.text("id")?;
     let mut probe_args = probe_arguments(id)?;
-    if text(spec, "reference_revision")? != REVISION {
+    if spec.text("reference_revision")? != REVISION {
         return Err("reference revision differs from transport contracts".into());
     }
     let input_spec = spec.get("input").ok_or("missing input pin")?;
-    let sample = text(input_spec, "sample")?;
+    let sample = input_spec.text("sample")?;
     let coverage = inventory(root)?;
-    let row = array(&coverage, "cases")?
+    let row = coverage
+        .list("cases")?
         .iter()
-        .find(|r| text(r, "id").ok() == Some(id))
+        .find(|r| r.text("id").ok() == Some(id))
         .ok_or("identity absent from indexes")?;
-    if !strings(row, "samples")?.iter().any(|s| s == sample) {
+    if !row.texts("samples")?.contains(&sample) {
         return Err("sample is not the indexed original input".into());
     }
     let contract = read_json(&root.join(OBSERVATION_CONTRACT))?;
     let originals = contract
         .get("input_sha256")
         .ok_or("missing original input pins")?;
-    let expected_sha = text(originals, sample)?;
-    if text(input_spec, "sha256")? != expected_sha {
+    let expected_sha = originals.text(sample)?;
+    if input_spec.text("sha256")? != expected_sha {
         return Err("sample hash differs from the original input pin".into());
     }
-    let input_path = root.join(text(input_spec, "file")?);
+    let input_path = root.join(input_spec.text("file")?);
     if !input_path.exists() {
         let url = format!("https://fate-suite.ffmpeg.org/{sample}");
         let bytes = crate::fetch::pinned(
@@ -309,7 +289,7 @@ fn observe(root: &Path, spec: &Value, output: &Path) -> R<()> {
         .get("reference_build")
         .ok_or("missing reference_build pin")?;
     let build = read_json(&pinned_file(root, build_pin)?)?;
-    if text(&build, "revision")? != REVISION {
+    if build.text("revision")? != REVISION {
         return Err("reference build revision changed".into());
     }
     pins.push(build_pin);
@@ -319,7 +299,8 @@ fn observe(root: &Path, spec: &Value, output: &Path) -> R<()> {
         binaries.push(pinned_file(root, pin)?);
         pins.push(pin);
     }
-    let program = text(spec, "program")?
+    let program = spec
+        .text("program")?
         .parse::<u16>()
         .map_err(|e| e.to_string())?;
     if program == 0 {
@@ -539,9 +520,9 @@ printf '{"operation":"%s","iterations":1,"packets":2,"bytes":8,"digest":19,"eof"
         .unwrap();
         assert!(observe(&root, &spec, &output).is_err());
         let observation = read_json(&output.join("observations.json")).unwrap();
-        assert_eq!(array(&observation, "operations").unwrap().len(), 5);
+        assert_eq!(observation.list("operations").unwrap().len(), 5);
         assert_eq!(observation.get("qualification"), Some(&Value::Bool(false)));
-        for comparison in array(&observation, "comparisons").unwrap() {
+        for comparison in observation.list("comparisons").unwrap() {
             assert_eq!(comparison.get("packet_parity"), Some(&Value::Bool(false)));
         }
         assert!(
@@ -560,7 +541,7 @@ printf '{"operation":"%s","iterations":1,"packets":2,"bytes":8,"digest":19,"eof"
         let success = root.join("matching");
         observe(&root, &matching, &success).unwrap();
         let observation = read_json(&success.join("observations.json")).unwrap();
-        for comparison in array(&observation, "comparisons").unwrap() {
+        for comparison in observation.list("comparisons").unwrap() {
             assert_eq!(comparison.get("packet_parity"), Some(&Value::Bool(true)));
         }
         assert_eq!(
@@ -587,9 +568,9 @@ printf '{"operation":"%s","iterations":1,"packets":2,"bytes":8,"digest":19,"eof"
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let actual = inventory(root).unwrap();
         assert_eq!(actual, read_json(&root.join(INVENTORY)).unwrap());
-        assert_eq!(array(&actual, "cases").unwrap().len(), 15);
-        for row in array(&actual, "cases").unwrap() {
-            assert!(array(row, "exact_equivalent_cases").unwrap().is_empty());
+        assert_eq!(actual.list("cases").unwrap().len(), 15);
+        for row in actual.list("cases").unwrap() {
+            assert!(row.list("exact_equivalent_cases").unwrap().is_empty());
         }
     }
     #[test]

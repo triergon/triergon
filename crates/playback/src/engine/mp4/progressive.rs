@@ -3,7 +3,7 @@
 use crate::{
     EngineStep, Event, Result,
     mp4::Mp4EmptyPacket,
-    mp4::open::{PendingMedia, RETAINED_MEDIA_BYTES, box_reader, word},
+    mp4::open::{PendingMedia, RETAINED_MEDIA_BYTES, box_reader},
     mp4::plan::{PlanView, PreparedMp4, SourceRow},
     mp4::sample_sort::SampleSort,
 };
@@ -12,8 +12,12 @@ use triergon_core::{BudgetVec, Error, InputCursor, Step, WorkBudget};
 use triergon_isobmff::{
     self as iso, BuildStatus, Next,
     boxes::{BoxChildren, BoxEvent, BoxReader, BoxView},
-    fragment::{FragmentBuilder, FragmentContext, ImplicitBase, OwnedFragmentCursor},
+    fragment::{
+        FragmentBuilder, FragmentContext, ImplicitBase, OwnedFragmentCursor, tfhd_track_id,
+    },
 };
+
+const MAXIMUM_FRAGMENTS_PER_BATCH: usize = 64;
 
 /// Bounds of progressive MP4 playback through later fragments.
 #[derive(Clone, Copy, Debug)]
@@ -34,7 +38,7 @@ impl Default for ProgressiveLimits {
         Self {
             metadata_bytes: 16 << 20,
             roots: 1_000_000,
-            fragments_per_batch: 64,
+            fragments_per_batch: MAXIMUM_FRAGMENTS_PER_BATCH,
             samples_per_batch: 65_536,
             format: iso::Limits::default(),
         }
@@ -56,15 +60,30 @@ impl SourceCursor {
 #[derive(Debug)]
 struct Cursor {
     cursor: SourceCursor,
-    head: Option<SourceRow>,
-    front: Option<iso::compat::mov::front::FrontSample>,
+    head: Option<PendingRow>,
 }
 #[derive(Debug)]
 struct PendingRow {
     source: SourceRow,
     front: Option<iso::compat::mov::front::FrontSample>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
+struct TrafState {
+    moof_start: u64,
+    previous_end: Option<u64>,
+    children: BoxChildren,
+    work: TrafWork,
+}
+
+#[derive(Debug)]
+enum TrafWork {
+    Children,
+    Scan { raw: BoxView, boxes: BoxChildren },
+    Build { track: usize, job: FragmentBuilder },
+    Admit { track: usize, cursor: Cursor },
+}
+
+#[derive(Debug)]
 enum Phase {
     Drain,
     TerminalDrain,
@@ -73,7 +92,7 @@ enum Phase {
     Merge,
     PrepareReplay,
     CopySource,
-    SortSource,
+    SortSource(SampleSort),
     Admit,
     /// The source ended after its last root.
     Finished,
@@ -123,36 +142,56 @@ pub(crate) fn prepare_media_replay(
 }
 
 #[derive(Debug)]
+enum Media {
+    Extent(std::ops::Range<u64>),
+    Terminal(iso::payload::TerminalMdat),
+}
+
+impl Media {
+    fn new(header: iso::boxes::BoxHeader) -> Result<Self> {
+        if header.end()?.is_some() {
+            Ok(Self::Extent(header.payload_range()?))
+        } else {
+            Ok(Self::Terminal(iso::payload::TerminalMdat::new(header)?))
+        }
+    }
+
+    fn drain_phase(&self) -> Phase {
+        match self {
+            Self::Extent(_) => Phase::Drain,
+            Self::Terminal(_) => Phase::TerminalDrain,
+        }
+    }
+
+    fn require_sample(&self, sample: &iso::Sample) -> Result<()> {
+        match self {
+            Self::Extent(extent) => sample.require_within(extent.clone()),
+            Self::Terminal(terminal) => terminal.require_sample(sample),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct ProgressiveState {
     limits: ProgressiveLimits,
     phase: Phase,
-    next_root: Option<u64>,
+    media: Media,
     roots: u64,
     regular_media_seen: usize,
     reader: Option<BoxReader>,
     header: Option<iso::boxes::BoxHeader>,
-    moof: Option<BoxView>,
-    children: Option<BoxChildren>,
-    traf: Option<BoxView>,
-    scan: Option<BoxChildren>,
-    builder: Option<FragmentBuilder>,
-    track: usize,
-    previous_traf: Option<u64>,
+    traf: Option<TrafState>,
     cursors: BudgetVec<Option<Cursor>>,
     retained: usize,
-    pending_cursor: Option<Cursor>,
     fill: usize,
     select: usize,
     best: Option<usize>,
     demux_next: [u64; crate::MAXIMUM_TRACKS],
-    cursor_tracks: [u8; 64],
+    cursor_tracks: [u8; MAXIMUM_FRAGMENTS_PER_BATCH],
     blocked_in_extent: bool,
     needs_reorder: bool,
-    sort: Option<SampleSort>,
     rows: BudgetVec<PendingRow>,
     row: usize,
-    extent: Option<std::ops::Range<u64>>,
-    terminal: Option<iso::payload::TerminalMdat>,
 }
 impl ProgressiveState {
     pub(crate) fn new(plan: &PreparedMp4, limits: ProgressiveLimits) -> Result<Self> {
@@ -164,7 +203,7 @@ impl ProgressiveState {
         if limits.metadata_bytes < 8
             || limits.roots == 0
             || limits.fragments_per_batch == 0
-            || limits.fragments_per_batch > 64
+            || limits.fragments_per_batch > MAXIMUM_FRAGMENTS_PER_BATCH
             || limits.samples_per_batch == 0
         {
             return Err(Error::Invalid("progressive MP4 policy"));
@@ -175,49 +214,30 @@ impl ProgressiveState {
                 "progressive attachment needs actual front-MDAT boundary",
             ));
         };
-        let next_root = h.end()?;
-        let terminal = if next_root.is_none() {
-            Some(iso::payload::TerminalMdat::new(h)?)
-        } else {
-            None
-        };
+        let media = Media::new(h)?;
         // A policy maximum is not retained media. Slots become charged only
         // when a real source cursor needs one; completed holes are reused.
         let cursors = BudgetVec::new(&plan.pool);
         Ok(Self {
             limits,
-            phase: if terminal.is_some() {
-                Phase::TerminalDrain
-            } else {
-                Phase::Drain
-            },
-            next_root,
+            phase: media.drain_phase(),
+            media,
             roots: 0,
             regular_media_seen: 1,
             reader: None,
             header: None,
-            moof: None,
-            children: None,
             traf: None,
-            scan: None,
-            builder: None,
-            track: 0,
-            previous_traf: None,
             cursors,
             retained: 0,
-            pending_cursor: None,
             fill: 0,
             select: 0,
             best: None,
             demux_next: [0; crate::MAXIMUM_TRACKS],
-            cursor_tracks: [0; 64],
+            cursor_tracks: [0; MAXIMUM_FRAGMENTS_PER_BATCH],
             blocked_in_extent: false,
             needs_reorder: false,
-            sort: None,
             rows: BudgetVec::new(&plan.pool),
             row: 0,
-            extent: None,
-            terminal,
         })
     }
     pub(crate) fn poll(
@@ -240,7 +260,16 @@ impl ProgressiveState {
             Phase::Merge => self.merge(engine, w, c),
             Phase::PrepareReplay => self.prepare_replay(engine),
             Phase::CopySource => self.copy_source(engine, w),
-            Phase::SortSource => self.sort_source(engine, w),
+            Phase::SortSource(ref mut sort) => {
+                if sort.poll(
+                    engine.plan.source_rows.as_mut_slice(),
+                    SourceRow::physical_key,
+                    w,
+                ) {
+                    self.phase = Phase::Admit;
+                }
+                Ok(EngineStep::Yield)
+            }
             Phase::Admit => self.admit(engine, w),
             Phase::Finished => Ok(EngineStep::End),
             Phase::HoldSource => self.hold_source(engine),
@@ -254,15 +283,15 @@ impl ProgressiveState {
         w: &mut WorkBudget,
         c: &AtomicBool,
     ) -> Result<EngineStep> {
-        let next_root = self
-            .next_root
-            .ok_or(Error::Invalid("terminal MDAT has no following root"))?;
+        let Media::Extent(extent) = &self.media else {
+            return Err(Error::Internal("finite MP4 media drain"));
+        };
+        let next_root = extent.end;
         if engine.input.position() > next_root {
             return Err(Error::Invalid("sample crossed following root"));
         }
         if engine.input.position() < next_root {
-            let n = usize::try_from((next_root - engine.input.position()).min(usize::MAX as u64))
-                .map_err(|_| Error::Overflow)?;
+            let n = usize::try_from(next_root - engine.input.position()).unwrap_or(usize::MAX);
             return Ok(match engine.input.read_discard(n, w, c)? {
                 Step::NeedInput(r) => EngineStep::NeedInput(r),
                 Step::Ready(_) | Step::Yield => EngineStep::Yield,
@@ -287,7 +316,7 @@ impl ProgressiveState {
         w: &mut WorkBudget,
         c: &AtomicBool,
     ) -> Result<EngineStep> {
-        if self.terminal.is_none() || self.retained != 0 || self.row != self.rows.len() {
+        if self.retained != 0 || self.row != self.rows.len() {
             return Err(Error::Invalid(
                 "terminal media has unadmitted source samples",
             ));
@@ -332,17 +361,14 @@ impl ProgressiveState {
                         .checked_add(1)
                         .ok_or(Error::Overflow)?;
                     if seen > maximum {
-                        return Err(Error::Limit {
-                            requested: seen,
-                            maximum,
-                        });
+                        return Err(Error::Policy("progressive MP4 media extent count"));
                     }
                     if next_root.is_some() {
                         let [current] = engine.plan.media.as_mut_slice() else {
                             return Err(Error::Invalid("forward regular live media extent"));
                         };
                         *current = h.payload_range()?;
-                        self.phase = Phase::Drain;
+                        self.media = Media::Extent(current.clone());
                     } else {
                         let terminal = iso::payload::TerminalMdat::new(h)?;
                         let row = engine
@@ -355,10 +381,9 @@ impl ProgressiveState {
                         engine.plan.media.clear();
                         engine.plan.forward_regular_extents = None;
                         engine.plan.terminal_mdat = Some(terminal);
-                        self.terminal = Some(terminal);
-                        self.phase = Phase::TerminalDrain;
+                        self.media = Media::Terminal(terminal);
                     }
-                    self.next_root = next_root;
+                    self.phase = self.media.drain_phase();
                     self.regular_media_seen = seen;
                     engine.plan.read_scope =
                         crate::mp4::open::MetadataReadScope::FrontMetadataBeforeMdat(h);
@@ -367,26 +392,23 @@ impl ProgressiveState {
                     return Ok(EngineStep::Yield);
                 }
                 engine.plan.forward_regular_extents = None;
-                self.next_root = h.end()?;
-                self.terminal = if self.next_root.is_none() {
-                    Some(iso::payload::TerminalMdat::new(h)?)
-                } else {
-                    None
-                };
-                self.extent = if self.terminal.is_some() {
-                    None
-                } else {
-                    Some(h.payload_range()?)
-                };
+                self.media = Media::new(h)?;
                 engine.plan.source_rows.clear();
                 engine.plan.demux_rows.clear();
                 engine.plan.media_cache.clear();
                 engine.plan.demux_order_replay = false;
                 engine.plan.media.clear();
-                if let Some(extent) = self.extent.clone() {
-                    engine.plan.media.try_push(extent).map_err(|e| e.error)?;
-                }
-                engine.plan.terminal_mdat = self.terminal;
+                engine.plan.terminal_mdat = match &self.media {
+                    Media::Extent(extent) => {
+                        engine
+                            .plan
+                            .media
+                            .try_push(extent.clone())
+                            .map_err(|e| e.error)?;
+                        None
+                    }
+                    Media::Terminal(terminal) => Some(*terminal),
+                };
                 engine.plan.read_scope =
                     crate::mp4::open::MetadataReadScope::FrontMetadataBeforeMdat(h);
                 *engine.row = 0;
@@ -440,19 +462,18 @@ impl ProgressiveState {
             Step::Ready(BoxEvent::Header(h)) => {
                 self.roots = self.roots.checked_add(1).ok_or(Error::Overflow)?;
                 if self.roots > self.limits.roots {
-                    return Err(Error::Limit {
-                        requested: usize::try_from(self.roots).map_err(|_| Error::Overflow)?,
-                        maximum: usize::try_from(self.limits.roots).map_err(|_| Error::Overflow)?,
-                    });
+                    return Err(Error::Policy("progressive MP4 root count"));
                 }
                 self.header = Some(h);
             }
             Step::Ready(BoxEvent::Metadata(raw)) => {
                 if raw.header().kind == *b"moof" {
-                    // Retain source cursors across later moofs; merge only at actual media.
-                    self.previous_traf = None;
-                    self.children = Some(raw.children(0, self.limits.format)?);
-                    self.moof = Some(raw.clone());
+                    self.traf = Some(TrafState {
+                        moof_start: raw.header().start,
+                        previous_end: None,
+                        children: raw.children(0, self.limits.format)?,
+                        work: TrafWork::Children,
+                    });
                     self.phase = Phase::Traf;
                 } else if raw.header().kind == *b"moov" {
                     return Err(Error::Unsupported(
@@ -472,151 +493,123 @@ impl ProgressiveState {
         engine: &mut Continuation<'_>,
         w: &mut WorkBudget,
     ) -> Result<EngineStep> {
-        if let Some(cursor) = self.pending_cursor.take() {
-            if !w.try_charge(1) {
-                self.pending_cursor = Some(cursor);
-                return Ok(EngineStep::Yield);
-            }
-            let end = cursor.cursor.index().implicit_data_end()?;
-            let decode_end = cursor.cursor.index().decode_end();
-            let next = engine.plan.tracks.as_slice()[self.track]
-                .next_ordinal
-                .checked_add(cursor.cursor.index().sample_count())
-                .ok_or(Error::Overflow)?;
-            let slot = if let Some(at) = self.cursors.as_slice().iter().position(Option::is_none) {
-                self.cursors.as_mut_slice()[at] = Some(cursor);
-                at
-            } else {
-                if self.cursors.len() >= self.limits.fragments_per_batch {
-                    self.pending_cursor = Some(cursor);
-                    return Err(Error::Limit {
-                        requested: self.retained + 1,
-                        maximum: self.limits.fragments_per_batch,
-                    });
-                }
-                // Reserve before publishing either the cursor or its
-                // track ordinal/end. Growth refusal keeps the exact
-                // completed index available for a retry, without parsing
-                // the source again or skipping any declared sample.
-                if let Err(error) = self.cursors.try_reserve_exact(1) {
-                    self.pending_cursor = Some(cursor);
-                    return Err(error);
-                }
-                if let Err(failure) = self.cursors.try_push(Some(cursor)) {
-                    self.pending_cursor = failure.value;
-                    return Err(failure.error);
-                }
-                self.cursors.len() - 1
-            };
-            self.cursor_tracks[slot] = self.track as u8;
-            self.retained += 1;
-            self.previous_traf = Some(end);
-            let track = &mut engine.plan.tracks.as_mut_slice()[self.track];
-            // A track's samples leave in decode order, wherever their bytes lie
-            // (ISO/IEC 14496-12 sections 8.8.4.1 and 8.8.8): its first fragment's
-            // first sample is the first to leave.
-            if self.demux_next[self.track] == 0 {
-                self.demux_next[self.track] = track.next_ordinal;
-            }
-            track.next_ordinal = next;
-            track.decode_end = decode_end.and_then(|end| i64::try_from(end).ok());
-            self.scan = None;
-            return Ok(EngineStep::Yield);
-        }
-        if let Some(job) = self.builder.as_mut() {
-            if job.poll(w)? == BuildStatus::Ready {
-                let index = self
-                    .builder
-                    .take()
-                    .ok_or(Error::Invalid("fragment job"))?
-                    .finish()?;
-                self.pending_cursor = Some(Cursor {
-                    cursor: if engine.plan.demux_front {
-                        SourceCursor::Front(iso::compat::mov::front::FrontFragment::new(index))
-                    } else {
-                        SourceCursor::Physical(index.into_cursor())
-                    },
-                    head: None,
-                    front: None,
-                });
-            }
-            return Ok(EngineStep::Yield);
-        }
-        if let Some(scan) = self.scan.as_mut() {
-            match scan.poll(w)? {
-                Next::Yield => {}
-                Next::End => {
-                    return Err(Error::Invalid("progressive traf missing tfhd"));
-                }
-                Next::Item(raw) => {
-                    if raw.header().kind == *b"tfhd" {
-                        let id = word(raw.payload(), 4)?;
-                        let at = engine
-                            .plan
-                            .tracks
-                            .as_slice()
-                            .iter()
-                            .position(|t| t.snapshot.track_id == id)
-                            .ok_or(Error::Invalid("progressive fragment unknown source track"))?;
-                        let track = &engine.plan.tracks.as_slice()[at];
-                        let trex = track
-                            .trex
-                            .ok_or(Error::Invalid("progressive fragment missing trex"))?;
-                        let raw = self.traf.take().ok_or(Error::Invalid("progressive traf"))?;
-                        let context = FragmentContext {
-                            moof_start: self
-                                .moof
-                                .as_ref()
-                                .ok_or(Error::Invalid("moof"))?
-                                .header()
-                                .start,
-                            implicit_base: self
-                                .previous_traf
-                                .map_or(ImplicitBase::FirstTraf, ImplicitBase::PreviousTraf),
-                            decode_origin: None,
-                            first_ordinal: track.next_ordinal,
-                            description_count: u32::try_from(track.descriptions.len())
-                                .map_err(|_| Error::Overflow)?,
-                        };
-                        self.track = at;
-                        // Without `tfdt` the fragment starts where its track's indexed
-                        // samples end (ISO/IEC 14496-12 §8.8.12.1).
-                        self.builder = Some(FragmentBuilder::new_with_inherited_decode_end(
-                            raw,
-                            trex,
-                            context,
-                            engine.input.budget().clone(),
-                            self.limits.format,
-                            track.decode_end.map(i128::from),
-                        )?);
-                    }
-                }
-            }
-            return Ok(EngineStep::Yield);
-        }
-        match self
-            .children
+        let fragment = self
+            .traf
             .as_mut()
-            .ok_or(Error::Invalid("moof children"))?
-            .poll(w)?
-        {
-            Next::Yield => {}
-            Next::Item(raw) => {
-                if raw.header().kind == *b"traf" {
+            .ok_or(Error::Internal("MP4 fragment continuation"))?;
+        match &mut fragment.work {
+            TrafWork::Children => match fragment.children.poll(w)? {
+                Next::Item(raw) if raw.header().kind == *b"traf" => {
                     if self.retained >= self.limits.fragments_per_batch {
-                        return Err(Error::Limit {
-                            requested: self.retained + 1,
-                            maximum: self.limits.fragments_per_batch,
-                        });
+                        return Err(Error::Policy("progressive MP4 pending fragment count"));
                     }
-                    self.scan = Some(raw.children(0, self.limits.format)?);
-                    self.traf = Some(raw);
+                    fragment.work = TrafWork::Scan {
+                        boxes: raw.children(0, self.limits.format)?,
+                        raw,
+                    };
+                }
+                Next::End => {
+                    self.traf = None;
+                    self.phase = Phase::Roots;
+                }
+                Next::Yield | Next::Item(_) => {}
+            },
+            TrafWork::Scan { raw, boxes } => match boxes.poll(w)? {
+                Next::End => return Err(Error::Invalid("progressive traf missing tfhd")),
+                Next::Item(header) if header.header().kind == *b"tfhd" => {
+                    let id = tfhd_track_id(header.payload())?;
+                    let at = engine
+                        .plan
+                        .track_index(id)
+                        .ok_or(Error::Invalid("progressive fragment unknown source track"))?;
+                    let track = &engine.plan.tracks.as_slice()[at];
+                    let trex = track
+                        .trex
+                        .ok_or(Error::Invalid("progressive fragment missing trex"))?;
+                    let context = FragmentContext {
+                        moof_start: fragment.moof_start,
+                        implicit_base: fragment
+                            .previous_end
+                            .map_or(ImplicitBase::FirstTraf, ImplicitBase::PreviousTraf),
+                        decode_origin: None,
+                        first_ordinal: track.next_ordinal,
+                        description_count: u32::try_from(track.descriptions.len())
+                            .map_err(|_| Error::Overflow)?,
+                    };
+                    // At most one owner is retained across the scan/build boundary.
+                    let job = FragmentBuilder::new_with_inherited_decode_end(
+                        raw.clone(),
+                        trex,
+                        context,
+                        engine.input.budget().clone(),
+                        self.limits.format,
+                        track.decode_end.map(i128::from),
+                    )?;
+                    fragment.work = TrafWork::Build { track: at, job };
+                }
+                Next::Yield | Next::Item(_) => {}
+            },
+            TrafWork::Build { job, .. } => {
+                if job.poll(w)? == BuildStatus::Ready {
+                    let TrafWork::Build { track, job } =
+                        std::mem::replace(&mut fragment.work, TrafWork::Children)
+                    else {
+                        return Err(Error::Internal("ready MP4 fragment builder"));
+                    };
+                    let index = job.finish()?;
+                    fragment.work = TrafWork::Admit {
+                        track,
+                        cursor: Cursor {
+                            cursor: if engine.plan.demux_front {
+                                SourceCursor::Front(iso::compat::mov::front::FrontFragment::new(
+                                    index,
+                                ))
+                            } else {
+                                SourceCursor::Physical(index.into_cursor())
+                            },
+                            head: None,
+                        },
+                    };
                 }
             }
-            Next::End => {
-                self.children = None;
-                self.moof = None;
-                self.phase = Phase::Roots;
+            TrafWork::Admit { track, cursor } => {
+                if !w.try_charge(1) {
+                    return Ok(EngineStep::Yield);
+                }
+                let track_at = *track;
+                let index = cursor.cursor.index();
+                let end = index.implicit_data_end()?;
+                let decode_end = index.decode_end();
+                let track = &mut engine.plan.tracks.as_mut_slice()[track_at];
+                let next = track
+                    .next_ordinal
+                    .checked_add(index.sample_count())
+                    .ok_or(Error::Overflow)?;
+                let slot =
+                    if let Some(at) = self.cursors.as_slice().iter().position(Option::is_none) {
+                        at
+                    } else {
+                        if self.cursors.len() >= self.limits.fragments_per_batch {
+                            return Err(Error::Policy("progressive MP4 pending fragment count"));
+                        }
+                        self.cursors.try_reserve_exact(1)?;
+                        self.cursors.try_push(None).map_err(|error| error.error)?;
+                        self.cursors.len() - 1
+                    };
+                let TrafWork::Admit { cursor, .. } =
+                    std::mem::replace(&mut fragment.work, TrafWork::Children)
+                else {
+                    return Err(Error::Internal("ready MP4 fragment cursor"));
+                };
+                self.cursors.as_mut_slice()[slot] = Some(cursor);
+                self.cursor_tracks[slot] = track_at as u8;
+                self.retained += 1;
+                fragment.previous_end = Some(end);
+                if self.demux_next[track_at] == 0 {
+                    self.demux_next[track_at] = track.next_ordinal;
+                }
+                track.next_ordinal = next;
+                track.decode_end = decode_end.and_then(|end| i64::try_from(end).ok());
             }
         }
         Ok(EngineStep::Yield)
@@ -639,6 +632,7 @@ impl ProgressiveState {
                 self.fill += 1;
                 return Ok(EngineStep::Yield);
             }
+            let mut front = None;
             let step = match &mut current.cursor {
                 SourceCursor::Physical(cursor) => cursor.poll(w)?,
                 SourceCursor::Front(cursor) => match cursor.poll(w, c)? {
@@ -647,7 +641,7 @@ impl ProgressiveState {
                     iso::CursorStatus::Ready => {
                         let head = cursor.take_sample()?;
                         let source = head.source().clone();
-                        current.front = Some(head);
+                        front = Some(head);
                         Next::Item(source)
                     }
                 },
@@ -660,9 +654,12 @@ impl ProgressiveState {
                     self.fill += 1;
                 }
                 Next::Item(sample) => {
-                    current.head = Some(SourceRow {
-                        track_id: current.cursor.index().track_id(),
-                        sample,
+                    current.head = Some(PendingRow {
+                        source: SourceRow {
+                            track_id: current.cursor.index().track_id(),
+                            sample,
+                        },
+                        front,
                     });
                     self.fill += 1;
                 }
@@ -676,20 +673,23 @@ impl ProgressiveState {
             let at = self.select;
             self.select += 1;
             if let Some(cursor) = self.cursors.as_slice()[at].as_ref()
-                && let Some(head) = cursor.head.as_ref()
+                && let Some(head) = cursor.head.as_ref().map(|row| &row.source)
             {
                 let expected = self.demux_next[usize::from(self.cursor_tracks[at])];
                 if head.sample.ordinal != expected {
-                    self.blocked_in_extent |= self.extent.as_ref().is_none_or(|extent| {
-                        head.sample.range.start < extent.end
-                            || (head.sample.range.start == extent.end
-                                && head.sample.range.is_empty())
-                    });
+                    self.blocked_in_extent |= match &self.media {
+                        Media::Extent(extent) => {
+                            head.sample.range.start < extent.end
+                                || (head.sample.range.start == extent.end
+                                    && head.sample.range.is_empty())
+                        }
+                        Media::Terminal(_) => true,
+                    };
                 } else if self.best.is_none_or(|old| {
                     self.cursors.as_slice()[old]
                         .as_ref()
                         .and_then(|cursor| cursor.head.as_ref())
-                        .is_some_and(|r| head.physical_key() < r.physical_key())
+                        .is_some_and(|row| head.physical_key() < row.source.physical_key())
                 }) {
                     self.best = Some(at);
                 }
@@ -704,33 +704,23 @@ impl ProgressiveState {
                 .as_ref()
                 .and_then(|cursor| cursor.head.as_ref())
                 .ok_or(Error::Invalid("pending merge head"))?
+                .source
                 .sample;
-            if let Some(extent) = self.extent.as_ref() {
-                if sample.range.start > extent.end
-                    || (sample.range.start == extent.end && !sample.range.is_empty())
-                {
-                    self.finish_merge(engine.plan)?;
-                    return Ok(EngineStep::Yield);
-                }
-                sample.require_within(extent.clone())?;
-            } else if let Some(terminal) = self.terminal {
-                terminal.require_sample(sample)?;
-            } else {
-                return Err(Error::Invalid("pending media extent"));
+            if let Media::Extent(extent) = &self.media
+                && (sample.range.start > extent.end
+                    || (sample.range.start == extent.end && !sample.range.is_empty()))
+            {
+                self.finish_merge(engine.plan)?;
+                return Ok(EngineStep::Yield);
             }
+            self.media.require_sample(sample)?;
             if self.rows.len() >= self.limits.samples_per_batch {
-                return Err(Error::Limit {
-                    requested: self.rows.len() + 1,
-                    maximum: self.limits.samples_per_batch,
-                });
+                return Err(Error::Policy("progressive MP4 batch sample count"));
             }
             let cursor = self.cursors.as_mut_slice()[at]
                 .as_mut()
                 .ok_or(Error::Invalid("pending cursor"))?;
-            let row = PendingRow {
-                source: cursor.head.take().ok_or(Error::Invalid("merge head"))?,
-                front: cursor.front.take(),
-            };
+            let row = cursor.head.take().ok_or(Error::Invalid("merge head"))?;
             let track = usize::from(self.cursor_tracks[at]);
             let next = row
                 .source
@@ -743,11 +733,7 @@ impl ProgressiveState {
                     row.source.sample.range.start < last.source.sample.range.end
                 });
             if let Err(error) = self.rows.try_push(row) {
-                let cursor = self.cursors.as_mut_slice()[at]
-                    .as_mut()
-                    .ok_or(Error::Invalid("pending cursor"))?;
-                cursor.head = Some(error.value.source);
-                cursor.front = error.value.front;
+                cursor.head = Some(error.value);
                 self.best = Some(at);
                 return Err(error.error);
             }
@@ -757,7 +743,6 @@ impl ProgressiveState {
             self.fill = at;
             self.select = 0;
         } else {
-            self.moof = None;
             self.finish_merge(engine.plan)?;
         }
         Ok(EngineStep::Yield)
@@ -787,30 +772,7 @@ impl ProgressiveState {
             }
         } else {
             self.row = 0;
-            self.sort = Some(SampleSort::new(engine.plan.source_rows.len()));
-            self.phase = Phase::SortSource;
-        }
-        Ok(EngineStep::Yield)
-    }
-
-    /// Sorts the demux replay's source rows into physical order in budgeted steps.
-    #[inline(always)]
-    fn sort_source(
-        &mut self,
-        engine: &mut Continuation<'_>,
-        w: &mut WorkBudget,
-    ) -> Result<EngineStep> {
-        let sort = self
-            .sort
-            .as_mut()
-            .ok_or(Error::Invalid("media order sort missing"))?;
-        if sort.poll(
-            engine.plan.source_rows.as_mut_slice(),
-            SourceRow::physical_key,
-            w,
-        ) {
-            self.sort = None;
-            self.phase = Phase::Admit;
+            self.phase = Phase::SortSource(SampleSort::new(engine.plan.source_rows.len()));
         }
         Ok(EngineStep::Yield)
     }
@@ -831,13 +793,7 @@ impl ProgressiveState {
             return Ok(EngineStep::Yield);
         }
         if let Some(row) = self.rows.as_slice().get(self.row) {
-            if let Some(extent) = self.extent.as_ref() {
-                row.source.sample.require_within(extent.clone())?;
-            } else if let Some(terminal) = self.terminal {
-                terminal.require_sample(&row.source.sample)?;
-            } else {
-                return Err(Error::Invalid("live media extent"));
-            }
+            self.media.require_sample(&row.source.sample)?;
             // Reserve both owners before committing either a source row
             // or the separate demux clock. Retry keeps the exact head.
             if !engine.plan.demux_order_replay {
@@ -846,10 +802,7 @@ impl ProgressiveState {
             if engine.plan.demux_front && engine.plan.front_boundary.is_none() {
                 let at = engine
                     .plan
-                    .tracks
-                    .as_slice()
-                    .iter()
-                    .position(|t| t.snapshot.track_id == row.source.track_id)
+                    .track_index(row.source.track_id)
                     .ok_or(Error::Invalid("front continuation track"))?;
                 let head = row.front.as_ref().ok_or(Error::Invalid(
                     "front demux continuation is missing its next occurrence",
@@ -907,12 +860,7 @@ impl ProgressiveState {
             return Ok(EngineStep::Yield);
         }
         self.reader = None;
-        self.extent = None;
-        self.phase = if self.terminal.is_some() {
-            Phase::TerminalDrain
-        } else {
-            Phase::Drain
-        };
+        self.phase = self.media.drain_phase();
         Ok(EngineStep::Yield)
     }
 

@@ -29,11 +29,11 @@ fn presented(packets: &[&str], limits: Limits) -> Vec<Option<Vec<Rectangle>>> {
         let mut decoder = Decoder::new(&budget, Options::default(), limits).unwrap();
         let mut out = Vec::new();
         for (index, packet) in packets.iter().enumerate() {
-            let clock = Clock {
-                pts: Some(90_000 * (index as i64 + 1)),
-                dts: None,
-                timebase: TimeBase::new(1, 90_000).unwrap(),
-            };
+            let clock = Clock::timestamps(
+                Some(90_000 * (index as i64 + 1)),
+                None,
+                TimeBase::new(1, 90_000).unwrap(),
+            );
             let raw = Bytes::copy_from_slice(&budget, &hex(packet)).unwrap();
             decoder.push(raw, &clock, &cancel).unwrap();
             let packet = loop {

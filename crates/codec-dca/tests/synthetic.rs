@@ -17,6 +17,7 @@ mod tables;
 #[path = "../src/vq.rs"]
 mod vq;
 
+use triergon_codec::{AudioDecoder, Concealment};
 use triergon_codec_dca::{AudioFrame, Budget, DecodeError, Decoder, Error, Limits, Packing};
 
 fn scenario(name: &str) -> Vec<u8> {
@@ -42,8 +43,28 @@ fn scenarios_match_ffmpeg_fingerprints() {
 }
 
 #[test]
-fn the_reference_policy_changes_only_perfect_reconstruction() {
-    for (name, changes) in [("basic", false), ("perfect", true)] {
+fn a_nonfinite_sample_fails_the_fingerprint() {
+    let fingerprints = harness::parse_fingerprints(include_str!("data/synthetic.fp"));
+    let expected = fingerprints.iter().find(|fp| fp.name == "basic").unwrap();
+    let bytes = scenario("basic");
+    let mut actual = harness::decode_reference(&harness::split(&bytes));
+    harness::check(expected, &actual).unwrap();
+
+    let (sample, _) = expected.spots[0][0];
+    actual.planes[0][sample] = f32::NAN;
+    assert!(harness::check(expected, &actual).is_err());
+}
+
+#[test]
+fn the_reference_policy_selects_synthesis_and_history_rules() {
+    for (name, changes) in [
+        ("basic", false),
+        ("perfect", true),
+        ("lfe_mixed", true),
+        ("size_changes_adpcm", true),
+        ("blocks256s", true),
+        ("lfe128_short", true),
+    ] {
         let bytes = scenario(name);
         let frames = harness::split(&bytes);
         let standard = harness::decode_all(&frames);
@@ -116,13 +137,34 @@ fn silence_decodes_to_zero() {
 }
 
 #[test]
+fn standalone_extension_sync_is_unsupported() {
+    let mut decoder = Decoder::new();
+    let mut out = AudioFrame::default();
+    let stream = scenario("basic");
+    decoder
+        .decode(harness::split(&stream)[0], &mut out)
+        .unwrap();
+
+    let extension = [0x64, 0x58, 0x20, 0x25, 0, 1, 0x40, 1, 0x60, 0, 0, 0];
+    assert_eq!(
+        decoder.decode(&extension, &mut out),
+        Err(DecodeError::Unsupported("DTS-HD extension substream")),
+    );
+    assert_eq!(out.samples_per_channel, 0);
+}
+
+#[test]
 fn refused_frames_empty_the_output_and_keep_the_decoder_usable() {
     let mut dec = Decoder::new();
-    let mut out = AudioFrame::default();
+    let mut out = AudioFrame {
+        sample_format: triergon_codec::SampleFormat::S32,
+        ..AudioFrame::default()
+    };
     let bytes = scenario("basic");
     let frames = harness::split(&bytes);
     let good = frames[0];
     dec.decode(good, &mut out).unwrap();
+    assert_eq!(out.sample_format, triergon_codec::SampleFormat::Float);
     assert!(matches!(
         dec.decode(&good[..good.len() / 2], &mut out),
         Err(DecodeError::Invalid(_))
@@ -205,9 +247,31 @@ fn reset_restores_fresh_state() {
 
 #[test]
 fn x96_invalid_revision_falls_back_to_core() {
-    let d = harness::decode_all(&harness::split(&scenario("x96_rev9")));
-    assert!(d.errors.is_empty());
-    assert_eq!(d.sample_rate, 48000);
+    let stream = scenario("x96_rev9");
+    let mut frame = AudioFrame::default();
+    for unit in harness::split(&stream) {
+        let decoded = AudioDecoder::decode(&mut Decoder::new(), unit, &mut frame).unwrap();
+        assert_eq!(decoded.concealment, Concealment::EXTENSION_SKIPPED);
+        assert_eq!(frame.sample_rate, 48_000);
+    }
+}
+
+#[test]
+fn reports_unchecked_crc_and_a_missing_core_extension() {
+    let mut coded = synth::Frame::new(2, 2, 16);
+    coded.silent_subframe(2);
+    let mut decoder = Decoder::new();
+    let mut frame = AudioFrame::default();
+    let dec = AudioDecoder::decode(&mut decoder, &synth::write_frame(&coded), &mut frame).unwrap();
+    assert!(dec.concealment.is_clean());
+
+    coded.cpf = true; // the synthetic writer fills the CRC words with zeros
+    coded.ext_audio = true; // advertises an XCh extension without an XCh payload
+    let dec = AudioDecoder::decode(&mut decoder, &synth::write_frame(&coded), &mut frame).unwrap();
+    let mut expected = Concealment::CHECKSUM_UNVERIFIED;
+    expected.insert(Concealment::EXTENSION_MISSING);
+    assert_eq!(dec.concealment, expected);
+    assert_ne!(frame.samples_per_channel, 0);
 }
 
 #[test]
@@ -250,6 +314,41 @@ fn failed_frame_is_dropped_without_disturbing_history() {
     without.remove(5);
     let d2 = harness::decode_all(&without);
     assert_eq!(d1.planes, d2.planes);
+}
+
+#[test]
+fn a_refused_configuration_change_preserves_signal_history() {
+    use triergon_codec_dca::compat::ffmpeg::Policy;
+
+    let stream = scenario("adpcm");
+    let frames = harness::split(&stream);
+    let mut bad = frames[5].to_vec();
+    // FILTS is bit 88 when the preceding header CRC is absent.
+    assert_eq!(bad[4] & 2, 0);
+    bad[11] ^= 0x80;
+    let offset = bad
+        .windows(2)
+        .rposition(|bytes| bytes == [0xff; 2])
+        .unwrap();
+    bad[offset + 1] ^= 1;
+
+    for policy in [Policy::Specification, Policy::Reference] {
+        let mut candidate = Decoder::new().with_policy(policy);
+        let mut control = Decoder::new().with_policy(policy);
+        let mut actual = AudioFrame::default();
+        let mut expected = AudioFrame::default();
+        for frame in &frames[..5] {
+            candidate.decode(frame, &mut actual).unwrap();
+            control.decode(frame, &mut expected).unwrap();
+        }
+        assert_eq!(
+            candidate.decode(&bad, &mut actual),
+            Err(DecodeError::Invalid("ABITS above 26"))
+        );
+        candidate.decode(frames[6], &mut actual).unwrap();
+        control.decode(frames[6], &mut expected).unwrap();
+        assert_eq!(actual.planes, expected.planes);
+    }
 }
 
 #[test]
@@ -315,4 +414,25 @@ fn decoding_resumes_after_a_refused_charge() {
     let mut expected = AudioFrame::default();
     fresh.decode(frames[0], &mut expected).unwrap();
     assert_eq!(out.planes, expected.planes);
+}
+
+#[test]
+fn x96_uncoded_bands_use_repeatable_noise_in_specification_mode() {
+    use triergon_codec_dca::compat::ffmpeg::Policy;
+
+    let bytes = scenario("x96_zero");
+    let packets = harness::split(&bytes);
+    let mut decoder = Decoder::new();
+    let mut compatibility = Decoder::new().with_policy(Policy::Reference);
+    let mut standard = AudioFrame::default();
+    let mut reference = AudioFrame::default();
+    decoder.decode(packets[0], &mut standard).unwrap();
+    compatibility.decode(packets[0], &mut reference).unwrap();
+    // The first plane excludes the policy's LFE interpolation difference.
+    assert_ne!(standard.planes[0], reference.planes[0]);
+    let first = standard.planes[0].clone();
+    decoder.decode(packets[1], &mut standard).unwrap();
+    decoder.reset();
+    decoder.decode(packets[0], &mut standard).unwrap();
+    assert_eq!(standard.planes[0], first);
 }

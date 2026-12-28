@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "directory": "harness/features/font-store/inputs",
+  "directory": ".research/font-store-inputs",
   "cases": [
     {
       "id": "oversized",

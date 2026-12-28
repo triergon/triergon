@@ -1,20 +1,13 @@
-//! The memory a packet may allocate, worked out before any of its segments is
-//! applied, so that a packet the budget cannot hold is refused whole.
-//!
-//! The plan follows the packet's segments over what the decoder holds, with
-//! the regions they change listed apart: region and CLUT slots, each
-//! region's pixels and object placements, the page's region list, the output
-//! slots and the automatic palette's census. A vector that grows holds its
-//! old and new allocation while it copies, and a new epoch frees the regions
-//! of the old one. Where a segment's effect depends on more than its own
-//! fields (an object's regions, which regions are drawn), the plan takes the
-//! most it could allocate.
+//! Plans pool use before applying any segment.
+//! Vector growth accounts for overlapping allocations. Epoch changes free
+//! the old regions. Object and display segments use the largest possible
+//! allocation when their geometry depends on current regions.
 
+use super::automatic::Census;
 use super::epoch::{
-    CLUT_BYTES, Epoch, Holdings, MAX_REGION_PIXELS, OBJECT_SET_BYTES, PLACEMENT_BYTES,
-    REGION_BYTES, RegionHoldings,
+    CLUT_BYTES, Epoch, Extent, Holdings, OBJECT_SET_BYTES, PLACEMENT_BYTES, REGION_BYTES,
+    RegionHoldings,
 };
-use super::palette::Census;
 use super::segment::{PageComposition, Placement, RegionComposition, Segments};
 use super::{AutomaticPalette, Decoder, Parsed, Slot, push};
 use triergon_core::{BudgetVec, Result};
@@ -40,13 +33,13 @@ impl Tally {
         self.now -= bytes as i64;
     }
 
-    /// Grow a vector of `size`-byte elements, `(len, capacity)`, to hold
-    /// `target`: the new allocation, then the old one freed.
-    fn reserve(&mut self, slots: &mut (usize, usize), target: usize, size: usize) {
-        if target > slots.1 {
+    /// Grow a vector of `size`-byte elements to hold `target`: the new
+    /// allocation, then the old one freed.
+    fn reserve(&mut self, vec: &mut Extent, target: usize, size: usize) {
+        if target > vec.capacity {
             self.allocate(target * size);
-            self.free(slots.1 * size);
-            slots.1 = target;
+            self.free(vec.capacity * size);
+            vec.capacity = target;
         }
     }
 }
@@ -72,11 +65,10 @@ struct Plan<'a> {
     /// The CLUTs the packet defined, one bit per id.
     defined: [u64; 4],
     version: Option<u8>,
-    /// The page's region list: its length and capacity, and its region ids,
-    /// one bit each.
-    listed: (usize, usize),
+    /// The page's region list, and its region ids, one bit each.
+    listed: Extent,
     listed_ids: [u64; 4],
-    slots: (usize, usize),
+    slots: Extent,
     /// Bytes the automatic palette's census holds.
     census: usize,
     automatic: bool,
@@ -121,7 +113,7 @@ impl Plan<'_> {
             .regions()
             .filter(|r| has(&self.listed_ids, r.id))
             .fold((0, 0), |(pixels, values), r| {
-                (pixels + r.pixels.0, values.max(r.values))
+                (pixels + r.pixels.len, values.max(r.values))
             });
         // The census grows for each automatic palette between the slots
         // added: hold its largest size, and its old one, while they grow.
@@ -131,11 +123,11 @@ impl Plan<'_> {
             self.tally.allocate(bytes);
         }
         // One slot per listed region at most, each added on its own.
-        while self.slots.0 < self.listed.0 {
-            let target = self.slots.0 + 1;
+        while self.slots.len < self.listed.len {
+            let target = self.slots.len + 1;
             self.tally
                 .reserve(&mut self.slots, target, size_of::<Slot>());
-            self.slots.0 = target;
+            self.slots.len = target;
         }
         if census {
             self.tally.free(self.census);
@@ -155,17 +147,17 @@ impl Plan<'_> {
     /// A new page version replaces the region list with `page`'s.
     fn list(&mut self, page: &PageComposition<'_>) {
         let mut ids = [0; 4];
-        let mut count = 0;
-        for placement in page.regions().take(256) {
+        let regions = page.regions();
+        let count = regions.len();
+        for placement in regions {
             insert(&mut ids, placement.region);
-            count += 1;
         }
         self.work += count as u64;
         let distinct = ids.iter().map(|w| w.count_ones() as usize).sum();
-        let target = count.max(self.listed.0);
+        let target = count.min(256).max(self.listed.len);
         self.tally
             .reserve(&mut self.listed, target, size_of::<Placement>());
-        self.listed.0 = distinct;
+        self.listed.len = distinct;
         self.listed_ids = ids;
     }
 
@@ -173,15 +165,15 @@ impl Plan<'_> {
         self.visit();
         let freed: usize = self
             .regions()
-            .map(|r| r.pixels.1 + r.objects.1 * PLACEMENT_BYTES)
+            .map(|r| r.pixels.capacity + r.objects.capacity * PLACEMENT_BYTES)
             .sum();
         self.tally.free(freed);
         self.cleared = true;
         self.changed.clear();
         self.index = [0; 256];
-        self.held.region_slots.0 = 0;
+        self.held.regions.len = 0;
         self.defined = [0; 4];
-        self.held.clut_slots.0 = 0;
+        self.held.cluts.len = 0;
     }
 
     /// Where region `id` is in `changed`, copied there from the epoch on its
@@ -211,10 +203,9 @@ impl Plan<'_> {
 
     /// `false` where the composition stops the packet.
     fn compose(&mut self, region: &RegionComposition<'_>) -> Result<bool> {
-        let size = usize::from(region.width) * usize::from(region.height);
-        if size == 0 || size > MAX_REGION_PIXELS {
+        let Some(size) = region.pixel_count() else {
             return Ok(false);
-        }
+        };
         let placements = region.objects().count();
         let values = usize::from(region.depth.maximum()) + 1;
         if placements != 0 && !self.held.object_set {
@@ -224,27 +215,22 @@ impl Plan<'_> {
         let index = self.change(region.id)?;
         if let Some(index) = index {
             let held = &mut self.changed[index];
-            let target = placements.max(held.objects.0);
+            let target = placements.max(held.objects.len);
             self.tally
                 .reserve(&mut held.objects, target, PLACEMENT_BYTES);
-            held.objects.0 = placements;
-            if size > held.pixels.1 {
-                // A new allocation, filled before the old one is freed.
-                self.tally.allocate(size);
-                self.tally.free(held.pixels.1);
-                held.pixels.1 = size;
-            }
-            held.pixels.0 = size;
+            held.objects.len = placements;
+            self.tally.reserve(&mut held.pixels, size, 1);
+            held.pixels.len = size;
             held.values = held.values.max(values);
         } else {
-            let slots = &mut self.held.region_slots;
-            self.tally.reserve(slots, slots.0 + 1, REGION_BYTES);
-            slots.0 += 1;
+            let regions = &mut self.held.regions;
+            self.tally.reserve(regions, regions.len + 1, REGION_BYTES);
+            regions.len += 1;
             self.tally.allocate(placements * PLACEMENT_BYTES + size);
             self.add(RegionHoldings {
                 id: region.id,
-                pixels: (size, size),
-                objects: (placements, placements),
+                pixels: Extent::exact(size),
+                objects: Extent::exact(placements),
                 values,
             })?;
         }
@@ -252,13 +238,11 @@ impl Plan<'_> {
     }
 
     fn define_clut(&mut self, id: u8) {
-        let (word, bit) = (usize::from(id / 64), 1 << (id % 64));
-        let defined = self.defined[word] & bit != 0 || !self.cleared && self.epoch.has_clut(id);
-        if !defined {
-            self.defined[word] |= bit;
-            let slots = &mut self.held.clut_slots;
-            self.tally.reserve(slots, slots.0 + 1, CLUT_BYTES);
-            slots.0 += 1;
+        if !has(&self.defined, id) && (self.cleared || !self.epoch.has_clut(id)) {
+            insert(&mut self.defined, id);
+            let cluts = &mut self.held.cluts;
+            self.tally.reserve(cluts, cluts.len + 1, CLUT_BYTES);
+            cluts.len += 1;
         }
     }
 }
@@ -285,16 +269,16 @@ impl Decoder {
             tally: Tally::default(),
             work: self.page.placements.len() as u64,
             epoch: &self.epoch,
-            epoch_regions: held.region_slots.0,
+            epoch_regions: held.regions.len,
             held,
             cleared: false,
             changed: &mut self.planned,
             index: [0; 256],
             defined: [0; 4],
             version: self.page.version,
-            listed: (self.page.placements.len(), self.page.placements.capacity()),
+            listed: Extent::of(&self.page.placements),
             listed_ids,
-            slots: (self.slots.len(), self.slots.capacity()),
+            slots: Extent::of(&self.slots),
             census: self.census.bytes(),
             automatic: self.options.automatic_palette != AutomaticPalette::Never,
             presented: None,
@@ -317,7 +301,7 @@ impl Decoder {
                     if self.options.end_from_next {
                         plan.present();
                     }
-                    let starts_epoch = page.state.starts_epoch();
+                    let starts_epoch = page.starts_epoch;
                     if starts_epoch {
                         plan.detach();
                     }
@@ -327,13 +311,13 @@ impl Decoder {
                         plan.start_epoch();
                     }
                 }
-                Parsed::Region(Some(region)) => {
+                Parsed::Region(region) => {
                     if !plan.compose(&region)? {
                         break;
                     }
                 }
-                Parsed::Region(None) | Parsed::Object(None) | Parsed::Display(None) => break,
-                Parsed::Clut(Some(clut)) => plan.define_clut(clut.id),
+                Parsed::Unreadable => break,
+                Parsed::Clut(clut) => plan.define_clut(clut.id),
                 Parsed::End if !self.options.end_from_next => plan.present(),
                 _ => {}
             }

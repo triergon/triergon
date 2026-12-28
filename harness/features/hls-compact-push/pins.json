@@ -1,0 +1,22 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "74afb165f38aea8e6fabb4eff53fd2de939480b3f62c5272894ad4c87579d123",
+  "pins": {
+    "replay-avc-aac-00": {"expected": {"packets": 120, "bytes": 26592, "digest": 15461476197434588787}},
+    "replay-avc-aac-01": {"expected": {"packets": 119, "bytes": 25236, "digest": 17061794700728761619}},
+    "replay-avc-aac-02": {"expected": {"packets": 119, "bytes": 25195, "digest": 17511301841515425486}},
+    "replay-avc-aac-03": {"expected": {"packets": 118, "bytes": 24937, "digest": 1869686452276788207}},
+    "replay-avc-aac-04": {"expected": {"packets": 119, "bytes": 25267, "digest": 7980697734158089697}},
+    "replay-avc-aac-05": {"expected": {"packets": 119, "bytes": 25263, "digest": 2767236193950116414}},
+    "replay-avc-aac-06": {"expected": {"packets": 119, "bytes": 25139, "digest": 189778552453780021}},
+    "replay-avc-aac-07": {"expected": {"packets": 118, "bytes": 25038, "digest": 15771695415615683062}},
+    "replay-avc-aac-08": {"expected": {"packets": 119, "bytes": 25221, "digest": 11237920842129622639}},
+    "replay-avc-aac-09": {"expected": {"packets": 119, "bytes": 25287, "digest": 3100365193475308633}},
+    "allocating-control": {"expected": {"packets": 14, "bytes": 2498, "digest": 4406537847210043993}},
+    "continuous-44100": {"expected": {"packets": 295, "bytes": 22945, "digest": 4483470759479659707}},
+    "reordered-48000": {"candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "unsupported: AVC TS access unit has no initial delimiter"}]}},
+    "later-entry-48000": {"expected": {"packets": 571, "bytes": 227934, "digest": 10191185450773003359}},
+    "duplicate-control-44100": {"expected": {"packets": 37, "bytes": 5573, "digest": 9160687025954918403}},
+    "legal-duplicate-44100": {"expected": {"packets": 1, "bytes": 0, "digest": 8}, "candidate_expected": {"packets": 37, "bytes": 5573, "digest": 9160687025954918403}}
+  }
+}

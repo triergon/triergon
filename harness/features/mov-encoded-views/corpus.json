@@ -251,15 +251,16 @@
         "4096",
         "metadata"
       ],
-      "expected": {
-        "packets": 14,
-        "bytes": 458,
-        "digest": 9126030137039539987
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded wave child after terminator\")"
+          }
+        ]
       }
     },
     {
@@ -281,7 +282,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded duplicate configuration box\")"
+          }
+        ]
       }
     },
     {
@@ -303,7 +310,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded duplicate wave format\")"
+          }
+        ]
       }
     },
     {
@@ -342,7 +355,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded incomplete mp4a wave context\")"
+          }
+        ]
       }
     },
     {
@@ -356,15 +375,16 @@
         "4096",
         "metadata"
       ],
-      "expected": {
-        "packets": 14,
-        "bytes": 458,
-        "digest": 6046380422875899763
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded wave terminator data\")"
+          }
+        ]
       }
     },
     {
@@ -386,7 +406,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded sound-v1 frame-table compression ID\")"
+          }
+        ]
       }
     },
     {
@@ -442,13 +468,19 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded wave format conflicts with entry\")"
+          }
+        ]
       }
     },
     {
       "id": "creation-v0-2147483647",
       "profile": "metadata",
-      "file": "harness/features/mov-encoded-views/variants/creation-v0-2147483647.mov",
+      "file": ".research/isobmff-packet-controls/mov-encoded-views/creation-v0-2147483647.mov",
       "sha256": "20810f3e13f56aec7884439646426c78582fe46dbfe769f9c098f4d5ad3a8531",
       "rights": "authored-synthetic",
       "arguments": [
@@ -465,7 +497,7 @@
     {
       "id": "creation-v0-2147483648",
       "profile": "metadata",
-      "file": "harness/features/mov-encoded-views/variants/creation-v0-2147483648.mov",
+      "file": ".research/isobmff-packet-controls/mov-encoded-views/creation-v0-2147483648.mov",
       "sha256": "54aa1e4cdeeec2bd6dfe831d25c78ddf9fd6730b1f85ceb0748a06995b27e644",
       "rights": "authored-synthetic",
       "arguments": [
@@ -482,7 +514,7 @@
     {
       "id": "creation-v1-4294967296",
       "profile": "metadata",
-      "file": "harness/features/mov-encoded-views/variants/creation-v1-4294967296.mov",
+      "file": ".research/isobmff-packet-controls/mov-encoded-views/creation-v1-4294967296.mov",
       "sha256": "2950c6f64a4e7951d1654ab5b759cee0dfb32ec48a0df3b4c18063df594c0118",
       "rights": "authored-synthetic",
       "arguments": [
@@ -515,7 +547,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded recovery exceeds samples\")"
+          }
+        ]
       }
     },
     {
@@ -546,15 +584,16 @@
         "4096",
         "recovery"
       ],
-      "expected": {
-        "packets": 14,
-        "bytes": 4379,
-        "digest": 15050837272098766013
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded unresolved recovery description\")"
+          }
+        ]
       }
     },
     {
@@ -585,15 +624,16 @@
         "4096",
         "recovery"
       ],
-      "expected": {
-        "packets": 14,
-        "bytes": 4379,
-        "digest": 9601525102148414205
-      },
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "Invalid(\"encoded duplicate recovery context\")"
+          }
+        ]
       }
     },
     {
@@ -632,7 +672,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded fragment recovery namespace\")"
+          }
+        ]
       }
     },
     {
@@ -943,7 +989,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 8
+        "digest": 8,
+        "refusal_diagnostics": [
+          {
+            "class": "unsupported",
+            "detail": "Unsupported(\"encoded dependency view reserved depended-on value\")"
+          }
+        ]
       }
     },
     {

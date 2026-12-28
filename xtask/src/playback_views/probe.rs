@@ -1,22 +1,19 @@
 //! Author short probe controls from the checked-in transport and QuickTime fixtures.
 
+use crate::corpus::Paths;
 use std::fs;
-use std::path::Path;
 
-const INPUTS: &str = "harness/features/playback-probe/controls";
+const INPUTS: &str = ".research/playback-probe-controls";
 const TS: &str = "crates/playback/tests/fixtures/ts/ts188-basic.ts";
 const MOV: &str = "crates/playback/tests/fixtures/mp4/r-front-stco.mov";
 
-pub(super) fn author(root: &Path) -> Result<(), String> {
-    let read = |path| fs::read(root.join(path)).map_err(|error| format!("{path}: {error}"));
+pub(crate) fn generate(paths: &Paths) -> Result<String, String> {
+    let read = |path| fs::read(paths.root.join(path)).map_err(|error| format!("{path}: {error}"));
     let ts = read(TS)?;
     let mov = read(MOV)?;
-    let out = root.join(INPUTS);
-    fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
-    let write = |name: &str, bytes: &[u8]| {
-        let path = out.join(name);
-        fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))
-    };
+    let out = paths.out.join(INPUTS);
+    crate::files::make_directory(&out)?;
+    let write = |name: &str, bytes: &[u8]| crate::files::write_if_changed(&out.join(name), bytes);
     if ts.len() < 376 || mov.len() < 8 {
         return Err("probe source fixture is too short".into());
     }
@@ -37,5 +34,5 @@ pub(super) fn author(root: &Path) -> Result<(), String> {
         changed[4..8].copy_from_slice(kind);
         write(name, &changed)?;
     }
-    Ok(())
+    Ok("Generated playback probe controls".into())
 }

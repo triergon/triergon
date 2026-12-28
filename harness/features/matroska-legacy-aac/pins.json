@@ -1,0 +1,10 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "81220f4e3fa6235f47d9fcce87b6fda731a4dbfcad2f2357c4125c545ab4cf28",
+  "pins": {
+    "mpeg2-lc": {"expected": {"packets": 8, "bytes": 2684, "digest": 13556022409630435448}},
+    "mpeg4-lc": {"expected": {"packets": 8, "bytes": 2684, "digest": 13556022409630435448}},
+    "mpeg2-lc-laced": {"expected": {"packets": 8, "bytes": 2684, "digest": 11401982484679608440}},
+    "mpeg4-lc-timed": {"expected": {"packets": 8, "bytes": 2684, "digest": 2500949635470321784}}
+  }
+}

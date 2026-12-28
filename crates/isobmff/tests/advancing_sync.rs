@@ -8,7 +8,7 @@ use triergon_isobmff::{
     boxes::BoxView,
     compat::mov::{
         edits::{EditCursor, EditLimits},
-        packets::{DemuxProfile, DemuxTrack, PacketCursor, ResumePoint},
+        packets::{DemuxTrack, PacketCursor, PacketSource, ResumePoint},
         seek::GlobalSeekJob,
     },
     movie::{EditList, MovieHeader, TrackHeader},
@@ -132,13 +132,13 @@ fn check_late_regular_seek(sync: Option<&[u32]>) {
     let extent = 1000..1000 + u64::from(samples);
     let media = std::slice::from_ref(&extent);
     let cancel = AtomicBool::new(false);
-    let profile = DemuxProfile::NoParseNoFillin;
-    let mut cursor = PacketCursor::new_complete_source(
+
+    let mut cursor = PacketCursor::with_source(
         &budget,
         &[track],
         media,
         triergon_isobmff::compat::mov::packets::PacketLimits::default(),
-        profile,
+        PacketSource::COMPLETE,
     )
     .unwrap();
     cursor.enable_range_seek_checkpoints();
@@ -166,7 +166,6 @@ fn check_late_regular_seek(sync: Option<&[u32]>) {
         1,
         target,
         triergon_isobmff::compat::mov::seek::SeekLimits::default(),
-        profile,
     )
     .unwrap();
     while full.poll(&mut WorkBudget::new(1024), &cancel).unwrap() == BuildStatus::Yield {}
@@ -200,17 +199,19 @@ fn check_late_regular_seek(sync: Option<&[u32]>) {
     assert!(cursor.discard_seek_checkpoints());
     assert!(budget.used() < before);
 
-    let mut resumed = PacketCursor::new_complete_source_at(
+    let mut resumed = PacketCursor::with_source(
         &budget,
         &[track],
         media,
         triergon_isobmff::compat::mov::packets::PacketLimits::default(),
-        profile,
-        &[ResumePoint {
+        PacketSource::COMPLETE,
+    )
+    .and_then(|cursor| {
+        cursor.resume_at(&[ResumePoint {
             track_id: 1,
             occurrence: 1,
-        }],
-    )
+        }])
+    })
     .unwrap();
     resumed.enable_range_seek_checkpoints();
     exhaust_and_rewind(&mut resumed, &cancel);

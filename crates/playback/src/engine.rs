@@ -8,19 +8,16 @@ pub(crate) use mp4::{Mp4RangeLanding, Mp4SyncLanding};
 
 use crate::engine::matroska::MkvEngine;
 use crate::engine::mp4::Mp4Engine;
-use crate::engine::ts::{Delivery as TsDelivery, Entities, TsEngine};
+use crate::engine::ts::{Entities, TsEngine};
 use crate::event::EngineStep;
 use crate::{
     MAXIMUM_TRACKS, Result, SeekIntent, TrackKey,
     mp4::plan::{PlanTrack, PreparedMp4},
-    player::TrackKind,
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{CodecId, ColourDescription, MediaKind, TrackId, TrackInfo};
 use triergon_core::source::SourceReply;
-use triergon_core::{
-    Budget, BudgetVec, Error, InputCursor, SourceCapabilities, SourceId, WorkBudget,
-};
+use triergon_core::{Budget, Error, InputCursor, SourceCapabilities, SourceId, WorkBudget};
 use triergon_isobmff::compat::mov::packets::PacketCursor;
 use triergon_matroska::Reader;
 use triergon_mpegts::psi::DescriptorNamespace;
@@ -29,17 +26,7 @@ use triergon_mpegts::{self as mpegts, clock::SourceTimePolicy};
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TrackFact {
     pub key: TrackKey,
-    pub kind: TrackKind,
-    pub enabled: bool,
-}
-
-pub(crate) fn track_kind(kind: MediaKind) -> TrackKind {
-    match kind {
-        MediaKind::Video => TrackKind::Video,
-        MediaKind::Audio => TrackKind::Audio,
-        MediaKind::Subtitle => TrackKind::Subtitle,
-        MediaKind::Data | MediaKind::Unknown => TrackKind::Other,
-    }
+    pub kind: MediaKind,
 }
 
 /// The format-neutral view of a track of an engine: a borrow of the format's own
@@ -111,6 +98,19 @@ impl TrackInfo for Track<'_> {
     }
 }
 
+/// The program, parse limits and clocks of a transport-stream playback engine.
+#[derive(Clone, Copy, Debug)]
+pub struct ProgramOptions {
+    /// Program number as carried by the PAT.
+    pub program: u16,
+    /// Transport parser and observer bounds.
+    pub limits: mpegts::ParseLimits,
+    /// How the source timestamps are anchored.
+    pub clock: SourceTimePolicy,
+    /// Descriptor namespace when it is known outside the stream.
+    pub namespace: DescriptorNamespace,
+}
+
 /// The demuxer of one container input, as a [`Player`](crate::Player) drives it.
 #[expect(
     clippy::large_enum_variant,
@@ -132,45 +132,31 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// Hands a consumed PES's lists back to the observer of `pid`, when this
-    /// is a transport stream engine.
-    #[inline]
-    pub(crate) fn reuse_pes_lists(
-        &mut self,
-        pid: u16,
-        lists: triergon_mpegts::compat::pes::SpentLists,
-    ) {
-        if let Self::Ts(engine) = self {
-            engine.reuse_pes_lists(pid, lists);
-        }
-    }
     /// Takes a configured Matroska reader. A player refuses it once it has read
     /// or repositioned the input.
     pub fn matroska(reader: Reader) -> Self {
-        let source = reader.source();
-        Self::Matroska(MkvEngine { reader, source })
+        Self::Matroska(MkvEngine::new(reader))
     }
     /// Plays the indexed MP4 `plan` over `input`, with packets of at most `maximum_packet`
     /// bytes. Fails with `Unsupported` for a front demux plan, which
     /// [`compat::mov::open_front`](crate::compat::mov::open_front) plays.
     pub fn mp4(input: InputCursor, plan: PreparedMp4, maximum_packet: usize) -> Result<Self> {
-        let engine = Mp4Engine::new(input, plan, maximum_packet)?;
-        if engine.plan.demux_front {
+        if plan.demux_front {
             return Err(Error::Unsupported(
                 "front demux plan requires progressive source completion",
             ));
         }
-        if engine.plan.terminal_mdat.is_some() {
+        if plan.terminal_mdat.is_some() {
             return Err(Error::Unsupported(
                 "open terminal MDAT needs progressive source completion",
             ));
         }
-        if engine.plan.forward_regular_extents.is_some() {
+        if plan.forward_regular_extents.is_some() {
             return Err(Error::Unsupported(
                 "forward regular MDAT needs progressive source completion",
             ));
         }
-        Ok(Self::Mp4(engine))
+        Mp4Engine::new(input, plan, maximum_packet).map(Self::Mp4)
     }
     /// As [`Self::mp4`], continuing through later `moof` and `mdat` pairs within
     /// `limits`. Fails with `Unsupported` for a front demux plan.
@@ -218,12 +204,9 @@ impl Engine {
     pub fn ts(
         input: InputCursor,
         format: mpegts::PacketFormat,
-        program: u16,
-        limits: mpegts::ParseLimits,
-        policy: SourceTimePolicy,
-        namespace: DescriptorNamespace,
+        options: ProgramOptions,
     ) -> Result<Self> {
-        TsEngine::program(input, format, program, limits, policy, namespace).map(Self::Ts)
+        TsEngine::open_program(input, format, options, &[]).map(Self::Ts)
     }
 
     /// [`Self::ts`] over a sequence of entities: each entity's end is reported
@@ -232,16 +215,11 @@ impl Engine {
     pub fn ts_entities(
         input: InputCursor,
         format: mpegts::PacketFormat,
-        program: u16,
-        limits: mpegts::ParseLimits,
-        policy: SourceTimePolicy,
-        namespace: DescriptorNamespace,
+        options: ProgramOptions,
     ) -> Result<Self> {
-        let engine = TsEngine::program(input, format, program, limits, policy, namespace)?;
-        Ok(Self::Ts(TsEngine {
-            entities: Entities::Sequence,
-            ..engine
-        }))
+        let mut engine = TsEngine::open_program(input, format, options, &[])?;
+        engine.entities = Entities::Sequence;
+        Ok(Self::Ts(engine))
     }
 
     /// Whether the engine delivers demux PES: a TS engine with selected PIDs, or one
@@ -368,7 +346,7 @@ impl Engine {
     pub(crate) fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         match self {
             Self::Mp4(r) => reply.provide_to(&mut r.input),
-            Self::Ts(r) => r.provide(reply),
+            Self::Ts(r) => reply.provide_to(&mut r.input),
             Self::Matroska(r) => reply.provide_to(r),
         }
     }
@@ -377,22 +355,7 @@ impl Engine {
         match self {
             Self::Matroska(r) => Ok(EngineStep::from_matroska(r.step(w, c)?)),
             Self::Mp4(r) => r.poll(w, c, None),
-            Self::Ts(r) => {
-                // A progressive engine exists only inside a `ProgressiveFeed`, so this
-                // never refuses; it tells the poll inlined here that the progressive
-                // tests are false (without it, TS program input +0.19% instructions).
-                if r.delivery == TsDelivery::Progressive {
-                    return Err(Error::Invalid("compact TS payload polling required"));
-                }
-                r.poll::<EngineStep>(w, c)
-            }
-        }
-    }
-
-    pub(crate) fn take_suppressed_events(&mut self) -> u64 {
-        match self {
-            Self::Ts(engine) => engine.take_suppressed_events(),
-            _ => 0,
+            Self::Ts(r) => r.poll::<EngineStep>(w, c, &mut ()),
         }
     }
 
@@ -407,42 +370,33 @@ impl Engine {
             _ => Err(Error::Invalid("demux range cursor requires MP4")),
         }
     }
-    pub(crate) fn facts(&self) -> Result<BudgetVec<TrackFact>> {
-        let mut out = BudgetVec::new(self.pool());
-        match self {
-            Self::Matroska(r) => {
-                let tracks = r.reader.tracks();
-                if tracks.len() > MAXIMUM_TRACKS {
-                    return Err(Error::Limit {
-                        requested: tracks.len(),
-                        maximum: MAXIMUM_TRACKS,
-                    });
-                }
-                for t in tracks {
-                    out.try_push(TrackFact {
-                        key: TrackKey::Matroska(t.number),
-                        kind: track_kind(t.kind()),
-                        enabled: t.enabled,
-                    })
-                    .map_err(|e| e.error)?;
-                }
-            }
-            Self::Mp4(r) => {
-                for t in r.plan.tracks.as_slice() {
-                    let h = &t.snapshot;
-                    out.try_push(TrackFact {
-                        key: TrackKey::Mp4(h.track_id),
-                        kind: track_kind(triergon_isobmff::media_kind(&h.handler)),
-                        enabled: h.enabled,
-                    })
-                    .map_err(|e| e.error)?;
-                }
-            }
-            Self::Ts(r) => {
-                out.try_extend_from_slice(r.facts.as_slice())?;
-            }
+    pub(crate) fn check_track_count(&self) -> Result<()> {
+        if let Self::Matroska(engine) = self
+            && engine.reader.tracks().len() > MAXIMUM_TRACKS
+        {
+            return Err(Error::Policy("playback selection track count"));
         }
-        Ok(out)
+        Ok(())
+    }
+
+    pub(crate) fn permits_track(&self, key: TrackKey, kind: MediaKind) -> bool {
+        match (self, key) {
+            (Self::Matroska(engine), TrackKey::Matroska(number)) => engine
+                .reader
+                .tracks()
+                .iter()
+                .any(|track| track.number == number && track.enabled && track.kind() == kind),
+            (Self::Mp4(engine), TrackKey::Mp4(id)) => engine.plan.track(id).is_ok_and(|track| {
+                track.snapshot.enabled
+                    && triergon_isobmff::media_kind(&track.snapshot.handler) == kind
+            }),
+            (Self::Ts(engine), TrackKey::Ts { .. }) => engine
+                .facts
+                .as_slice()
+                .iter()
+                .any(|track| track.key == key && track.kind == kind),
+            _ => false,
+        }
     }
     /// Matroska uses validated Cues, and MP4 can use a checked sync landing.
     /// Without an indexed landing, MP4 and TS replay preceding state.

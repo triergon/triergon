@@ -122,13 +122,7 @@ pub fn run(
     let cases = json::read(&root.join("harness/capture/cases.json"))?;
     let scratch = TempDir::new(None)?;
     let mut record: Vec<(String, Value)> = Vec::new();
-    for (index, case) in cases
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-    {
+    for (index, case) in json::items(&cases, "cases").iter().enumerate() {
         let field = |key: &str| {
             case.get(key)
                 .cloned()

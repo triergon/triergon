@@ -1,25 +1,27 @@
 //! The packet job state machine: separate preparation and emission scratch, driven by
 //! [`NalPacketJob::advance_into`]. Each method is one step of its loop;
-//! `Step::Continue` re-enters the loop and `Step::Break` returns.
+//! `Flow::Continue` re-enters the loop and `Flow::Break` returns.
 use super::{
     AvcState, ConfigurationRef, EmissionPhase, Injection, NalPacket, NalPacketJob, NalPacketOutput,
     NalPacketRejectionKind, NalPacketSegment, PacketEmission, PacketInput, PacketPhase, PacketPlan,
-    PacketSegmentStorage, PacketState, PlanPhase, copy_annex_b_segment, copy_annex_b_whole,
-    empty_packet_segments, freeze_annex_b_output, start_annex_b_output,
+    PacketSegmentStorage, PacketState, PlanPhase, copy_annex_b_whole, empty_packet_segments,
+    freeze_annex_b_output, start_annex_b_output,
 };
+use crate::nal::annexb::copy_annex_b_segment;
 use crate::nal::header::NalHeaderError;
 use crate::{SlotProgress, started};
 use crate::{
     avc::{self, AvcConfigArrayKind},
+    hevc,
     nal::{Codec, LengthSize, NalHeader},
 };
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Bytes, Error, Result, SourceId, SourceLocation, WorkBudget};
+use triergon_core::{Bytes, Error, Result, WorkBudget};
 
-type Step = ControlFlow<SlotProgress>;
-const NEXT: Step = Step::Continue(());
-const YIELD: Step = Step::Break(SlotProgress::Yield);
+type Flow = ControlFlow<SlotProgress>;
+const NEXT: Flow = Flow::Continue(());
+const YIELD: Flow = Flow::Break(SlotProgress::Yield);
 
 pub(super) struct AvcBufferingLookahead {
     offset: usize,
@@ -117,7 +119,7 @@ impl PacketPlan {
                 PlanPhase::Nal => self.append_nal(state, input, work)?,
                 PlanPhase::Reserve => return Ok(None),
             };
-            if let Step::Break(status) = step {
+            if let Flow::Break(status) = step {
                 return Ok(Some(status));
             }
         }
@@ -129,7 +131,7 @@ impl PacketPlan {
         state: &mut PacketState<'_>,
         input: PacketInput<'_>,
         work: &mut WorkBudget,
-    ) -> Result<Step> {
+    ) -> Result<Flow> {
         if let Some(update) = &state.session.pending_update {
             let raw = update.bytes();
             let Some(extra) = input.new_extradata.filter(|extra| extra.len() == raw.len()) else {
@@ -163,7 +165,7 @@ impl PacketPlan {
     }
 
     #[inline]
-    fn check_arrays(&mut self, state: &mut PacketState<'_>, work: &mut WorkBudget) -> Result<Step> {
+    fn check_arrays(&mut self, state: &mut PacketState<'_>, work: &mut WorkBudget) -> Result<Flow> {
         match state
             .session
             .configuration
@@ -252,7 +254,7 @@ impl PacketPlan {
         width: LengthSize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Step> {
+    ) -> Result<Flow> {
         let width = usize::from(width.bytes());
         if self.offset == bytes.len() && self.prefix_read == 0 {
             self.offset = 0;
@@ -268,10 +270,7 @@ impl PacketPlan {
             return Err(Error::Invalid("HEVC NAL length of zero"));
         }
         if self.look_nals == state.session.limits.maximum_nals {
-            return Err(Error::Limit {
-                requested: self.look_nals.saturating_add(1),
-                maximum: state.session.limits.maximum_nals,
-            });
+            return Err(Error::Policy("NAL packet unit count"));
         }
         let end = self
             .offset
@@ -283,13 +282,13 @@ impl PacketPlan {
         }
         let kind = match NalHeader::parse_compact(Codec::Hevc, &bytes[self.offset..end]) {
             Ok(h) => h.nal_unit_type(),
-            Err(e) if state.observed_packet => {
+            Err(e) if state.filter_acceptance => {
                 state.packet_source_refusal.get_or_insert(e);
                 (bytes[self.offset] >> 1) & 63
             }
             Err(e) => return Err(e.error()),
         };
-        self.has_irap |= (16..=23).contains(&kind);
+        self.has_irap |= hevc::is_irap(kind);
         self.offset = end;
         self.prefix_read = 0;
         self.length = 0;
@@ -311,7 +310,7 @@ impl PacketPlan {
         input: PacketInput<'_>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Step> {
+    ) -> Result<Flow> {
         let bytes = input.bytes.as_ref();
         let Some(length_width) = state.length_width else {
             if !work.try_charge(1) {
@@ -364,10 +363,7 @@ impl PacketPlan {
                 return Ok(NEXT);
             }
             if self.nals == state.session.limits.maximum_nals {
-                return Err(Error::Limit {
-                    requested: self.nals.saturating_add(1),
-                    maximum: state.session.limits.maximum_nals,
-                });
+                return Err(Error::Policy("NAL packet unit count"));
             }
             end
         };
@@ -381,7 +377,7 @@ impl PacketPlan {
             // The length check above already admitted the one-byte AVC header.
             if header & 0x80 != 0 {
                 let refusal = NalHeaderError::ForbiddenZeroBit;
-                if !state.observed_packet {
+                if !state.filter_acceptance {
                     return Err(refusal.error());
                 }
                 state.packet_source_refusal.get_or_insert(refusal);
@@ -390,20 +386,23 @@ impl PacketPlan {
         };
         let mut inject = None;
         if codec == Codec::Hevc {
-            if self.has_irap && matches!(kind,16..=23|32..=34) && !self.injected_irap {
+            if self.has_irap
+                && (hevc::is_irap(kind) || matches!(kind, hevc::VPS..=hevc::PPS))
+                && !self.injected_irap
+            {
                 inject = Some(Injection::All);
             }
         } else {
             match kind {
                 avc::SEI
-                    if state.observed_packet
+                    if state.filter_acceptance
                         && !state.avc.has_any(
                             AvcState::SPS | AvcState::PPS | AvcState::BUFFERING_PERIOD,
                         )
                         && bytes.get(self.offset + 1).is_none_or(|&first| first == 0) =>
                 {
                     // H.264 Annex D assigns payload type zero to buffering
-                    // period. The receiver reads the next byte and treats end
+                    // period. The filter reads the next byte and treats end
                     // of packet as a zero type. It does not parse the message.
                     state.session.avc_buffering = Some(AvcBufferingLookahead {
                         offset: end,
@@ -419,10 +418,10 @@ impl PacketPlan {
                     self.phase = PlanPhase::AvcBuffering(length_width);
                     return Ok(NEXT);
                 }
-                7 => {
+                avc::SPS => {
                     state.avc.set(AvcState::SPS | AvcState::NEW_IDR);
                 }
-                8 => {
+                avc::PPS => {
                     state.avc.set(AvcState::PPS | AvcState::NEW_IDR);
                     if !state
                         .avc
@@ -431,13 +430,13 @@ impl PacketPlan {
                         inject = Some(Injection::Sps);
                     }
                 }
-                5 => {
+                avc::IDR => {
                     let next = self.offset + 1;
-                    // The receiver reads the next packet byte, with zero
+                    // The filter reads the next packet byte, with zero
                     // padding at the end. The strict path needs a slice byte.
                     let first_byte = if self.length > 1 {
                         bytes[next]
-                    } else if state.observed_packet {
+                    } else if state.filter_acceptance {
                         bytes.get(next).copied().unwrap_or(0)
                     } else {
                         return Err(Error::Truncated);
@@ -455,7 +454,7 @@ impl PacketPlan {
                     }
                     state.avc.clear(AvcState::NEW_IDR);
                 }
-                1 => {
+                avc::SLICE => {
                     state.avc = AvcState::default();
                 }
                 _ => {}
@@ -510,7 +509,7 @@ impl PacketPlan {
         width: LengthSize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Step> {
+    ) -> Result<Flow> {
         let width = usize::from(width.bytes());
         // Only the rest of this packet can already supply the parameter sets.
         // Charge each length and header. The regular scan still owns the input
@@ -585,7 +584,7 @@ impl PacketPlan {
         which: Injection,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Step> {
+    ) -> Result<Flow> {
         let mut index = self.injection_index;
         loop {
             if !work.try_charge(1) {
@@ -624,7 +623,7 @@ impl PacketPlan {
         state: &mut PacketState<'_>,
         input: PacketInput<'_>,
         work: &mut WorkBudget,
-    ) -> Result<Step> {
+    ) -> Result<Flow> {
         if !work.try_charge(1) {
             return Ok(YIELD);
         }
@@ -678,11 +677,13 @@ impl PacketPlan {
         state: &mut PacketState<'_>,
         input: PacketInput<'_>,
         work: &mut WorkBudget,
-    ) -> Result<Step> {
+    ) -> Result<Flow> {
         if !work.try_charge(1) {
             return Ok(YIELD);
         }
-        let prefix = if state.codec == Codec::Hevc || matches!(self.nal, 7 | 8) || state.total == 0
+        let prefix = if state.codec == Codec::Hevc
+            || matches!(self.nal, avc::SPS | avc::PPS)
+            || state.total == 0
         {
             4
         } else {
@@ -726,7 +727,7 @@ impl PacketEmission {
                 EmissionPhase::Freeze => self.freeze_output(state, source, work, ready)?,
                 EmissionPhase::Complete => return Ok(SlotProgress::Complete),
             };
-            if let Step::Break(status) = step {
+            if let Flow::Break(status) = step {
                 return Ok(status);
             }
         }
@@ -738,7 +739,7 @@ impl PacketEmission {
         state: &PacketState<'_>,
         bytes: &Bytes,
         work: &mut WorkBudget,
-    ) -> Result<Step> {
+    ) -> Result<Flow> {
         if !work.try_charge(1) {
             return Ok(YIELD);
         }
@@ -759,7 +760,7 @@ impl PacketEmission {
         bytes: &Bytes,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Step> {
+    ) -> Result<Flow> {
         let parts = state.session.segments.as_slice();
         let configuration = state.config().bytes();
         let buffer = started(&mut self.output, bytes.budget());
@@ -806,12 +807,12 @@ impl PacketEmission {
         source: &mut Option<NalPacket<M>>,
         work: &mut WorkBudget,
         ready: &mut Option<NalPacketOutput<M>>,
-    ) -> Result<Step> {
+    ) -> Result<Flow> {
         if !work.try_charge(1) {
             return Ok(YIELD);
         }
         let Some(packet) = source.take() else {
-            return Ok(Step::Break(SlotProgress::Complete));
+            return Ok(Flow::Break(SlotProgress::Complete));
         };
         let bytes = if state.length_width.is_none() {
             packet.bytes.clone()
@@ -844,21 +845,14 @@ impl PacketEmission {
             bytes,
             source,
             configuration,
-            configuration_identity: configuration_identity.unwrap_or((
-                SourceLocation {
-                    source: SourceId(0),
-                    offset: 0,
-                },
-                0,
-            )),
-            has_configuration_identity: configuration_identity.is_some(),
+            configuration_identity,
             configuration_source_refusal,
             packet_source_refusal: state.packet_source_refusal,
             segments: std::mem::replace(&mut state.session.segments, empty_packet_segments()),
             configuration_updates: state.epoch,
             forward_new_extradata,
         });
-        Ok(Step::Break(SlotProgress::Ready))
+        Ok(Flow::Break(SlotProgress::Ready))
     }
 }
 

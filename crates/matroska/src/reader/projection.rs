@@ -1,9 +1,10 @@
 //! Compile-time projection of the same typed demux/state jobs. The plain packet
 //! API (`next_packet`) has no configuration snapshot in its return contract.
 use super::*;
+use std::num::NonZeroU64;
 
 #[derive(Debug)]
-pub(super) enum LegacyEvent {
+pub(super) enum FrameEvent {
     Envelope(ElementEvent),
     Configuration(Configuration),
     Document(SharedDocument),
@@ -41,15 +42,15 @@ pub(super) trait PacketProjection {
     fn simple(
         source: SharedBytes,
         cluster_ticks: u64,
-        scale: u64,
+        scale: NonZeroU64,
         configuration: &Configuration,
         limits: Limits,
         pool: &Budget,
-    ) -> Result<SimplePacketJob>;
-    fn take_simple(
-        job: &mut SimplePacketJob,
-        configuration: Option<&Configuration>,
-    ) -> Result<Self::Event>;
+    ) -> Result<SimplePacketJob> {
+        SimplePacketJob::new(source, cluster_ticks, scale, configuration, limits, pool)
+    }
+    fn take_simple(job: &mut SimplePacketJob, configuration: &Configuration)
+    -> Result<Self::Event>;
 }
 pub(super) struct TypedProjection;
 impl PacketProjection for TypedProjection {
@@ -60,59 +61,40 @@ impl PacketProjection for TypedProjection {
     fn event(event: Event) -> Result<Self::Event> {
         Ok(event)
     }
-    fn simple(
-        source: SharedBytes,
-        cluster_ticks: u64,
-        scale: u64,
-        configuration: &Configuration,
-        limits: Limits,
-        pool: &Budget,
-    ) -> Result<SimplePacketJob> {
-        SimplePacketJob::new(
-            source,
-            cluster_ticks,
-            scale,
-            configuration.clone(),
-            limits,
-            pool,
-        )
-    }
     fn take_simple(
         job: &mut SimplePacketJob,
-        configuration: Option<&Configuration>,
+        configuration: &Configuration,
     ) -> Result<Self::Event> {
-        Ok(Event::Packet(job.take_ready_borrowing(configuration)?))
+        Ok(Event::Packet(TypedPacket {
+            packet: job.take_packet_ready()?,
+            configuration: configuration.clone(),
+            group: None,
+        }))
     }
 }
+// Renaming the type removes six of the media worker's 215 trained symbols.
 pub(super) struct LegacyProjection;
+pub(super) use LegacyProjection as FrameProjection;
 impl PacketProjection for LegacyProjection {
-    type Event = LegacyEvent;
+    type Event = FrameEvent;
     fn event(event: Event) -> Result<Self::Event> {
         Ok(match event {
-            Event::Envelope(event) => LegacyEvent::Envelope(event),
-            Event::Configuration(configuration) => LegacyEvent::Configuration(configuration),
-            Event::Document(document) => LegacyEvent::Document(document),
-            Event::Seek(receipt) => LegacyEvent::Seek(receipt),
+            Event::Envelope(event) => FrameEvent::Envelope(event),
+            Event::Configuration(configuration) => FrameEvent::Configuration(configuration),
+            Event::Document(document) => FrameEvent::Document(document),
+            Event::Seek(receipt) => FrameEvent::Seek(receipt),
             // Keep the complete fallback publication alive through Reader's
-            // successful coverage commit. The legacy refusal stays at the
+            // successful coverage commit. The frame-only refusal stays at the
             // blocking boundary, after that commit, with the same owners.
-            Event::Packet(packet) => LegacyEvent::FullPacket(packet),
+            Event::Packet(packet) => FrameEvent::FullPacket(packet),
         })
     }
-    fn simple(
-        source: SharedBytes,
-        cluster_ticks: u64,
-        scale: u64,
-        configuration: &Configuration,
-        limits: Limits,
-        pool: &Budget,
-    ) -> Result<SimplePacketJob> {
-        SimplePacketJob::new_borrowed(source, cluster_ticks, scale, configuration, limits, pool)
-    }
+    // Keep frame publication out of the demux loop.
+    #[inline(never)]
     fn take_simple(
         job: &mut SimplePacketJob,
-        _configuration: Option<&Configuration>,
+        _configuration: &Configuration,
     ) -> Result<Self::Event> {
-        Ok(LegacyEvent::Packet(job.take_legacy_ready()?))
+        Ok(FrameEvent::Packet(job.take_packet_ready()?))
     }
 }

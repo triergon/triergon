@@ -1,0 +1,18 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "733d0d58b9ee64d7821ab511cdc7e17a88b2c20304da5732f34a10bb45192577",
+  "pins": {
+    "mapping-absent": {"expected": {"trace_sha256": "10cf485aa6b824b7132fb21ffc2dabff98fbec2b9b6c483e2dc5a0d673d7725b"}},
+    "mapping-empty-fields": {"expected": {"trace_sha256": "592e1c6c35596314aa4a96144a6f8dd471a31fee8994f74a687f9328f4e3eaa3"}},
+    "mapping-value-one": {"expected": {"trace_sha256": "a4c2210428499d3975ab4160b269a8fc9e06fc7cc493b0b901f2fe9e0e431443"}},
+    "mapping-t35": {"expected": {"trace_sha256": "d963acbf7f42bddf878061856e98510236b0dbc50b00f64d94e95c8c01d5be38"}},
+    "mapping-dvcc": {"expected": {"trace_sha256": "29ea5a7d3814abbadd63d6c97004f6f46e7c166c73b9413dce85f30a4708f5fd"}},
+    "mapping-dvvc": {"expected": {"trace_sha256": "22ef6f49a6f1eba8bcb7823361a3d1c103068213427778d1fd811fabc36d917f"}},
+    "mapping-mvcc": {"expected": {"trace_sha256": "a39180655396524b3db2e433accfcbb1fac554de71b46e46c4e895b97eb544d2"}},
+    "mapping-hvce": {"expected": {"trace_sha256": "95ab194bd3888283636fb1049948215e5aefa5d254524a173d471331eddeac42"}},
+    "mapping-short-hvce": {"expected": {"trace_sha256": "156a065cfb34c5b9c6c8a3bc04f48313377443f1455e00b800fc02b20ecc68d0"}},
+    "mapping-unknown": {"expected": {"trace_sha256": "3312b2e53b4acdabfaa0f0760b2036468acdf252a4bc36feeee4601cd7a9b471"}},
+    "mapping-duplicate-value": {"expected": {"trace_sha256": "7a9f5f4ec26466dba89ffabf24c7211be6f2b2d22d294c67ac03f1948eef5390"}},
+    "hevc-dolby": {"expected": {"trace_sha256": "e0e16b205510743cd8f9d64e99245277f5376212af2f7e1e213722b101f382d1"}}
+  }
+}

@@ -1,10 +1,13 @@
 //! The work bounds of planning and of one shaping call, over core's
 //! [`WorkBudget`].
 //!
-//! Every step whose count the text or the font decides is charged before it is
-//! done: each lookup's visit of a glyph, each subtable and rule tried, each
-//! glyph a match skips over, each nested lookup, each glyph a buffer edit moves
-//! or a cluster merge touches, and each link of an attachment chain followed.
+//! Work that can grow faster than the text is charged before it is done: each
+//! lookup's visit of a glyph, each subtable and rule tried or passed over, each
+//! glyph a match or a syllable scan looks at, each record of a nested lookup,
+//! each glyph a buffer edit moves or a cluster merge touches, and each link of
+//! an attachment chain followed. The passes that read each glyph of the buffer a fixed number of
+//! times (properties, masks, metrics, digests) are not all charged; the
+//! buffer's glyph limit bounds them.
 //! Planning charges each feature variation condition evaluated, each language
 //! system or feature record searched, each lookup a feature lists and each
 //! coverage record a lookup's digest reads. Loops bounded by a constant (the 64
@@ -90,12 +93,7 @@ pub(crate) fn charge(work: &mut WorkBudget, units: usize) -> Result<()> {
 
 /// [`charge`], running out being the policy error `what`.
 pub(crate) fn charge_for(work: &mut WorkBudget, units: usize, what: &'static str) -> Result<()> {
-    let units = u64::try_from(units).map_err(|_| Error::Overflow)?;
-    if work.try_charge(units) {
-        Ok(())
-    } else {
-        Err(Error::Policy(what))
-    }
+    work.charge(u64::try_from(units).map_err(|_| Error::Overflow)?, what)
 }
 
 #[cfg(test)]

@@ -65,10 +65,12 @@ static size_t playback_probe_width(const uint8_t *data, size_t size)
     return ts == m2ts ? 0 : ts ? 188 : 192;
 }
 
-/* FFmpeg names MPEG-TS without a packet spacing. For that verdict, the spacing the sync
- * bytes of the first three packets inside the input follow: 188 bytes from byte zero
- * (H.222.0 2.4.3.2), or 192 bytes after the four-byte M2TS prefix; 0 if both or neither. */
-static uint64_t playback_probe_spacing(const uint8_t *data, size_t size)
+/* MPEG-TS detection supplies no packet spacing. Observe the aligned grid first
+ * (H.222.0 2.4.3.2; M2TS carries a four-byte prefix). For a capture with no
+ * aligned grid, consider the starts within one packet width. A displaced grid
+ * needs three syncs, or two when a whole source ends before the third. */
+static uint64_t playback_probe_spacing(const uint8_t *data, size_t size, int prefix,
+                                       PlaybackProbeMode mode)
 {
     int fits[2] = {1, 1};
     for (size_t carrier = 0; carrier < 2; ++carrier) {
@@ -76,6 +78,21 @@ static uint64_t playback_probe_spacing(const uint8_t *data, size_t size)
         for (size_t at = start; at < size && at <= start + 2 * step; at += step)
             fits[carrier] &= data[at] == 0x47;
     }
+    if (fits[0] || fits[1] || (prefix && size < 580))
+        return fits[0] == fits[1] ? 0 : fits[0] ? 188 : 192;
+    for (size_t carrier = 0; carrier < 2; ++carrier) {
+        const size_t start = carrier ? 4 : 0, step = carrier ? 192 : 188;
+        for (size_t at = start + 1; at < start + step && at + step < size; ++at) {
+            const size_t third = at + 2 * step;
+            if (data[at] == 0x47 && data[at + step] == 0x47 &&
+                (third < size ? data[third] == 0x47 : !prefix)) {
+                fits[carrier] = 1;
+                break;
+            }
+        }
+    }
+    if (fits[0] && mode == PROBE_BYTES)
+        return 188;
     return fits[0] == fits[1] ? 0 : fits[0] ? 188 : 192;
 }
 
@@ -254,7 +271,7 @@ static int playback_probe_run(const ViewCase *input, ViewWork *work)
      * fold the same three-sync prefix fact the playback candidate states. */
     uint64_t width = 0;
     if (!adapter && verdict == 8)
-        width = playback_probe_spacing(input->data, probe->length);
+        width = playback_probe_spacing(input->data, probe->length, prefix, probe->mode);
     else if (probe->mode < PROBE_BYTES)
         width = playback_probe_width(input->data, probe->length);
     uint64_t words[4] = {verdict, width};

@@ -1,11 +1,10 @@
 //! Public regression samples used by the required views.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Component, Path};
+use std::path::Path;
 
 use crate::fetch::{self, Network, Source};
-use crate::harness::features;
+use crate::fixtures::required_pins;
 
 const FATE: &str = ".research/fate-samples";
 const SUBTITLE_FATE: &str = ".research/subtitle-corpus/fate";
@@ -15,34 +14,25 @@ const FLAC_RELEASE: &str = "aa7b0c6cf32994c106ae517a08134c28a96ff5b2";
 /// Fetch exactly the public files named by required contracts, using the
 /// corpus pins for both the download cache and the upstream files.
 pub(super) fn prepare(root: &Path) -> Result<(), String> {
-    let mut files = BTreeMap::new();
-    for input in features::required_inputs(root)? {
-        let Some(pin) = input.sha256 else {
-            continue;
-        };
-        for directory in [FATE, SUBTITLE_FATE, FLAC] {
-            let Ok(relative) = input.path.strip_prefix(root.join(directory)) else {
-                continue;
-            };
-            if !relative
-                .components()
-                .all(|p| matches!(p, Component::Normal(_)))
-            {
-                return Err(format!("{} escapes its corpus", input.path.display()));
-            }
-            let name = relative.to_str().ok_or("non-UTF-8 corpus path")?;
-            if files
-                .insert((directory, name.to_owned()), pin.clone())
-                .is_some_and(|old| old != pin)
-            {
-                return Err(format!("{directory}/{name}: conflicting corpus pins"));
-            }
-        }
-    }
+    let files = required_pins(root, |path| {
+        [FATE, SUBTITLE_FATE, FLAC]
+            .into_iter()
+            .any(|directory| path.starts_with(directory))
+            .then_some(path)
+    })?;
     let mut failures = Vec::new();
-    for ((directory, name), pin) in &files {
+    for (path, pin) in &files {
+        let (directory, name) = [FATE, SUBTITLE_FATE, FLAC]
+            .into_iter()
+            .find_map(|directory| {
+                path.strip_prefix(directory)
+                    .ok()
+                    .map(|name| (directory, name))
+            })
+            .ok_or("input outside selected directories")?;
+        let name = name.to_str().ok_or("non-UTF-8 corpus path")?;
         let directory_path = root.join(directory);
-        let result = if *directory == FLAC {
+        let result = if directory == FLAC {
             flac(&directory_path, name, pin)
         } else {
             fetch::fate_sample_bounded(&directory_path, name, pin, 16 * 1024 * 1024)
@@ -61,7 +51,7 @@ pub(super) fn prepare(root: &Path) -> Result<(), String> {
 fn flac(directory: &Path, file: &str, pin: &str) -> Result<(), String> {
     let path = directory.join(file);
     if path.is_file() {
-        return if crate::harness::linux::file_sha(&path)? == pin {
+        return if crate::files::sha256(&path)? == pin {
             Ok(())
         } else {
             Err("input hash differs from its pin".into())
@@ -86,6 +76,6 @@ fn flac(directory: &Path, file: &str, pin: &str) -> Result<(), String> {
         "triergon-required-test-vectors",
     )?;
     let parent = path.parent().ok_or("FLAC test file without a directory")?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    crate::files::make_directory(parent)?;
     fetch::publish(&path, &bytes)
 }

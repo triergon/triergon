@@ -4,12 +4,8 @@ use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceId, SourceLocation,
     Step, WorkBudget,
 };
-use triergon_mpegts::compat::pes::{DemuxClock, DemuxScope, RegisteredCarriage, SourceContext};
-use triergon_mpegts::pes::stream_id;
-use triergon_mpegts::psi::stream_type;
-use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, RecoveredPacket, RecoveryObserver, RejectedPolicy,
-};
+use triergon_mpegts::compat::pes::{DemuxClock, SourceContext};
+use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::transport::{RejectedTransport, TransportInspection, TransportInspector};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
@@ -20,24 +16,11 @@ const EPOCHS: SourceEpochs = SourceEpochs {
     configuration: 2,
 };
 fn context(ordinal: u64) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: ordinal,
-        epochs: EPOCHS,
-        byte_run_epoch: None,
-    }
+    super::support::context(ordinal, EPOCHS)
 }
 fn observer(budget: &Budget) -> RecoveryObserver {
-    RecoveryObserver::new(
-        DemuxScope {
-            program: 1,
-            pid: 256,
-            stream_type: stream_type::H264,
-            stream_id: stream_id::VIDEO_FIRST,
-            entity: SourceId(1),
-            epochs: EPOCHS,
-        },
-        RegisteredCarriage::Avc,
-        RejectedPolicy::OpcrWithoutPcr,
+    RecoveryObserver::new_avc(
+        super::support::avc_scope(EPOCHS),
         budget.clone(),
         ParseLimits::default(),
     )
@@ -66,14 +49,14 @@ fn inspect(bytes: Bytes, budget: &Budget, source: SourceId) -> RejectedTransport
     }
     panic!("incremental carrier inspection did not progress");
 }
-fn original(budget: &Budget) -> RejectedTransport {
+pub(super) fn original(budget: &Budget) -> RejectedTransport {
     inspect(
         Bytes::copy_from_slice(budget, &INPUT[376..564]).unwrap(),
         budget,
         SourceId(1),
     )
 }
-fn recovered(observer: &mut RecoveryObserver) -> RecoveredPacket {
+fn recovered(observer: &mut RecoveryObserver) -> triergon_mpegts::compat::pes::PesFaultPacket {
     let mut result = None;
     for _ in 0..1024 {
         match observer
@@ -138,7 +121,7 @@ fn inspector_zero_work_cancel_and_one_unit_resume_keep_original_backing() {
                 assert!(rejected.fully_checked());
                 assert_eq!(rejected.secondary_error(), None);
                 assert_eq!(rejected.source_range().unwrap().offset, 376);
-                assert!(rejected.backing_bytes().shares_storage_with(&backing));
+                assert!(rejected.bytes().shares_storage_with(&backing));
                 break;
             }
             other => panic!("unexpected {other:?}"),
@@ -165,7 +148,7 @@ fn rejection_and_demux_outputs_keep_full_hidden_backing_until_last_alias_drops()
     let retained = backing.retained_storage_bytes();
     let rejection = inspect(backing.slice(376..564).unwrap(), &budget, SourceId(1));
     assert_eq!(
-        rejection.backing_bytes().retained_capacity(),
+        rejection.bytes().retained_capacity(),
         backing.retained_capacity()
     );
     assert_eq!(
@@ -177,12 +160,7 @@ fn rejection_and_demux_outputs_keep_full_hidden_backing_until_last_alias_drops()
     let mut parser = observer(&budget);
     parser.push_rejected(rejection, context(8)).unwrap();
     let packet = recovered(&mut parser);
-    assert!(
-        packet
-            .rejection
-            .backing_bytes()
-            .shares_storage_with(&backing)
-    );
+    assert!(packet.carrier.backing_bytes().shares_storage_with(&backing));
     assert!(
         packet
             .encoded_header
@@ -325,6 +303,13 @@ fn invalid_marker_never_becomes_a_validated_source_or_demux_header() {
     ));
     assert_eq!(work.spent(), 0);
     assert_eq!(parser.pending_rejection().unwrap().bytes().as_ref(), raw);
+    let refused = parser
+        .push_rejected(original(&budget), context(9))
+        .unwrap_err();
+    assert_eq!(
+        refused.error,
+        Error::Invalid("invalid PTS prefix or marker bits in rejected PES")
+    );
 }
 
 #[test]
@@ -364,7 +349,7 @@ fn rejected_header_flags_are_an_explicit_unproven_context() {
 fn demux_rejected_zero_work_cancel_and_resume_preserve_boundary() {
     let budget = Budget::new(16384).unwrap();
     let rejection = original(&budget);
-    let alias = rejection.backing_bytes().clone();
+    let alias = rejection.bytes().clone();
     let mut parser = observer(&budget);
     parser.push_rejected(rejection, context(8)).unwrap();
     assert!(matches!(
@@ -382,35 +367,25 @@ fn demux_rejected_zero_work_cancel_and_resume_preserve_boundary() {
         parser
             .pending_rejection()
             .unwrap()
-            .backing_bytes()
+            .bytes()
             .shares_storage_with(&alias)
     );
     cancel.store(false, Ordering::Relaxed);
     let packet = recovered(&mut parser);
-    assert_eq!(packet.context.source_event_ordinal, 8);
+    assert_eq!(packet.input_context.source_event_ordinal, 8);
     assert_eq!(packet.position, 376);
     let mut clock = DemuxClock::new(1).unwrap();
     assert!(
         clock
-            .project_encoded_header(
-                256,
-                &packet.encoded_header,
-                &mut WorkBudget::new(0),
-                &cancel
-            )
+            .project_pes_fault(&packet, &mut WorkBudget::new(0), &cancel)
             .unwrap()
             .is_none()
     );
     let time = clock
-        .project_encoded_header(
-            256,
-            &packet.encoded_header,
-            &mut WorkBudget::new(1),
-            &cancel,
-        )
+        .project_pes_fault(&packet, &mut WorkBudget::new(1), &cancel)
         .unwrap()
         .unwrap();
-    assert_eq!((time.pts90, time.dts90), (90000, 90000));
+    assert_eq!((time.pts90, time.dts90), (Some(90000), Some(90000)));
     assert_eq!(time.encoded_dts_raw33, None);
 }
 
@@ -446,12 +421,12 @@ fn wrong_pool_recovers_exact_rejection_and_hidden_backing() {
     let budget = Budget::new(16384).unwrap();
     let foreign = Budget::new(16384).unwrap();
     let rejection = original(&foreign);
-    let alias = rejection.backing_bytes().clone();
+    let alias = rejection.bytes().clone();
     let error = observer(&budget)
         .push_rejected(rejection, context(8))
         .unwrap_err();
     assert_eq!(error.error, Error::ForeignPool);
-    assert!(error.value.backing_bytes().shares_storage_with(&alias));
+    assert!(error.value.bytes().shares_storage_with(&alias));
     assert_eq!(error.value.error(), Error::Invalid("OPCR without PCR"));
 }
 
@@ -548,7 +523,7 @@ fn opaque_m2ts_rejection_is_not_automatically_admitted_by_188_policy() {
         .push_rejected(rejection, context(8))
         .unwrap_err();
     assert!(matches!(error.error, Error::Unsupported(_)));
-    assert!(error.value.backing_bytes().shares_storage_with(&backing));
+    assert!(error.value.bytes().shares_storage_with(&backing));
     assert_eq!(error.value.bytes().as_ref(), raw);
 }
 
@@ -569,9 +544,9 @@ fn rejected_entity_mismatch_does_not_become_a_clock_reset() {
 
 #[test]
 fn framer_freeze_pressure_preserves_final_chunk_and_real_rejection() {
-    use triergon_mpegts::transport::{FrameState, TransportFramer};
+    use triergon_mpegts::transport::{FrameState, SliceTransportFramer};
     let budget = Budget::new(4096).unwrap();
-    let mut framer = TransportFramer::new(budget.clone(), PacketFormat::Ts188);
+    let mut framer = SliceTransportFramer::new(budget.clone(), PacketFormat::Ts188);
     let raw = &INPUT[376..564];
     let step = framer.push(raw, 376, &mut WorkBudget::new(189), &AtomicBool::new(false));
     assert_eq!(

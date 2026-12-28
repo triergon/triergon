@@ -11,13 +11,14 @@ use triergon_core::{Budget, Bytes, TimeBase};
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
 
 /// Packet count, payload bytes and the ordered digest of one or more operations.
+/// Packet traces use a flag, while fold-only operations use the unit type.
 #[derive(Default)]
-pub struct Work {
+pub struct Work<Trace = bool> {
     pub packets: u64,
     pub bytes: u64,
     pub digest: u64,
     /// Print each folded record (the `trace` mode); never set in a measured mode.
-    trace: bool,
+    trace: Trace,
 }
 
 /// One delivered packet. Times are in the unit the runner's contract names; an
@@ -48,19 +49,20 @@ impl Work {
     }
 
     /// Fold a packet's skip-samples side data, or its absence.
-    pub fn skip_samples(&mut self, bytes: Option<[u8; 10]>) {
-        fold(&mut self.digest, u64::from(bytes.is_some()));
-        let Some(bytes) = bytes else {
+    pub fn skip_samples(&mut self, trim: Option<triergon_playback::mp4::SampleTrim>) {
+        fold(&mut self.digest, u64::from(trim.is_some()));
+        let Some(trim) = trim else {
             if self.trace {
                 println!("skip -");
             }
             return;
         };
+        let mut bytes = [0; 10];
+        bytes[..4].copy_from_slice(&trim.start.to_le_bytes());
+        bytes[4..8].copy_from_slice(&trim.end.to_le_bytes());
         fold_bytes(&mut self.digest, &bytes);
         if self.trace {
-            let leading = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            let trailing = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-            println!("skip {leading} {trailing} {} {}", bytes[8], bytes[9]);
+            println!("skip {} {} 0 0", trim.start, trim.end);
         }
     }
 
@@ -103,8 +105,10 @@ impl Work {
         self.bytes += seen as u64;
         Ok(())
     }
+}
 
-    fn totals(&self) -> Totals {
+impl<Trace> Work<Trace> {
+    pub(crate) fn totals(&self) -> Totals {
         Totals {
             packets: self.packets,
             bytes: self.bytes,

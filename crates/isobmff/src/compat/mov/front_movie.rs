@@ -7,7 +7,7 @@ use crate::{
     CursorStatus, Next, Sample,
     compat::mov::{
         clocks::{MediaClock, SchedulingClock},
-        cursor::{ClockOrigin, FragmentEdit, PacketOccurrence, PredecessorClock, PreviousClock},
+        cursor::{ClockOrigin, FragmentEdit, PacketOccurrence, PreviousClock},
         view::PacketProjector,
     },
     fragment::{FragmentIndex, OwnedFragmentCursor},
@@ -137,9 +137,7 @@ impl FrontFragment {
             Next::End => Ok(CursorStatus::End),
             Next::Item(sample) if self.scanning => {
                 if let Some(offset) = sample.composition_offset {
-                    self.minimum = self.minimum.min(i64::from(i32::from_be_bytes(
-                        offset.raw_bits().to_be_bytes(),
-                    )));
+                    self.minimum = self.minimum.min(i64::from(offset.raw_bits().cast_signed()));
                 }
                 Ok(CursorStatus::Yield)
             }
@@ -243,23 +241,7 @@ impl FrontTrack {
         let (dts, origin) = if let Some(ticks) = sample.dts_ticks {
             (ticks, ClockOrigin::SourceClock)
         } else if let Some(previous) = self.previous {
-            let ticks = previous
-                .dts
-                .checked_add(i128::from(previous.duration))
-                .ok_or(Error::Overflow)?;
-            (
-                ticks,
-                ClockOrigin::PredecessorEnd(PredecessorClock {
-                    predecessor_sample: previous.sample,
-                    predecessor_demux_dts_ticks: previous
-                        .dts
-                        .checked_sub(offset)
-                        .ok_or(Error::Overflow)?,
-                    predecessor_duration_ticks: previous.duration,
-                    predecessor_source_dts_known: previous.source_known,
-                    derived_dts_ticks: ticks.checked_sub(offset).ok_or(Error::Overflow)?,
-                }),
-            )
+            previous.end(offset)?
         } else {
             (0, ClockOrigin::FrontSourceMediaStart)
         };
@@ -279,13 +261,7 @@ impl FrontTrack {
         if demux.dts_field.signed_ticks() <= next.discard_boundary {
             demux.flags |= 4;
         }
-        next.previous = Some(PreviousClock {
-            sample: sample.ordinal,
-            dts,
-            signed_dts: demux.dts_field.signed_ticks(),
-            duration: sample.duration_ticks,
-            source_known: sample.dts_ticks.is_some(),
-        });
+        next.previous = Some(PreviousClock::of(sample, dts, &demux));
         Ok((
             next,
             PacketOccurrence {

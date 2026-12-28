@@ -1,14 +1,17 @@
 use crate::SourceEpochs;
 use crate::clock::{ClockKey, SourceTimestamp};
-use crate::compat::pes::PrivateAudioCarriage;
-use crate::psi::{ElementaryStream, ProgramMap};
+use crate::pes::{Pes, UnboundedPes};
+use crate::psi::PrivateAudioCarriage;
+use crate::psi::{ElementaryStream, PatTable, ProgramMap};
 use crate::stream::{CarrierObservation, TraceEvent};
 use crate::transport::{ContinuityOutcome, TransportPacket};
 use std::alloc::Layout;
 use std::ops::{Deref, Range};
 use std::sync::{Arc, atomic::AtomicUsize};
 use triergon_core::container::{CodecId, MediaKind, PacketInfo, RandomAccess, TrackId, TrackInfo};
-use triergon_core::{Budget, BudgetVec, Bytes, Error, Reservation, Result, Time, TimeBase};
+use triergon_core::{
+    Budget, BudgetVec, Bytes, Error, Refused, Reservation, Result, Time, TimeBase,
+};
 use triergon_framing::{
     aac::{AacAdtsCarrier, AacAdtsFrame},
     ac3::{Ac3Frame, Ac3FrameFacts},
@@ -63,7 +66,7 @@ impl<T> Shared<T> {
 #[derive(Clone, Debug)]
 pub struct LatmPes {
     track: Track,
-    source: SourceEvent,
+    source: PesSource,
     clock_key: ClockKey,
     clock_quarantined: bool,
 }
@@ -71,7 +74,7 @@ pub struct LatmPes {
 impl LatmPes {
     pub(crate) fn new(
         track: Track,
-        source: SourceEvent,
+        source: PesSource,
         clock_key: ClockKey,
         clock_quarantined: bool,
     ) -> Self {
@@ -89,7 +92,7 @@ impl LatmPes {
     }
 
     /// The source event owning the original LATM header, payload spans and byte ranges.
-    pub fn source(&self) -> &SourceEvent {
+    pub fn source(&self) -> &PesSource {
         &self.source
     }
 
@@ -105,43 +108,195 @@ impl LatmPes {
     }
 
     /// The complete validated LATM PES, with its wire header and source ranges.
-    // Typed only with the PES shared apart from `TraceEvent::Pes`, as `SourceEvent::pes`.
-    pub fn pes(&self) -> &crate::pes::Pes {
-        let TraceEvent::Pes(pes) = self.source.event() else {
-            unreachable!("LATM packet owns its source PES");
-        };
-        pes
+    pub fn pes(&self) -> &Pes {
+        self.source.pes()
     }
 }
 
 /// A shared original source event. Clones share its charged storage, including
 /// every ordered descriptor, source range, rejected carrier and PES span.
+#[derive(Clone)]
+pub struct SourceEvent(pub(super) SourceEventKind);
+
 #[derive(Clone, Debug)]
-pub struct SourceEvent(pub(super) Shared<TraceEvent>);
+pub(super) enum SourceEventKind {
+    Pat(Shared<PatTable>),
+    ProgramMap(Shared<ProgramMapEvent>),
+    Pes(PesSource),
+    Other(Shared<TraceEvent>),
+}
+
+#[derive(Debug)]
+pub(super) struct ProgramMapEvent {
+    pub(super) map: ProgramMap,
+    pub(super) active: bool,
+    pub(super) configuration_epoch: u64,
+}
+
+/// A source event borrowed from its charged owner.
+#[derive(Clone, Copy)]
+pub enum SourceEventView<'a> {
+    /// The complete current program association table.
+    Pat(&'a PatTable),
+    /// A parsed program map and its activation status.
+    ProgramMap {
+        /// The parsed table, including original descriptors and source ranges.
+        map: &'a ProgramMap,
+        /// Whether the table is current and binds the selected program.
+        active: bool,
+        /// The epoch the map opens when active, or the epoch in force when inactive.
+        configuration_epoch: u64,
+    },
+    /// A validated PES packet on an elementary route.
+    Pes(&'a Pes),
+    /// Original bytes of a rejected length-zero ADTS PES retained by explicit policy.
+    UnboundedAdtsPes(UnboundedPes<&'a Pes>),
+    /// An event other than a PAT, PMT or PES.
+    Other(&'a TraceEvent),
+}
+
+impl std::fmt::Debug for SourceEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SourceEvent").field(&self.event()).finish()
+    }
+}
+
+impl std::fmt::Debug for SourceEventView<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pat(table) => f.debug_tuple("Pat").field(table).finish(),
+            Self::ProgramMap {
+                map,
+                active,
+                configuration_epoch,
+            } => f
+                .debug_struct("ProgramMap")
+                .field("map", map)
+                .field("active", active)
+                .field("configuration_epoch", configuration_epoch)
+                .finish(),
+            Self::Pes(pes) => f.debug_tuple("Pes").field(pes).finish(),
+            Self::UnboundedAdtsPes(pes) => f.debug_tuple("UnboundedAdtsPes").field(pes).finish(),
+            Self::Other(event) => std::fmt::Debug::fmt(event, f),
+        }
+    }
+}
+
+impl<'a> SourceEventView<'a> {
+    /// The original header and spans of a validated or reported length-zero ADTS PES.
+    pub fn pes_source(self) -> Option<&'a Pes> {
+        match self {
+            Self::Pes(pes) | Self::UnboundedAdtsPes(UnboundedPes(pes)) => Some(pes),
+            _ => None,
+        }
+    }
+}
+
+/// Shared original header, payload spans and source ranges of one source PES.
+#[derive(Clone, Debug)]
+pub struct PesSource(Shared<Pes>);
+
+impl PesSource {
+    /// The packet's original source facts, including retained length-zero ADTS bytes.
+    pub fn pes(&self) -> &Pes {
+        &self.0
+    }
+
+    /// Whether the header's zero length was rejected by the source syntax and retained
+    /// by the explicit unbounded ADTS policy.
+    pub(crate) fn is_unbounded_adts(&self) -> bool {
+        self.0.is_unbounded_adts()
+    }
+
+    /// The borrowed view with the packet's source validity distinguished by variant.
+    pub fn event(&self) -> SourceEventView<'_> {
+        if self.is_unbounded_adts() {
+            SourceEventView::UnboundedAdtsPes(UnboundedPes(self.pes()))
+        } else {
+            SourceEventView::Pes(self.pes())
+        }
+    }
+
+    pub(super) fn allocation_bytes() -> Result<usize> {
+        Shared::<Pes>::allocation_bytes()
+    }
+}
 
 impl SourceEvent {
     /// Borrow the event and its original source facts for as long as this handle is held.
-    pub fn event(&self) -> &TraceEvent {
-        &self.0
-    }
-    // The typed form shares the map apart from its event: `TraceEvent::ProgramMap` (public) holding
-    // it behind a charged handle, or a second charged copy of every accepted map; not built.
-    pub(super) fn map(&self) -> &ProgramMap {
-        match self.event() {
-            TraceEvent::ProgramMap { map, .. } => map,
-            _ => unreachable!("track owns a program map"),
+    pub fn event(&self) -> SourceEventView<'_> {
+        match &self.0 {
+            SourceEventKind::Pat(table) => SourceEventView::Pat(table),
+            SourceEventKind::ProgramMap(map) => SourceEventView::ProgramMap {
+                map: &map.map,
+                active: map.active,
+                configuration_epoch: map.configuration_epoch,
+            },
+            SourceEventKind::Pes(pes) => pes.event(),
+            SourceEventKind::Other(event) => SourceEventView::Other(event),
         }
     }
-    // A checked PES view measured +0.70%, a validated PES source beside the event +0.040% (one
-    // match moves to admission; the typed form shares the PES apart from `TraceEvent::Pes`).
+
+    pub(super) fn allocation_bytes(&self) -> Result<usize> {
+        match self.0 {
+            SourceEventKind::Pat(_) => Shared::<PatTable>::allocation_bytes(),
+            SourceEventKind::ProgramMap(_) => Shared::<ProgramMapEvent>::allocation_bytes(),
+            SourceEventKind::Pes(_) => PesSource::allocation_bytes(),
+            SourceEventKind::Other(_) => Shared::<TraceEvent>::allocation_bytes(),
+        }
+    }
+
     #[expect(
-        clippy::expect_used,
-        reason = "pieces and payload sources are built only from PES events"
+        clippy::result_large_err,
+        reason = "the unshared event must survive a refused allocation"
     )]
-    pub(super) fn pes(&self) -> &crate::pes::Pes {
-        self.event()
-            .pes_source()
-            .expect("payload source owns a PES")
+    pub(super) fn try_share(
+        event: TraceEvent,
+        pool: &Budget,
+    ) -> std::result::Result<Self, Refused<TraceEvent>> {
+        #[expect(clippy::result_large_err, reason = "return the unshared event inline")]
+        fn share<T>(
+            pool: &Budget,
+            value: T,
+            restore: impl FnOnce(T) -> TraceEvent,
+        ) -> std::result::Result<Shared<T>, Refused<TraceEvent>> {
+            match Shared::<T>::reserve(pool) {
+                Ok(charge) => Ok(Shared::new(value, charge)),
+                Err(error) => Err(Refused {
+                    error,
+                    value: restore(value),
+                }),
+            }
+        }
+
+        Ok(Self(match event {
+            TraceEvent::Pat(table) => SourceEventKind::Pat(share(pool, table, TraceEvent::Pat)?),
+            TraceEvent::ProgramMap {
+                map,
+                active,
+                configuration_epoch,
+            } => SourceEventKind::ProgramMap(share(
+                pool,
+                ProgramMapEvent {
+                    map,
+                    active,
+                    configuration_epoch,
+                },
+                |record| TraceEvent::ProgramMap {
+                    map: record.map,
+                    active: record.active,
+                    configuration_epoch: record.configuration_epoch,
+                },
+            )?),
+            TraceEvent::Pes(packet) | TraceEvent::UnboundedAdtsPes(UnboundedPes(packet)) => {
+                SourceEventKind::Pes(PesSource(share(
+                    pool,
+                    packet,
+                    TraceEvent::from_assembled_pes,
+                )?))
+            }
+            other => SourceEventKind::Other(share(pool, other, |event| event)?),
+        }))
     }
 }
 
@@ -149,7 +304,7 @@ impl SourceEvent {
 /// them, even after reconfiguration, reset or reader closure.
 #[derive(Clone, Debug)]
 pub struct Track {
-    pub(super) source: SourceEvent,
+    pub(super) source: Shared<ProgramMapEvent>,
     pub(super) index: u16,
     pub(super) epoch: u64,
     pub(super) unlabelled_dts_core: bool,
@@ -158,11 +313,11 @@ pub struct Track {
 impl Track {
     /// The elementary PID, stream type and descriptors that configure this track.
     pub fn stream(&self) -> &ElementaryStream {
-        &self.source.map().streams.as_slice()[usize::from(self.index)]
+        &self.source.map.streams.as_slice()[usize::from(self.index)]
     }
     /// The retained program map for the track’s configuration, valid after reconfiguration.
     pub fn program_map(&self) -> &ProgramMap {
-        self.source.map()
+        &self.source.map
     }
     /// The 16-bit program number from the retained PMT table extension.
     pub fn program(&self) -> u16 {
@@ -212,7 +367,7 @@ pub struct PayloadSource {
     /// Half-open byte range relative to the original PES payload’s first byte.
     pub payload_range: Range<usize>,
     /// Retains the PES header, source ranges and epoch of these payload bytes.
-    pub pes: SourceEvent,
+    pub pes: PesSource,
 }
 
 #[derive(Debug)]
@@ -229,26 +384,14 @@ impl PayloadSources {
         }
     }
 
-    // Cloning both sources into a reserved table measured +0.069 to +0.109%: `BudgetVec::try_push`
-    // leaves the lane step. The infallible push into reserved capacity this needs is not in core.
-    #[expect(
-        clippy::expect_used,
-        reason = "pushing the two sources one by one measured +0.08% (BudgetVec::try_push out of line)"
-    )]
     pub(super) fn try_push(&mut self, pool: &Budget, source: PayloadSource) -> Result<()> {
         match self {
             Self::Inline(first @ None) => *first = Some(source),
-            Self::Inline(first) => {
-                // Reserve both entries before moving the retained first source.
+            Self::Inline(Some(first)) => {
                 let mut table = BudgetVec::new(pool);
-                let mut second = Some(source);
-                table.try_extend_with(2, |index| {
-                    if index == 0 {
-                        first.take().expect("first PES source")
-                    } else {
-                        second.take().expect("second PES source")
-                    }
-                })?;
+                table.try_reserve_exact(2)?;
+                table.try_push(first.clone()).map_err(|error| error.error)?;
+                table.try_push(source).map_err(|error| error.error)?;
                 *self = Self::Table(table);
             }
             Self::Table(table) => {
@@ -275,7 +418,7 @@ pub struct PacketClock {
     /// The anchoring DTS, lifted under the reader's time policy; never inferred from the PTS.
     pub dts: SourceTimestamp,
     /// The PES whose header supplied the timestamps.
-    pub pes: SourceEvent,
+    pub pes: PesSource,
 }
 
 #[derive(Clone, Copy)]
@@ -530,13 +673,46 @@ impl MpegVideoPicture {
     }
 }
 
+/// An assembled Annex B access unit and the framer's original NAL facts.
+pub struct VideoAccessUnit {
+    source: RawAccessUnit,
+    bytes: Bytes,
+}
+
+impl std::fmt::Debug for VideoAccessUnit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.source.fmt(f)
+    }
+}
+
+impl VideoAccessUnit {
+    /// The full Annex B access unit, including its start codes and padding.
+    pub fn bytes(&self) -> &Bytes {
+        &self.bytes
+    }
+}
+
+impl Deref for VideoAccessUnit {
+    type Target = RawAccessUnit;
+
+    fn deref(&self) -> &RawAccessUnit {
+        &self.source
+    }
+}
+
+impl std::borrow::Borrow<RawAccessUnit> for VideoAccessUnit {
+    fn borrow(&self) -> &RawAccessUnit {
+        &self.source
+    }
+}
+
 /// Original framed bytes and syntax facts, before decoder-feed conversion.
 /// Framer offsets use a private concatenated elementary view (`SourceId(0)`);
-/// physical transport provenance is retained by [`Packet::sources`].
+/// physical transport provenance is retained by [`FramedSource::sources`].
 #[derive(Debug)]
-pub enum AccessUnit {
+pub enum AccessUnit<V = VideoAccessUnit> {
     /// An AVC or HEVC access unit as framed from Annex B.
-    Video(RawAccessUnit),
+    Video(V),
     /// One MPEG-1 or MPEG-2 picture with sequence setup.
     MpegVideo(MpegVideoPicture),
     /// An AAC frame with its ADTS header.
@@ -567,9 +743,7 @@ pub enum AccessUnit {
 }
 
 impl AccessUnit {
-    // Holding every packet's bytes in `PacketData` (an `Arc` clone per audio frame) measured
-    // +0.63% on DTS-HD grouped reads.
-    fn stored_bytes(&self) -> &Bytes {
+    fn bytes(&self) -> &Bytes {
         match self {
             Self::MpegVideo(frame) => frame.bytes(),
             Self::Adts(frame) => frame.source_bytes(),
@@ -581,13 +755,44 @@ impl AccessUnit {
             Self::Ac3(frame) => frame.bytes(),
             Self::DvbSubtitle(unit) => unit.bytes(),
             Self::IncompleteAudio { bytes, .. } => bytes,
-            Self::Video(_) => unreachable!("video access units use assembled bytes"),
+            Self::Video(unit) => unit.bytes(),
         }
     }
+}
 
+impl AccessUnit<RawAccessUnit> {
+    pub(super) fn publish(self, bytes: Option<Bytes>) -> Result<AccessUnit> {
+        Ok(match self {
+            Self::Video(source) => AccessUnit::Video(VideoAccessUnit {
+                source,
+                bytes: bytes.ok_or(Error::Internal("MPEG-TS published video lacks bytes"))?,
+            }),
+            Self::MpegVideo(frame) => AccessUnit::MpegVideo(frame),
+            Self::Adts(frame) => AccessUnit::Adts(frame),
+            Self::AdtsFragment(fragment) => AccessUnit::AdtsFragment(fragment),
+            Self::Loas(frame) => AccessUnit::Loas(frame),
+            Self::MpegAudio(frame) => AccessUnit::MpegAudio(frame),
+            Self::Dts(frame) => AccessUnit::Dts(frame),
+            Self::DtsExtension(frame) => AccessUnit::DtsExtension(frame),
+            Self::Ac3(frame) => AccessUnit::Ac3(frame),
+            Self::DvbSubtitle(unit) => AccessUnit::DvbSubtitle(unit),
+            Self::IncompleteAudio {
+                range,
+                bytes,
+                reason,
+            } => AccessUnit::IncompleteAudio {
+                range,
+                bytes,
+                reason,
+            },
+        })
+    }
+}
+
+impl<V: std::borrow::Borrow<RawAccessUnit>> AccessUnit<V> {
     pub(super) fn range(&self) -> Range<u64> {
         match self {
-            Self::Video(unit) => unit.range.clone(),
+            Self::Video(unit) => unit.borrow().range.clone(),
             Self::MpegVideo(unit) => unit.range.clone(),
             Self::Adts(frame) => {
                 frame.source().offset..frame.source().offset + frame.source_bytes().len() as u64
@@ -609,10 +814,12 @@ impl AccessUnit {
     }
     pub(super) fn anchor_offset(&self) -> u64 {
         match self {
-            Self::Video(unit) => unit
-                .nals()
-                .first()
-                .map_or(unit.range.start, |nal| nal.facts().framing.offset),
+            Self::Video(unit) => {
+                let unit = unit.borrow();
+                unit.nals()
+                    .first()
+                    .map_or(unit.range.start, |nal| nal.facts().framing.offset)
+            }
             _ => self.range().start,
         }
     }
@@ -646,7 +853,6 @@ impl AccessUnit {
 pub(super) struct PacketData {
     pub track: Track,
     pub unit: AccessUnit,
-    pub video_bytes: Option<Bytes>,
     pub sources: PayloadSources,
     pub clock: Option<PacketClock>,
     pub epochs: SourceEpochs,
@@ -657,15 +863,11 @@ pub(super) struct PacketData {
     pub recovered_adts: bool,
 }
 
-/// One retained framed source unit. The neutral packet stream contains only
-/// complete AUs; header-only units use [`ReaderEvent::VideoHeaders`] and unfinished
-/// audio and DVB subtitle prefixes use [`ReaderEvent::IncompleteAudio`] and
-/// [`ReaderEvent::DvbSubtitlePrefix`], respectively. Cloning
-/// shares charged storage, without cloning an input-sized vector or losing its charge.
+/// The original bytes and provenance of a framed unit or fragment.
 #[derive(Clone, Debug)]
-pub struct Packet(pub(super) Shared<PacketData>);
+pub struct FramedSource(pub(super) Shared<PacketData>);
 
-impl Packet {
+impl FramedSource {
     /// The track configuration that applies to this packet, including its retained PMT.
     pub fn track_info(&self) -> &Track {
         &self.0.track
@@ -697,33 +899,57 @@ impl Packet {
     }
     /// The unit's bytes: the assembled access unit for video, the framed source bytes otherwise.
     pub fn bytes(&self) -> &Bytes {
-        self.0
-            .video_bytes
-            .as_ref()
-            .unwrap_or_else(|| self.0.unit.stored_bytes())
+        self.0.unit.bytes()
     }
 }
 
-impl PacketInfo for Packet {
-    fn track(&self) -> TrackId {
+/// A complete access unit in the neutral packet stream. Clones share charged storage.
+#[derive(Clone, Debug)]
+#[repr(transparent)]
+pub struct Packet(pub(super) FramedSource);
+
+impl Packet {
+    /// Keep the framed source and its provenance.
+    pub fn into_framed_source(self) -> FramedSource {
+        self.0
+    }
+}
+
+impl Deref for Packet {
+    type Target = FramedSource;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl FramedSource {
+    /// Identity of the track that supplied the unit.
+    pub fn track(&self) -> TrackId {
         self.0.track.id()
     }
-    fn payload(&self) -> &[u8] {
+    /// The bytes contributed by the source unit.
+    pub fn payload(&self) -> &[u8] {
         self.bytes().as_ref()
     }
-    fn time_base(&self) -> TimeBase {
+    /// Clock rate for reported packet timestamps and duration.
+    pub fn time_base(&self) -> TimeBase {
         TimeBase::HZ_90000
     }
-    fn pts(&self) -> Option<i64> {
+    /// Presentation timestamp in the track's time base, when resolved.
+    pub fn pts(&self) -> Option<i64> {
         self.0.pts
     }
-    fn dts(&self) -> Option<i64> {
+    /// Decode timestamp in the track's time base, when resolved.
+    pub fn dts(&self) -> Option<i64> {
         self.0.dts
     }
-    fn duration(&self) -> Option<i64> {
+    /// Duration in the track's time base, when representable.
+    pub fn duration(&self) -> Option<i64> {
         self.0.duration90
     }
-    fn random_access(&self) -> RandomAccess {
+    /// What the source framing establishes about random access.
+    pub fn random_access(&self) -> RandomAccess {
         match &self.0.unit {
             AccessUnit::MpegVideo(unit) if unit.coding == MpegPictureCoding::Intra => {
                 RandomAccess::Sync
@@ -733,6 +959,30 @@ impl PacketInfo for Packet {
             AccessUnit::Video(unit) if unit.has_vcl => RandomAccess::NotSync,
             _ => RandomAccess::Unknown,
         }
+    }
+}
+
+impl PacketInfo for Packet {
+    fn track(&self) -> TrackId {
+        self.0.track()
+    }
+    fn payload(&self) -> &[u8] {
+        self.0.payload()
+    }
+    fn time_base(&self) -> TimeBase {
+        self.0.time_base()
+    }
+    fn pts(&self) -> Option<i64> {
+        self.0.pts()
+    }
+    fn dts(&self) -> Option<i64> {
+        self.0.dts()
+    }
+    fn duration(&self) -> Option<i64> {
+        self.0.duration()
+    }
+    fn random_access(&self) -> RandomAccess {
+        self.0.random_access()
     }
 }
 
@@ -746,18 +996,24 @@ pub(super) struct UnframedData {
     pub epochs: SourceEpochs,
 }
 
-/// A run of validated AVC or HEVC PES payload with invalid leading bytes and no
-/// Annex B start code: every complete PES of the track between two ends of its byte
-/// run. It is reported when the source ends the run, with its original payload and
-/// first source anchor. Clones share the charged storage.
-#[derive(Clone, Debug)]
-pub struct IncompleteVideo {
+/// A run of validated PES without an admitted framing boundary. Clones share
+/// the charged source byte ranges, clock, PES and track configuration.
+#[derive(Clone)]
+pub struct UnframedRun<Carriage> {
     pub(super) data: Shared<UnframedData>,
+    pub(super) carriage: Carriage,
     pub(super) ended_by: Option<SourceEvent>,
 }
 
-impl IncompleteVideo {
-    /// The retained track configuration at the start of the unframed video run.
+/// Validated AVC or HEVC PES payload with invalid leading bytes and no Annex B
+/// start code. The run covers every complete PES between its byte-run boundaries.
+pub type UnframedVideo = UnframedRun<()>;
+
+/// A validated private PES with no AC-3 or E-AC-3 syncword.
+pub type UnframedAudio = UnframedRun<PrivateAudioCarriage>;
+
+impl<Carriage> UnframedRun<Carriage> {
+    /// The retained track configuration at the start of the unframed run.
     pub fn track_info(&self) -> &Track {
         &self.data.track
     }
@@ -765,7 +1021,7 @@ impl IncompleteVideo {
     pub fn elementary_range(&self) -> Range<u64> {
         self.data.range.clone()
     }
-    /// Original AVC or HEVC PES payload bytes, including the invalid leading bytes.
+    /// Original PES payload bytes, including the bytes without a framing code.
     pub fn bytes(&self) -> &Bytes {
         &self.data.bytes
     }
@@ -773,7 +1029,7 @@ impl IncompleteVideo {
     pub fn sources(&self) -> &[PayloadSource] {
         self.data.sources.as_slice()
     }
-    /// The applicable PES anchor at the start of the run, when available.
+    /// The applicable PES anchor at the start of the run, with its original timestamp fields.
     pub fn clock(&self) -> Option<&PacketClock> {
         self.data.clock.as_ref()
     }
@@ -789,50 +1045,45 @@ impl IncompleteVideo {
     }
 }
 
-/// A validated private PES whose payload has no AC-3 or E-AC-3 syncword. It is
-/// reported when the source ends its byte run, with the source track, PES and clock.
-/// Clones share the charged storage.
-#[derive(Clone, Debug)]
-pub struct UnframedAudio {
-    pub(super) data: Shared<UnframedData>,
-    pub(super) carriage: PrivateAudioCarriage,
-    pub(super) ended_by: Option<SourceEvent>,
-}
-
 impl UnframedAudio {
     /// The private AC-3 or E-AC-3 carriage admitted from the PMT’s signalling.
     pub fn carriage(&self) -> PrivateAudioCarriage {
         self.carriage
     }
-    /// The source event that ended the PES's byte run, as for [`IncompleteVideo::ended_by`];
-    /// `None` at the logical end of the source.
-    pub fn ended_by(&self) -> Option<&SourceEvent> {
-        self.ended_by.as_ref()
+}
+
+impl std::fmt::Debug for UnframedVideo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnframedVideo")
+            .field("data", &self.data)
+            .field("ended_by", &self.ended_by)
+            .finish()
     }
-    /// Track configuration retained from the PMT that admitted the private PES.
-    pub fn track_info(&self) -> &Track {
-        &self.data.track
+}
+
+impl std::fmt::Debug for UnframedAudio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnframedAudio")
+            .field("data", &self.data)
+            .field("carriage", &self.carriage)
+            .field("ended_by", &self.ended_by)
+            .finish()
     }
-    /// Half-open byte range in the track’s concatenated PES payload.
-    pub fn elementary_range(&self) -> Range<u64> {
-        self.data.range.clone()
-    }
-    /// Original private PES payload bytes, including the bytes without an audio syncword.
-    pub fn bytes(&self) -> &Bytes {
-        &self.data.bytes
-    }
-    /// The original PES and its contribution in track-relative elementary byte coordinates.
-    pub fn sources(&self) -> &[PayloadSource] {
-        self.data.sources.as_slice()
-    }
-    /// The applicable PES anchor, including the presence or absence of its timestamp fields.
-    pub fn clock(&self) -> Option<&PacketClock> {
-        self.data.clock.as_ref()
-    }
-    /// The clock and configuration epochs in force for the payload.
-    pub fn epochs(&self) -> SourceEpochs {
-        self.data.epochs
-    }
+}
+
+/// Why a framed source unit appears outside the neutral packet stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservationKind {
+    /// Annex B parameter sets and headers without a primary or base-layer picture.
+    VideoHeaders,
+    /// Unfinished audio bytes reported at logical EOF.
+    IncompleteAudio,
+    /// Opaque bytes delimited by the ADTS compatibility parser.
+    AdtsFragment,
+    /// ADTS bytes or clock from a rejected length-zero PES.
+    RecoveredAdts,
+    /// Complete DVB subtitle segments before an unfinished final segment.
+    DvbSubtitlePrefix,
 }
 
 /// A reader output other than a complete access unit.
@@ -882,24 +1133,17 @@ pub enum ReaderEvent {
         /// The source event that interrupted the bytes.
         cause: SourceEvent,
     },
-    /// An Annex-B source group without an admitted primary/base-layer picture.
-    /// Its original NALs remain inspectable outside the neutral packet stream.
-    VideoHeaders(Packet),
-    /// Original unfinished audio bytes at logical EOF, with validated PES
-    /// provenance and an optional one-use source clock. No complete AU is asserted.
-    IncompleteAudio(Packet),
-    /// Opaque ADTS bytes delimited by the compatibility parser. The packet
-    /// retains its PES extents and any one-use clock without a sample duration.
-    AdtsFragment(Packet),
-    /// ADTS parser output whose bytes or clock use a rejected unbounded PES.
-    /// The unit and its provenance remain outside the neutral packet stream.
-    RecoveredAdts(Packet),
     /// Original LATM PES bytes under the explicit PES packet policy.
     LatmPes(LatmPes),
-    /// A proven segment prefix with an unfinished final segment in the source PES.
-    DvbSubtitlePrefix(Packet),
+    /// Framed source bytes outside the neutral packet stream.
+    FramedObservation {
+        /// Why the source unit is reported as an observation.
+        kind: ObservationKind,
+        /// Original bytes, times and PES contributors.
+        source: FramedSource,
+    },
     /// An unframed video run that the source ended, under the explicit reporting policy.
-    IncompleteVideo(IncompleteVideo),
+    UnframedVideo(UnframedVideo),
     /// One opaque private-audio PES whose byte run the source ended, under the explicit
     /// reporting policy.
     UnframedAudio(UnframedAudio),

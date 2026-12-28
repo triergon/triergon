@@ -30,6 +30,8 @@
 //! [`DemuxClock`] places a packet's timestamps in the demuxer's 33-bit interval,
 //! fixed by the first timestamp it sees, and returns a [`DemuxTimeView`] beside
 //! the raw source values ([`DemuxClock::place`] for raw values alone).
+//!
+//! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
 pub(crate) mod clock;
 pub(crate) mod completion;
@@ -37,10 +39,10 @@ pub(crate) mod cutter;
 pub(crate) mod fault;
 mod feed;
 pub(crate) mod observer;
+mod program_map;
+mod selected;
 
-pub use clock::{
-    ClockOrigin, DemuxClock, DemuxTimeView, DiagnosticTimeView, EncodedTimeView, TimestampOrigin,
-};
+pub use clock::{ClockOrigin, DemuxClock, DemuxTimeView, DiagnosticTimeView, TimestampOrigin};
 pub use completion::{NoMediaConfirmation, PacketCompletion};
 pub use cutter::{CutPes, PesCutter, pcr_bounded_pts};
 pub use fault::{
@@ -48,25 +50,19 @@ pub use fault::{
     MalformedSourceEvent, NoPacketsConfirmation,
 };
 pub use fault::{
-    PesFaultCarrier, PesFaultHeader, PesFaultKind, PesFaultPacket, PesFaultPolicy, RecoveredPes,
-    TransportFaultHeader, TransportFaultKind, TransportFaultPacket, TransportFaultRecovery,
-    TransportTailConfirmation,
+    PROGRAM_LEVEL_READER_REQUIRED, PesFaultCarrier, PesFaultHeader, PesFaultKind, PesFaultPacket,
+    PesFaultPolicy, RecoveredPes, TransportFaultRecovery, TransportTailConfirmation,
 };
-pub use feed::{Carriage, FeedPacket, PesFacts, PesInput, SpentLists};
+pub use feed::{Carriage, FeedPacket, PesFacts, PesInput, SpentLists, TransportFeed};
 pub use observer::{
-    CompactDemuxPacket, CompactPayload, DemuxBoundary, DemuxObserver, DemuxPacket,
-    DemuxPayloadKind, DemuxScope, DemuxSpan, DemuxSpanView, DemuxSpanViews,
-    DvbSubtitlesDescriptors, PayloadCursor, PrivateAudioCarriage, PrivateAudioDescriptors,
-    ReadyContinuation, RegisteredCarriage, SourceContext, selected_track_kind,
+    CompactDemuxObserver, CompactDemuxPacket, CompactPayload, DemuxBoundary, DemuxObserver,
+    DemuxPacket, DemuxPayloadKind, DemuxScope, DemuxSpan, DemuxSpanView, DemuxSpanViews,
+    DvbSubtitlesDescriptors, FeedObserver, PayloadCursor, PrivateAudioCarriage,
+    PrivateAudioDescriptors, ReadyContinuation, RegisteredCarriage, SourceContext,
+    selected_track_kind,
 };
 
-/// How to handle the reserved bits of a program clock reference.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PcrPolicy {
-    /// Reject a PCR whose reserved bits are not all set or whose extension exceeds 299.
-    #[default]
-    Strict,
-    /// Retain the original bits while accepting a valid PCR base and
-    /// extension. Other adaptation-field checks still apply.
-    IgnoreReservedBits,
-}
+pub use crate::transport::PcrPolicy;
+
+pub use program_map::ProgramAudio;
+pub use selected::SelectedProgramRecovery;

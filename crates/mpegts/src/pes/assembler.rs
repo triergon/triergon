@@ -1,20 +1,21 @@
 //! Bounded assembly of PES packets from transport payloads.
 use crate::{
-    AssemblyStep, ParseLimits, SourceEpochs, SourceRange, checked_pid, commit_range, limit,
-    prepare_range,
+    AssemblyStep, ParseLimits, SourceEpochs, SourceRange, checked_pid, limit, prepare_range,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, Refused, Result, SourceId, SourceLocation, WorkBudget,
 };
 
-use super::header::{START_CODE, START_CODE_PREFIX, parse_header, parse_timed_header};
-use super::{HEADER_MAX, Pes, PesHeader, PesSpan, stream_id};
+use super::header::{START_CODE, parse_header, parse_timed_header};
+use super::{
+    BackingAudit, BodyCut, HEADER_MAX, HeaderBuffer, HeaderStage, HeaderTarget, Pes, PesHeader,
+    PesSpan, stream_id,
+};
 
 #[derive(Debug)]
 struct Payload {
-    // A final span can take the backing before this input slot is drained.
-    bytes: Option<Bytes>,
+    bytes: Bytes,
     pusi: bool,
     started: bool,
     body_span: bool,
@@ -23,22 +24,9 @@ struct Payload {
     offset: u64,
 }
 
-/// A payload slot read after its last span took the bytes.
-const CONSUMED_PAYLOAD: &str = "PES payload consumed";
-
 impl Payload {
-    fn bytes(&self) -> Result<&Bytes> {
-        match &self.bytes {
-            Some(bytes) => Ok(bytes),
-            // Owning bytes through the final span's commit measured +0.689% on M2TS seeks.
-            None => crate::refuse(Error::Invalid(CONSUMED_PAYLOAD)),
-        }
-    }
-
     fn remaining(&self) -> usize {
-        self.bytes
-            .as_ref()
-            .map_or(0, |bytes| bytes.len() - self.position)
+        self.bytes.len() - self.position
     }
 }
 
@@ -46,26 +34,17 @@ impl Payload {
 enum SpanGrowth {
     Credit(usize),
     // Count the retained backing before retrying a refused replacement.
-    Audit(SpanGrowthAudit),
+    Audit(BackingAudit),
     // A refused header-range replacement, including the pending backing.
     HeaderBlocked(usize),
 }
 
-// A refused span growth pins the source bytes and both table allocations.
-// Count whole backing allocations once, even when a window supplies many spans.
-#[derive(Debug)]
-struct SpanGrowthAudit {
-    minimum: usize,
-    span: usize,
-    prior: usize,
-}
-
-impl SpanGrowthAudit {
-    fn new(
+impl SpanGrowth {
+    fn for_body_growth(
         spans: &BudgetVec<PesSpan>,
         headers: &BudgetVec<SourceRange>,
         header_bytes: usize,
-    ) -> Result<Self> {
+    ) -> Result<BackingAudit> {
         let tables = spans
             .capacity()
             .checked_add(spans.len())
@@ -81,42 +60,7 @@ impl SpanGrowthAudit {
             .and_then(|n| n.checked_add(headers))
             .and_then(|n| n.checked_add(header_bytes))
             .ok_or(Error::Overflow)?;
-        Ok(Self {
-            minimum,
-            span: 0,
-            prior: 0,
-        })
-    }
-
-    fn step(
-        &mut self,
-        spans: &[PesSpan],
-        pending: &Bytes,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
-        // Treat the pending payload as the final span for deduplication.
-        while self.span <= spans.len() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if !work.try_charge(1) {
-                return Ok(false);
-            }
-            let bytes = spans.get(self.span).map_or(pending, PesSpan::backing_bytes);
-            if self.prior == self.span {
-                self.minimum = self
-                    .minimum
-                    .checked_add(bytes.retained_storage_bytes())
-                    .ok_or(Error::Overflow)?;
-            } else if !bytes.shares_storage_with(spans[self.prior].backing_bytes()) {
-                self.prior += 1;
-                continue;
-            }
-            self.span += 1;
-            self.prior = 0;
-        }
-        Ok(true)
+        Ok(BackingAudit::new(minimum))
     }
 }
 
@@ -134,9 +78,7 @@ pub struct PesAssembler {
     active: bool,
     ended: bool,
     fault: Option<Error>,
-    raw_header: [u8; HEADER_MAX],
-    header_used: usize,
-    header_target: usize,
+    raw_header: HeaderBuffer,
     header: Option<PesHeader>,
     total: Option<usize>,
     seen: usize,
@@ -152,6 +94,43 @@ pub struct PesAssembler {
 pub(crate) const UNBOUNDED_NON_VIDEO: Error = Error::Invalid("unbounded non-video PES");
 /// Payload after the declared end of a finite PES, in the carrier that completes it.
 pub(crate) const FINITE_SURPLUS: Error = Error::Invalid("bytes beyond finite PES");
+
+/// Body assembly either retains the original spans or validates without publishing them.
+pub(crate) trait BodyOutput: Sized {
+    const RETAIN: bool;
+    fn emit(assembler: &mut PesAssembler, header: PesHeader) -> Self;
+}
+
+impl BodyOutput for Pes {
+    const RETAIN: bool = true;
+
+    #[inline]
+    fn emit(assembler: &mut PesAssembler, header: PesHeader) -> Self {
+        Self {
+            pid: assembler.pid,
+            header,
+            epochs: assembler.epochs,
+            elementary_offset: assembler.elementary_offset,
+            byte_run_epoch: assembler.byte_run_epoch,
+            payload_len: assembler.payload_len,
+            header_source_ranges: std::mem::replace(
+                &mut assembler.header_ranges,
+                BudgetVec::new(&assembler.budget),
+            ),
+            spans: std::mem::replace(&mut assembler.spans, BudgetVec::new(&assembler.budget)),
+        }
+    }
+}
+
+impl BodyOutput for () {
+    const RETAIN: bool = false;
+
+    #[inline]
+    fn emit(assembler: &mut PesAssembler, _header: PesHeader) {
+        assembler.header_ranges.clear();
+        assembler.validated_spans = 0;
+    }
+}
 
 impl PesAssembler {
     /// An assembler for `pid`, charging retained tables to `budget` and bounded by `limits`.
@@ -182,9 +161,7 @@ impl PesAssembler {
             active: false,
             ended: false,
             fault: None,
-            raw_header: [0; HEADER_MAX],
-            header_used: 0,
-            header_target: 6,
+            raw_header: HeaderBuffer::new(),
             header: None,
             total: None,
             seen: 0,
@@ -203,7 +180,7 @@ impl PesAssembler {
     pub(crate) fn resume_elementary_offset(&mut self, offset: u64) -> Result<()> {
         if self.active
             || self.next_chunk != 0
-            || self.header_used != 0
+            || self.raw_header.used != 0
             || self.elementary_offset != 0
             || self.byte_run_epoch != 0
         {
@@ -218,8 +195,8 @@ impl PesAssembler {
     /// push.
     ///
     /// Refuses the payload, returned unchanged and unread, with `Invalid` while a pushed
-    /// payload is not drained, after [`Self::end_of_source`] or for bytes of another pool, with
-    /// `Overflow` when the payload's end offset does not fit in a `u64`, and with the sticky
+    /// payload is not drained or after [`Self::end_of_source`], with `ForeignPool` for bytes of
+    /// another pool, with `Overflow` when the payload's end offset does not fit in a `u64`, and with the sticky
     /// fault once assembly has failed.
     pub fn push(
         &mut self,
@@ -235,7 +212,7 @@ impl PesAssembler {
         } else if self.fault.is_some() {
             self.fault
         } else if !bytes.belongs_to(&self.budget) {
-            Some(Error::Invalid("foreign PES byte pool"))
+            Some(Error::ForeignPool)
         } else if offset.checked_add(bytes.len() as u64).is_none() || self.next_chunk == u64::MAX {
             Some(Error::Overflow)
         } else {
@@ -249,7 +226,7 @@ impl PesAssembler {
         }
         self.next_chunk += 1;
         self.payload = Some(Payload {
-            bytes: Some(bytes),
+            bytes,
             pusi,
             started: false,
             body_span: false,
@@ -267,9 +244,10 @@ impl PesAssembler {
     }
     /// The header bytes received so far for the PES in progress; empty before a start.
     pub fn partial_header(&self) -> &[u8] {
-        self.header
-            .as_ref()
-            .map_or(&self.raw_header[..self.header_used], PesHeader::as_bytes)
+        self.header.as_ref().map_or(
+            &self.raw_header.bytes[..self.raw_header.used],
+            PesHeader::as_bytes,
+        )
     }
     pub(crate) fn pending_header_location(&self) -> Option<SourceLocation> {
         self.header_ranges
@@ -292,23 +270,17 @@ impl PesAssembler {
     /// Keep a whole continuation when no span growth or PES publication is due.
     pub(crate) fn retain_body_carrier(
         &mut self,
-        payload: &mut Option<Bytes>,
+        bytes: Bytes,
         source: SourceLocation,
         work: &mut WorkBudget,
-    ) -> bool {
-        let Some(bytes) = payload.as_ref() else {
-            return false;
-        };
+    ) -> Option<Bytes> {
         if self.total == self.seen.checked_add(bytes.len())
-            || !self.can_retain_body_carrier(bytes, 0, source.offset, work.remaining())
+            || !self.can_retain_body_carrier(&bytes, 0, source.offset, work.remaining())
         {
-            return false;
+            return Some(bytes);
         }
-        let Some(bytes) = payload.take() else {
-            return false;
-        };
         self.append_body_carrier(bytes, source, work);
-        true
+        None
     }
 
     pub(crate) fn can_retain_body_carrier(
@@ -374,11 +346,7 @@ impl PesAssembler {
         if self.total != Some(self.seen) {
             return Ok(None);
         }
-        // Emitting into a caller-owned `Option<Pes>` measured +0.910% on split M2TS seeks.
-        let AssemblyStep::Output(pes) = self.emit::<true>()? else {
-            unreachable!("complete finite PES");
-        };
-        Ok(pes)
+        self.emit::<Pes>().map(Some)
     }
 
     /// Capacity before a finite PES completes and needs ordinary publication.
@@ -417,7 +385,7 @@ impl PesAssembler {
         self.record_body_carriers(1, count);
         let completed = self.total == Some(self.seen);
         if completed {
-            self.emit::<false>()?;
+            self.emit::<()>()?;
         }
         Ok(Some(completed))
     }
@@ -437,8 +405,7 @@ impl PesAssembler {
         } else {
             self.fault = Some(Error::Overflow);
         }
-        self.header_used = 0;
-        self.header_target = 6;
+        self.raw_header.reset();
         self.header = None;
         self.total = None;
         self.seen = 0;
@@ -465,23 +432,18 @@ impl PesAssembler {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<Pes>> {
-        Ok(match self.poll_source::<true>(work, cancel)? {
-            AssemblyStep::Output(Some(pes)) => AssemblyStep::Output(pes),
-            AssemblyStep::Output(None) => return Err(Error::Invalid("missing source PES")),
-            AssemblyStep::Yield => AssemblyStep::Yield,
-            AssemblyStep::NeedPayload => AssemblyStep::NeedPayload,
-            AssemblyStep::Finished => AssemblyStep::Finished,
-        })
+        self.poll_source::<Pes>(work, cancel)
     }
-    pub(crate) fn poll_source<const RETAIN: bool>(
+
+    pub(crate) fn poll_source<O: BodyOutput>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<Option<Pes>>> {
+    ) -> Result<AssemblyStep<O>> {
         if let Some(error) = self.fault {
             return Err(error);
         }
-        let result = self.poll_inner::<RETAIN>(work, cancel);
+        let result = self.poll_inner::<O>(work, cancel);
         if let Err(error) = result.as_ref()
             && !crate::retryable(*error)
         {
@@ -498,37 +460,20 @@ impl PesAssembler {
         self.fault = Some(FINITE_SURPLUS);
     }
 
-    fn emit<const RETAIN: bool>(&mut self) -> Result<AssemblyStep<Option<Pes>>> {
+    fn emit<O: BodyOutput>(&mut self) -> Result<O> {
         let next = self
             .elementary_offset
             .checked_add(self.payload_len as u64)
             .ok_or(Error::Overflow)?;
         let header = self.header.take().ok_or(Error::Truncated)?;
-        let result = RETAIN.then(|| Pes {
-            pid: self.pid,
-            header,
-            epochs: self.epochs,
-            elementary_offset: self.elementary_offset,
-            byte_run_epoch: self.byte_run_epoch,
-            payload_len: self.payload_len,
-            header_source_ranges: std::mem::replace(
-                &mut self.header_ranges,
-                BudgetVec::new(&self.budget),
-            ),
-            spans: std::mem::replace(&mut self.spans, BudgetVec::new(&self.budget)),
-        });
-        if !RETAIN {
-            self.header_ranges.clear();
-            self.validated_spans = 0;
-        }
+        let result = O::emit(self, header);
         self.elementary_offset = next;
         self.active = false;
-        self.header_used = 0;
-        self.header_target = 6;
+        self.raw_header.reset();
         self.total = None;
         self.seen = 0;
         self.payload_len = 0;
-        Ok(AssemblyStep::Output(result))
+        Ok(result)
     }
     fn complete_timed_header(
         &mut self,
@@ -537,15 +482,14 @@ impl PesAssembler {
     ) -> Result<bool> {
         let pending = self
             .payload
-            .as_ref()
-            .ok_or(Error::Invalid("PES payload missing"))?;
-        let bytes = &pending.bytes()?.as_ref()[pending.position..];
+            .as_mut()
+            .ok_or(Error::Internal("PES payload missing"))?;
+        let bytes = &pending.bytes.as_ref()[pending.position..];
         let Some((header, total)) = parse_timed_header(bytes, self.limits.pes_bytes, work) else {
             return Ok(false);
         };
         let id = header.stream_id;
-        if !(id == stream_id::PRIVATE_STREAM_1
-            || (stream_id::AUDIO_FIRST..=stream_id::VIDEO_LAST).contains(&id))
+        if !stream_id::has_optional_header(id)
             || (total.is_none() && !(self.video && stream_id::VIDEO.contains(&id)))
         {
             return Ok(false);
@@ -559,7 +503,7 @@ impl PesAssembler {
                 .ok_or(Error::Overflow)?,
             bytes: used,
         };
-        let merge = match prepare_range(&mut self.header_ranges, extent, self.limits.source_spans) {
+        let write = match prepare_range(&mut self.header_ranges, extent, self.limits.source_spans) {
             Err(error @ Error::Backpressure { .. }) => {
                 self.record_blocked_header_growth()?;
                 return Err(error);
@@ -569,18 +513,15 @@ impl PesAssembler {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        commit_range(&mut self.header_ranges, extent, merge)?;
+        write.commit()?;
         self.span_growth = SpanGrowth::Credit(0);
         work.take(used as u64 + 3);
-        self.header_used = used;
-        self.header_target = used;
+        self.raw_header.used = used;
+        self.raw_header.target = HeaderTarget::from_complete(&header);
         self.seen = used;
         self.total = total;
         self.header = Some(header);
-        self.payload
-            .as_mut()
-            .ok_or(Error::Invalid("PES payload missing"))?
-            .position += used;
+        pending.position += used;
         Ok(true)
     }
 
@@ -598,12 +539,14 @@ impl PesAssembler {
     }
 
     pub(crate) fn pending_backing(&self) -> Option<&Bytes> {
-        self.payload.as_ref()?.bytes.as_ref()
+        self.payload.as_ref().map(|payload| &payload.bytes)
     }
 
     pub(crate) fn blocked_growth_floor(&self) -> Option<usize> {
         match &self.span_growth {
-            SpanGrowth::Audit(audit) if audit.span > self.spans.len() => Some(audit.minimum),
+            SpanGrowth::Audit(audit) if audit.covers_pending(self.spans.len()) => {
+                Some(audit.minimum())
+            }
             SpanGrowth::HeaderBlocked(minimum) => Some(*minimum),
             _ => None,
         }
@@ -629,7 +572,7 @@ impl PesAssembler {
         debug_assert!(self.spans.is_empty());
         let pending = self
             .pending_backing()
-            .ok_or(Error::Invalid("PES payload missing"))?;
+            .ok_or(Error::Internal("PES payload missing"))?;
         let minimum = Budget::control_storage_bytes()
             .checked_add(self.table_storage()?)
             .and_then(|bytes| bytes.checked_add(additional))
@@ -644,7 +587,7 @@ impl PesAssembler {
 
     #[cold]
     fn audit_span_growth(&mut self) -> Result<()> {
-        self.span_growth = SpanGrowth::Audit(SpanGrowthAudit::new(
+        self.span_growth = SpanGrowth::Audit(SpanGrowth::for_body_growth(
             &self.spans,
             &self.header_ranges,
             self.header.as_ref().map_or(0, PesHeader::retained_storage),
@@ -674,15 +617,15 @@ impl PesAssembler {
                 let pending = self
                     .payload
                     .as_ref()
-                    .ok_or(Error::Invalid("PES payload missing"))?;
-                if !audit.step(self.spans.as_slice(), pending.bytes()?, work, cancel)? {
+                    .ok_or(Error::Internal("PES payload missing"))?;
+                if !audit.step(self.spans.as_slice(), Some(&pending.bytes), work, cancel)? {
                     return Ok(false);
                 }
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
-                if audit.minimum > self.budget.limit() {
-                    return Err(limit(audit.minimum, self.budget.limit()));
+                if audit.minimum() > self.budget.limit() {
+                    return Err(limit(audit.minimum(), self.budget.limit()));
                 }
                 if work.remaining() == 0 {
                     return Ok(false);
@@ -715,11 +658,11 @@ impl PesAssembler {
         clippy::expect_used,
         reason = "error returns in the body loop +0.09 to +0.13%, cold refusals +0.179%"
     )]
-    fn poll_inner<const RETAIN: bool>(
+    fn poll_inner<O: BodyOutput>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<Option<Pes>>> {
+    ) -> Result<AssemblyStep<O>> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -735,32 +678,37 @@ impl PesAssembler {
                 // A completed finite PES consumes its current payload. Release the
                 // input slot before publishing, so the caller can supply the next.
                 self.payload = None;
-                return self.emit::<RETAIN>();
+                return self.emit::<O>().map(AssemblyStep::Output);
             }
-            if self.active && self.header.is_none() && self.header_used == self.header_target {
+            if self.active
+                && self.header.is_none()
+                && self.raw_header.used == self.raw_header.target.bytes()
+            {
                 // Outlining both header steps added 0.449% to split PES reads and inlining added 0.308%.
                 let retry = matches!(self.span_growth, SpanGrowth::HeaderBlocked(_));
                 if work.remaining() == 0 {
                     return Ok(AssemblyStep::Yield);
                 }
                 work.take(u64::from(!retry));
-                match self.header_used {
-                    6 => {
-                        // Shared prefix views raised playback instructions by up to 0.0018%.
-                        if self.raw_header[..3] != START_CODE_PREFIX {
-                            return Err(Error::Invalid(START_CODE));
+                match self.raw_header.target.stage() {
+                    HeaderStage::PacketPrefix => {
+                        let prefix = super::PacketPrefix::read(&self.raw_header.bytes)
+                            .ok_or(Error::Invalid(START_CODE))?;
+                        let id = prefix.stream_id();
+                        if id == stream_id::PADDING_STREAM {
+                            // Padding carries no elementary bytes: skip to the next start.
+                            self.active = false;
+                            self.raw_header.reset();
+                            self.header_ranges.clear();
+                            self.seen = 0;
+                            continue;
                         }
-                        let id = self.raw_header[3];
-                        if !(id == stream_id::PRIVATE_STREAM_1
-                            || (stream_id::AUDIO_FIRST..=stream_id::VIDEO_LAST).contains(&id))
-                        {
+                        if !stream_id::has_optional_header(id) {
                             return Err(Error::Unsupported("PES stream-id syntax"));
                         }
-                        let length = usize::from(u16::from_be_bytes([
-                            self.raw_header[4],
-                            self.raw_header[5],
-                        ]));
-                        if length == 0 {
+                        if let Some(total) = prefix.optional_header_total(self.limits.pes_bytes)? {
+                            self.total = Some(total);
+                        } else {
                             // H.222.0 §2.4.3.7 reserves this syntax for TS video.
                             let video = self.video && stream_id::VIDEO.contains(&id);
                             let recovered_adts =
@@ -768,33 +716,34 @@ impl PesAssembler {
                             if !video && !recovered_adts {
                                 return Err(UNBOUNDED_NON_VIDEO);
                             }
-                        } else {
-                            let total = 6 + length;
-                            if total > self.limits.pes_bytes {
-                                return Err(limit(total, self.limits.pes_bytes));
-                            }
-                            if total < 9 {
-                                return Err(Error::Invalid("PES optional-header length"));
-                            }
-                            self.total = Some(total);
                         }
-                        self.header_target = 9;
+                        self.raw_header.target = HeaderTarget::OPTIONAL_PREFIX;
                     }
-                    9 => {
-                        self.header_target = 9 + usize::from(self.raw_header[8]);
-                        if self.total.is_some_and(|total| self.header_target > total) {
+                    HeaderStage::OptionalPrefix => {
+                        self.raw_header.target =
+                            HeaderTarget::with_optional_data(self.raw_header.bytes[8]);
+                        if self
+                            .total
+                            .is_some_and(|total| self.raw_header.target.bytes() > total)
+                        {
                             return Err(Error::Invalid("PES header exceeds length"));
                         }
-                        if self.header_target > self.limits.pes_bytes {
-                            return Err(limit(self.header_target, self.limits.pes_bytes));
+                        if self.raw_header.target.bytes() > self.limits.pes_bytes {
+                            return Err(limit(
+                                self.raw_header.target.bytes(),
+                                self.limits.pes_bytes,
+                            ));
                         }
-                        if self.header_target == 9 {
-                            self.header = Some(parse_header(&self.budget, &self.raw_header[..9])?);
+                        if self.raw_header.target == HeaderTarget::OPTIONAL_PREFIX {
+                            self.header =
+                                Some(parse_header(&self.budget, &self.raw_header.bytes[..9])?);
                         }
                     }
-                    _ => {
-                        let parsed =
-                            parse_header(&self.budget, &self.raw_header[..self.header_used]);
+                    HeaderStage::OptionalData => {
+                        let parsed = parse_header(
+                            &self.budget,
+                            &self.raw_header.bytes[..self.raw_header.used],
+                        );
                         let header = match parsed {
                             Err(
                                 error @ Error::Backpressure(triergon_core::Backpressure {
@@ -816,12 +765,12 @@ impl PesAssembler {
                 }
                 continue;
             }
-            let Some(pending) = self.payload.as_ref() else {
+            let Some(pending) = self.payload.as_mut() else {
                 return if self.ended {
                     if !self.active {
                         Ok(AssemblyStep::Finished)
                     } else if self.total.is_none() && self.header.is_some() {
-                        self.emit::<RETAIN>()
+                        self.emit::<O>().map(AssemblyStep::Output)
                     } else {
                         Err(Error::Truncated)
                     }
@@ -833,16 +782,13 @@ impl PesAssembler {
                 if pending.pusi {
                     if self.active {
                         if self.total.is_none() && self.header.is_some() {
-                            return self.emit::<RETAIN>();
+                            return self.emit::<O>().map(AssemblyStep::Output);
                         }
                         return Err(Error::Truncated);
                     }
                     self.active = true;
                 }
-                self.payload
-                    .as_mut()
-                    .ok_or(Error::Invalid("PES payload missing"))?
-                    .started = true;
+                pending.started = true;
                 continue;
             }
             let available = pending.remaining();
@@ -855,20 +801,17 @@ impl PesAssembler {
                 if count == 0 {
                     return Ok(AssemblyStep::Yield);
                 }
-                self.payload
-                    .as_mut()
-                    .ok_or(Error::Invalid("PES payload missing"))?
-                    .position += count;
+                pending.position += count;
                 continue;
             }
             if self.header.is_none() {
-                if self.header_used == 0 && self.complete_timed_header(work, cancel)? {
+                if self.raw_header.used == 0 && self.complete_timed_header(work, cancel)? {
                     continue;
                 }
                 let pending = self
                     .payload
-                    .as_ref()
-                    .ok_or(Error::Invalid("PES payload missing"))?;
+                    .as_mut()
+                    .ok_or(Error::Internal("PES payload missing"))?;
                 let grant = work.remaining();
                 if grant == 0 {
                     return Ok(AssemblyStep::Yield);
@@ -881,7 +824,7 @@ impl PesAssembler {
                 if self.seen == self.limits.pes_bytes {
                     return Err(limit(self.seen.saturating_add(1), self.limits.pes_bytes));
                 }
-                let count = (self.header_target - self.header_used)
+                let count = (self.raw_header.target.bytes() - self.raw_header.used)
                     .min(self.limits.pes_bytes - self.seen)
                     .min(available)
                     .min(grant.min(HEADER_MAX as u64) as usize);
@@ -893,7 +836,7 @@ impl PesAssembler {
                         .ok_or(Error::Overflow)?,
                     bytes: count,
                 };
-                let merge = match prepare_range(
+                let write = match prepare_range(
                     &mut self.header_ranges,
                     extent,
                     self.limits.source_spans,
@@ -908,14 +851,9 @@ impl PesAssembler {
                     self.span_growth = SpanGrowth::Credit(0);
                 }
                 work.take(count as u64 - prepaid);
-                commit_range(&mut self.header_ranges, extent, merge)?;
-                let pending = self
-                    .payload
-                    .as_mut()
-                    .ok_or(Error::Invalid("PES payload missing"))?;
-                let bytes = &pending.bytes()?.as_ref()[pending.position..pending.position + count];
-                self.raw_header[self.header_used..self.header_used + count].copy_from_slice(bytes);
-                self.header_used += count;
+                write.commit()?;
+                let bytes = &pending.bytes.as_ref()[pending.position..pending.position + count];
+                self.raw_header.append(bytes);
                 self.seen += count;
                 pending.position += count;
                 continue;
@@ -926,23 +864,23 @@ impl PesAssembler {
             if remaining == 0 {
                 return Err(limit(self.seen.saturating_add(1), self.limits.pes_bytes));
             }
-            let maximum = available.min(remaining).min(4096);
+            let maximum = BodyCut::new(available, Some(remaining)).bytes.min(4096);
             if work.remaining() == 0 {
                 return Ok(AssemblyStep::Yield);
             }
             // A carrier's body is consumed monotonically. Its first byte
             // opens one span, and later grants extend the same span.
             let merge = pending.body_span;
-            let spans = if RETAIN {
+            let spans = if O::RETAIN {
                 self.spans.len()
             } else {
                 self.validated_spans
             };
             if !merge {
                 if spans == self.limits.source_spans {
-                    return Err(limit(spans.saturating_add(1), self.limits.source_spans));
+                    return Err(Error::Policy("MPEG-TS source span count"));
                 }
-                if RETAIN
+                if O::RETAIN
                     && (matches!(self.span_growth, SpanGrowth::Audit(_))
                         || (self.unbounded_adts
                             && self.header.as_ref().is_some_and(|header| {
@@ -955,7 +893,7 @@ impl PesAssembler {
                 }
             }
             let count = (maximum as u64).min(work.remaining()) as usize;
-            if !RETAIN {
+            if !O::RETAIN {
                 if !merge {
                     self.validated_spans += 1;
                 }
@@ -964,32 +902,45 @@ impl PesAssembler {
                     .spans
                     .as_mut_slice()
                     .last_mut()
-                    .ok_or(Error::Invalid("missing PES span"))?;
+                    .ok_or(Error::Internal("missing PES span"))?;
                 span.source.bytes += count;
             } else {
-                let pending = self.payload.as_mut().expect("pending PES span");
-                let physical = pending
-                    .offset
-                    .checked_add(pending.position as u64)
-                    .ok_or(Error::Overflow)?;
-                let bytes = if count == available {
-                    pending.bytes.take().expect("pending PES span")
+                let pending = self.payload.as_ref().expect("pending PES span");
+                let Payload {
+                    position,
+                    entity,
+                    offset,
+                    pusi,
+                    ..
+                } = *pending;
+                let physical = offset.checked_add(position as u64).ok_or(Error::Overflow)?;
+                let final_bytes = count == available;
+                let bytes = if final_bytes {
+                    self.payload.take().expect("pending PES span").bytes
                 } else {
-                    pending.bytes()?.clone()
+                    pending.bytes.clone()
                 };
-                // The charged table amortises ordinary growth. A rejected
-                // append keeps the input position and byte grant for retry.
+                // Retire the payload only when the final move is committed.
+                // A refused append restores the input slot and its byte grant.
                 if let Err(rejected) = self.spans.try_push(PesSpan {
                     bytes,
-                    start: pending.position,
+                    start: position,
                     source: SourceRange {
-                        entity: pending.entity,
+                        entity,
                         offset: physical,
                         bytes: count,
                     },
                 }) {
-                    if count == available {
-                        pending.bytes = Some(rejected.value.bytes);
+                    if final_bytes {
+                        self.payload = Some(Payload {
+                            bytes: rejected.value.bytes,
+                            pusi,
+                            started: true,
+                            body_span: false,
+                            position,
+                            entity,
+                            offset,
+                        });
                     }
                     if matches!(rejected.error, Error::Backpressure { .. }) {
                         self.audit_span_growth()?;
@@ -1001,9 +952,10 @@ impl PesAssembler {
             work.take(count as u64);
             self.payload_len += count;
             self.seen += count;
-            let pending = self.payload.as_mut().expect("pending PES body");
-            pending.body_span = true;
-            pending.position += count;
+            if let Some(pending) = self.payload.as_mut() {
+                pending.body_span = true;
+                pending.position += count;
+            }
         }
     }
 }

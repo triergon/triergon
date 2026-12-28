@@ -126,7 +126,7 @@ const PINNED: &[(&str, u64)] = &[
     ("avc quanta", 15985694055837125293),
     ("hevc cancellation", 10290735226527857491),
     ("hevc quanta", 9182612859336961706),
-    ("limit outcomes", 13244593592555061840),
+    ("limit outcomes", 1825719045568728652),
 ];
 
 /// Every step's result kind and remaining work, then the terminal outcome.
@@ -1056,8 +1056,14 @@ fn permanent_failures_and_limits_latch_and_release() {
             outcomes.push(format!("{limits:?} {out:?}"));
             if maximum_nals >= 5 && maximum_nal_bytes >= 4 {
                 assert!(out.is_ok(), "{limits:?}");
-            } else {
+            } else if maximum_nal_bytes < 3 || maximum_nal_bytes == 3 && maximum_nals >= 4 {
                 assert!(matches!(out, Err(Error::Limit { .. })), "{limits:?}");
+            } else {
+                assert_eq!(
+                    out.err(),
+                    Some(Error::Policy("AVC configuration NAL unit count")),
+                    "{limits:?}"
+                );
             }
         }
     }
@@ -1085,8 +1091,26 @@ fn permanent_failures_and_limits_latch_and_release() {
                 outcomes.push(format!("{limits:?} {out:?}"));
                 if maximum_arrays >= 4 && maximum_nals >= 4 && maximum_nal_bytes >= 6 {
                     assert!(out.is_ok(), "{limits:?}");
-                } else {
+                } else if maximum_arrays < 4 {
+                    assert_eq!(
+                        out.err(),
+                        Some(Error::Policy("HEVC configuration array count")),
+                        "{limits:?}"
+                    );
+                } else if maximum_nals == 0 {
+                    assert_eq!(
+                        out.err(),
+                        Some(Error::Policy("HEVC configuration NAL unit count")),
+                        "{limits:?}"
+                    );
+                } else if maximum_nal_bytes < 6 {
                     assert!(matches!(out, Err(Error::Limit { .. })), "{limits:?}");
+                } else {
+                    assert_eq!(
+                        out.err(),
+                        Some(Error::Policy("HEVC configuration NAL unit count")),
+                        "{limits:?}"
+                    );
                 }
             }
         }

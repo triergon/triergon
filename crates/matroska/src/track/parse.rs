@@ -2,9 +2,17 @@
 //! duplicate checks advance under the caller's work budget before publication.
 use super::{Track, static_metadata_text};
 use crate::colour::parse::ColourJob;
-use crate::configuration::{Configuration, ConfigurationJob};
+use crate::configuration::{Additions, Configuration, ConfigurationJob};
 use crate::content_encoding::{Encodings, parse::EncodingsJob};
-use crate::ebml::{ChildCursor, once};
+use crate::ebml::{ChildCursor, ChildStep, Occurrences};
+use crate::ids::{
+    AUDIO, BLOCK_ADDITION_MAPPING, CHANNELS, CODEC_DELAY, CODEC_ID, CODEC_PRIVATE,
+    CONTENT_ENCODINGS, DEFAULT_DURATION, FLAG_COMMENTARY, FLAG_DEFAULT, FLAG_ENABLED, FLAG_FORCED,
+    FLAG_HEARING_IMPAIRED, FLAG_LACING, FLAG_ORIGINAL, FLAG_TEXT_DESCRIPTIONS,
+    FLAG_VISUAL_IMPAIRED, LANGUAGE, LANGUAGE_BCP_47, MAX_BLOCK_ADDITION_ID, PIXEL_HEIGHT,
+    PIXEL_WIDTH, SAMPLING_FREQUENCY, SEEK_PRE_ROLL, TRACK_ENTRY, TRACK_NAME, TRACK_NUMBER,
+    TRACK_TIMESTAMP_SCALE, TRACK_TYPE, TRACK_UID,
+};
 use crate::step::check;
 use crate::zlib::restore::{RestoreJob, RestorePlan};
 use crate::{
@@ -15,7 +23,41 @@ use crate::{
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, WorkBudget};
 
-pub(crate) const VIDEO: u64 = 0xe0;
+pub(crate) use crate::ids::VIDEO;
+
+const NUMBER_SEEN: u16 = 1;
+const UID_SEEN: u16 = 1 << 1;
+const TYPE_SEEN: u16 = 1 << 2;
+const PRIVATE_SEEN: u16 = 1 << 3;
+const CODEC_SEEN: u16 = 1 << 4;
+const NAME_SEEN: u16 = 1 << 5;
+const DURATION_SEEN: u16 = 1 << 6;
+const DELAY_SEEN: u16 = 1 << 7;
+const PREROLL_SEEN: u16 = 1 << 8;
+const SCALE_SEEN: u16 = 1 << 9;
+const VIDEO_SEEN: u16 = 1 << 10;
+const AUDIO_SEEN: u16 = 1 << 11;
+const WIDTH_SEEN: u16 = 1 << 12;
+const HEIGHT_SEEN: u16 = 1 << 13;
+const CHANNELS_SEEN: u16 = 1 << 14;
+const RATE_SEEN: u16 = 1 << 15;
+
+// The second set of occurrences, `options_seen`.
+const ENABLED_SEEN: u16 = 1;
+const LACING_SEEN: u16 = 1 << 1;
+const DEFAULT_SEEN: u16 = 1 << 2;
+const FORCED_SEEN: u16 = 1 << 3;
+const HEARING_IMPAIRED_SEEN: u16 = 1 << 4;
+const VISUAL_IMPAIRED_SEEN: u16 = 1 << 5;
+const TEXT_DESCRIPTIONS_SEEN: u16 = 1 << 6;
+const ORIGINAL_SEEN: u16 = 1 << 7;
+const COMMENTARY_SEEN: u16 = 1 << 8;
+const LANGUAGE_SEEN: u16 = 1 << 9;
+const LANGUAGE_BCP_47_SEEN: u16 = 1 << 10;
+const CONTENT_ENCODINGS_SEEN: u16 = 1 << 11;
+
+/// Bytes of a repeated TrackEntry compared between cancellation checks.
+const COPY_CHUNK_BYTES: usize = 4096;
 
 /// Where the reading of one TrackEntry stands. A phase owns no storage, so a
 /// phase change never drops one; the jobs it starts run in `TrackJob::side`.
@@ -38,6 +80,12 @@ enum TrackPhase {
         at: usize,
     },
     Uid {
+        at: usize,
+    },
+    /// Comparing the entry's bytes from `at` on with track `track` of an earlier
+    /// Tracks element, which has the same TrackNumber.
+    Copy {
+        track: usize,
         at: usize,
     },
     /// Adding the track to the configuration.
@@ -117,6 +165,8 @@ fn new_track(source_metadata: SharedBytes) -> Track {
         codec_private: SharedBytes::default(),
         codec_private_present: false,
         audio_settings_present: false,
+        max_block_addition_id: 0,
+        block_additions_declared: false,
         name: SharedText::constant(""),
         language: SharedText::constant("eng"),
         language_bcp47: None,
@@ -152,15 +202,17 @@ struct TrackJob {
     phase: TrackPhase,
     side: TrackSide,
     codec_nonempty: bool,
-    encoded: bool,
     prefixes: Encodings,
-    flags_seen: u16,
-    languages_seen: u8,
-    // The single-occurrence children read so far, one bit each (`once`).
-    seen: u16,
-    compressed_private: bool,
+    options_seen: Occurrences,
+    // The single-occurrence children read so far, one bit each.
+    seen: Occurrences,
+    // A content encoding applies to CodecPrivate, whose decoded copy is charged to
+    // the metadata allowance.
+    private_restored: bool,
     has_extensions: bool,
     private_bytes: usize,
+    // Tracks an earlier Tracks element declared, which this entry may repeat.
+    earlier: usize,
     failed: bool,
 }
 impl TrackJob {
@@ -169,6 +221,7 @@ impl TrackJob {
         source: SharedBytes,
         limits: Limits,
         private_budget: usize,
+        earlier: usize,
         pool: &Budget,
     ) -> Result<Self> {
         if !source.belongs_to(pool) {
@@ -186,45 +239,26 @@ impl TrackJob {
             phase: TrackPhase::Fields,
             side: TrackSide::Idle,
             codec_nonempty: false,
-            encoded: false,
             prefixes: Encodings::default(),
-            flags_seen: 0,
-            languages_seen: 0,
-            seen: 0,
-            compressed_private: false,
+            options_seen: Occurrences::default(),
+            seen: Occurrences::default(),
+            private_restored: false,
             has_extensions: false,
             private_bytes: 0,
+            earlier,
             failed: false,
         })
     }
-    /// Reads the TrackEntry and adds its track to `tracks`; the event is the
-    /// decoded private bytes it charges to the metadata allowance.
+    /// Reads the TrackEntry and adds its track to `tracks`, unless an earlier Tracks
+    /// element holds the same entry. The event is the decoded private bytes the
+    /// track charges to the metadata allowance.
     fn step(
         &mut self,
         tracks: &mut BudgetVec<Track>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<usize>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "TrackEntry requires replacement after error",
-            ));
-        }
-        let result = self.advance(tracks, work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(tracks, work, cancel))
     }
     // Extracting inline TrackEntry and media-field handlers costs up to 0.822% more instructions.
     fn advance(
@@ -276,7 +310,12 @@ impl TrackJob {
                         other => return crate::step::pending(other),
                     },
                     TrackSide::Extensions(job) => match job.step_job(work, cancel)? {
-                        ParseStep::Event(_) => self.side = TrackSide::Idle,
+                        ParseStep::Event(extensions) => {
+                            self.out.max_block_addition_id = extensions.max_block_addition_id();
+                            self.out.block_additions_declared =
+                                extensions.has_addition_declarations();
+                            self.side = TrackSide::Idle;
+                        }
                         other => return crate::step::pending(other),
                     },
                 }
@@ -285,46 +324,56 @@ impl TrackJob {
                 check(cancel)?;
                 match &mut self.phase {
                     TrackPhase::Fields => match self.root.step(&self.source, work, cancel)? {
-                        ParseStep::Yield => return Ok(ParseStep::Yield),
-                        ParseStep::Event(None) => self.phase = TrackPhase::PrivateStart,
-                        ParseStep::Event(Some(child)) => {
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::End => self.phase = TrackPhase::PrivateStart,
+                        ChildStep::Child(child) => {
                             let t = &mut self.out;
                             let bytes = &self.source[child.payload.clone()];
                             match child.id {
-                                0xd7 if once(&mut self.seen, 0) => t.number = ebml::uint(bytes)?,
-                                0x73c5 if once(&mut self.seen, 1) => t.uid = ebml::uint(bytes)?,
-                                0x83 if once(&mut self.seen, 2) => t.kind = ebml::uint(bytes)?,
-                                0x63a2 if once(&mut self.seen, 3) => {
+                                TRACK_NUMBER if self.seen.first(NUMBER_SEEN) => {
+                                    t.number = ebml::uint(bytes)?;
+                                }
+                                TRACK_UID if self.seen.first(UID_SEEN) => {
+                                    t.uid = ebml::uint(bytes)?;
+                                }
+                                TRACK_TYPE if self.seen.first(TYPE_SEEN) => {
+                                    t.kind = ebml::uint(bytes)?;
+                                }
+                                CODEC_PRIVATE if self.seen.first(PRIVATE_SEEN) => {
                                     t.codec_private = self.source.slice(child.payload)?;
                                     t.codec_private_present = true;
                                 }
-                                0x55ee | 0x41e4 => self.has_extensions = true,
-                                0x86 | 0x536e | 0x22b59c | 0x22b59d => {
-                                    if matches!(child.id, 0x86 | 0x536e)
-                                        && !once(
-                                            &mut self.seen,
-                                            if child.id == 0x86 { 4 } else { 5 },
-                                        )
+                                MAX_BLOCK_ADDITION_ID | BLOCK_ADDITION_MAPPING => {
+                                    self.has_extensions = true;
+                                }
+                                CODEC_ID | TRACK_NAME | LANGUAGE | LANGUAGE_BCP_47 => {
+                                    if matches!(child.id, CODEC_ID | TRACK_NAME)
+                                        && !self.seen.first(if child.id == CODEC_ID {
+                                            CODEC_SEEN
+                                        } else {
+                                            NAME_SEEN
+                                        })
                                     {
                                         continue;
                                     }
-                                    if matches!(child.id, 0x22b59c | 0x22b59d) {
-                                        // A repeated Language or LanguageBCP47 is passed over
-                                        // (RFC 8794 §12).
-                                        let mask = if child.id == 0x22b59c { 1 } else { 2 };
-                                        if self.languages_seen & mask != 0 {
+                                    if matches!(child.id, LANGUAGE | LANGUAGE_BCP_47) {
+                                        let seen = if child.id == LANGUAGE {
+                                            LANGUAGE_SEEN
+                                        } else {
+                                            LANGUAGE_BCP_47_SEEN
+                                        };
+                                        if !self.options_seen.first(seen) {
                                             continue;
                                         }
-                                        self.languages_seen |= mask;
-                                        if child.id == 0x22b59c && bytes.is_empty() {
+                                        if child.id == LANGUAGE && bytes.is_empty() {
                                             t.language = SharedText::constant("eng");
                                             continue;
                                         }
                                     }
-                                    if matches!(child.id, 0x86 | 0x22b59c)
+                                    if matches!(child.id, CODEC_ID | LANGUAGE)
                                         && let Some(value) = static_metadata_text(bytes)
                                     {
-                                        if child.id == 0x86 {
+                                        if child.id == CODEC_ID {
                                             t.codec = SharedText::constant(value);
                                             self.codec_nonempty = true;
                                         } else {
@@ -333,9 +382,9 @@ impl TrackJob {
                                         continue;
                                     }
                                     let field = match child.id {
-                                        0x86 => TextField::Codec,
-                                        0x536e => TextField::Name,
-                                        0x22b59c => TextField::Language,
+                                        CODEC_ID => TextField::Codec,
+                                        TRACK_NAME => TextField::Name,
+                                        LANGUAGE => TextField::Language,
                                         _ => TextField::LanguageBcp47,
                                     };
                                     self.side = TrackSide::Text {
@@ -348,21 +397,34 @@ impl TrackJob {
                                     };
                                     continue 'entry;
                                 }
-                                0xb9 | 0x9c | 0x88 | 0x55aa..=0x55af => {
-                                    let index = match child.id {
-                                        0xb9 => 0,
-                                        0x9c => 1,
-                                        0x88 => 2,
-                                        _ => 3 + (child.id - 0x55aa) as u32,
+                                FLAG_ENABLED
+                                | FLAG_LACING
+                                | FLAG_DEFAULT
+                                | FLAG_FORCED
+                                | FLAG_HEARING_IMPAIRED
+                                | FLAG_VISUAL_IMPAIRED
+                                | FLAG_TEXT_DESCRIPTIONS
+                                | FLAG_ORIGINAL
+                                | FLAG_COMMENTARY => {
+                                    let seen = match child.id {
+                                        FLAG_ENABLED => ENABLED_SEEN,
+                                        FLAG_LACING => LACING_SEEN,
+                                        FLAG_DEFAULT => DEFAULT_SEEN,
+                                        FLAG_FORCED => FORCED_SEEN,
+                                        FLAG_HEARING_IMPAIRED => HEARING_IMPAIRED_SEEN,
+                                        FLAG_VISUAL_IMPAIRED => VISUAL_IMPAIRED_SEEN,
+                                        FLAG_TEXT_DESCRIPTIONS => TEXT_DESCRIPTIONS_SEEN,
+                                        FLAG_ORIGINAL => ORIGINAL_SEEN,
+                                        _ => COMMENTARY_SEEN,
                                     };
-                                    let bit = 1 << index;
-                                    if self.flags_seen & bit != 0 {
+                                    if !self.options_seen.first(seen) {
                                         continue;
                                     }
-                                    self.flags_seen |= bit;
                                     let value = if bytes.is_empty()
-                                        && matches!(child.id, 0xb9 | 0x9c | 0x88)
-                                    {
+                                        && matches!(
+                                            child.id,
+                                            FLAG_ENABLED | FLAG_LACING | FLAG_DEFAULT
+                                        ) {
                                         1
                                     } else {
                                         ebml::uint(bytes)?
@@ -372,38 +434,38 @@ impl TrackJob {
                                     }
                                     let value = value != 0;
                                     match child.id {
-                                        0xb9 => t.enabled = value,
-                                        0x9c => t.lacing = value,
-                                        0x88 => t.default = value,
-                                        0x55aa => t.forced = value,
-                                        0x55ab => t.hearing_impaired = Some(value),
-                                        0x55ac => t.visual_impaired = Some(value),
-                                        0x55ad => t.text_descriptions = Some(value),
-                                        0x55ae => t.original = Some(value),
+                                        FLAG_ENABLED => t.enabled = value,
+                                        FLAG_LACING => t.lacing = value,
+                                        FLAG_DEFAULT => t.default = value,
+                                        FLAG_FORCED => t.forced = value,
+                                        FLAG_HEARING_IMPAIRED => t.hearing_impaired = Some(value),
+                                        FLAG_VISUAL_IMPAIRED => t.visual_impaired = Some(value),
+                                        FLAG_TEXT_DESCRIPTIONS => t.text_descriptions = Some(value),
+                                        FLAG_ORIGINAL => t.original = Some(value),
                                         _ => t.commentary = Some(value),
                                     }
                                 }
-                                0x23e383 if once(&mut self.seen, 6) => {
+                                DEFAULT_DURATION if self.seen.first(DURATION_SEEN) => {
                                     t.default_duration_ns = Some(ebml::uint(bytes)?);
                                 }
-                                0x56aa if once(&mut self.seen, 7) => {
+                                CODEC_DELAY if self.seen.first(DELAY_SEEN) => {
                                     t.codec_delay_ns = ebml::uint(bytes)?;
                                 }
-                                0x56bb if once(&mut self.seen, 8) => {
+                                SEEK_PRE_ROLL if self.seen.first(PREROLL_SEEN) => {
                                     t.seek_preroll_ns = ebml::uint(bytes)?;
                                 }
-                                0x23314f
-                                    if once(&mut self.seen, 9)
-                                        && bytes != 1_f64.to_be_bytes()
-                                        && bytes != 1_f32.to_be_bytes() =>
+                                TRACK_TIMESTAMP_SCALE
+                                    if self.seen.first(SCALE_SEEN)
+                                        && !ebml::float(bytes, 1.0, "TrackTimestampScale")
+                                            .is_ok_and(|scale| {
+                                                scale.to_bits() == 1_f64.to_bits()
+                                            }) =>
                                 {
                                     return Err(Error::Unsupported("TrackTimestampScale"));
                                 }
-                                0x6d80 => {
-                                    if self.encoded {
-                                        continue;
-                                    }
-                                    self.encoded = true;
+                                CONTENT_ENCODINGS
+                                    if self.options_seen.first(CONTENT_ENCODINGS_SEEN) =>
+                                {
                                     self.side = TrackSide::Encodings(EncodingsJob::new(
                                         self.source.clone(),
                                         child.payload,
@@ -412,11 +474,12 @@ impl TrackJob {
                                     )?);
                                     continue 'entry;
                                 }
-                                VIDEO | 0xe1
-                                    if once(
-                                        &mut self.seen,
-                                        if child.id == VIDEO { 10 } else { 11 },
-                                    ) =>
+                                VIDEO | AUDIO
+                                    if self.seen.first(if child.id == VIDEO {
+                                        VIDEO_SEEN
+                                    } else {
+                                        AUDIO_SEEN
+                                    }) =>
                                 {
                                     let cursor = ChildCursor::new(child.payload);
                                     self.phase = if child.id == VIDEO {
@@ -429,23 +492,22 @@ impl TrackJob {
                                 _ => (),
                             }
                         }
-                        _ => return Err(Error::Invalid("invalid TrackEntry transition")),
                     },
                     TrackPhase::Video(inner) | TrackPhase::Audio(inner) => {
                         let step = inner.step(&self.source, work, cancel)?;
                         let video = matches!(self.phase, TrackPhase::Video(_));
                         match step {
-                            ParseStep::Yield => return Ok(ParseStep::Yield),
-                            ParseStep::Event(None) => self.phase = TrackPhase::Fields,
-                            ParseStep::Event(Some(child)) => {
+                            ChildStep::Yield => return Ok(ParseStep::Yield),
+                            ChildStep::End => self.phase = TrackPhase::Fields,
+                            ChildStep::Child(child) => {
                                 let t = &mut self.out;
                                 let bytes = &self.source[child.payload.clone()];
                                 if video {
                                     match child.id {
-                                        0xb0 if once(&mut self.seen, 12) => {
+                                        PIXEL_WIDTH if self.seen.first(WIDTH_SEEN) => {
                                             t.width = ebml::uint(bytes)?;
                                         }
-                                        0xba if once(&mut self.seen, 13) => {
+                                        PIXEL_HEIGHT if self.seen.first(HEIGHT_SEEN) => {
                                             t.height = ebml::uint(bytes)?;
                                         }
                                         // A repeated Colour is ignored (RFC 8794 §12).
@@ -460,27 +522,19 @@ impl TrackJob {
                                     }
                                 } else {
                                     match child.id {
-                                        0x9f if once(&mut self.seen, 14) => {
-                                            t.channels = ebml::uint(bytes)?;
-                                        }
-                                        0xb5 if once(&mut self.seen, 15) => {
-                                            t.sample_rate = match bytes.len() {
-                                                4 => f64::from(f32::from_be_bytes(
-                                                    bytes
-                                                        .try_into()
-                                                        .map_err(|_| Error::Invalid("float"))?,
-                                                )),
-                                                8 => f64::from_be_bytes(
-                                                    bytes
-                                                        .try_into()
-                                                        .map_err(|_| Error::Invalid("float"))?,
-                                                ),
-                                                _ => {
-                                                    return Err(Error::Invalid(
-                                                        "sampling frequency width",
-                                                    ));
-                                                }
+                                        CHANNELS if self.seen.first(CHANNELS_SEEN) => {
+                                            t.channels = if bytes.is_empty() {
+                                                1
+                                            } else {
+                                                ebml::uint(bytes)?
                                             };
+                                        }
+                                        SAMPLING_FREQUENCY if self.seen.first(RATE_SEEN) => {
+                                            t.sample_rate = ebml::float(
+                                                bytes,
+                                                8000.,
+                                                "sampling frequency width",
+                                            )?;
                                             if !t.sample_rate.is_finite() || t.sample_rate <= 0. {
                                                 return Err(Error::Invalid("sampling frequency"));
                                             }
@@ -489,18 +543,13 @@ impl TrackJob {
                                     }
                                 }
                             }
-                            _ => return Err(Error::Invalid("invalid audio/video transition")),
                         }
                     }
                     TrackPhase::PrivateStart => {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        self.compressed_private = self
-                            .prefixes
-                            .private
-                            .as_ref()
-                            .is_some_and(crate::content_encoding::Decoder::contains_zlib);
+                        self.private_restored = self.prefixes.private.is_some();
                         let t = &mut self.out;
                         t.packet_prefix = self.prefixes.frame_prefix.clone();
                         t.packet_decoder.clone_from(&self.prefixes.frame);
@@ -510,16 +559,11 @@ impl TrackJob {
                             TrackPhase::Finish
                         };
                         if let Some(decoder) = &self.prefixes.private {
-                            let limit = if self.compressed_private {
-                                self.limits.metadata_bytes.min(self.private_budget)
-                            } else {
-                                self.limits.metadata_bytes
-                            };
                             self.side = TrackSide::Private(RestoreJob::new(
                                 t.codec_private.clone(),
                                 RestorePlan::from_decoder(decoder),
                                 self.limits,
-                                limit,
+                                self.limits.metadata_bytes.min(self.private_budget),
                                 &self.pool,
                             )?);
                             continue 'entry;
@@ -547,7 +591,7 @@ impl TrackJob {
                         if t.number == 0 || t.uid == 0 || t.kind == 0 || !self.codec_nonempty {
                             return Err(Error::Invalid("missing track fields"));
                         }
-                        self.private_bytes = if self.compressed_private {
+                        self.private_bytes = if self.private_restored {
                             t.codec_private.retained_capacity()
                         } else {
                             0
@@ -571,16 +615,39 @@ impl TrackJob {
                         }
                         let old = &tracks.as_slice()[at];
                         self.phase = if number {
-                            if self.out.number == old.number {
+                            if self.out.number != old.number {
+                                TrackPhase::Number { at: at + 1 }
+                            } else if at < self.earlier
+                                && self.source.len() == old.source_metadata.len()
+                            {
+                                TrackPhase::Copy { track: at, at: 0 }
+                            } else {
                                 return Err(Error::Invalid("duplicate track number"));
                             }
-                            TrackPhase::Number { at: at + 1 }
                         } else {
                             if self.out.uid == old.uid {
                                 return Err(Error::Invalid("duplicate track UID"));
                             }
                             TrackPhase::Uid { at: at + 1 }
                         };
+                    }
+                    TrackPhase::Copy { track, at } => {
+                        if *at == self.source.len() {
+                            self.phase = TrackPhase::Done;
+                            return Ok(ParseStep::Event(0));
+                        }
+                        let left = (self.source.len() - *at).min(COPY_CHUNK_BYTES);
+                        let count = work.take(left as u64) as usize;
+                        if count == 0 {
+                            return Ok(ParseStep::Yield);
+                        }
+                        let range = *at..*at + count;
+                        if self.source[range.clone()]
+                            != tracks.as_slice()[*track].source_metadata[range]
+                        {
+                            return Err(Error::Invalid("duplicate track number"));
+                        }
+                        *at += count;
                     }
                     TrackPhase::Store => {
                         if !work.try_charge(1) {
@@ -656,7 +723,7 @@ pub(crate) struct TracksJob {
     old: usize,
     private_bytes: usize,
     failed: bool,
-    webm_vp9_t35: bool,
+    additions: Additions,
 }
 impl TracksJob {
     pub(crate) fn metadata_bytes(&self) -> Result<usize> {
@@ -697,42 +764,28 @@ impl TracksJob {
             old: 0,
             private_bytes: 0,
             failed: false,
-            webm_vp9_t35: false,
+            additions: Additions::DECLARED,
         })
     }
-    pub(crate) fn with_webm_vp9_t35(mut self, enabled: bool) -> Self {
-        self.webm_vp9_t35 = enabled;
+    pub(crate) fn with_additions(mut self, additions: Additions) -> Self {
+        self.additions = additions;
         self
     }
+    /// Reads the Tracks element. The event is the configuration with its tracks
+    /// added, or `None` when every entry repeats one of an earlier Tracks element
+    /// (RFC 9559 §5.1.4 lets the element recur).
     pub(crate) fn step(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<ParseStep<Configuration>> {
-        if self.failed {
-            return Err(Error::Invalid("Tracks requires replacement after error"));
-        }
-        let result = self.advance(work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+    ) -> Result<ParseStep<Option<Configuration>>> {
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<ParseStep<Configuration>> {
+    ) -> Result<ParseStep<Option<Configuration>>> {
         'tracks: loop {
             match &mut self.side {
                 TracksSide::Idle => {}
@@ -755,7 +808,7 @@ impl TracksJob {
                         ParseStep::Event(configuration) => {
                             self.side = TracksSide::Idle;
                             self.phase = Phase::Done;
-                            return Ok(ParseStep::Event(configuration));
+                            return Ok(ParseStep::Event(Some(configuration)));
                         }
                         other => return crate::step::pending(other),
                     }
@@ -765,19 +818,18 @@ impl TracksJob {
                 check(cancel)?;
                 match self.phase {
                     Phase::Count => match self.counter.step(&self.source, work, cancel) {
-                        Ok(ParseStep::Yield) => return Ok(ParseStep::Yield),
-                        Ok(ParseStep::Event(Some(child))) => {
-                            if child.id == 0xae {
+                        Ok(ChildStep::Yield) => return Ok(ParseStep::Yield),
+                        Ok(ChildStep::Child(child)) => {
+                            if child.id == TRACK_ENTRY {
                                 self.count = self.count.checked_add(1).ok_or(Error::Overflow)?;
                             }
                         }
-                        Ok(ParseStep::Event(None)) => self.phase = Phase::Reserve,
+                        Ok(ChildStep::End) => self.phase = Phase::Reserve,
                         // Admission scanning does not publish a later syntax error
                         // before an earlier TrackEntry semantic error. The real
                         // source-order cursor below will encounter it again.
                         Err(Error::Cancelled) => return Err(Error::Cancelled),
                         Err(_) => self.phase = Phase::Reserve,
-                        _ => return Err(Error::Invalid("invalid Tracks admission transition")),
                     },
                     Phase::Reserve => {
                         if !work.try_charge(1) {
@@ -808,8 +860,12 @@ impl TracksJob {
                         self.old += 1;
                     }
                     Phase::Root => match self.cursor.step(&self.source, work, cancel)? {
-                        ParseStep::Yield => return Ok(ParseStep::Yield),
-                        ParseStep::Event(None) => {
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::End if self.old != 0 && self.tracks.len() == self.old => {
+                            self.phase = Phase::Done;
+                            return Ok(ParseStep::Event(None));
+                        }
+                        ChildStep::End => {
                             let tracks =
                                 std::mem::replace(&mut self.tracks, BudgetVec::new(&self.pool));
                             self.side = TracksSide::Seal(
@@ -820,30 +876,29 @@ impl TracksJob {
                                     self.revision,
                                 )
                                 .inherit_states(self.previous.as_ref())
-                                .with_webm_vp9_t35(self.webm_vp9_t35),
+                                .with_additions(self.additions),
                             );
                             continue 'tracks;
                         }
-                        ParseStep::Event(Some(child)) => {
-                            if child.id == 0xae {
+                        ChildStep::Child(child) => {
+                            if child.id == TRACK_ENTRY {
                                 if self.tracks.len() >= self.limits.tracks {
                                     return Err(Error::Policy("track count"));
                                 }
-                                let available = self
-                                    .metadata_left
-                                    .checked_sub(self.source.len())
-                                    .and_then(|n| n.checked_sub(self.private_bytes))
-                                    .ok_or(Error::Policy("decoded private metadata"))?;
+                                let available = crate::step::byte_allowance(
+                                    self.metadata_left,
+                                    self.metadata_bytes()?,
+                                )?;
                                 self.side = TracksSide::Entry(TrackJob::new(
                                     self.source.slice(child.payload)?,
                                     self.limits,
                                     available,
+                                    self.old,
                                     &self.pool,
                                 )?);
                                 continue 'tracks;
                             }
                         }
-                        _ => return Err(Error::Invalid("invalid Tracks transition")),
                     },
                     Phase::Done => return Ok(ParseStep::Finished),
                 }

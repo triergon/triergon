@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "directory": "harness/features/dsp-windows/inputs",
+  "directory": ".research/codec-view-inputs/dsp-windows",
   "cases": [
     {
       "id": "vorbis-00-0001",

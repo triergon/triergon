@@ -32,14 +32,12 @@ pub mod clock;
 /// after a bounded search finds no earlier landing.
 ///
 /// Reference: Matroska playback seek observations at FFmpeg revision `d32b387f`.
-pub mod seek {
-    pub use crate::reader::blocking::at_block_start;
-}
+pub mod seek;
 
 /// Block additions as FFmpeg's Matroska demuxer accepts and exports them.
 ///
 /// The reader refuses a BlockAddID above the track's MaxBlockAdditionID.
-/// Use [`new_reader`](block_additions::new_reader) or
+/// Use [`reader_options`](block_additions::reader_options) or
 /// [`owned_source`](block_additions::owned_source) to admit WebM VP9's implicit
 /// ITU-T T.35 addition: BlockAddID 4 as the only
 /// addition of a `V_VP9` track that declares neither MaxBlockAdditionID nor a

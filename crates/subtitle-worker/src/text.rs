@@ -18,8 +18,11 @@
 //! instruction counts, of the other operations as they were. A session's
 //! decoder is built where it is used and never moved.
 
+mod capsule;
+
+use capsule::{Op, Open, Packet, Session};
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, Bytes, SourceId, TimeBase, WorkBudget};
+use triergon_core::{Budget, Bytes, SourceId, WorkBudget};
 use triergon_harness_protocol::digest::fold_bytes;
 use triergon_harness_runner::{Invocation, Result, Totals, measure};
 use triergon_subtitles::compat::{ass, document, mov_text};
@@ -37,31 +40,6 @@ const INVALID_DATA: i32 = -1_094_995_529;
 /// `SUBTITLE_ASS` (3) rectangle with zero geometry, flags and palette entries.
 const TEXT_FORMAT: u32 = 1;
 const ASS_RECTANGLE: u32 = 3;
-
-/// A decoder open and what the capsule does with that decoder.
-struct Open {
-    timebase: Option<TimeBase>,
-    width: u32,
-    height: u32,
-    extradata: Option<Bytes>,
-    /// The packets and flushes until the next open.
-    ops: Vec<Op>,
-}
-
-struct Packet {
-    clock: mov_text::Clock,
-    payload: Bytes,
-}
-
-enum Op {
-    Packet(Packet),
-    Flush,
-}
-
-struct Session {
-    label: Option<Bytes>,
-    opens: Vec<Open>,
-}
 
 enum Prepared {
     MovText(Session),
@@ -111,122 +89,6 @@ impl Work {
     fn budget(&self) -> WorkBudget {
         WorkBudget::new(self.quantum)
     }
-}
-
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Cursor<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self.at.checked_add(n).ok_or("capsule offset overflow")?;
-        let value = self.bytes.get(self.at..end).ok_or("truncated capsule")?;
-        self.at = end;
-        Ok(value)
-    }
-    fn byte(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-    fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_be_bytes(self.take(2)?.try_into()?))
-    }
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_be_bytes(self.take(4)?.try_into()?))
-    }
-    fn known(&mut self) -> Result<Option<i64>> {
-        let known = self.byte()?;
-        let value = i64::from_be_bytes(self.take(8)?.try_into()?);
-        match known {
-            0 => Ok(None),
-            1 => Ok(Some(value)),
-            _ => Err("capsule clock flag".into()),
-        }
-    }
-}
-
-/// Parses a session capsule, loading every byte string outside the measured
-/// operation.
-fn parse(pool: &Budget, raw: &[u8]) -> Result<Prepared> {
-    let mut c = Cursor { bytes: raw, at: 0 };
-    if c.take(8)? != b"TRSTXT01" {
-        return Err("not a subtitle text capsule".into());
-    }
-    let codec = c.byte()?;
-    if codec != mov_text::Decoder::CODEC && codec != ass::Decoder::CODEC {
-        return Err("capsule codec".into());
-    }
-    let label = match c.u16()? {
-        0 => None,
-        size => Some(Bytes::copy_from_slice(pool, c.take(size.into())?)?),
-    };
-    if codec == mov_text::Decoder::CODEC && label.is_some() {
-        return Err("mov_text takes no charset label".into());
-    }
-    let count = c.u32()?;
-    if count > 4096 {
-        return Err("capsule operation limit".into());
-    }
-    let mut opens: Vec<Open> = Vec::new();
-    // An operation before the first open.
-    let mut unopened = false;
-    for _ in 0..count {
-        let op = match c.byte()? {
-            b'O' => {
-                let numerator = c.u32()?;
-                let denominator = c.u32()?;
-                let width = c.u32()?;
-                let height = c.u32()?;
-                let present = c.byte()?;
-                let size = c.u32()? as usize;
-                if present > 1 || (present == 0 && size != 0) {
-                    return Err("capsule extradata".into());
-                }
-                let extradata = match present {
-                    1 => Some(Bytes::copy_from_slice(pool, c.take(size)?)?),
-                    _ => None,
-                };
-                opens.push(Open {
-                    timebase: (numerator != 0)
-                        .then(|| TimeBase::new(u64::from(numerator), u64::from(denominator)))
-                        .transpose()?,
-                    width,
-                    height,
-                    extradata,
-                    ops: Vec::new(),
-                });
-                continue;
-            }
-            b'P' => {
-                let pts = c.known()?;
-                let duration = c.known()?;
-                let size = c.u32()? as usize;
-                Op::Packet(Packet {
-                    clock: mov_text::Clock {
-                        pts,
-                        dts: None,
-                        duration,
-                    },
-                    payload: Bytes::copy_from_slice(pool, c.take(size)?)?,
-                })
-            }
-            b'F' => Op::Flush,
-            _ => return Err("capsule operation".into()),
-        };
-        match opens.last_mut() {
-            Some(open) => open.ops.push(op),
-            None => unopened = true,
-        }
-    }
-    if c.at != raw.len() || opens.is_empty() || unopened {
-        return Err("capsule must start with an open and end with its last operation".into());
-    }
-    let session = Session { label, opens };
-    Ok(if codec == mov_text::Decoder::CODEC {
-        Prepared::MovText(session)
-    } else {
-        Prepared::Ass(session)
-    })
 }
 
 /// One codec's decoder as a session drives it.
@@ -334,14 +196,14 @@ impl Receiver for mov_text::Decoder {
                     let output = self.take_output(cancel).map_err(drop)?;
                     // The decode call returns the packet size for a subtitle.
                     let returned = match &output.decoded {
-                        mov_text::Decoded::Subtitle(_) => {
+                        mov_text::Decoded::Ready(_) => {
                             i32::try_from(packet.payload.len()).map_err(drop)?
                         }
                         mov_text::Decoded::Nothing => 0,
                         mov_text::Decoded::Refused => INVALID_DATA,
                     };
                     work.data(&returned.to_le_bytes());
-                    let mov_text::Decoded::Subtitle(subtitle) = output.decoded else {
+                    let mov_text::Decoded::Ready(subtitle) = output.decoded else {
                         work.byte(0);
                         return Ok(());
                     };
@@ -537,7 +399,10 @@ fn fold_cue(work: &mut Work, cue: &document::Cue, syntax: document::Syntax) {
 /// The input of `KIND`, outside the measured operation.
 fn prepare(pool: &Budget, raw: &[u8], kind: &str) -> Result<Prepared> {
     Ok(match kind {
-        "packets" => parse(pool, raw)?,
+        "packets" => match capsule::parse(pool, raw)? {
+            (<mov_text::Decoder as Receiver>::CODEC, session) => Prepared::MovText(session),
+            (_, session) => Prepared::Ass(session),
+        },
         "srt" => Prepared::Document(Bytes::copy_from_slice(pool, raw)?, document::Syntax::SubRip),
         "vtt" => Prepared::Document(Bytes::copy_from_slice(pool, raw)?, document::Syntax::WebVtt),
         _ => return Err("expected KIND packets, srt or vtt".into()),

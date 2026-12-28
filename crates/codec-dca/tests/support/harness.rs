@@ -90,7 +90,7 @@ fn decode_using(frames: &[&[u8]], mut dec: Decoder) -> Decoded {
     };
     for au in frames {
         match dec.decode(au, &mut f) {
-            Ok(()) => {
+            Ok(_) => {
                 if d.frames == 0 {
                     d.sample_rate = f.sample_rate;
                     d.speakers = f.layout.speakers().iter().map(|s| s.name()).collect();
@@ -196,13 +196,15 @@ pub fn check(fp: &Fingerprint, d: &Decoded) -> Result<(), String> {
                 .iter()
                 .map(|&v| f64::from(v))
                 .sum();
-            if (s - want).abs() > *b as f64 * 8.8e-6 {
+            let error = (s - want).abs();
+            if !error.is_finite() || error > *b as f64 * 8.8e-6 {
                 return Err(format!("{}: ch{c} block {k}: sum {s} vs {want}", fp.name));
             }
         }
         for &(i, want) in &fp.spots[c] {
             let got = f64::from(plane[i]);
-            if (got - want).abs() > 6.1035e-5 {
+            let error = (got - want).abs();
+            if !error.is_finite() || error > 6.1035e-5 {
                 return Err(format!("{}: ch{c} sample {i}: {got} vs {want}", fp.name));
             }
         }

@@ -8,7 +8,7 @@
 use crate::{
     Access, BuildStatus, CompositionOffset, Limits, Next, Sample,
     boxes::{BoxChildren, BoxView},
-    fields, policy,
+    fields, require_count,
     sample::SampleSpan,
 };
 use std::borrow::Borrow;
@@ -83,6 +83,19 @@ pub struct FragmentContext {
     pub description_count: u32,
 }
 
+/// The nonzero track ID in the first eight bytes of a `tfhd` payload.
+/// Use it to select the track's [`Trex`] before building the fragment.
+/// Fails with [`Error::Truncated`] for a short prefix, or [`Error::Invalid`] for ID 0.
+/// The fragment builder checks the version, flags and optional fields.
+#[inline]
+pub fn tfhd_track_id(payload: &[u8]) -> Result<u32> {
+    let track_id = fields::u32_at(payload, 4)?;
+    if track_id == 0 {
+        return Err(Error::Invalid("zero tfhd track ID"));
+    }
+    Ok(track_id)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Tfhd {
     track_id: u32,
@@ -122,12 +135,8 @@ impl Tfhd {
         let size = read(16)?;
         let sample_flags = read(32)?;
         fields::exact_rows(b, at, 0, 0)?;
-        let track_id = fields::u32_at(b, 4)?;
-        if track_id == 0 {
-            return Err(Error::Invalid("zero tfhd track ID"));
-        }
         Ok(Self {
-            track_id,
+            track_id: tfhd_track_id(b)?,
             base,
             base_is_moof: flags & 0x020000 != 0,
             description,
@@ -173,8 +182,7 @@ impl Run {
     fn parse(raw: BoxView, limits: Limits) -> Result<Self> {
         let b = raw.payload();
         let (version, flags) = fields::full(b)?;
-        // Experimental signed v1 field types from ISO FDAM3 replacement8.8.8.2
-        // and MPEG m76694 table9 Original. No arbitrary nonzero-version rule.
+        // ISO/IEC 14496-12:2015 §8.8.8.2 uses signed composition offsets in version 1.
         if version > 1 || flags & !0x000f05 != 0 {
             return Err(Error::Unsupported("trun version/flags"));
         }
@@ -203,7 +211,11 @@ impl Run {
             .ok_or(Error::Overflow)?;
         fields::exact_rows(b, at, count, stride)?;
         if stride != 0 {
-            policy(count, limits.max_records)?;
+            require_count(
+                count.into(),
+                limits.max_records.into(),
+                "samples per fragment run",
+            )?;
         }
         Ok(Self {
             raw,
@@ -350,12 +362,12 @@ impl FragmentIndex {
         }
         Ok(FragmentLocator {
             index: self,
-            cursor: None,
-            low: 0,
-            high: self.runs.len(),
+            state: LocatorState::Search {
+                low: 0,
+                high: self.runs.len(),
+            },
             target: ordinal,
             passed_sync: None,
-            done: false,
             failed: None,
         })
     }
@@ -380,6 +392,13 @@ enum Step {
     Sum,
     /// Recording the run's totals.
     Commit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SampleSizePolicy {
+    AllowEmpty,
+    RequireNonempty,
 }
 
 /// Indexes one `traf` into a [`FragmentIndex`] under a work budget, reading no media.
@@ -408,7 +427,7 @@ pub struct FragmentBuilder {
     total_bytes: u64,
     total_duration: u64,
     implicit_safe: bool,
-    reject_zero_size: bool,
+    sample_sizes: SampleSizePolicy,
     failed: Option<Error>,
 }
 impl FragmentBuilder {
@@ -435,6 +454,26 @@ impl FragmentBuilder {
         budget: Budget,
         limits: Limits,
         end: Option<i128>,
+    ) -> Result<Self> {
+        Self::with_sample_size_policy(
+            raw,
+            trex,
+            context,
+            budget,
+            limits,
+            end,
+            SampleSizePolicy::AllowEmpty,
+        )
+    }
+
+    pub(crate) fn with_sample_size_policy(
+        raw: BoxView,
+        trex: Trex,
+        context: FragmentContext,
+        budget: Budget,
+        limits: Limits,
+        end: Option<i128>,
+        sample_sizes: SampleSizePolicy,
     ) -> Result<Self> {
         if raw.header().kind != *b"traf" {
             return Err(Error::Invalid("not traf"));
@@ -466,24 +505,9 @@ impl FragmentBuilder {
             total_bytes: 0,
             total_duration: 0,
             implicit_safe: true,
-            reject_zero_size: false,
+            sample_sizes,
             failed: None,
         })
-    }
-    /// [`new`](Self::new), also refusing a zero-size sample, as FFmpeg's MOV demuxer
-    /// does in the fragments it reads while opening a file.
-    pub(crate) fn new_header_open(
-        raw: BoxView,
-        trex: Trex,
-        context: FragmentContext,
-        budget: Budget,
-        limits: Limits,
-        end: Option<i128>,
-    ) -> Result<Self> {
-        let mut builder =
-            Self::new_with_inherited_decode_end(raw, trex, context, budget, limits, end)?;
-        builder.reject_zero_size = true;
-        Ok(builder)
     }
     /// The `traf` box being indexed.
     pub fn raw(&self) -> &BoxView {
@@ -543,12 +567,12 @@ impl FragmentBuilder {
                                 self.header = Some(Tfhd::parse(&raw)?);
                             }
                             b"trun" => {
-                                policy(
-                                    u32::try_from(self.runs.len())
-                                        .map_err(|_| Error::Overflow)?
+                                require_count(
+                                    (self.runs.len() as u64)
                                         .checked_add(1)
                                         .ok_or(Error::Overflow)?,
-                                    self.limits.max_records,
+                                    self.limits.max_records.into(),
+                                    "runs per fragment",
                                 )?;
                                 self.pending = Some(IndexedRun {
                                     wire: Run::parse(raw, self.limits)?,
@@ -649,7 +673,10 @@ impl FragmentBuilder {
                         .ok_or(Error::Invalid("run index"))?;
                     let defaults = &self.defaults;
                     if run.wire.constant_extents() {
-                        if self.reject_zero_size && run.wire.count != 0 && defaults.size == 0 {
+                        if self.sample_sizes == SampleSizePolicy::RequireNonempty
+                            && run.wire.count != 0
+                            && defaults.size == 0
+                        {
                             return Err(Error::Invalid("zero-size fragment sample while opening"));
                         }
                         self.total_bytes = u64::from(run.wire.count)
@@ -663,7 +690,9 @@ impl FragmentBuilder {
                         // One unit per sample: the first was charged above.
                         loop {
                             let value = run.wire.values(self.sample, defaults)?;
-                            if self.reject_zero_size && value.size == 0 {
+                            if self.sample_sizes == SampleSizePolicy::RequireNonempty
+                                && value.size == 0
+                            {
                                 return Err(Error::Invalid(
                                     "zero-size fragment sample while opening",
                                 ));
@@ -988,19 +1017,23 @@ pub(crate) struct SkippedRunSample {
     pub(crate) sync: bool,
 }
 
+#[derive(Debug)]
+#[repr(u8)]
+enum LocatorState<'a> {
+    Search { low: usize, high: usize },
+    Walk(FragmentCursor<'a>),
+    Ready(FragmentCursor<'a>),
+}
+
 /// Finds one sample of a [`FragmentIndex`] by ordinal without visiting the runs before
 /// its own; from [`FragmentIndex::locate`].
 #[derive(Debug)]
 pub struct FragmentLocator<'a> {
     index: &'a FragmentIndex,
-    // Holding the search and cursor in a phase enum adds up to 0.247% seek instructions.
-    cursor: Option<FragmentCursor<'a>>,
-    low: usize,
-    high: usize,
+    state: LocatorState<'a>,
     target: u64,
     /// The last sync sample stepped past on the way to the target.
     passed_sync: Option<u64>,
-    done: bool,
     failed: Option<Error>,
 }
 impl FragmentLocator<'_> {
@@ -1009,17 +1042,15 @@ impl FragmentLocator<'_> {
     /// index has no more.
     pub(crate) fn continue_to(&mut self, ordinal: u64) -> bool {
         let end = self.index.first_ordinal.saturating_add(self.index.count);
-        if !self.done
-            || self.failed.is_some()
-            || self.cursor.is_none()
-            || self.target.checked_add(1) != Some(ordinal)
-            || ordinal >= end
-        {
+        let LocatorState::Ready(cursor) = self.state else {
+            return false;
+        };
+        if self.failed.is_some() || self.target.checked_add(1) != Some(ordinal) || ordinal >= end {
             return false;
         }
         self.target = ordinal;
         self.passed_sync = None;
-        self.done = false;
+        self.state = LocatorState::Walk(cursor);
         true
     }
     /// The last sync sample before the target in the target's run that locating
@@ -1039,76 +1070,76 @@ impl FragmentLocator<'_> {
         result
     }
     fn poll_inner(&mut self, work: &mut WorkBudget) -> Result<Next<Sample>> {
-        if self.done {
-            return Ok(Next::End);
-        }
         loop {
-            if self.cursor.is_none() {
-                if !work.try_charge(1) {
-                    return Ok(Next::Yield);
-                }
-                if self.low < self.high {
-                    let middle = self.low + (self.high - self.low) / 2;
-                    let run = &self.index.runs.as_slice()[middle];
-                    let end = run
-                        .ordinal
-                        .checked_add(u64::from(run.wire.count))
-                        .ok_or(Error::Overflow)?;
-                    // Empty runs have no ordinal interval and are skipped too.
-                    if end <= self.target {
-                        self.low = middle + 1;
-                    } else {
-                        self.high = middle;
+            let cursor = match &mut self.state {
+                LocatorState::Ready(_) => return Ok(Next::End),
+                LocatorState::Walk(cursor) => cursor,
+                LocatorState::Search { low, high } => {
+                    if !work.try_charge(1) {
+                        return Ok(Next::Yield);
                     }
+                    if *low < *high {
+                        let middle = *low + (*high - *low) / 2;
+                        let run = &self.index.runs.as_slice()[middle];
+                        let end = run
+                            .ordinal
+                            .checked_add(u64::from(run.wire.count))
+                            .ok_or(Error::Overflow)?;
+                        // Empty runs have no ordinal interval and are skipped too.
+                        if end <= self.target {
+                            *low = middle + 1;
+                        } else {
+                            *high = middle;
+                        }
+                        continue;
+                    }
+                    let run = self
+                        .index
+                        .runs
+                        .as_slice()
+                        .get(*low)
+                        .ok_or(Error::Invalid("fragment locator has no indexed run"))?;
+                    let prefix = self
+                        .target
+                        .checked_sub(run.ordinal)
+                        .and_then(|value| u32::try_from(value).ok())
+                        .filter(|value| *value < run.wire.count)
+                        .ok_or(Error::Invalid("fragment locator indexed ordinal gap"))?;
+                    let (sample, byte, decode) = if run.wire.constant_extents() {
+                        // Already validated default extents need no per-sample walk,
+                        // even for a UINT32_MAX compact run. Flags/CTO are still read
+                        // at the exact target row by the ordinary source cursor.
+                        let bytes = u64::from(prefix)
+                            .checked_mul(u64::from(self.index.defaults.size))
+                            .ok_or(Error::Overflow)?;
+                        let ticks = u64::from(prefix)
+                            .checked_mul(u64::from(self.index.defaults.duration))
+                            .ok_or(Error::Overflow)?;
+                        let byte = run.byte.checked_add(bytes).ok_or(Error::Overflow)?;
+                        let decode = run
+                            .decode
+                            .map(|origin| {
+                                origin.checked_add(i128::from(ticks)).ok_or(Error::Overflow)
+                            })
+                            .transpose()?;
+                        (prefix, byte, decode)
+                    } else {
+                        // Only the target run's variable prefix must be visited.
+                        // The retained cursor advances on each charged source row.
+                        (0, run.byte, run.decode)
+                    };
+                    self.state = LocatorState::Walk(FragmentCursor {
+                        at: FragmentPosition {
+                            index: self.index,
+                            run: *low,
+                            sample,
+                            byte,
+                            decode,
+                        },
+                    });
                     continue;
                 }
-                let run = self
-                    .index
-                    .runs
-                    .as_slice()
-                    .get(self.low)
-                    .ok_or(Error::Invalid("fragment locator has no indexed run"))?;
-                let prefix = self
-                    .target
-                    .checked_sub(run.ordinal)
-                    .and_then(|value| u32::try_from(value).ok())
-                    .filter(|value| *value < run.wire.count)
-                    .ok_or(Error::Invalid("fragment locator indexed ordinal gap"))?;
-                let (sample, byte, decode) = if run.wire.constant_extents() {
-                    // Already validated default extents need no per-sample walk,
-                    // even for a UINT32_MAX compact run. Flags/CTO are still read
-                    // at the exact target row by the ordinary source cursor.
-                    let bytes = u64::from(prefix)
-                        .checked_mul(u64::from(self.index.defaults.size))
-                        .ok_or(Error::Overflow)?;
-                    let ticks = u64::from(prefix)
-                        .checked_mul(u64::from(self.index.defaults.duration))
-                        .ok_or(Error::Overflow)?;
-                    let byte = run.byte.checked_add(bytes).ok_or(Error::Overflow)?;
-                    let decode = run
-                        .decode
-                        .map(|origin| origin.checked_add(i128::from(ticks)).ok_or(Error::Overflow))
-                        .transpose()?;
-                    (prefix, byte, decode)
-                } else {
-                    // Only the target run's variable prefix must be visited.
-                    // The retained cursor advances on each charged source row.
-                    (0, run.byte, run.decode)
-                };
-                self.cursor = Some(FragmentCursor {
-                    at: FragmentPosition {
-                        index: self.index,
-                        run: self.low,
-                        sample,
-                        byte,
-                        decode,
-                    },
-                });
-            }
-            let cursor = self
-                .cursor
-                .as_mut()
-                .ok_or(Error::Invalid("fragment locator cursor missing"))?;
+            };
             // The samples before the target need only stepping past.
             if self
                 .index
@@ -1138,7 +1169,7 @@ impl FragmentLocator<'_> {
             }
             match cursor.poll(work)? {
                 Next::Item(sample) if sample.ordinal == self.target => {
-                    self.done = true;
+                    self.state = LocatorState::Ready(*cursor);
                     return Ok(Next::Item(sample));
                 }
                 Next::Item(_) => {}
@@ -1177,8 +1208,14 @@ impl OwnedFragmentCursor {
     pub(crate) fn delivered_run_start(&self) -> bool {
         self.at.sample == 1
     }
+    /// Samples left in the run of the sample delivered last; zero before the first.
     pub(crate) fn remaining_in_delivered_run(&self) -> u32 {
-        self.at.index.runs.as_slice()[self.at.run].wire.count - self.at.sample
+        self.at
+            .index
+            .runs
+            .as_slice()
+            .get(self.at.run)
+            .map_or(0, |run| run.wire.count.saturating_sub(self.at.sample))
     }
     /// The index being read.
     pub fn index(&self) -> &FragmentIndex {
@@ -1239,8 +1276,10 @@ fn implicit_data_end(implicit_safe: bool, count: u64, end: u64) -> Result<u64> {
 }
 
 fn add_offset(base: u64, delta: i32) -> Result<u64> {
-    let end = i128::from(base)
-        .checked_add(i128::from(delta))
-        .ok_or(Error::Overflow)?;
-    u64::try_from(end).map_err(|_| Error::Overflow)
+    base.checked_add_signed(i64::from(delta))
+        .ok_or(if delta < 0 {
+            Error::Invalid("run data offset before the source start")
+        } else {
+            Error::Overflow
+        })
 }

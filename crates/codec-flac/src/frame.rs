@@ -1,13 +1,13 @@
 //! One frame (RFC 9639 section 9): header, subframes, padding and CRC-16.
-use crate::compat::ffmpeg::CrcPolicy;
+use crate::CrcPolicy;
 use crate::output::Output;
-use crate::predict::Restore;
+use crate::sample::Sample;
 use crate::scratch::Scratch;
 use crate::stereo::Stereo;
 use crate::stream::Stream;
 use crate::{DecodeError, FrameInfo, subframe};
 use triergon_bitstream::CachedBitReader;
-use triergon_bitstream::crc::crc16_a52;
+use triergon_bitstream::crc::Crc16A52;
 use triergon_codec::{Budget, Error};
 use triergon_framing::flac::FlacFrameHeader;
 
@@ -24,9 +24,13 @@ impl FrameDecoder {
     pub(crate) fn new(stream: Stream, budget: &Budget) -> Self {
         FrameDecoder {
             stream,
-            crc: CrcPolicy::default(),
+            crc: CrcPolicy::Ignore,
             scratch: Scratch::new(budget),
         }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.stream.reset();
     }
 
     /// Decodes the frame `au` into `out`, leaving it empty on failure.
@@ -47,7 +51,7 @@ impl FrameDecoder {
             Error::Invalid(what) => DecodeError::Invalid(what),
             _ => DecodeError::Invalid("truncated frame header"),
         })?;
-        let frame = self.stream.frame(&header)?;
+        let mut frame = self.stream.frame(&header)?;
         out.begin(&frame)?;
         let len = frame.samples_per_channel;
         let bits = u32::from(frame.bits_per_sample);
@@ -69,20 +73,29 @@ impl FrameDecoder {
                 }
             }
         }
-        // Zero padding to a byte, then the CRC-16 of everything before it.
-        reader.align(8);
+        // Section 9.3 requires zero bits before the byte-aligned CRC.
+        let bit = reader.position();
+        let padding = bit.next_multiple_of(8) - bit;
+        if padding != 0 && reader.read(padding as u32) != 0 {
+            return Err(DecodeError::Invalid("nonzero frame footer padding"));
+        }
         let frame_bytes = au
             .get(..reader.position() / 8 + 2)
             .ok_or(DecodeError::Invalid("frame without its CRC-16"))?;
-        if self.crc == CrcPolicy::Reject && crc16_a52(0, frame_bytes) != 0 {
-            return Err(DecodeError::CrcMismatch);
+        if self.crc != CrcPolicy::Ignore {
+            let crc_ok = Crc16A52::of(frame_bytes) == 0;
+            if !crc_ok && self.crc == CrcPolicy::Reject {
+                return Err(DecodeError::CrcMismatch);
+            }
+            frame.crc_ok = Some(crc_ok);
         }
+        self.stream.accept(frame.bits_per_sample);
         Ok(frame)
     }
 }
 
 /// Decodes a decorrelated pair in coded order, then writes left and right.
-fn decode_stereo<S: Restore>(
+fn decode_stereo<S: Sample>(
     reader: &mut CachedBitReader<'_>,
     stereo: Stereo,
     bits: u32,

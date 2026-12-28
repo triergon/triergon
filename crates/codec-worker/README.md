@@ -1,16 +1,16 @@
 # codec-worker
 
 Decoder measurement workers for the harness (`publish = false`, not part of the library).
-They decode an elementary stream through the [triergon-session](../session/README.md)
-decoders, letterbox video with [`triergon_pixel::letterbox`](../pixel/README.md) and
+The H.264, HEVC, AC-3, E-AC-3, AAC and DTS operations make the codec crate's decoder and
+drive it boxed through the [triergon-codec](../codec/README.md) traits; the file
+operations and the AAC access-unit operations decode through
+[triergon-session](../session/README.md). They letterbox video with [`triergon_pixel::letterbox`](../pixel/README.md) and
 downmix audio with `triergon_session::mix::Downmix`, performing the same operations as the
 FFmpeg reference decode worker in `harness/`. `codec-worker` serves every operation below;
 `codec-aac-worker` serves the AAC decode operations alone (`audio-aac`,
 `audio-aac-access-units` and `audio-aac-access-units-compat`), and with the `hevc-simd`
-feature `codec-hevc-worker` the HEVC ones. Two further binaries are the candidates of
-the prefix-operation features: `codec-views-worker` (feature `views`) of the codec,
-bitstream, framing and render views such as `dsp-imdct` and `picture-properties`, and
-`play-views-worker` (feature `play`) of the facade features such as `facade-probe`.
+feature `codec-hevc-worker` the HEVC ones. The [views worker package](../views-worker/README.md) builds
+the comparison binaries.
 
 ## Command line
 
@@ -29,8 +29,9 @@ codec-worker seek ogg FILE TRACK SECONDS exact|preroll
 `audio-flac`, `audio-mp3`, `audio-vorbis` or `audio-opus`. The nightly-only `hevc-simd`
 and `aac-simd` features enable the HEVC and AAC decoders' SIMD kernels; HEVC output is
 identical. Decode errors are printed to stderr and decoding continues.
-The `audio-aac-raw` command accepts `--extensions reference` after the output path
-to reproduce reference SBR and PS recovery.
+After the output path, `audio-aac-raw` accepts `--policy reference` for the
+reference channel layout and priming, or `--extensions reference` for reference
+SBR and PS recovery.
 
 The `audio-aac-access-units` inputs, made by `cargo xtask codecs aac-access-units --out
 DIR`, start with four little-endian 32-bit words (sample rate, channel count, packet
@@ -61,8 +62,9 @@ converted output: a fingerprint of equal output, not a cryptographic hash.
   through `triergon_ogg::BlockingReader`; `flac`, `mp3`, `aac`, `ac3` and `eac3` through
   the `triergon_elementary` reader): track index, `time_base`, `pts`, `dts`, `duration`,
   `trim_start`, `trim_end`, `size`, source `position` and `complete`. Ogg packets also
-  carry `compat` (`triergon_ogg::compat::clock`), and `resync` and `lost` events are lines
-  of their own. The last line lists the tracks and how reading ended (`eof`, or `error`
+  carry `compat` (`triergon_ogg::compat::clock`) and the `granule` when a packet ends its
+  page. `resync` and `lost` events are lines of their own. The last line lists the tracks
+  and how reading ended (`eof`, or `error`
   with the reader's message).
 - `seek ogg FILE TRACK SECONDS POLICY` seeks track TRACK to SECONDS (`exact`:
   `SeekPolicy::PreviousRandomAccess`; `preroll`: `SeekPolicy::PlaybackPreroll`), prints the
@@ -70,5 +72,8 @@ converted output: a fingerprint of equal output, not a cryptographic hash.
   does.
 - `packets mov FILE [TRACK_ID@MICROSECONDS]` reads through `triergon_isobmff::Reader`:
   each line holds the track index and `track_id`, `time_base`, `pts`, `dts`, `duration`,
-  `size`, `position`, `sync`, the payload's MD5 as `hash`, `ordinal` and `description`;
-  a seek is requested once the movie is open and its receipt is a line of its own.
+  `size`, `position`, `sync` (1, 0, or `null` for unknown), the payload's MD5 as `hash`,
+  `ordinal` and the sample entry index `description`. After a seek to the preceding sync
+  sample, its receipt precedes the packets. The last line lists the tracks with their
+  edit lists and movie timescale. Each edit row is `[segment_duration, media_time,
+  rate_integer, rate_fraction]`.

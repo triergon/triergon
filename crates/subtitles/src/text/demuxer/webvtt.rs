@@ -1,44 +1,20 @@
-//! WebVTT as the `webvtt` demuxer reads it.
+//! WebVTT cues as the demuxer reads them.
 //!
-//! The demuxer reads the document one block at a time ([`super::blocks`]).
-//! A block that starts with `WEBVTT`, with a UTF-8 byte-order mark and
-//! `WEBVTT`, with `NOTE`, `STYLE` or `REGION` is skipped, whatever follows
-//! the word. Any other block must be a cue; the first block that is not ends
-//! the document, and nothing after it is read. No header is required, and a
-//! byte-order mark before anything other than `WEBVTT` is part of the block.
-//!
-//! Lines end at CR LF, LF or CR. A cue's first line is its identifier unless
-//! it contains `-->`; the timing then starts on the next line, otherwise on
-//! the first. The timing is a start time, then anything up to the first
-//! `-->` after it, in the same line or a later one, then an end time. A time
-//! is `H:M:S.F` or `M:S.F`. Each field is leading white space (which may span
-//! lines), an optional sign and decimal digits. A magnitude above the selected
-//! unsigned width reads as −1. Otherwise a minus negates the magnitude and the
-//! low 32 bits read as a signed number. The fraction is a count of
-//! milliseconds whatever its width (`1.5` is 1.005 seconds). Whatever
-//! follows a time's last digit is ignored.
-//!
-//! The settings are the rest of the line that holds `-->`: after the arrow,
-//! spaces and tabs, the end time's bytes up to the next space, tab or line
-//! end, and more spaces and tabs. Empty settings are none. The cue's text
-//! runs from the next line to the end of the block, less any CR and LF bytes
-//! at its end; it may be empty. The cue lasts from its start to its end time,
-//! in milliseconds.
-//!
-//! An empty block, the end of the document, ends it too.
+//! A header is optional. The first non-cue block after headers and metadata
+//! ends the document. A BOM is recognized only before a `WEBVTT` header.
+//! An arrow may follow the start time on a later line. Timestamp fields
+//! accept signs and a selectable unsigned width, and fractions count
+//! milliseconds regardless of their width.
 
+use super::BYTE_ORDER_MARK;
+use super::is_break;
 use super::lines::Span;
-use super::timestamp::is_space;
 use super::{Entries, Entry, TimestampFieldWidth};
+use crate::is_space;
 use std::ops::Range;
 use triergon_core::Result;
 
 const ARROW: &[u8] = b"-->";
-const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
-
-fn is_break(byte: u8) -> bool {
-    byte == b'\r' || byte == b'\n'
-}
 
 fn is_blank(byte: u8) -> bool {
     byte == b' ' || byte == b'\t'
@@ -107,27 +83,17 @@ impl Scan<'_> {
         Some(i64::from(value.cast_signed()))
     }
 
-    /// `count` fields separated by `:`, then `.` and the fraction.
-    fn clock(&mut self, count: usize) -> Option<i64> {
-        let mut total = 0_i64;
-        for at in 0..count {
-            if at > 0 {
-                self.byte(b':')?;
-            }
+    /// `H:M:S.F` or `M:S.F`, in milliseconds.
+    fn time(&mut self) -> Option<i64> {
+        let mut total = self.field()?;
+        self.byte(b':')?;
+        total = total * 60 + self.field()?;
+        // A second colon makes the first field hours.
+        if self.byte(b':').is_some() {
             total = total * 60 + self.field()?;
         }
         self.byte(b'.')?;
         Some(total * 1000 + self.field()?)
-    }
-
-    /// `H:M:S.F` or `M:S.F`, in milliseconds.
-    fn time(&mut self) -> Option<i64> {
-        let from = self.at;
-        if let Some(time) = self.clock(3) {
-            return Some(time);
-        }
-        self.at = from;
-        self.clock(2)
     }
 
     /// Past the line end (CR LF, LF or CR) at the cursor, if there is one.
@@ -162,7 +128,6 @@ pub(super) fn block(
     entries.push(Entry {
         start_ms: cue.start_ms,
         duration_ms: cue.end_ms - cue.start_ms,
-        order: 0,
         text: range(cue.text),
         identifier: cue.identifier.map(range),
         settings: cue.settings.map(range),

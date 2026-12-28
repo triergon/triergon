@@ -88,7 +88,7 @@ fn timestamp(dts: i128, offset: i128) -> Option<i64> {
 
 /// Whether a sample's bytes fit the index's size and position fields.
 fn representable(start: u64, size: u32) -> bool {
-    size <= 0x1fff_ffff && i64::try_from(start).is_ok()
+    u64::from(size) <= super::MAXIMUM_INDEX_SIZE && i64::try_from(start).is_ok()
 }
 
 #[derive(Debug)]

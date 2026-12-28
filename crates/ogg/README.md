@@ -10,11 +10,11 @@ by bisection.
 ```rust
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{PacketInfo, TrackInfo};
-use triergon_ogg::{BlockingReader, Limits};
+use triergon_ogg::{BlockingReader, Limits, page};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let mut file = Vec::new();
-# triergon_ogg::page::write_page(2, 0, 1, 0, &[4], b"head", &mut file);
+# page::write_page(page::BEGIN_OF_STREAM, 0, 1, 0, &[4], b"head", &mut file);
 let cancel = AtomicBool::new(false);
 let mut reader = BlockingReader::open(file.as_slice(), Limits::default())?;
 for track in reader.tracks() {
@@ -41,13 +41,15 @@ headers included, with a caller-supplied packet size limit.
 - **Pages**: capture-pattern search, CRC check, resynchronisation. A page with a bad
   CRC, garbage between pages and a trailing partial page are skipped and reported as
   `ReaderEvent::Resync`; a sequence gap drops the packet it broke (`ReaderEvent::Lost`).
+  A page of a serial number no stream of the link began is ignored without an event.
   `page::write_page` writes a page.
 - **Packets**: any length across any number of pages, empty packets and 255-multiple
-  lengths. A packet inside one page shares the input window; only a packet split
-  across pages is gathered.
+  lengths. A packet inside one page shares that page's backing bytes. Split pages
+  and packets that span pages are gathered in charged storage.
 - **Logical streams**: interleaved serials of one link, each a track. A new group of
-  beginning-of-stream pages after media starts a chained link (`ReaderEvent::Link`)
-  whose tracks follow the previous link on one timeline. Track ids are the serial in the
+  beginning-of-stream pages after media, or the first page of a serial number the link
+  already has, starts a chained link (`ReaderEvent::Link`) whose tracks follow the
+  previous link on one timeline. Track ids are the serial in the
   low 32 bits and the link above them.
 - **Mappings** (Ogg has no configuration field; the header packets form it):
 
@@ -64,8 +66,13 @@ headers included, with a caller-supplied packet size limit.
   and as many more as its `extra_headers` says). A packet that is not the header its
   mapping requires there (an Opus comment header too short for its comment list, RFC
   7845 section 5.2) makes the stream invalid: its track keeps the identification and
-  `Track::header_error`, stays unconfigured and delivers no packets. Other mappings are
-  `CodecId::Other`; their packets carry no time.
+  `Track::header_error`, stays unconfigured and delivers no packets. So do Speex extra
+  headers past `Limits::opening_bytes`, a FLAC metadata block that does not fill its
+  packet exactly, and a second STREAMINFO. An invalid identification header leaves the
+  configuration empty and records the error. Where a FLAC block marked last contradicts
+  the header count, the headers end at the first packet that is no metadata block.
+  Other mappings are `CodecId::Other`; their packets carry no time.
+  Vorbis chapter comments stay in the track's comment list.
 
 ## Timing
 
@@ -79,10 +86,13 @@ identification header's KFGSHIFT into the frame count up to the last keyframe an
 frames since (Theora I appendix A.2.3; bitstreams before 3.2.1 count from 0). The last
 page is timed forwards; for Vorbis, Opus and Speex the samples its granule position
 leaves out are the last packets' `Trim::end`, and samples before time zero (Opus
-pre-skip, a start offset) are `Trim::start`. Every audio packet is a random-access
+pre-skip, a start offset) are `Trim::start`. An Opus stream whose first audio page
+states fewer samples than its packets hold is read as such a start offset, although RFC
+7845 section 4.5 has a demuxer reject it. Every audio packet is a random-access
 point; of Theora, the intra frames. The native view leaves DTS absent.
 `Track::end` holds the last granule position, found by reading at most
-`Limits::end_scan_bytes` at the end of a seekable source of known length.
+`Limits::end_scan_bytes` at the end of a seekable source of known length; in a chained
+source whose later link reuses the serial number it can be that link's.
 
 `compat::clock::reader`, `open` and `open_seekable` also compute FFmpeg's clock
 (skip samples, discard padding and FFmpeg's Vorbis durations).
@@ -98,15 +108,30 @@ the target. The target is on the physical stream's timeline: in a chained source
 seek lands in the link holding it, on the track at the requested track's position in
 that link, following into links reading has not reached yet. Seekable sources of known
 length are bisected by granule position within that link, each probe reading at most
-`Limits::seek_probe_bytes` (a Theora target that is not a keyframe is bisected again
-for the keyframe its granule positions name); other sources are read again from the
-start (`SeekMethod::Restart`). The receipt sets `replays_from_start` when delivery
-starts at the first media packet.
+`Limits::seek_probe_bytes`. A page must fit entirely inside the probe to guide the
+search. A zero limit skips bisection.
+
+Before reading has reached the next link, a search can probe past the end of its own. A
+page whose serial number no stream of the link has shows that. A later link that reuses
+the serial numbers, against RFC 3533, shows by its first pages, its header pages, or a
+page sequence number or granule position that falls. To make one fall, the search reads
+the first 64 KiB of media and then steps at most twice as far into it. Neither falls when
+the later link packs more pages and about as much time or more into each byte, and the
+search cannot look when the stream's pages lie further apart than a probe reads. Once
+reading has reached the next link, a search never leaves its own.
+
+A Theora target between keyframes triggers a second search for its keyframe. Other
+sources are read again from the start
+(`SeekMethod::Restart`). The receipt sets `replays_from_start` when delivery
+starts at the first media packet. Blocking seeks preserve format events for
+`next_event`, reject a packet before the receipt and report an end before the receipt
+as `Error::Truncated`. Cancellation before the seek or refusal of its track
+leaves queued packets available.
 
 ## Behaviour and limits
 
-`Limits::default()`: packets of up to 16 MiB gathered across pages, 16 MiB of headers per
-track (cover art in a comment header), a 16 MiB queued-payload threshold during
+`Limits::default()`: packets of up to 16 MiB in one or several pages, 16 MiB of
+headers per track (cover art in a comment header), a 16 MiB queued-payload threshold during
 blocking open, 64 logical streams per link, 1024 tracks, and
 two maximum pages (`page::MAX_PAGE`, 65,307 bytes) of skipped bytes in a row, four per
 seek probe and two for the end scan, in a 64 MiB pool. Charged to the budget: gathered
@@ -127,8 +152,6 @@ shortening the last packet instead. `compat::clock` reproduces those, and still 
 where FFmpeg:
 
 - prints a negative last duration modulo 2^32;
-- times the first packet after a page that fails its CRC from its own page
-  (`compat::clock` times it from the stream start);
 - times the Vorbis packets of leading pages stating granule position 0 from the next
   page's;
 - reads a chained link that reuses the previous link's serial number as the same stream,

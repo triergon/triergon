@@ -103,6 +103,35 @@ fn a_failed_read_fails_the_cursor() {
 }
 
 #[test]
+fn a_seek_to_the_wrong_position_fails_before_accepting_bytes() {
+    struct Clipped(Cursor<[u8; 8]>);
+    impl Read for Clipped {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.0.read(bytes)
+        }
+    }
+    impl Seek for Clipped {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(match to {
+                SeekFrom::Start(4) => SeekFrom::Start(3),
+                to => to,
+            })
+        }
+    }
+
+    let pool = Budget::new(4096).unwrap();
+    let mut input = cursor(&pool, 8, 1);
+    let mut feed = Feed::new(Clipped(Cursor::new([0, 1, 2, 3, 4, 5, 6, 7])), &pool).unwrap();
+    let request = input.request_range(4).unwrap();
+    assert_eq!(
+        feed.supply(&mut input, request),
+        Err(Error::Io(io::ErrorKind::InvalidData))
+    );
+    assert!(input.buffered().is_empty());
+    assert_eq!(input.position(), 4);
+}
+
+#[test]
 fn a_short_source_ends_the_entity() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut input = cursor(&pool, 3, 2);

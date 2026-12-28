@@ -284,7 +284,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -369,7 +375,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -544,7 +556,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: invalid Unicode scalar"
+          }
+        ]
       }
     },
     {
@@ -689,7 +707,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -1174,7 +1198,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -1474,7 +1504,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "invalid",
+            "detail": "invalid data: UTF-8 lead byte"
+          }
+        ]
       }
     },
     {
@@ -1524,7 +1560,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -1549,7 +1591,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -1899,7 +1947,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -2004,7 +2058,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {
@@ -2049,7 +2109,13 @@
       "candidate_expected": {
         "packets": 1,
         "bytes": 0,
-        "digest": 279
+        "digest": 279,
+        "refusal_diagnostics": [
+          {
+            "class": "truncated",
+            "detail": "truncated input"
+          }
+        ]
       }
     },
     {

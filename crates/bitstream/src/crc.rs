@@ -2,10 +2,57 @@
 //!
 //! | Name | Polynomial | Bit order | Used by |
 //! |---|---|---|---|
-//! | [`crc8`] | `0x07` | MSB first | FLAC frame headers |
-//! | [`crc16_a52`] | `0x8005` | MSB first | ATSC A/52 frames, FLAC frames, MPEG audio frames |
+//! | [`Crc8`] | `0x07` | MSB first | FLAC frame headers |
+//! | [`Crc16A52`] | `0x8005` | MSB first | ATSC A/52 frames, FLAC frames, MPEG audio frames |
+//! | [`Crc16Ccitt`] | `0x1021` | MSB first | DTS-HD extension and XLL headers |
 //! | [`Crc32Mpeg`] | `0x04c11db7` | MSB first | ITU-T H.222.0 Annex A sections, Ogg pages |
 //! | [`Crc32Ieee`] | `0xedb88320` (reflected) | LSB first | EBML CRC-32 elements |
+
+macro_rules! register {
+    ($(#[$doc:meta])* $name:ident, $word:ty, $seed:expr, $shift:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug)]
+        pub struct $name($word);
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self($seed)
+            }
+        }
+
+        impl $name {
+            /// Starts with a caller-supplied register value.
+            #[must_use]
+            pub const fn from_register(register: $word) -> Self {
+                Self(register)
+            }
+
+            /// Shifts all bytes into the register.
+            #[inline]
+            pub fn update(&mut self, bytes: &[u8]) {
+                self.0 = $shift(self.0, bytes);
+            }
+
+            /// The current register value.
+            #[must_use]
+            pub const fn remainder(self) -> $word {
+                self.0
+            }
+
+            /// The remainder of a message from the default register value.
+            #[must_use]
+            pub fn of(bytes: &[u8]) -> $word {
+                $shift($seed, bytes)
+            }
+
+            /// The remainder of a message from `register`.
+            #[must_use]
+            pub fn of_seeded(register: $word, bytes: &[u8]) -> $word {
+                $shift(register, bytes)
+            }
+        }
+    };
+}
 
 const fn msb_table(width: u32, polynomial: u32) -> [u32; 256] {
     let high = 1 << (width - 1);
@@ -25,48 +72,42 @@ const fn msb_table(width: u32, polynomial: u32) -> [u32; 256] {
     table
 }
 
-/// Slicing-by-4 tables: entry `k` of a table holds the contribution of a byte followed by
-/// `k` zero bytes.
-const fn a52_tables() -> [[u16; 256]; 4] {
-    let wide = msb_table(16, 0x8005);
-    let mut first = [0; 256];
-    let mut byte = 0;
-    while byte < first.len() {
-        first[byte] = wide[byte] as u16;
-        byte += 1;
-    }
-    let mut tables = [[0; 256]; 4];
-    tables[0] = first;
-    let mut k = 1;
-    while k < 4 {
+// Entry k is the contribution of a byte followed by k zero bytes.
+macro_rules! sliced_msb_tables {
+    ($register:ty, $width:expr, $polynomial:expr, $slices:expr) => {{
+        let plain = msb_table($width, $polynomial);
+        let mut tables = [[0; 256]; $slices];
         let mut byte = 0;
         while byte < 256 {
-            let previous = tables[k - 1][byte];
-            tables[k][byte] = (previous << 8) ^ first[(previous >> 8) as usize];
+            tables[0][byte] = plain[byte] as $register;
             byte += 1;
         }
-        k += 1;
-    }
-    tables
+        let mut k = 1;
+        while k < $slices {
+            let mut byte = 0;
+            while byte < 256 {
+                let previous = tables[k - 1][byte];
+                tables[k][byte] =
+                    previous.unbounded_shl(8) ^ tables[0][(previous >> ($width - 8)) as usize];
+                byte += 1;
+            }
+            k += 1;
+        }
+        tables
+    }};
 }
 
-static A52: [[u16; 256]; 4] = a52_tables();
+static A52: [[u16; 256]; 4] = sliced_msb_tables!(u16, 16, 0x8005, 4);
 
-static CRC8: [u8; 256] = {
-    let wide = msb_table(8, 0x07);
-    let mut table = [0; 256];
-    let mut byte = 0;
-    while byte < table.len() {
-        table[byte] = wide[byte] as u8;
-        byte += 1;
-    }
-    table
-};
+static CRC8: [u8; 256] = sliced_msb_tables!(u8, 8, 0x07, 1)[0];
 
-/// Shifts `data` through the CRC-8 register (x^8 + x^2 + x + 1) starting from `crc`. A
-/// FLAC frame header (RFC 9639 section 9.1.8) starts from zero.
-#[must_use]
-pub fn crc8(mut crc: u8, data: &[u8]) -> u8 {
+register!(
+    /// CRC-8 (x^8 + x^2 + x + 1), initially zero for a FLAC frame header
+    /// (RFC 9639 section 9.1.8).
+    Crc8, u8, 0, crc8
+);
+
+fn crc8(mut crc: u8, data: &[u8]) -> u8 {
     for &byte in data {
         crc = CRC8[usize::from(crc ^ byte)];
     }
@@ -126,11 +167,14 @@ fn a52_fold_blocks(crc: u16, blocks: &[[u8; 16]]) -> u16 {
     residue as u16 ^ (extra * 0x8003)
 }
 
-/// Shifts `data` through the A/52 register (x^16 + x^15 + x^2 + 1, section 7.10.1)
-/// starting from `crc`, and returns the register. An A/52 or FLAC frame (RFC 9639 section
-/// 9.3) starts from zero, an MPEG audio frame (ISO/IEC 11172-3 2.4.3.1) from `0xffff`.
-#[must_use]
-pub fn crc16_a52(mut crc: u16, data: &[u8]) -> u16 {
+register!(
+    /// CRC-16/A-52 (x^16 + x^15 + x^2 + 1), initially zero for A/52 section
+    /// 7.10.1 and FLAC frames (RFC 9639 section 9.3). MPEG audio frames
+    /// (ISO/IEC 11172-3 section 2.4.3.1) start from an all-ones register.
+    Crc16A52, u16, 0, crc16_a52
+);
+
+fn crc16_a52(mut crc: u16, data: &[u8]) -> u16 {
     let (blocks, tail) = data.as_chunks::<16>();
     if !blocks.is_empty() {
         crc = a52_fold_blocks(crc, blocks);
@@ -148,96 +192,67 @@ pub fn crc16_a52(mut crc: u16, data: &[u8]) -> u16 {
     crc
 }
 
-/// Slicing-by-8 tables: entry `k` holds the contribution of a byte followed by `k` zero
-/// bytes; entry 0 is the plain byte table.
-static MPEG: [[u32; 256]; 8] = {
-    let mut tables = [[0; 256]; 8];
-    tables[0] = msb_table(32, 0x04c1_1db7);
-    let mut k = 1;
-    while k < 8 {
-        let mut byte = 0;
-        while byte < 256 {
-            let previous = tables[k - 1][byte];
-            tables[k][byte] = (previous << 8) ^ tables[0][(previous >> 24) as usize];
-            byte += 1;
-        }
-        k += 1;
-    }
-    tables
-};
+register!(
+    /// CRC-16/CCITT (x^16 + x^12 + x^5 + 1), initially all ones with no
+    /// final inversion as used in DTS-HD.
+    Crc16Ccitt, u16, u16::MAX, crc16_ccitt
+);
 
-/// The MPEG-2 section checksum (ITU-T H.222.0 Annex A): MSB first, register preset to all
-/// ones, no final inversion. A section with its CRC leaves a zero remainder.
-#[derive(Clone, Copy, Debug)]
-pub struct Crc32Mpeg(u32);
-
-impl Default for Crc32Mpeg {
-    fn default() -> Self {
-        Self(0xffff_ffff)
+fn crc16_ccitt(mut crc: u16, bytes: &[u8]) -> u16 {
+    for &byte in bytes {
+        let high = (crc >> 8) ^ u16::from(byte);
+        let folded = high ^ (high >> 4);
+        crc = (crc << 8) ^ (folded << 12) ^ (folded << 5) ^ folded;
     }
+    crc
 }
 
+static MPEG: [[u32; 256]; 8] = sliced_msb_tables!(u32, 32, 0x04c1_1db7, 8);
+
+register!(
+    /// The MPEG-2 section checksum (ITU-T H.222.0 Annex A): MSB first,
+    /// preset to all ones, no final inversion. A section with its CRC
+    /// leaves a zero remainder. An Ogg page starts from zero (RFC 3533 section 6).
+    Crc32Mpeg, u32, u32::MAX, crc32_mpeg
+);
+
 impl Crc32Mpeg {
-    /// A register preset to `value`; an Ogg page (RFC 3533 section 6) starts from zero.
-    #[must_use]
-    pub fn from_register(value: u32) -> Self {
-        Self(value)
-    }
-
-    /// Shifts `bytes` through the register, eight bytes per step.
-    #[inline]
-    pub fn update(&mut self, bytes: &[u8]) {
-        let t = &MPEG;
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            let x = self.0 ^ u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
-            self.0 = t[7][(x >> 24) as usize]
-                ^ t[6][(x >> 16) as usize & 0xff]
-                ^ t[5][(x >> 8) as usize & 0xff]
-                ^ t[4][x as usize & 0xff]
-                ^ t[3][usize::from(c[4])]
-                ^ t[2][usize::from(c[5])]
-                ^ t[1][usize::from(c[6])]
-                ^ t[0][usize::from(c[7])];
-        }
-        for &byte in chunks.remainder() {
-            self.update_byte(byte);
-        }
-    }
-
     /// Shifts one byte through the register.
     #[inline]
     pub fn update_byte(&mut self, byte: u8) {
-        let index = (self.0 >> 24) as u8 ^ byte;
-        self.0 = (self.0 << 8) ^ MPEG[0][usize::from(index)];
-    }
-
-    /// The current register value.
-    #[must_use]
-    pub fn remainder(self) -> u32 {
-        self.0
-    }
-
-    /// The remainder of a complete message.
-    #[must_use]
-    pub fn of(bytes: &[u8]) -> u32 {
-        let mut crc = Self::default();
-        crc.update(bytes);
-        crc.remainder()
+        self.0 = mpeg_byte(self.0, byte);
     }
 }
 
+#[inline(always)]
+fn mpeg_byte(crc: u32, byte: u8) -> u32 {
+    let index = (crc >> 24) as u8 ^ byte;
+    (crc << 8) ^ MPEG[0][usize::from(index)]
+}
+
+fn crc32_mpeg(mut crc: u32, bytes: &[u8]) -> u32 {
+    let t = &MPEG;
+    let mut chunks = bytes.chunks_exact(8);
+    for c in &mut chunks {
+        let x = crc ^ u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+        crc = t[7][(x >> 24) as usize]
+            ^ t[6][(x >> 16) as usize & 0xff]
+            ^ t[5][(x >> 8) as usize & 0xff]
+            ^ t[4][x as usize & 0xff]
+            ^ t[3][usize::from(c[4])]
+            ^ t[2][usize::from(c[5])]
+            ^ t[1][usize::from(c[6])]
+            ^ t[0][usize::from(c[7])];
+    }
+    chunks.remainder().iter().copied().fold(crc, mpeg_byte)
+}
+
 static IEEE: [u32; 256] = {
+    let normal = &MPEG[0];
     let mut table = [0; 256];
     let mut byte = 0;
     while byte < 256 {
-        let mut register = byte as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            register = (register >> 1) ^ if register & 1 != 0 { 0xedb8_8320 } else { 0 };
-            bit += 1;
-        }
-        table[byte] = register;
+        table[byte] = normal[(byte as u8).reverse_bits() as usize].reverse_bits();
         byte += 1;
     }
     table
@@ -289,10 +304,11 @@ mod tests {
 
     #[test]
     fn check_values() {
-        assert_eq!(crc16_a52(0, b"123456789"), 0xfee8);
+        assert_eq!(Crc16A52::of(b"123456789"), 0xfee8);
+        assert_eq!(Crc16Ccitt::of(b"123456789"), 0x29b1);
         assert_eq!(Crc32Mpeg::of(b"123456789"), 0x0376_e6e7);
         assert_eq!(Crc32Ieee::of(b"123456789"), 0xcbf4_3926);
-        assert_eq!(crc8(0, b"123456789"), 0xf4);
+        assert_eq!(Crc8::of(b"123456789"), 0xf4);
         let mut ogg = Crc32Mpeg::from_register(0);
         ogg.update(b"123456789");
         assert_eq!(ogg.remainder(), 0x89a1_897f);
@@ -315,7 +331,7 @@ mod tests {
                     }
                 }
                 assert_eq!(
-                    crc16_a52(seed, data),
+                    Crc16A52::of_seeded(seed, data),
                     register,
                     "length {length}, seed {seed:#06x}"
                 );
@@ -340,20 +356,23 @@ mod tests {
     #[test]
     fn a52_continues_from_a_register() {
         let data = message(1001);
-        let expected = crc16_a52(0x1234, &data);
+        let expected = Crc16A52::of_seeded(0x1234, &data);
         for split in [0, 1, 3, 15, 16, 17, 31, 32, 64, 999, data.len()] {
             let (head, tail) = data.split_at(split);
-            assert_eq!(expected, crc16_a52(crc16_a52(0x1234, head), tail));
+            let mut crc = Crc16A52::from_register(0x1234);
+            crc.update(head);
+            crc.update(tail);
+            assert_eq!(expected, crc.remainder());
         }
     }
 
     #[test]
     fn appended_checksums_leave_a_zero_remainder() {
         let message = b"triergon crc";
-        let crc = crc16_a52(0, message);
+        let crc = Crc16A52::of(message);
         let mut full = message.to_vec();
         full.extend_from_slice(&crc.to_be_bytes());
-        assert_eq!(crc16_a52(0, &full), 0);
+        assert_eq!(Crc16A52::of(&full), 0);
 
         let crc = Crc32Mpeg::of(message);
         let mut full = message.to_vec();

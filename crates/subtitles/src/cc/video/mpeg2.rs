@@ -7,12 +7,14 @@
 //! (`0xB2`) comes before the first slice.
 // The transport reader validates a restricted PES profile and does not expose caption timing fields.
 
+use triergon_framing::nal::start_code;
+
 /// The start codes of `es` in order, each with its data up to the next one.
 #[must_use]
 pub(crate) fn start_codes(es: &[u8]) -> StartCodes<'_> {
     StartCodes {
         es,
-        next: find_prefix(es, 0),
+        next: start_code(es, 0),
     }
 }
 
@@ -42,7 +44,7 @@ impl<'a> Iterator for StartCodes<'a> {
             self.next = None;
             return None;
         };
-        self.next = find_prefix(self.es, offset + 4);
+        self.next = start_code(self.es, offset + 4);
         let end = self.next.unwrap_or(self.es.len());
         Some(StartCode {
             offset,
@@ -56,24 +58,8 @@ impl<'a> Iterator for StartCodes<'a> {
 /// its code byte. Unlike [`start_codes`], this does not look for the next one.
 #[must_use]
 pub(crate) fn next_start_code(es: &[u8], from: usize) -> Option<(usize, u8)> {
-    let offset = find_prefix(es, from)?;
+    let offset = start_code(es, from)?;
     Some((offset, *es.get(offset + 3)?))
-}
-
-/// The first `00 00 01` at or after `from`.
-fn find_prefix(es: &[u8], from: usize) -> Option<usize> {
-    let mut i = from;
-    while i + 2 < es.len() {
-        let b = es[i + 2];
-        if b > 1 {
-            i += 3;
-        } else if b == 1 && es[i] == 0 && es[i + 1] == 0 {
-            return Some(i);
-        } else {
-            i += 1;
-        }
-    }
-    None
 }
 
 pub(crate) const PICTURE: u8 = 0x00;
@@ -95,10 +81,8 @@ pub(crate) enum PictureType {
     Intra,
     Predictive,
     Bidirectional,
-    /// DC intra-coded (MPEG-1).
-    DcIntra,
-    /// A forbidden or reserved value.
-    Reserved(u8),
+    /// DC intra-coded (MPEG-1), or a forbidden or reserved value.
+    Other,
 }
 
 impl PictureType {
@@ -110,8 +94,7 @@ impl PictureType {
             1 => Self::Intra,
             2 => Self::Predictive,
             3 => Self::Bidirectional,
-            4 => Self::DcIntra,
-            other => Self::Reserved(other),
+            _ => Self::Other,
         })
     }
 

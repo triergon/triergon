@@ -113,15 +113,20 @@ impl Codebook {
     /// one 32-bit window of the reader at a time, so the reader is advanced once per
     /// window instead of once per codeword.
     #[inline(always)]
-    pub(crate) fn vectors(
+    pub(crate) fn vectors<const ZERO_EXTEND: bool>(
         &self,
         r: &mut LsbReader<'_>,
         count: usize,
         mut f: impl FnMut(&[f32]),
     ) -> bool {
+        let mut left = if ZERO_EXTEND { 0 } else { r.left() };
         let mut window = LsbWindow::new(r);
         for _ in 0..count {
-            let Some(vector) = self.entry(&mut window).and_then(|e| self.vector_of(e)) else {
+            let Some(vector) = self
+                .tree
+                .entry::<ZERO_EXTEND>(&mut window, &mut left)
+                .and_then(|entry| self.vector_of(entry))
+            else {
                 return false;
             };
             f(vector);
@@ -132,18 +137,7 @@ impl Codebook {
     /// The next entry number, cut from `window`; `None` as for [`Codebook::scalar`].
     #[inline(always)]
     pub(crate) fn entry(&self, window: &mut LsbWindow<'_, '_>) -> Option<u32> {
-        let fast: &[u32] = &self.tree.fast;
-        let mask = fast.len() - 1;
-        let mut packed = fast[window.ahead() as usize & mask];
-        if packed == 0 || !window.holds(packed & 0xff) {
-            window.refill();
-            packed = fast[window.ahead() as usize & mask];
-            if packed == 0 {
-                packed = self.tree.long(window.ahead())?;
-            }
-        }
-        window.consume(packed & 0xff);
-        Some(packed >> 8)
+        self.tree.entry::<true>(window, &mut 0)
     }
 }
 
@@ -196,25 +190,16 @@ impl Lengths {
         Ok(Lengths::Listed(lengths))
     }
 
-    /// The longest codeword length, 0 without used entries.
-    fn max(&self) -> u32 {
+    fn counts(&self) -> [u32; MAX_LENGTH as usize + 1] {
         match self {
-            Lengths::Ordered(counts) => counts.iter().rposition(|&n| n != 0).unwrap_or(0) as u32,
-            Lengths::Listed(lengths) => u32::from(lengths.iter().copied().max().unwrap_or(0)),
-        }
-    }
-
-    /// The number of used entries whose codewords are longer than `bits`.
-    fn longer_than(&self, bits: u32) -> usize {
-        match self {
-            Lengths::Ordered(counts) => counts[bits as usize + 1..]
-                .iter()
-                .map(|&n| n as usize)
-                .sum(),
-            Lengths::Listed(lengths) => lengths
-                .iter()
-                .filter(|&&length| u32::from(length) > bits)
-                .count(),
+            Lengths::Ordered(counts) => *counts,
+            Lengths::Listed(lengths) => {
+                let mut counts = [0; MAX_LENGTH as usize + 1];
+                for &length in lengths.iter() {
+                    counts[usize::from(length)] += 1;
+                }
+                counts
+            }
         }
     }
 }
@@ -287,46 +272,42 @@ fn read_vectors(
         return Ok(vectors);
     }
     let unpack = |multiplicand: u32| multiplicand as f32 * delta + minimum;
-    match lookup {
-        LookupType::Lattice => {
-            // The unpacked lattice values, and entry `e`'s digits in base `count`
-            // (least significant first) stepped like an odometer.
-            let count = lookup_values as usize;
-            let mut values = BudgetVec::try_filled(budget, 0f32, count)?;
-            for value in values.iter_mut() {
-                *value = unpack(r.read(value_bits));
-            }
-            let mut digits = BudgetVec::try_filled(budget, 0usize, dimensions)?;
-            for vector in vectors.chunks_exact_mut(dimensions) {
-                let mut last = 0.0;
-                for (value, &digit) in vector.iter_mut().zip(digits.iter()) {
-                    *value = values[digit] + last;
-                    if sequence {
-                        last = *value;
-                    }
+    if lookup == LookupType::Lattice {
+        // Lattice digits advance in base `count`, least significant first.
+        let count = lookup_values as usize;
+        let mut values = BudgetVec::try_filled(budget, 0f32, count)?;
+        for value in values.iter_mut() {
+            *value = unpack(r.read(value_bits));
+        }
+        let mut digits = BudgetVec::try_filled(budget, 0usize, dimensions)?;
+        for vector in vectors.chunks_exact_mut(dimensions) {
+            fill_vector(vector, digits.iter().map(|&digit| values[digit]), sequence);
+            for digit in digits.iter_mut() {
+                *digit += 1;
+                if *digit < count {
+                    break;
                 }
-                for digit in digits.iter_mut() {
-                    *digit += 1;
-                    if *digit < count {
-                        break;
-                    }
-                    *digit = 0;
-                }
+                *digit = 0;
             }
         }
-        _ => {
-            for vector in vectors.chunks_exact_mut(dimensions) {
-                let mut last = 0.0;
-                for value in vector {
-                    *value = unpack(r.read(value_bits)) + last;
-                    if sequence {
-                        last = *value;
-                    }
-                }
-            }
+    } else {
+        for vector in vectors.chunks_exact_mut(dimensions) {
+            let values = core::iter::repeat_with(|| unpack(r.read(value_bits)));
+            fill_vector(vector, values, sequence);
         }
     }
     Ok(vectors)
+}
+
+/// Expands a VQ vector, accumulating its values when sequence coding is set.
+fn fill_vector(vector: &mut [f32], values: impl Iterator<Item = f32>, sequence: bool) {
+    let mut last = 0.0;
+    for (slot, value) in vector.iter_mut().zip(values) {
+        *slot = value + last;
+        if sequence {
+            last = *slot;
+        }
+    }
 }
 
 /// The Huffman decision tree of one codebook as lookup tables.
@@ -352,9 +333,12 @@ impl Tree {
     /// entries fit the fast table before the tree is overspecified; every other entry
     /// takes a slot of the long table.
     fn build(lengths: &Lengths, budget: &Budget) -> Result<Tree, DecodeError> {
-        let fast_bits = lengths.max().clamp(1, FAST_BITS);
+        let counts = lengths.counts();
+        let longest = counts.iter().rposition(|&count| count != 0).unwrap_or(0);
+        let fast_bits = (longest as u32).clamp(1, FAST_BITS);
+        let long_count = counts[fast_bits as usize + 1..].iter().sum::<u32>() as usize;
         let fast = BudgetVec::try_filled(budget, 0u32, 1 << fast_bits)?;
-        let long = BudgetVec::try_filled(budget, (0, 0), lengths.longer_than(fast_bits))?;
+        let long = BudgetVec::try_filled(budget, (0, 0), long_count)?;
         let mut tree = Tree {
             fast_bits,
             fast,
@@ -401,11 +385,10 @@ impl Tree {
         let mut long = 0;
         for (entry, length) in used {
             let length = length as usize;
-            let depth = (0..=length)
+            let (depth, prefix) = (0..=length)
                 .rev()
-                .find(|&depth| free[depth].is_some())
+                .find_map(|depth| free[depth].take().map(|prefix| (depth, prefix)))
                 .ok_or(DecodeError::Invalid("overspecified codebook"))?;
-            let prefix = free[depth].take().unwrap_or(0);
             for (below, slot) in free.iter_mut().enumerate().take(length + 1).skip(depth + 1) {
                 *slot = Some(prefix << (below - depth) | 1);
             }
@@ -435,18 +418,30 @@ impl Tree {
 
     #[inline(always)]
     fn decode(&self, r: &mut LsbReader<'_>) -> Option<u32> {
-        let packed = self.fast[r.peek(self.fast_bits) as usize & (self.fast.len() - 1)];
-        if packed == 0 {
-            return self.decode_long(r);
-        }
-        r.skip(packed & 0xff);
-        Some(packed >> 8)
+        self.entry::<true>(&mut LsbWindow::new(r), &mut 0)
     }
 
-    #[cold]
-    fn decode_long(&self, r: &mut LsbReader<'_>) -> Option<u32> {
-        let packed = self.long(r.peek(32))?;
-        r.skip(packed & 0xff);
+    #[inline(always)]
+    fn entry<const ZERO_EXTEND: bool>(
+        &self,
+        window: &mut LsbWindow<'_, '_>,
+        left: &mut usize,
+    ) -> Option<u32> {
+        let fast: &[u32] = &self.fast;
+        let mask = fast.len() - 1;
+        let mut packed = fast[window.ahead() as usize & mask];
+        if packed == 0 || !window.holds(packed & 0xff) {
+            window.refill();
+            packed = fast[window.ahead() as usize & mask];
+            if packed == 0 {
+                packed = self.long(window.ahead())?;
+            }
+        }
+        let length = packed & 0xff;
+        window.consume(length);
+        if !ZERO_EXTEND {
+            *left = left.checked_sub(length as usize)?;
+        }
         Some(packed >> 8)
     }
 
@@ -465,6 +460,7 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use triergon_harness_test_support::bits::LsbBitWriter as Bits;
 
     fn tree(lengths: &[u8]) -> Result<Tree, DecodeError> {
         let budget = Budget::new(1 << 20).unwrap();
@@ -475,20 +471,11 @@ mod tests {
 
     /// Packs MSB-first codewords into an LSB-first Vorbis bitstream.
     fn pack(codewords: &[&str]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut at = 0usize;
-        for codeword in codewords {
-            for bit in codeword.bytes() {
-                if at.is_multiple_of(8) {
-                    out.push(0);
-                }
-                if bit == b'1' {
-                    *out.last_mut().unwrap() |= 1 << (at % 8);
-                }
-                at += 1;
-            }
+        let mut out = Bits::default();
+        for bit in codewords.iter().flat_map(|word| word.bytes()) {
+            out.put(u64::from(bit == b'1'), 1);
         }
-        out
+        out.into_bytes()
     }
 
     #[test]
@@ -562,7 +549,7 @@ mod tests {
     /// A codebook header without lookup table: `entries` entries whose lengths are
     /// given as `(width, value)` fields after the ordered flag.
     fn header(entries: u32, ordered: bool, fields: &[(u32, u32)]) -> Vec<u8> {
-        let mut fields = [
+        let fields = [
             (24, 0x56_4342),
             (16, 1),
             (24, entries),
@@ -570,20 +557,12 @@ mod tests {
         ]
         .into_iter()
         .chain(fields.iter().copied())
-        .chain([(4, 0)])
-        .collect::<Vec<_>>();
-        let mut out = Vec::new();
-        let mut at = 0usize;
-        for (width, value) in fields.drain(..) {
-            for bit in 0..width {
-                if at.is_multiple_of(8) {
-                    out.push(0);
-                }
-                *out.last_mut().unwrap() |= ((value >> bit & 1) as u8) << (at % 8);
-                at += 1;
-            }
+        .chain([(4, 0)]);
+        let mut out = Bits::default();
+        for (width, value) in fields {
+            out.put(u64::from(value), width);
         }
-        out
+        out.into_bytes()
     }
 
     #[test]

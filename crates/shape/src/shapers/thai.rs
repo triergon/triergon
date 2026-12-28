@@ -67,9 +67,9 @@ fn decompose_sara_am(buffer: &mut Buffer) -> Result<()> {
         let end = buffer.out_len;
         let mut start = nikhahit;
         while start > 0 && is_above_base_mark(buffer.out_info(start - 1).glyph) {
+            buffer.charge(1)?;
             start -= 1;
         }
-        buffer.charge(nikhahit - start)?;
         if start < nikhahit {
             buffer.merge_out_clusters(start, end)?;
             buffer.out_infos_mut()[start..=nikhahit].rotate_right(1);
@@ -290,9 +290,11 @@ mod tests {
         Above, Action, Consonant, Descender, Mark, decompose_sara_am, is_above_base_mark,
         is_sara_am, pua_shape,
     };
+    use crate::Limits;
+    use crate::buffer::Buffer;
     use crate::shapers::testing::{TestFont, contents, scaled, text_buffer};
     use crate::unicode::GeneralCategory;
-    use triergon_core::Budget;
+    use triergon_core::{Budget, Error};
 
     #[test]
     fn nikhahit_of_sara_am_moves_before_above_marks() {
@@ -312,6 +314,25 @@ mod tests {
             assert_eq!(nikhahit.category(), GeneralCategory::NonSpacingMark);
             assert!(nikhahit.is_continuation());
         }
+    }
+
+    #[test]
+    fn the_marks_a_nikhahit_passes_are_charged_as_it_passes_them() {
+        let budget = Budget::new(1 << 16).expect("budget");
+        let limits = Limits {
+            work_per_char: 0,
+            minimum_work: 7,
+            ..Limits::default()
+        };
+        let mut buffer = Buffer::with_limits(&budget, limits);
+        let text: Vec<char> = "\u{0E14}\u{0E4B}\u{0E4B}\u{0E4B}\u{0E33}".chars().collect();
+        buffer.load(&text, 0..text.len()).expect("loads");
+        // Five characters are charged, then two of the three marks passed.
+        assert_eq!(
+            decompose_sara_am(&mut buffer),
+            Err(Error::Policy("shaping work"))
+        );
+        assert_eq!(buffer.work().remaining(), 0);
     }
 
     #[test]

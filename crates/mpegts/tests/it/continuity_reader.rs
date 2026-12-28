@@ -1,15 +1,17 @@
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{ContainerReader, Event, PacketInfo};
+use triergon_core::source::InputReceiver;
 use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputToken, InputWindow, SourceCapabilities, SourceFailure,
     SourceId, Step, WorkBudget,
 };
 use triergon_mpegts::compat::annex_b::{ContinuityEvent, ContinuityReader};
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence};
+use triergon_mpegts::psi::DescriptorNamespace;
 use triergon_mpegts::reader::EntityTransition;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::{CarrierObservation, FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
-use triergon_mpegts::{ReaderEvent, ReaderLimits};
+use triergon_mpegts::{ReaderConfig, ReaderEvent};
 
 const ID: SourceId = SourceId(9);
 const THIRD: &[u8] = include_bytes!("../data/cc-third-copy.ts");
@@ -28,7 +30,7 @@ fn reader_with_length(pool: &Budget, length: Option<u64>) -> ContinuityReader {
             length,
             random_access: false,
         },
-        ReaderLimits::default(),
+        ReaderConfig::default(),
         37,
     )
     .unwrap()
@@ -48,11 +50,9 @@ fn provide(reader: &mut ContinuityReader, pool: &Budget, raw: &[u8], request: In
 fn borrowed_carriers_keep_the_owned_events_in_source_order() {
     fn trace(raw: &[u8], grant: u64, borrowed: bool) -> Vec<String> {
         let pool = Budget::new(8 << 20).unwrap();
-        let limits = ReaderLimits {
-            descriptor_namespace: DescriptorNamespace::Dvb(
-                DvbNamespaceEvidence::CallerDeclaredTransportProfile,
-            ),
-            ..ReaderLimits::default()
+        let limits = ReaderConfig {
+            descriptor_namespace: DescriptorNamespace::Dvb,
+            ..ReaderConfig::default()
         };
         let caps = SourceCapabilities {
             length: None,
@@ -115,10 +115,16 @@ fn borrowed_carriers_keep_the_owned_events_in_source_order() {
                     record(CarrierObservation::Continuity { pid, outcome });
                 }
                 Step::Ready(Event::Other(ContinuityEvent::Source(ReaderEvent::Source(source)))) => {
-                    events.push(format!(
-                        "source {:?}",
-                        std::mem::discriminant(source.event())
-                    ));
+                    let kind = match source.event() {
+                        SourceEventView::Pat(_) => "PAT".to_owned(),
+                        SourceEventView::ProgramMap { .. } => "PMT".to_owned(),
+                        SourceEventView::Pes(_) => "PES".to_owned(),
+                        SourceEventView::UnboundedAdtsPes(_) => "unbounded ADTS PES".to_owned(),
+                        SourceEventView::Other(event) => {
+                            format!("{:?}", std::mem::discriminant(event))
+                        }
+                    };
+                    events.push(format!("source {kind}"));
                 }
                 Step::Ready(Event::Other(event)) => {
                     events.push(format!("other {:?}", std::mem::discriminant(&event)));
@@ -191,7 +197,7 @@ fn continuity_residue_keeps_original_carriers_and_events_with_unit_work() {
                             .unwrap_err(),
                         Error::Cancelled
                     );
-                    eof = Some(request.token.clone());
+                    eof = Some(request.token);
                     reader.finish(request.source, request.token).unwrap();
                 }
                 Step::NeedInput(request) => provide(&mut reader, &pool, raw, request),
@@ -201,7 +207,7 @@ fn continuity_residue_keeps_original_carriers_and_events_with_unit_work() {
                         assert!(matches!(
                             original.last(),
                             Some(ReaderEvent::Source(source))
-                                if matches!(source.event(), TraceEvent::Finished)
+                                if matches!(source.event(), SourceEventView::Other(TraceEvent::Finished))
                         ));
                         assert!(reported.replace(residue).is_none());
                     }
@@ -210,13 +216,13 @@ fn continuity_residue_keeps_original_carriers_and_events_with_unit_work() {
                         ReaderEvent::Source(ref source) => {
                             assert!(!matches!(
                                 source.event(),
-                                TraceEvent::Continuity {
+                                SourceEventView::Other(TraceEvent::Continuity {
                                     outcome: ContinuityOutcome::First
                                         | ContinuityOutcome::Continuous,
                                     ..
-                                }
+                                })
                             ));
-                            if let TraceEvent::Pes(pes) = source.event() {
+                            if let SourceEventView::Pes(pes) = source.event() {
                                 strict_pes_bytes += pes.payload_len;
                             }
                             original.push(event);
@@ -234,7 +240,7 @@ fn continuity_residue_keeps_original_carriers_and_events_with_unit_work() {
                             saw_inline_continuity = true;
                             original.push(event);
                         }
-                        ReaderEvent::IncompleteVideo(video) => {
+                        ReaderEvent::UnframedVideo(video) => {
                             assert!(reported.is_none());
                             runs.push(video.bytes().len());
                         }
@@ -291,15 +297,18 @@ fn continuity_residue_keeps_original_carriers_and_events_with_unit_work() {
             let ReaderEvent::Source(source) = &original[event_index] else {
                 panic!("evidence has no original source event");
             };
-            assert!(std::ptr::eq(fact.event.event(), source.event()));
+            assert!(crate::support::same_event(
+                fact.event.event(),
+                source.event()
+            ));
             match fact.event.event() {
-                TraceEvent::Diagnostic(fault) => {
+                SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
                     assert_eq!(fault.kind, FaultKind::Continuity);
                     assert_eq!(fault.error, Error::Invalid("TS excess duplicate"));
                     assert_eq!(fault.location.offset, 752);
                     boundary_seen = true;
                 }
-                TraceEvent::Timeline { clock_epoch: 1, .. } => {
+                SourceEventView::Other(TraceEvent::Timeline { clock_epoch: 1, .. }) => {
                     assert_eq!(fact.carrier_context.epochs.clock, 0);
                     assert_eq!(fact.context.epochs.clock, 1);
                     boundary_seen = true;
@@ -345,7 +354,7 @@ fn buffered_diagnostic(reader: &mut ContinuityReader, pool: &Budget) -> InputReq
     for _ in 0..50_000 {
         match reader.step(&mut WorkBudget::new(1), &OFF).unwrap() {
             Step::NeedInput(request) => provide(reader, pool, THIRD, request),
-            Step::Ready(Event::Other(ContinuityEvent::Source(ReaderEvent::IncompleteVideo(
+            Step::Ready(Event::Other(ContinuityEvent::Source(ReaderEvent::UnframedVideo(
                 video,
             )))) => {
                 // The run the excess duplicate ends comes first. The inner reader then
@@ -429,7 +438,8 @@ fn stale_completion_preserves_a_buffered_diagnostic_and_its_proof() {
                 Step::Ready(Event::Other(ContinuityEvent::Pending(ReaderEvent::Source(
                     source,
                 )))) => {
-                    let TraceEvent::Diagnostic(fault) = source.event() else {
+                    let SourceEventView::Other(TraceEvent::Diagnostic(fault)) = source.event()
+                    else {
                         panic!("missing buffered diagnostic");
                     };
                     assert_eq!(fault.error, Error::Invalid("TS excess duplicate"));

@@ -1,22 +1,17 @@
 use super::{
     AccessUnit, AudioEofPolicy, CodecId, Drive, Error, Event, MediaKind, PID, PROGRAM, PacketInfo,
-    ReaderEvent, ReaderLimits, Time, TrackInfo, Transport, audio_eof_namespace,
+    ReaderConfig, ReaderEvent, Time, TrackInfo, Transport, audio_eof_limits,
 };
 use triergon_mpegts::compat::dts::UnlabelledCore;
 use triergon_mpegts::compat::pes::PcrPolicy;
+use triergon_mpegts::reader::ObservationKind;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::TraceEvent;
 
 // EN 300 468 G.2, corresponding to a 48 kHz, 512-sample mono core.
 const DESCRIPTOR: &[u8] = &[0x7b, 5, 0xd2, 0x87, 0x83, 0xfe, 0x00];
 const BYTES: &[u8] = include_bytes!("../../../../../harness/fixtures/mpegts/dts-core-mono.dts");
 const FRAME: usize = 512;
-
-fn limits() -> ReaderLimits {
-    ReaderLimits {
-        descriptor_namespace: audio_eof_namespace(),
-        ..ReaderLimits::default()
-    }
-}
 
 #[test]
 fn caller_can_select_unlabelled_dts_core_without_changing_pmt_evidence() {
@@ -41,9 +36,9 @@ fn caller_can_select_unlabelled_dts_core_without_changing_pmt_evidence() {
     ] {
         let mut drive = Drive::new(
             &ts.bytes,
-            ReaderLimits {
+            ReaderConfig {
                 unlabelled_dts_core: selection,
-                ..limits()
+                ..audio_eof_limits()
             },
             7,
             1,
@@ -88,12 +83,12 @@ fn unlabelled_dts_core_requires_private_stream_one() {
     ts.pes(PID, 0xc0, &BYTES[..FRAME], Some(90_000), None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             unlabelled_dts_core: Some(UnlabelledCore {
                 program: PROGRAM,
                 pid: PID,
             }),
-            ..limits()
+            ..audio_eof_limits()
         },
         7,
         1,
@@ -126,9 +121,9 @@ fn compatibility_retains_reserved_pcr_bits_and_rejects_an_invalid_extension() {
     ] {
         let mut reader = Drive::new(
             bytes,
-            ReaderLimits {
+            ReaderConfig {
                 pcr_policy: policy,
-                ..limits()
+                ..audio_eof_limits()
             },
             7,
             1,
@@ -148,7 +143,7 @@ fn compatibility_retains_reserved_pcr_bits_and_rejects_an_invalid_extension() {
                     seen_clock = true;
                 }
                 Event::Other(ReaderEvent::Source(source)) => {
-                    if let TraceEvent::Diagnostic(fault) = source.event() {
+                    if let SourceEventView::Other(TraceEvent::Diagnostic(fault)) = source.event() {
                         assert_eq!(fault.error, Error::Invalid("PCR reserved bits/extension"));
                         seen_fault = true;
                         break;
@@ -173,7 +168,7 @@ fn frames_core_across_pes_and_preserves_source_clocks() {
     ts.tables(&[(0x06, PID, DESCRIPTOR)], 0);
     ts.pes(PID, 0xbd, &BYTES[..7], Some(90_000), None);
     ts.pes(PID, 0xbd, &BYTES[7..3 * FRAME], Some(90_960), Some(90_100));
-    let mut drive = Drive::new(&ts.bytes, limits(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 7, 1);
     let mut count = 0;
     while let Some(event) = drive.next().unwrap() {
         let Event::Packet(packet) = event else {
@@ -212,8 +207,8 @@ fn frames_core_across_pes_and_preserves_source_clocks() {
 #[test]
 fn requires_dvb_signalling_and_a_complete_core_frame() {
     for (descriptors, limits) in [
-        (DESCRIPTOR, ReaderLimits::default()),
-        (&[0x7b, 4, 0, 0, 0, 0], limits()),
+        (DESCRIPTOR, ReaderConfig::default()),
+        (&[0x7b, 4, 0, 0, 0, 0], audio_eof_limits()),
     ] {
         let mut ts = Transport::new();
         ts.tables(&[(0x06, PID, descriptors)], 0);
@@ -229,7 +224,7 @@ fn requires_dvb_signalling_and_a_complete_core_frame() {
     let mut ts = Transport::new();
     ts.tables(&[(0x06, PID, DESCRIPTOR)], 0);
     ts.pes(PID, 0xbd, &BYTES[..FRAME - 1], Some(90_000), None);
-    let mut drive = Drive::new(&ts.bytes, limits(), 188, 4096);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 188, 4096);
     loop {
         match drive.next() {
             Ok(Some(Event::Other(_))) => (),
@@ -247,7 +242,7 @@ fn hd_descriptor_does_not_enable_the_core_only_lane() {
     let mut ts = Transport::new();
     ts.tables(&[(0x06, PID, hd)], 0);
     ts.pes(PID, 0xbd, &BYTES[..FRAME], Some(90_000), None);
-    let mut drive = Drive::new(&ts.bytes, limits(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 7, 1);
     let mut unsupported = false;
     while let Some(event) = drive.next().unwrap() {
         assert!(!matches!(event, Event::Packet(_)));
@@ -264,7 +259,7 @@ fn core_signalling_does_not_discard_an_extension_frame() {
     ts.tables(&[(0x06, PID, DESCRIPTOR)], 0);
     ts.pes(PID, 0xbd, &BYTES[..FRAME], Some(90_000), None);
     ts.pes(PID, 0xbd, &extension, None, None);
-    let mut drive = Drive::new(&ts.bytes, limits(), 7, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 7, 1);
     let mut frames = 0;
     loop {
         match drive.next() {
@@ -324,7 +319,7 @@ fn aligned_dts_hd_keeps_the_complete_unit_and_original_core() {
         assert!(ts.bytes[pes_at..].starts_with(&[0, 0, 1, 0xbd]));
         ts.bytes[pes_at + 6] |= 4;
         for (chunk, grant) in [(7, 1), (4096, 8192)] {
-            let mut drive = Drive::new(&ts.bytes, limits(), chunk, grant);
+            let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), chunk, grant);
             loop {
                 match drive.next() {
                     Ok(Some(Event::Packet(packet))) => {
@@ -372,7 +367,7 @@ fn extension_only_dts_hd_splits_one_pes_and_uses_static_timing() {
         ts.bytes[start + at + 6] |= 4;
     }
     for (chunk, grant) in [(7, 1), (4096, 8192)] {
-        let mut drive = Drive::new(&ts.bytes, limits(), chunk, grant);
+        let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), chunk, grant);
         let mut index = 0;
         while let Some(event) = drive.next().unwrap() {
             let Event::Packet(packet) = event else {
@@ -415,19 +410,22 @@ fn short_dts_hd_extension_keeps_truncation_and_original_bytes() {
     ts.pes(PID, 0xbd, &payload, Some(90_000), Some(89_900));
     ts.bytes[pes_at + 6] |= 4;
     for report in [false, true] {
-        let settings = ReaderLimits {
+        let settings = ReaderConfig {
             audio_eof_policy: if report {
-                AudioEofPolicy::ReportIncomplete
+                AudioEofPolicy::Report
             } else {
-                AudioEofPolicy::RejectIncomplete
+                AudioEofPolicy::Refuse
             },
-            ..limits()
+            ..audio_eof_limits()
         };
         let mut drive = Drive::new(&ts.bytes, settings, 7, 1);
         let mut fragment = false;
         loop {
             match drive.next() {
-                Ok(Some(Event::Other(ReaderEvent::IncompleteAudio(packet)))) => {
+                Ok(Some(Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    source: packet,
+                }))) => {
                     assert!(report && !fragment);
                     assert_eq!(packet.payload(), payload);
                     assert_eq!(packet.pts(), Some(90_000));
@@ -443,10 +441,10 @@ fn short_dts_hd_extension_keeps_truncation_and_original_bytes() {
     }
 }
 
-fn probe_limits() -> ReaderLimits {
-    ReaderLimits {
+fn probe_limits() -> ReaderConfig {
+    ReaderConfig {
         probe_unlabelled_dts_core: true,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     }
 }
 
@@ -462,7 +460,7 @@ fn automatic_core_probe_requires_two_envelopes_and_keeps_source_facts() {
         while let Some(event) = drive.next().unwrap() {
             match event {
                 Event::Other(ReaderEvent::Source(source)) => {
-                    if let TraceEvent::Pes(pes) = source.event() {
+                    if let SourceEventView::Pes(pes) = source.event() {
                         assert_eq!(pes.header.pts_raw33, Some(90_000));
                         assert_eq!(pes.header.dts_raw33, Some(89_000));
                         assert_eq!(pes.payload_len, 2 * FRAME);
@@ -524,7 +522,7 @@ fn automatic_core_probe_refuses_false_positives_and_ambiguous_routes() {
             match event {
                 Event::Packet(_) => panic!("an unsupported stream has no access units"),
                 Event::Other(ReaderEvent::Source(source))
-                    if matches!(source.event(), TraceEvent::Pes(_)) =>
+                    if matches!(source.event(), SourceEventView::Pes(_)) =>
                 {
                     source_pes += 1;
                 }
@@ -573,7 +571,7 @@ fn automatic_core_probe_fate_matches_explicit_selection() {
     for automatic in [false, true] {
         let mut drive = Drive::new(
             &bytes,
-            ReaderLimits {
+            ReaderConfig {
                 program: Some(1),
                 probe_unlabelled_dts_core: automatic,
                 unlabelled_dts_core: (!automatic).then_some(UnlabelledCore {
@@ -581,7 +579,7 @@ fn automatic_core_probe_fate_matches_explicit_selection() {
                     pid: PID,
                 }),
                 pcr_policy: PcrPolicy::IgnoreReservedBits,
-                ..ReaderLimits::default()
+                ..ReaderConfig::default()
             },
             4096,
             8192,
@@ -611,7 +609,7 @@ fn automatic_probe_keeps_explicit_selection_valid_for_split_initial_frames() {
     ts.pes(PID, 0xbd, &BYTES[7..2 * FRAME], None, None);
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
+        ReaderConfig {
             unlabelled_dts_core: Some(UnlabelledCore {
                 program: PROGRAM,
                 pid: PID,

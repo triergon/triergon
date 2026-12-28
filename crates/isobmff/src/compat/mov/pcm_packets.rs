@@ -1,26 +1,27 @@
-//! QuickTime version 0 PCM as FFmpeg's MOV demuxer delivers it: the stream entry
+//! QuickTime PCM from supported version 0, 1 and 2 sound entries: the stream entry
 //! (`PcmStream`), the packets of up to 1024 samples of one chunk (`PcmCursor`,
 //! `PcmPacket`) and their bytes (`PcmReader`). Each packet keeps the source
-//! descriptions, sample ordinals, byte ranges and one-tick decode clocks it covers.
+//! descriptions, byte ranges and one-tick decode clock it covers.
 //! Nothing here decodes audio.
 use crate::{
-    Access, CursorStatus, Limits, Next, Sample,
-    boxes::{BoxChildren, BoxView},
-    compat::mov::{clocks::MediaClock, view::StreamView},
-    fields,
+    Access, CursorStatus, Next, Sample,
+    boxes::BoxView,
+    compat::mov::{
+        clocks::MediaClock,
+        range_read::{self, RangeReadTexts, RangeReader},
+        view::StreamView,
+    },
     movie::TrackHeader,
     quicktime::PcmEncoding,
-    table::{
-        SampleCursor, SampleTable,
-        rows::{Offsets, Words},
-    },
+    table::{SampleCursor, SampleTable},
 };
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{
-    Budget, BudgetVec, Bytes, Error, InputCursor, InputToken, Result, SourceId, Step, WorkBudget,
+    Budget, Bytes, Error, InputCursor, InputToken, Result, SourceId, Step, WorkBudget,
 };
 
-/// Limits of a [`PcmCursor`]; passing one is `Error::Limit`.
+/// Bounds on a [`PcmCursor`]. The byte cap returns `Error::Limit`, the others
+/// `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct PcmLimits {
     /// Samples in the track's sample table.
@@ -42,37 +43,7 @@ impl Default for PcmLimits {
         }
     }
 }
-fn bounded(value: u64, maximum: u64) -> Result<()> {
-    if value > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
-    }
-    Ok(())
-}
-mod description;
-pub use description::PcmDescription;
-
-fn header_binding(header: &TrackHeader) -> Result<()> {
-    let raw = TrackHeader::parse(&header.raw_tkhd, &header.raw_mdhd, &header.raw_hdlr)?;
-    if (
-        raw.track_id,
-        raw.timescale,
-        raw.duration,
-        raw.handler,
-        raw.enabled,
-    ) != (
-        header.track_id,
-        header.timescale,
-        header.duration,
-        header.handler,
-        header.enabled,
-    ) {
-        return Err(Error::Invalid("PCM track header differs from raw source"));
-    }
-    Ok(())
-}
+use crate::quicktime::PcmDescription;
 
 /// A QuickTime PCM track as FFmpeg's MOV demuxer lists it, beside the track's first
 /// sound description.
@@ -92,7 +63,7 @@ impl PcmStream {
         table: &SampleTable,
         major_brand: Option<[u8; 4]>,
     ) -> Result<Self> {
-        header_binding(header)?;
+        header.require_source_fields("PCM track header differs from raw source")?;
         if major_brand != Some(*b"qt  ") {
             return Err(Error::Unsupported(
                 "PCM view needs the QuickTime major brand",
@@ -110,46 +81,15 @@ impl PcmStream {
             ));
         }
         let clock = MediaClock::from_source(header.time_base()?)?;
-        let b = header.raw_mdhd.payload();
-        let language_at = match fields::full(b)?.0 {
-            0 => 20,
-            1 => 32,
-            _ => return Err(Error::Unsupported("PCM mdhd version")),
-        };
-        let packed = fields::u16_at(b, language_at)?;
-        let mut language = [0; 3];
-        for (i, item) in language.iter_mut().enumerate() {
-            let word = (packed >> (10 - 5 * i)) & 31;
-            if !(1..=26).contains(&word) || packed & 0x8000 != 0 {
-                return Err(Error::Unsupported(
-                    "PCM media language other than a packed ISO code",
-                ));
-            }
-            *item = u8::try_from(word).map_err(|_| Error::Overflow)? + 0x60;
-        }
-        let b = header.raw_hdlr.payload();
-        if fields::u32_at(b, 4)? != 0 || fields::slice(b, 12, 12)? != [0; 12] {
-            return Err(Error::Unsupported(
-                "PCM handler with nonzero predefined or reserved fields",
-            ));
-        }
-        let tail = b.get(24..).ok_or(Error::Truncated)?;
-        if tail.len() > 256 {
-            return Err(Error::Limit {
-                requested: tail.len(),
-                maximum: 256,
-            });
-        }
-        let length = tail
-            .iter()
-            .position(|x| *x == 0)
-            .ok_or(Error::Unsupported("PCM handler name terminator"))?;
-        if !tail[..length].iter().all(u8::is_ascii) {
-            return Err(Error::Unsupported("PCM handler name not ASCII"));
-        }
-        let start = usize::from(header.raw_hdlr.header().header_size)
-            .checked_add(24)
-            .ok_or(Error::Overflow)?;
+        let packed = header.language_word("PCM mdhd version")?;
+        let language = crate::movie::packed_language(packed).ok_or(Error::Unsupported(
+            "PCM media language other than a packed ISO code",
+        ))?;
+        let handler_name = header.iso_handler_name(
+            "PCM handler with nonzero predefined or reserved fields",
+            "PCM handler name terminator",
+            "PCM handler name not ASCII",
+        )?;
         let end = entry.raw().bytes().len();
         Ok(Self {
             demux: StreamView {
@@ -164,10 +104,7 @@ impl PcmStream {
                 clock,
                 extradata: entry.raw().bytes().slice(end..end)?,
                 language,
-                handler_name: header
-                    .raw_hdlr
-                    .bytes()
-                    .slice(start..start.checked_add(length).ok_or(Error::Overflow)?)?,
+                handler_name,
                 vendor_id: Some([0; 4]),
             },
             initial,
@@ -187,17 +124,16 @@ impl PcmStream {
 /// One packet FFmpeg's MOV demuxer emits for QuickTime PCM: up to 1024 consecutive
 /// samples of one chunk. The demuxer reads it with the first description's frame
 /// size, so where a later description's frames differ, the bytes it reads can
-/// reach into another chunk; the source samples it covers are kept beside them.
+/// reach into another chunk; the range of the source samples it covers is kept
+/// beside them.
 #[derive(Clone, Debug)]
 pub struct PcmPacket {
     initial: PcmDescription,
     description: PcmDescription,
     raw_table: BoxView,
-    samples: Range<u64>,
     source_range: Range<u64>,
     demux_range: Range<u64>,
     media: Range<u64>,
-    ordinal: u64,
     dts: i64,
     duration: u32,
     pool: Budget,
@@ -217,10 +153,6 @@ impl PcmPacket {
     pub fn source_table(&self) -> &BoxView {
         &self.raw_table
     }
-    /// 1-based ordinals of the source samples the packet covers, end exclusive.
-    pub fn source_samples(&self) -> Range<u64> {
-        self.samples.clone()
-    }
     /// Absolute file offsets of those samples' bytes.
     pub fn source_range(&self) -> &Range<u64> {
         &self.source_range
@@ -230,10 +162,6 @@ impl PcmPacket {
     /// place in their chunk.
     pub fn demux_range(&self) -> &Range<u64> {
         &self.demux_range
-    }
-    /// 0-based position of the packet in the track's packets.
-    pub fn demux_ordinal(&self) -> u64 {
-        self.ordinal
     }
     /// Decode time in media ticks: the 0-based index of the first sample, each
     /// sample lasting one tick.
@@ -253,31 +181,15 @@ impl PcmPacket {
         1
     }
     fn bind(&self, input: &InputCursor) -> Result<()> {
-        bind(input, &self.pool, self.source, &self.generation)
+        crate::require_input_generation(
+            input,
+            &self.pool,
+            self.source,
+            self.generation.generation(),
+        )
     }
 }
 
-fn bind(
-    input: &InputCursor,
-    pool: &Budget,
-    source: SourceId,
-    generation: &InputToken,
-) -> Result<()> {
-    if !input.budget().same_pool(pool) {
-        return Err(Error::ForeignPool);
-    }
-    if input.source() != source {
-        return Err(Error::SourceMismatch);
-    }
-    let current = input.token();
-    if current.generation() != generation.generation() {
-        return Err(Error::StaleGeneration {
-            expected: generation.generation(),
-            received: current.generation(),
-        });
-    }
-    Ok(())
-}
 #[derive(Debug)]
 struct Group {
     count: u32,
@@ -288,15 +200,10 @@ struct Group {
     description: PcmDescription,
 }
 
-/// The chunk tables of a PCM track and where the packets have reached in them.
+/// The active PCM description and packet.
 #[derive(Debug)]
 struct Grouping {
-    stsc: Words,
-    offsets: Offsets,
-    chunk: u32,
-    stsc_row: u32,
-    chunk_left: u32,
-    chunk_used: u32,
+    description: PcmDescription,
     /// The packet being grouped, a source sample read for it, and a packet grouped
     /// but not yet taken.
     group: Option<Group>,
@@ -312,12 +219,7 @@ struct Grouping {
 )]
 #[derive(Debug)]
 enum PcmState {
-    /// Reading `stsc` and the chunk offsets among the `stbl` children.
-    Tables {
-        children: BoxChildren,
-        stsc: Option<Words>,
-        offsets: Option<Offsets>,
-    },
+    Setup,
     Packets(Grouping),
     Ended,
     Failed(Error),
@@ -363,8 +265,12 @@ impl<'a> PcmCursor<'a> {
         {
             return Err(Error::ForeignPool);
         }
-        bounded(table.sample_count(), limits.max_samples)?;
-        header_binding(header)?;
+        crate::require_count(
+            table.sample_count(),
+            limits.max_samples,
+            "PCM source sample count",
+        )?;
+        header.require_source_fields("PCM track header differs from raw source")?;
         if media.start > media.end {
             return Err(Error::Invalid("PCM media extent"));
         }
@@ -385,11 +291,7 @@ impl<'a> PcmCursor<'a> {
             generation: input.token(),
             source_done: 0,
             generated: 0,
-            state: PcmState::Tables {
-                children: table.raw().children(0, Limits::default())?,
-                stsc: None,
-                offsets: None,
-            },
+            state: PcmState::Setup,
         })
     }
     fn check(
@@ -398,7 +300,12 @@ impl<'a> PcmCursor<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        bind(input, &self.pool, self.source, &self.generation)?;
+        crate::require_input_generation(
+            input,
+            &self.pool,
+            self.source,
+            self.generation.generation(),
+        )?;
         input.read_into(&mut [], work, cancel)?;
         Ok(())
     }
@@ -441,54 +348,34 @@ impl<'a> PcmCursor<'a> {
                 return Ok(CursorStatus::Yield);
             }
             let grouping = match &mut self.state {
-                PcmState::Tables {
-                    children,
-                    stsc,
-                    offsets,
-                } => {
-                    let limits = Limits {
-                        max_records: self.limits.max_metadata_rows,
-                        ..Limits::default()
-                    };
-                    match children.poll(work)? {
-                        Next::Yield => return Ok(CursorStatus::Yield),
-                        Next::Item(raw) => match &raw.header().kind {
-                            b"stsc" => {
-                                if stsc.is_some() {
-                                    return Err(Error::Invalid("PCM duplicate stsc"));
-                                }
-                                *stsc = Some(Words::parse(raw, 12, limits)?);
-                            }
-                            b"stco" | b"co64" => {
-                                if offsets.is_some() {
-                                    return Err(Error::Invalid("PCM duplicate chunk offsets"));
-                                }
-                                *offsets = Some(Offsets::parse(raw, limits)?);
-                            }
-                            b"ctts" | b"stss" | b"stps" | b"sdtp" => {
-                                return Err(Error::Unsupported(
-                                    "PCM track with a composition or access table",
-                                ));
-                            }
-                            _ => (),
-                        },
-                        Next::End => {
-                            let (Some(stsc), Some(offsets)) = (stsc.take(), offsets.take()) else {
-                                return Err(Error::Invalid("PCM chunk tables absent"));
-                            };
-                            self.state = PcmState::Packets(Grouping {
-                                stsc,
-                                offsets,
-                                chunk: 0,
-                                stsc_row: 0,
-                                chunk_left: 0,
-                                chunk_used: 0,
-                                group: None,
-                                pending: None,
-                                ready: None,
-                            });
-                        }
+                PcmState::Setup => {
+                    if !work.try_charge(1) {
+                        return Ok(CursorStatus::Yield);
                     }
+                    let row_limit = self.limits.max_metadata_rows;
+                    let excessive = self
+                        .table
+                        .chunk_metadata_rows()
+                        .into_iter()
+                        .filter(|&(_, rows)| rows > row_limit)
+                        .min_by_key(|&(start, _)| start);
+                    let unsupported = self.table.first_clock_or_access_box();
+                    if let Some((start, rows)) = excessive
+                        && unsupported.is_none_or(|other| start < other)
+                    {
+                        crate::require_count(rows.into(), row_limit.into(), "table rows")?;
+                    }
+                    if unsupported.is_some() {
+                        return Err(Error::Unsupported(
+                            "PCM track with a composition or access table",
+                        ));
+                    }
+                    self.state = PcmState::Packets(Grouping {
+                        description: self.initial.clone(),
+                        group: None,
+                        pending: None,
+                        ready: None,
+                    });
                     continue;
                 }
                 PcmState::Packets(grouping) => grouping,
@@ -500,24 +387,53 @@ impl<'a> PcmCursor<'a> {
                     return Ok(CursorStatus::Yield);
                 }
                 if self.source_done == self.table.sample_count() {
-                    if grouping.chunk_left != 0 || grouping.chunk != grouping.offsets.table.count {
-                        return Err(Error::Invalid("PCM incomplete source chunk accounting"));
-                    }
                     self.state = PcmState::Ended;
                     return Ok(CursorStatus::End);
                 }
-                bounded(
+                crate::require_count(
                     self.generated.checked_add(1).ok_or(Error::Overflow)?,
                     self.limits.max_packets,
+                    "PCM packet count",
                 )?;
-                grouping.group = Some(grouping.start_group(
-                    self.header,
-                    self.table,
-                    &self.initial,
-                    &self.media,
-                    self.limits,
-                    self.source_done,
-                )?);
+                let chunk = self.source_cursor.next_chunk()?;
+                let count = chunk.left.min(1024);
+                if grouping.description.source().index != chunk.description {
+                    let at = usize::try_from(chunk.description - 1).map_err(|_| Error::Overflow)?;
+                    let entry = self
+                        .table
+                        .descriptions()
+                        .get(at)
+                        .ok_or(Error::Invalid("PCM description absent"))?;
+                    grouping.description = PcmDescription::parse(self.header, entry)?;
+                }
+                let width =
+                    u64::try_from(self.initial.frame_bytes()).map_err(|_| Error::Overflow)?;
+                let start = u64::from(chunk.used)
+                    .checked_mul(width)
+                    .and_then(|bytes| chunk.offset.checked_add(bytes))
+                    .ok_or(Error::Overflow)?;
+                let length = u64::from(count).checked_mul(width).ok_or(Error::Overflow)?;
+                if length > self.limits.max_packet_bytes as u64 {
+                    return Err(Error::Limit {
+                        // A length past the address space is still over the limit.
+                        requested: usize::try_from(length).unwrap_or(usize::MAX),
+                        maximum: self.limits.max_packet_bytes,
+                    });
+                }
+                let end = start.checked_add(length).ok_or(Error::Overflow)?;
+                if start < self.media.start || end > self.media.end {
+                    return Err(Error::Unsupported(
+                        "PCM packet read outside the media extent",
+                    ));
+                }
+                grouping.group = Some(Group {
+                    count,
+                    consumed: 0,
+                    first: self.source_done.checked_add(1).ok_or(Error::Overflow)?,
+                    source_range: 0..0,
+                    demux_range: start..end,
+                    description: grouping.description.clone(),
+                });
                 continue;
             };
             let sample = if let Some(sample) = grouping.pending.take() {
@@ -568,30 +484,19 @@ impl<'a> PcmCursor<'a> {
             else {
                 continue;
             };
-            grouping.chunk_left = grouping
-                .chunk_left
-                .checked_sub(group.count)
-                .ok_or(Error::Overflow)?;
-            grouping.chunk_used = grouping
-                .chunk_used
-                .checked_add(group.count)
-                .ok_or(Error::Overflow)?;
-            let ordinal = self.generated;
             self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
             grouping.ready = Some(PcmPacket {
                 initial: self.initial.clone(),
                 description: group.description,
                 raw_table: self.table.raw().clone(),
-                samples: group.first..expected.checked_add(1).ok_or(Error::Overflow)?,
                 source_range: group.source_range,
                 demux_range: group.demux_range,
                 media: self.media.clone(),
-                ordinal,
                 dts: i64::try_from(group.first - 1).map_err(|_| Error::Overflow)?,
                 duration: group.count,
                 pool: self.pool.clone(),
                 source: self.source,
-                generation: self.generation.clone(),
+                generation: self.generation,
             });
             return Ok(CursorStatus::Ready);
         }
@@ -605,91 +510,15 @@ impl<'a> PcmCursor<'a> {
         if let PcmState::Failed(error) = self.state {
             return Err(error);
         }
-        let result = (|| {
-            self.check(input, &mut WorkBudget::new(0), cancel)?;
-            match &mut self.state {
-                PcmState::Packets(grouping) => grouping.ready.take(),
-                _ => None,
-            }
-            .ok_or(Error::Invalid("PCM packet not ready"))
-        })();
-        result.map_err(|e| self.poison(e))
+        self.take_ready(input, cancel).map_err(|e| self.poison(e))
     }
-}
-
-impl Grouping {
-    /// The next packet's group: up to 1024 samples of the current chunk, or of the next
-    /// chunk once it is used up.
-    fn start_group(
-        &mut self,
-        header: &TrackHeader,
-        table: &SampleTable,
-        initial: &PcmDescription,
-        media: &Range<u64>,
-        limits: PcmLimits,
-        source_done: u64,
-    ) -> Result<Group> {
-        if self.chunk_left == 0 {
-            if self.chunk >= self.offsets.table.count {
-                return Err(Error::Invalid("PCM chunk count exhausted"));
-            }
-            self.chunk = self.chunk.checked_add(1).ok_or(Error::Overflow)?;
-            let next = self.stsc_row.checked_add(1).ok_or(Error::Overflow)?;
-            if next < self.stsc.count && self.stsc.word(next, 0)? == self.chunk {
-                self.stsc_row = next;
-            }
-            self.chunk_left = self.stsc.word(self.stsc_row, 4)?;
-            self.chunk_used = 0;
+    fn take_ready(&mut self, input: &mut InputCursor, cancel: &AtomicBool) -> Result<PcmPacket> {
+        self.check(input, &mut WorkBudget::new(0), cancel)?;
+        match &mut self.state {
+            PcmState::Packets(grouping) => grouping.ready.take(),
+            _ => None,
         }
-        let count = self.chunk_left.min(1024);
-        if count == 0 {
-            return Err(Error::Invalid("PCM empty chunk group"));
-        }
-        let index = self.stsc.word(self.stsc_row, 8)?;
-        let entry = table
-            .descriptions()
-            .get(
-                usize::try_from(
-                    index
-                        .checked_sub(1)
-                        .ok_or(Error::Invalid("PCM zero description"))?,
-                )
-                .map_err(|_| Error::Overflow)?,
-            )
-            .ok_or(Error::Invalid("PCM description absent"))?;
-        let description = PcmDescription::parse(header, entry)?;
-        let initial_bytes = u64::try_from(initial.frame_bytes()).map_err(|_| Error::Overflow)?;
-        let start = self
-            .offsets
-            .get(self.chunk - 1)?
-            .checked_add(
-                u64::from(self.chunk_used)
-                    .checked_mul(initial_bytes)
-                    .ok_or(Error::Overflow)?,
-            )
-            .ok_or(Error::Overflow)?;
-        let length = u64::from(count)
-            .checked_mul(initial_bytes)
-            .ok_or(Error::Overflow)?;
-        bounded(
-            length,
-            u64::try_from(limits.max_packet_bytes).map_err(|_| Error::Overflow)?,
-        )?;
-        let end = start.checked_add(length).ok_or(Error::Overflow)?;
-        // This bounded view does not guess a short demux request outside media.
-        if start < media.start || end > media.end {
-            return Err(Error::Unsupported(
-                "PCM packet read outside the media extent",
-            ));
-        }
-        Ok(Group {
-            count,
-            consumed: 0,
-            first: source_done.checked_add(1).ok_or(Error::Overflow)?,
-            source_range: 0..0,
-            demux_range: start..end,
-            description,
-        })
+        .ok_or(Error::Invalid("PCM packet not ready"))
     }
 }
 
@@ -698,13 +527,6 @@ impl Grouping {
 pub struct PcmPayload {
     plan: PcmPacket,
     payload: Bytes,
-    #[expect(dead_code, reason = "Debug identifies the source of the payload")]
-    source: SourceId,
-    #[expect(
-        dead_code,
-        reason = "Debug identifies the input transaction of the payload"
-    )]
-    token: InputToken,
 }
 impl PcmPayload {
     /// Packet metadata and the absolute byte range that produced this payload.
@@ -723,12 +545,7 @@ impl PcmPayload {
 #[derive(Debug)]
 pub struct PcmReader {
     plan: PcmPacket,
-    token: InputToken,
-    position: u64,
-    length: usize,
-    buffer: Option<BudgetVec<u8>>,
-    freeze_paid: bool,
-    failed: Option<Error>,
+    reader: RangeReader,
 }
 impl PcmReader {
     /// Requests `plan`'s bytes from `input`. `Error::Limit` past `maximum_packet`
@@ -738,8 +555,7 @@ impl PcmReader {
     pub fn new(input: &mut InputCursor, plan: PcmPacket, maximum_packet: usize) -> Result<Self> {
         plan.bind(input)?;
         let range = &plan.demux_range;
-        let length = usize::try_from(range.end.checked_sub(range.start).ok_or(Error::Overflow)?)
-            .map_err(|_| Error::Overflow)?;
+        let length = range_read::length(range)?;
         if length > maximum_packet {
             return Err(Error::Limit {
                 requested: length,
@@ -756,17 +572,13 @@ impl PcmReader {
         if range.end > physical || !input.capabilities().random_access {
             return Err(Error::Unsupported("PCM physical source availability"));
         }
-        let mut buffer = BudgetVec::new(input.budget());
-        buffer.try_reserve_exact(length)?;
-        input.request_range(range.start)?;
+        let texts = RangeReadTexts {
+            moved: "PCM physical input moved outside reader",
+            finished: "PCM physical reader finished",
+        };
         Ok(Self {
-            token: input.token(),
-            position: range.start,
-            length,
+            reader: RangeReader::new(input, range, texts)?,
             plan,
-            buffer: Some(buffer),
-            freeze_paid: false,
-            failed: None,
         })
     }
     /// Advances the read; `Ready` with the payload. `Error::Truncated` when the
@@ -777,77 +589,10 @@ impl PcmReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<PcmPayload>> {
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        let result = self.inner(input, work, cancel);
-        if let Err(error) = result
-            && !matches!(error, Error::Backpressure { .. })
-        {
-            self.buffer = None;
-            self.failed = Some(error);
-        }
-        result
-    }
-    fn inner(
-        &mut self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Step<PcmPayload>> {
-        self.plan.bind(input)?;
-        let current = input.token();
-        if current != self.token {
-            return Err(Error::StaleRequest {
-                expected: self.token.request(),
-                received: current.request(),
-            });
-        }
-        if input.position() != self.position {
-            return Err(Error::Invalid("PCM physical input moved outside reader"));
-        }
-        input.read_into(&mut [], work, cancel)?;
-        if work.remaining() == 0 {
-            return Ok(Step::Yield);
-        }
-        let length = self.length;
-        loop {
-            let full = self
-                .buffer
-                .as_ref()
-                .is_some_and(|buffer| buffer.len() == length);
-            if full && !self.freeze_paid {
-                if !work.try_charge(1) {
-                    return Ok(Step::Yield);
-                }
-                self.freeze_paid = true;
-            }
-            if let Some(buffer) = self.buffer.take_if(|buffer| buffer.len() == length) {
-                let payload = match buffer.freeze() {
-                    Ok(b) => b,
-                    Err(failure) => {
-                        self.buffer = Some(failure.value);
-                        return Err(failure.error);
-                    }
-                };
-                return Ok(Step::Ready(PcmPayload {
-                    plan: self.plan.clone(),
-                    payload,
-                    source: input.source(),
-                    token: self.token.clone(),
-                }));
-            }
-            let buffer = self
-                .buffer
-                .as_mut()
-                .ok_or(Error::Invalid("PCM physical reader finished"))?;
-            let remaining = length - buffer.len();
-            match input.read_append(buffer, remaining, work, cancel)? {
-                Step::Ready(_) => self.position = input.position(),
-                Step::NeedInput(r) => return Ok(Step::NeedInput(r)),
-                Step::Yield => return Ok(Step::Yield),
-                Step::End(_) => return Err(Error::Truncated),
-            }
-        }
+        let Self { plan, reader } = self;
+        reader.poll(input, &plan.pool, work, cancel, |payload| PcmPayload {
+            plan: plan.clone(),
+            payload,
+        })
     }
 }

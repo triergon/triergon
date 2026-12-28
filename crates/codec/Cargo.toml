@@ -13,6 +13,7 @@ reference-trace = []
 
 [dependencies]
 triergon-core = { path = "../core" }
+triergon-framing = { path = "../framing" }
 triergon-pixel = { path = "../pixel" }
 
 [lints]

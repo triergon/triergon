@@ -163,7 +163,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
             return Err(format!("nothing to write: the profile decodes {table}"));
         }
         Committed::CodePage { table, as_itself } => {
-            let committed = files::read(&root.join(TABLES).join(table))?;
+            let committed = files::read(root.join(TABLES).join(table))?;
             if !beyond_ascii_equal(&tables.records, &committed, as_itself) {
                 differ.push(table);
             }

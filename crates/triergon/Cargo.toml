@@ -42,7 +42,7 @@ triergon-shape = { path = "../shape", optional = true }
 # Plain `cargo test -p triergon` builds the full playback example. MPEG-TS stays off, so
 # that it also tests the refusal of a reader feature that is not enabled; the workspace
 # tests enable it.
-triergon = { path = ".", default-features = false, features = ["isobmff", "ogg", "elementary", "playback", "codecs", "render"] }
+triergon = { path = ".", default-features = false, features = ["isobmff", "ogg", "elementary", "codecs", "render"] }
 triergon-bitstream = { path = "../bitstream" }
 
 [features]
@@ -72,4 +72,4 @@ workspace = true
 
 [[example]]
 name = "play"
-required-features = ["playback", "matroska", "codecs", "render"]
+required-features = ["matroska", "codecs", "render"]

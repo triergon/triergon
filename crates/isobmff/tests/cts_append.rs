@@ -8,7 +8,6 @@ use triergon_isobmff::{
     CursorStatus, Next,
     compat::mov::{
         clock::ClockOrigin,
-        packets::DemuxProfile,
         seek::{IndexCursor, IndexLimits},
     },
     interleave::{SourceTrack, TrackSampleCursor},
@@ -70,14 +69,8 @@ fn check(bytes: &[u8], positions: [i64; 6], distances: [i32; 6]) {
     for quantum in [1, 4096] {
         let baseline = pool.used();
         let cancel = AtomicBool::new(false);
-        let mut cursor = IndexCursor::new_complete_source(
-            &pool,
-            tracks[0],
-            &movie.media,
-            IndexLimits::default(),
-            DemuxProfile::NoParseNoFillin,
-        )
-        .unwrap();
+        let mut cursor =
+            IndexCursor::new(&pool, tracks[0], &movie.media, IndexLimits::default(), None).unwrap();
         assert_eq!(
             cursor.poll(&mut WorkBudget::new(0), &cancel).unwrap(),
             CursorStatus::Yield

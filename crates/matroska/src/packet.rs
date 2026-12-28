@@ -92,14 +92,7 @@ impl PacketFields {
         let (pts_ns, duration_ns) = if timing.duration_ticks.is_none() {
             // The block time and track default are already integral nanoseconds.
             let base = timing.source_base_ns()?;
-            let pts = match (timing.frame, timing.default_duration_ns) {
-                (0, _) => Some(base),
-                (frame, Some(duration)) if duration != 0 => Some(
-                    base.checked_add(i128::from(duration) * i128::from(frame))
-                        .ok_or(Error::Overflow)?,
-                ),
-                _ => None,
-            };
+            let pts = timing.integral_frame_pts(base)?;
             (
                 pts.map(i64::try_from)
                     .transpose()

@@ -1,11 +1,11 @@
 //! Writing one page as an ASS event line in the configured format.
 
-use super::Format;
 use super::ass::{self, Alignment};
 use super::grid::{self, Grid};
 use super::out::Out;
 use super::settings::Settings;
 use super::text;
+use super::{Format, Options};
 use crate::teletext::charset::{CharacterSet, G0, G2, NationalSubset};
 use crate::teletext::display::{Charsets, Display, Style};
 use crate::teletext::page::Page;
@@ -16,20 +16,20 @@ use triergon_core::Result;
 pub(super) struct Writer {
     pub(super) format: Format,
     /// The default character set designation.
-    pub(super) region: u8,
-    pub(super) chop_top: bool,
-    pub(super) chop_spaces: bool,
+    region: u8,
+    chop_top: bool,
+    chop_spaces: bool,
     read_order: u32,
     alignment: Alignment,
 }
 
 impl Writer {
-    pub(super) fn new(format: Format, region: u8, chop_top: bool, chop_spaces: bool) -> Self {
+    pub(super) fn new(options: &Options) -> Self {
         Self {
-            format,
-            region,
-            chop_top,
-            chop_spaces,
+            format: options.format,
+            region: options.default_region.unwrap_or(16),
+            chop_top: options.chop_top,
+            chop_spaces: options.chop_spaces,
             read_order: 0,
             alignment: Alignment::default(),
         }
@@ -43,7 +43,7 @@ impl Writer {
         page: &Page,
         presentations: &Presentations,
         subtitle: bool,
-        out: &mut Out<'_>,
+        out: &mut Out,
     ) -> Result<()> {
         let settings = Settings::of(presentations);
         let designations = settings.designations;
@@ -52,7 +52,7 @@ impl Writer {
         let primary = character_set(default, national);
         // Without X/28 or M/29 the escape code switches to designation 0.
         let secondary = character_set(designations.map_or(0, |d| d.second), national);
-        let start = grid::header_start(page.header.page.hex(), page.header.subcode.0);
+        let start = grid::header_start(page.header.page, page.header.subcode);
         let style = Style {
             charsets: Charsets { primary, secondary },
             remapping: settings.remapping,
@@ -87,7 +87,7 @@ impl Writer {
         if written {
             self.read_order += 1;
         } else {
-            out.0.clear();
+            out.clear();
         }
         Ok(())
     }

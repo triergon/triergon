@@ -287,9 +287,7 @@ fn input_starvation_generation_pool_and_cancel_are_explicit() {
     let bytes = Bytes::copy_from_slice(&pool, &[2, 0x65, 0x80]).unwrap();
     let foreign_bytes = Bytes::copy_from_slice(&foreign, &[2, 0x65, 0x80]).unwrap();
     assert_eq!(
-        parser.provide(
-            &InputWindow::new(request.source, request.token.clone(), 0, foreign_bytes).unwrap()
-        ),
+        parser.provide(&InputWindow::new(request.source, request.token, 0, foreign_bytes).unwrap()),
         Err(Error::ForeignPool)
     );
     assert!(matches!(
@@ -298,13 +296,8 @@ fn input_starvation_generation_pool_and_cancel_are_explicit() {
         ),
         Err(Error::StaleGeneration { .. })
     ));
-    let empty = InputWindow::new(
-        request.source,
-        request.token.clone(),
-        0,
-        bytes.slice(0..0).unwrap(),
-    )
-    .unwrap();
+    let empty =
+        InputWindow::new(request.source, request.token, 0, bytes.slice(0..0).unwrap()).unwrap();
     parser.provide(&empty).unwrap();
     assert!(matches!(
         parser
@@ -314,7 +307,7 @@ fn input_starvation_generation_pool_and_cancel_are_explicit() {
     ));
     assert_eq!(parser.position(), 0);
     parser
-        .provide(&InputWindow::new(request.source, request.token.clone(), 0, bytes).unwrap())
+        .provide(&InputWindow::new(request.source, request.token, 0, bytes).unwrap())
         .unwrap();
     assert!(matches!(
         parser
@@ -617,7 +610,7 @@ fn size_padding_count_and_configuration_limits_are_hard() {
     policy.maximum_parameter_sets = 1;
     assert!(matches!(
         parse_config(&pool, Codec::Avc, data.clone(), policy),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("Annex B parameter set count"))
     ));
     policy = config_limits();
     policy.maximum_source_bytes = data.len() - 1;
@@ -780,10 +773,7 @@ fn unit_count_limit_does_not_erase_previously_emitted_output() {
         parser
             .step(&mut WorkBudget::new(100), &AtomicBool::new(false))
             .unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("Annex B NAL unit count")
     );
     assert_eq!(first.bytes().as_ref(), &[0x67, 0x80]);
 }

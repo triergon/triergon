@@ -4,9 +4,9 @@
 //! box and the baseline shear.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use triergon_core::{Budget, BudgetVec, Result, WorkBudget, round_ties_even_i32};
-use triergon_raster::compat::libass::float_max;
-use triergon_raster::{Vector, pixels_26_6};
+use triergon_core::ordered_max;
+use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
+use triergon_raster::{Vector, pixels_26_6, round_ties_even_i32};
 use triergon_shape::bidi::Level;
 
 use super::fonts::Library;
@@ -15,13 +15,12 @@ use super::geometry::{Geometry, Scales};
 use super::outlines::{GlyphKey, KeptOutline, Outlines};
 use super::shaping::{Shaped, ShapedGlyph, Shaping};
 use super::text::{Char, Evaluated, Text};
-use super::wrap::{Lines, WrapText, Wrapping};
+use super::wrap::{Lines, Wrapping};
 use crate::{
-    EventState, HAlign, Justify, Karaoke, KaraokeGlyph, KaraokeMark, Limits, Margins, Rgba,
+    Colours, EventState, HAlign, Justify, Karaoke, KaraokeGlyph, KaraokeMark, Limits, Margins,
     Syllables,
 };
 
-/// An outline and how it is scaled to the frame.
 #[derive(Clone, Debug)]
 pub(super) struct ScaledOutline {
     pub(super) value: KeptOutline,
@@ -31,7 +30,6 @@ pub(super) struct ScaledOutline {
     pub(super) offset_y: f64,
 }
 
-/// A glyph laid out.
 #[derive(Clone, Debug)]
 pub(super) struct LaidGlyph {
     /// What it draws; `None` when its outline cannot be built.
@@ -48,8 +46,6 @@ pub(super) struct LaidGlyph {
     pub(super) pos: Vector,
 }
 
-/// A character's karaoke at the event's time, as its syllable
-/// ([`Syllables`]) times it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Timing {
     pub(super) effect: Option<Karaoke>,
@@ -60,7 +56,6 @@ pub(super) struct Timing {
 }
 
 impl Timing {
-    /// The timing of a character outside every syllable: its tags'.
     pub(super) fn untimed(mark: KaraokeMark) -> Self {
         Self {
             effect: mark.kind,
@@ -70,15 +65,14 @@ impl Timing {
     }
 
     /// `colours`, the primary and secondary traded when they trade places.
-    pub(super) fn colours(&self, mut colours: [Rgba; 4]) -> [Rgba; 4] {
+    pub(super) fn colours(&self, mut colours: Colours) -> Colours {
         if self.swap_colours {
-            colours.swap(0, 1);
+            std::mem::swap(&mut colours.primary, &mut colours.secondary);
         }
         colours
     }
 }
 
-/// A character laid out.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LaidChar {
     pub(super) shows: Shows,
@@ -87,7 +81,6 @@ pub(super) struct LaidChar {
     pub(super) karaoke: Timing,
 }
 
-/// Whether a laid-out character shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shows {
     /// Shaping gave it no glyph, or trimming hid it: it takes no space.
@@ -99,7 +92,6 @@ pub(super) enum Shows {
 }
 
 impl Shows {
-    /// It takes space on its line.
     pub(super) fn is_shown(self) -> bool {
         self != Self::Hidden
     }
@@ -114,7 +106,6 @@ pub(super) struct TextBox {
     pub(super) y_max: f64,
 }
 
-/// What layout reads: an evaluated event and its shaping.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Input<'a, 's> {
     pub(super) text: &'a Text,
@@ -123,7 +114,6 @@ pub(super) struct Input<'a, 's> {
     pub(super) shaping: &'a Shaping<'s>,
 }
 
-/// Where glyphs come from: fonts, outlines and the script's limits.
 #[derive(Debug)]
 pub(super) struct Sources<'a> {
     pub(super) library: &'a Library,
@@ -131,7 +121,6 @@ pub(super) struct Sources<'a> {
     pub(super) limits: &'a Limits,
 }
 
-/// What an event is laid out in.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Room<'a> {
     pub(super) geometry: &'a Geometry<'a>,
@@ -142,16 +131,13 @@ pub(super) struct Room<'a> {
     pub(super) elapsed: i64,
 }
 
-/// A laid-out event: what the next stage places in the frame. Laid out
-/// again for each event, into the same storage.
+/// Reusable layout storage for one event.
 #[derive(Debug)]
 pub(super) struct Layout {
-    /// Each character's layout, in text order.
     pub(super) chars: BudgetVec<LaidChar>,
     /// Each glyph's, as [`Shaped::glyphs`] holds them.
     pub(super) glyphs: BudgetVec<LaidGlyph>,
     pub(super) lines: Lines,
-    /// The text box in pre-aspect pixels.
     pub(super) text_box: TextBox,
     /// Each cluster's advance, with the italic correction and letter
     /// spacing.
@@ -160,7 +146,6 @@ pub(super) struct Layout {
     pens: BudgetVec<i32>,
     karaoke: BudgetVec<KaraokeGlyph>,
     levels: BudgetVec<Level>,
-    /// The character shown at each position.
     order: BudgetVec<u32>,
 }
 
@@ -179,12 +164,10 @@ impl Layout {
         }
     }
 
-    /// Lets go of the last event's outlines.
     pub(super) fn release(&mut self) {
         self.glyphs.clear();
     }
 
-    /// Lays out `input`, from its outlines to the baseline shear.
     pub(super) fn lay_out(
         &mut self,
         input: &Input<'_, '_>,
@@ -233,7 +216,6 @@ impl Layout {
         self.fit()
     }
 
-    /// Gives back what the stores hold beyond this event's needs.
     fn fit(&mut self) -> Result<()> {
         super::fit(&mut self.chars)?;
         super::fit(&mut self.glyphs)?;
@@ -245,8 +227,6 @@ impl Layout {
         self.lines.fit()
     }
 
-    /// Every glyph's outline, box, advance (for drawings) and ascent and
-    /// descent at its scale, cluster by cluster.
     fn measure_glyphs(
         &mut self,
         input: &Input<'_, '_>,
@@ -261,16 +241,14 @@ impl Layout {
             for glyph in shaped.glyphs(cluster) {
                 let face = usize::from(cluster.face);
                 let laid = measure_glyph(input, c, face, glyph, &mut sources, room, work)?;
-                self.glyphs.try_push(laid).map_err(|e| e.error)?;
+                self.glyphs.try_push(laid)?;
             }
         }
         Ok(())
     }
 
-    /// Each cluster's advance: as shaped, or a drawing's width; widened
-    /// after italic text that gives way to upright text to the box of the
-    /// last glyph with a width (the italic correction); and letter spacing.
-    /// Then each character's pen position on one unbroken line.
+    /// Applies spacing and extends the italic cluster before upright text
+    /// to its ink edge. Pens advance on one unbroken line.
     fn measure_clusters(&mut self, text: &Text, shaped: &Shaped) -> Result<()> {
         let chars = text.chars();
         let own = |i: usize| &self.glyphs[shaped.clusters[i].glyphs.start];
@@ -283,13 +261,13 @@ impl Layout {
             } else {
                 cluster.advance
             };
-            self.advances.try_push(advance).map_err(|e| e.error)?;
+            self.advances.try_push(advance)?;
         }
         let advances = self.advances.as_mut_slice();
         for i in 0..chars.len() {
             if i > 0 && italic(i - 1) && !italic(i) {
                 let mut back = i - 1;
-                while back > 0 && own(back).x_max - own(back).x_min == 0 && italic(back) {
+                while back > 0 && own(back).x_max == own(back).x_min && italic(back) {
                     back -= 1;
                 }
                 let x_max = own(back).x_max;
@@ -305,15 +283,13 @@ impl Layout {
         self.pens.try_reserve_exact(chars.len())?;
         let mut pen: i32 = 0;
         for advance in self.advances.iter() {
-            self.pens.try_push(pen).map_err(|e| e.error)?;
+            self.pens.try_push(pen)?;
             pen = pen.wrapping_add(advance.x);
         }
         Ok(())
     }
 
-    /// Each character's place in its line (shown, drawn, starting a run)
-    /// and its karaoke, timed by [`Syllables`] over its pen position on one
-    /// unbroken line.
+    /// Karaoke uses pen positions before line wrapping.
     fn lay_out_chars(&mut self, text: &Text, shaped: &Shaped, elapsed: i64) -> Result<()> {
         let chars = text.chars();
         self.karaoke.clear();
@@ -324,18 +300,16 @@ impl Layout {
         for line in self.lines.lines.iter() {
             for i in line.chars.clone() {
                 let c = &chars[i];
-                self.karaoke
-                    .try_push(KaraokeGlyph {
-                        starts_new_run: c.starts_run
-                            || line.shown.start == i
-                            || previous_shown == Some(i),
-                        mark: c.karaoke,
-                        skip: !(shaped.clusters[i].visible && line.shown.contains(&i)),
-                        x: self.pens[i],
-                        advance: self.glyphs[shaped.clusters[i].glyphs.start].advance.x,
-                        rotate_z: text.style(c).rotation[2],
-                    })
-                    .map_err(|e| e.error)?;
+                self.karaoke.try_push(KaraokeGlyph {
+                    starts_new_run: c.starts_run
+                        || line.shown.start == i
+                        || previous_shown == Some(i),
+                    mark: c.karaoke,
+                    skip: !(shaped.clusters[i].visible && line.shown.contains(&i)),
+                    x: self.pens[i],
+                    advance: self.glyphs[shaped.clusters[i].glyphs.start].advance.x,
+                    rotate_z: text.style(c).rotation[2],
+                })?;
             }
             previous_shown = Some(line.shown.start);
         }
@@ -359,13 +333,11 @@ impl Layout {
             } else {
                 Shows::Drawn
             };
-            self.chars
-                .try_push(LaidChar {
-                    shows,
-                    starts_run: k.starts_new_run,
-                    karaoke,
-                })
-                .map_err(|e| e.error)?;
+            self.chars.try_push(LaidChar {
+                shows,
+                starts_run: k.starts_new_run,
+                karaoke,
+            })?;
         }
         Ok(())
     }
@@ -430,7 +402,7 @@ impl Layout {
         max_text_width: f64,
     ) {
         let max_width = self.lines.lines.iter().fold(0.0, |max, line| {
-            float_max(max, self.line_width(text, line.chars.clone()))
+            ordered_max(max, self.line_width(text, line.chars.clone()))
         });
         for line in self.lines.lines.iter() {
             let width = self.line_width(text, line.chars.clone());
@@ -463,7 +435,8 @@ impl Layout {
 
     /// The shown characters' extent, and the lines'.
     fn measure_text_box(&self, shaped: &Shaped) -> TextBox {
-        let y_min = -self.lines.first().asc;
+        let y_min = -self.lines.lines[0].asc;
+        // The start values remain where no character is shown, as in libass.
         let (mut x_min, mut x_max) = (32000.0_f64, -32000.0_f64);
         for ((laid, cluster), advance) in self
             .chars
@@ -518,7 +491,7 @@ impl Layout {
 }
 
 /// An event's characters on one unbroken line, as wrapping reads them.
-struct Unbroken<'a> {
+pub(super) struct Unbroken<'a> {
     text: &'a Text,
     shaped: &'a Shaped,
     glyphs: &'a [LaidGlyph],
@@ -530,23 +503,23 @@ impl Unbroken<'_> {
     fn own(&self, i: usize) -> &LaidGlyph {
         &self.glyphs[self.shaped.clusters[i].glyphs.start]
     }
-}
 
-impl WrapText for Unbroken<'_> {
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.pens.len()
     }
 
-    fn symbol(&self, i: usize) -> u32 {
+    pub(super) fn symbol(&self, i: usize) -> u32 {
         self.text.chars()[i].symbol
     }
 
-    fn extent(&self, i: usize) -> (i32, i32) {
+    /// The left and right of the character’s glyph at its pen position, in 26.6.
+    pub(super) fn extent(&self, i: usize) -> (i32, i32) {
         let (own, pen) = (self.own(i), self.pens[i]);
         (own.x_min.wrapping_add(pen), own.x_max.wrapping_add(pen))
     }
 
-    fn metrics(&self, i: usize) -> (i32, i32, [f64; 2]) {
+    /// The ascent and descent of the character’s glyph in 26.6, and its border.
+    pub(super) fn metrics(&self, i: usize) -> (i32, i32, [f64; 2]) {
         let own = self.own(i);
         let border = self.text.style(&self.text.chars()[i]).border;
         (own.asc, own.desc, border)
@@ -595,7 +568,7 @@ fn measure_glyph(
         let Some(value) = sources.outlines.drawing(&drawing, sources.limits, work)? else {
             return Ok(unmeasured);
         };
-        let w = drawing.pixel_scale();
+        let w = crate::drawing_scale(drawing.scale);
         let scale = [
             style.scale[0] * w * room.scales.screen[0] / room.geometry.par,
             style.scale[1] * w * room.scales.screen[1],

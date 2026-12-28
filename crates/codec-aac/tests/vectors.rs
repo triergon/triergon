@@ -6,6 +6,7 @@
 //! (`<name>.f32`, made by `ffmpeg -f aac -i X -f f32le -c:a pcm_f32le`) the numeric
 //! rules are applied to the vectors listed in `NUMERIC` (core, SBR and PS).
 use std::path::PathBuf;
+use triergon_codec_aac::compat::ffmpeg::Policy;
 use triergon_codec_aac::{AudioFrame, Decoder, adts};
 use triergon_harness_protocol::test_report::skipped;
 
@@ -30,7 +31,7 @@ fn decode_file(data: &[u8]) -> Decoded {
             | (data[9] as usize & 0x7f);
         pos = 10 + sz;
     }
-    let mut d = Decoder::new();
+    let mut d = Decoder::new().with_policy(Policy::Reference);
     let mut f = AudioFrame::default();
     let mut out = Decoded {
         rate: 0,

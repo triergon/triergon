@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
-use triergon_core::container::{CodecId, MediaKind, TrackId, TrackInfo};
+use triergon_core::container::{CodecId, ColourDescription, MediaKind, TrackId, TrackInfo};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Charged, Error, Reservation, Rounding, Time, TimeBase, WorkBudget,
 };
@@ -21,10 +21,8 @@ use triergon_isobmff::{
     boxes::BoxView,
     compat::mov::{
         clock::{MediaClock, SourceTimeBase},
-        edits::FragmentAacTrimJob,
-        packets::{
-            DemuxProfile, DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, StreamView,
-        },
+        edits::{EncodedEditPlan, FragmentAacTrimJob},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, StreamView},
     },
     config::{ConfigurationLimits, EntryConfiguration, codec_id},
     interleave::{PhysicalInterleaveLimits, PhysicalSampleCursor, SourceTrack},
@@ -34,6 +32,35 @@ use triergon_isobmff::{
 fn push<T>(v: &mut BudgetVec<T>, x: T) -> Result<()> {
     v.try_push(x).map_err(|e| e.error)
 }
+fn demux_track<'a>(
+    movie: &Movie,
+    track: &'a super::open::MovieTrack,
+    media_base: TimeBase,
+) -> Result<DemuxTrack<'a>> {
+    Ok(DemuxTrack {
+        track_id: track.header().track_id,
+        table: track.table(),
+        fragments: track.fragments(),
+        media_base,
+        edits: track
+            .edits()
+            .map(|edits| Ok::<_, Error>((edits, movie.header().time_base()?)))
+            .transpose()?,
+    })
+}
+
+fn retain_edits(
+    pool: &Budget,
+    plans: &[Option<EncodedEditPlan>],
+) -> Result<BudgetVec<Option<EncodedEditPlan>>> {
+    let mut retained = BudgetVec::new(pool);
+    retained.try_reserve_exact(plans.len())?;
+    for plan in plans {
+        push(&mut retained, plan.clone())?;
+    }
+    Ok(retained)
+}
+
 /// Which packets a plan delivers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlanView {
@@ -92,17 +119,10 @@ pub struct TrackMetadata {
     /// The handler type, such as `vide` or `soun`.
     pub handler: [u8; 4],
     pub(crate) enabled: bool,
-    #[expect(dead_code, reason = "preserve the charged box and its debug view")]
-    raw_tkhd: BoxView,
     /// The media header box.
     pub raw_mdhd: BoxView,
-    #[expect(dead_code, reason = "preserve the charged box and its debug view")]
-    raw_hdlr: BoxView,
-    #[expect(dead_code, reason = "preserve the charged box and its debug view")]
-    raw_table: BoxView,
+    #[cfg(feature = "reference-trace")]
     raw_edits: Option<BoxView>,
-    #[expect(dead_code, reason = "preserve the charged box and its debug view")]
-    raw_dref: BoxView,
     /// The track as the demux view reads it, or why the demux view leaves it out.
     pub demux_stream: std::result::Result<StreamView, Error>,
     _charge: Reservation,
@@ -136,9 +156,8 @@ pub struct Mp4Configuration {
 }
 /// One track of a plan.
 #[derive(Debug)]
-// The compiler's order, held by `repr(C)`; the decode end takes the bytes the boxed
-// identity leaves, so that no other field moves.
-#[repr(C)]
+// Putting identity in TrackMetadata raises gated counts by up to 0.46%.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct PlanTrack {
     edits: Option<EditList>,
     pub(crate) descriptions: BudgetVec<SampleDescription>,
@@ -157,8 +176,14 @@ pub struct PlanTrack {
 
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<PlanTrack>() <= 176);
+#[cfg(all(target_arch = "arm", target_os = "linux"))]
+const _: () = assert!(size_of::<PlanTrack>() <= 136);
 
 impl PlanTrack {
+    pub(crate) fn is_enabled_video(&self) -> bool {
+        self.snapshot.enabled && iso::media_kind(&self.snapshot.handler) == MediaKind::Video
+    }
+
     fn first_description(&self) -> Option<&SampleDescription> {
         self.descriptions.as_slice().first()
     }
@@ -208,6 +233,11 @@ impl TrackInfo for PlanTrack {
             _ => &[],
         }
     }
+    fn colour(&self) -> Option<ColourDescription> {
+        self.identity
+            .as_ref()
+            .and_then(|identity| identity.colour())
+    }
 }
 /// One sample of a track, in the plan's order.
 #[derive(Clone, Debug)]
@@ -231,7 +261,7 @@ impl SourceRow {
 /// ```
 #[derive(Debug)]
 // Fields in the order the compiler chose for them, held by `repr(C)`.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct PreparedMp4 {
     /// A single track's first sample declared at or beyond the end of the media
     /// read while indexing. Only the physical end of the source shows whether it
@@ -250,8 +280,7 @@ pub struct PreparedMp4 {
     pub(crate) tracks: BudgetVec<PlanTrack>,
     pub(crate) media: BudgetVec<Range<u64>>,
     pub(crate) media_cache: BudgetVec<CachedMedia>,
-    pub(crate) raw_roots: BudgetVec<BoxView>,
-    pub(crate) encoded_edits: Option<BudgetVec<Option<iso::compat::mov::edits::EncodedEditPlan>>>,
+    pub(crate) encoded_edits: Option<BudgetVec<Option<EncodedEditPlan>>>,
     pub(crate) pool: Budget,
     pub(crate) source: triergon_core::SourceId,
     pub(crate) opening_generation: u64,
@@ -268,6 +297,8 @@ pub struct PreparedMp4 {
 
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<PreparedMp4>() <= 672);
+#[cfg(all(target_arch = "arm", target_os = "linux"))]
+const _: () = assert!(size_of::<PreparedMp4>() <= 440);
 
 impl PreparedMp4 {
     pub(crate) fn cached_payload(&self, range: &Range<u64>) -> Result<Option<Bytes>> {
@@ -397,11 +428,16 @@ impl PreparedMp4 {
     }
     /// The plan track with ID `id`. Fails with `Invalid` for an unknown ID.
     pub fn track(&self, id: u32) -> Result<&PlanTrack> {
-        self.tracks
-            .as_slice()
-            .iter()
-            .find(|t| t.snapshot.track_id == id)
+        self.track_index(id)
+            .map(|index| &self.tracks()[index])
             .ok_or(Error::Invalid("unknown plan track"))
+    }
+
+    #[inline]
+    pub(crate) fn track_index(&self, id: u32) -> Option<usize> {
+        self.tracks()
+            .iter()
+            .position(|track| track.snapshot.track_id == id)
     }
     pub(crate) fn demux_row(&self, at: usize) -> Option<&PacketOccurrence> {
         if self.view == PlanView::Demux {
@@ -415,7 +451,6 @@ impl PreparedMp4 {
 #[repr(u8)]
 enum IndexPhase {
     Tracks = 0,
-    Roots = 1,
     Media = 2,
     SourceRows = 3,
     RangeCheck = 4,
@@ -427,25 +462,43 @@ enum IndexPhase {
     Edits = 8,
 }
 
+enum EditPlanning<'a> {
+    Reading(Box<iso::compat::mov::edits::DemuxEditsJob<'a>>),
+    Resolved(&'a [Option<EncodedEditPlan>]),
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "index cursors stay inline in the job without an allocation outside the pool"
+)]
+enum Cursors<'a> {
+    Source(PhysicalSampleCursor<'a>),
+    Demux {
+        source: PhysicalSampleCursor<'a>,
+        packets: PacketCursor<'a>,
+    },
+    Range {
+        packets: PacketCursor<'a>,
+        duration: RangeDuration,
+    },
+}
+
 /// Indexes an opened movie into a [`PreparedMp4`], within work budgets.
 pub struct Mp4IndexJob<'a> {
     movie: &'a Movie,
-    plan: Option<PreparedMp4>,
-    source: Option<PhysicalSampleCursor<'a>>,
-    demux: Option<PacketCursor<'a>>,
-    range_duration: Option<RangeDuration>,
+    plan: PreparedMp4,
+    cursors: Cursors<'a>,
     limits: PlanLimits,
     phase: IndexPhase,
     track: usize,
     description: usize,
     fragment_aac_trim: Option<FragmentAacTrimJob>,
-    root: usize,
     extent: usize,
     pending_source: Option<SourceRow>,
     pending_demux: Option<PacketOccurrence>,
     zero_scale_clock: Option<MediaClock>,
     first_sample_probe: Option<(SampleCursor<'a>, Error)>,
-    edits: Option<Box<iso::compat::mov::edits::DemuxEditsJob<'a>>>,
+    edits: Option<EditPlanning<'a>>,
 }
 impl std::fmt::Debug for Mp4IndexJob<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -469,6 +522,16 @@ struct RangeDuration {
     media_tracks_only: bool,
 }
 
+enum IndexMode<'a> {
+    Source,
+    Demux(Option<&'a [Option<EncodedEditPlan>]>),
+    Front(Option<&'a [Option<EncodedEditPlan>]>),
+    Range {
+        edits: Option<&'a [Option<EncodedEditPlan>]>,
+        duration: RangeDuration,
+    },
+}
+
 pub(crate) fn include_media_track(movie: &Movie, ordinal: usize) -> bool {
     iso::media_kind(&movie.tracks()[ordinal].header().handler) != MediaKind::Data
 }
@@ -486,19 +549,22 @@ impl<'a> Mp4IndexJob<'a> {
                 "front demux indexing requires metadata read before mdat",
             ));
         }
-        Self::new_inner(movie, PlanView::Demux, limits, true, None, None)
+        Self::assemble(movie, limits, IndexMode::Front(None))
     }
     /// Index `movie` for playback of its source samples, each track in decode order and
     /// the tracks merged by byte position.
     pub fn new(movie: &'a Movie, limits: PlanLimits) -> Result<Self> {
-        Self::new_inner(movie, PlanView::Source, limits, false, None, None)
+        Self::assemble(movie, limits, IndexMode::Source)
     }
 
     /// Index `movie` in the MOV demux packet view. A complete source opened without
     /// recovery first reads the encoded edits of its edited tracks, which then govern
     /// their packets and seeks as on [`Self::encoded_range`].
-    pub(crate) fn demux(movie: &'a Movie, limits: PlanLimits) -> Result<Self> {
-        let mut job = Self::new_inner(movie, PlanView::Demux, limits, false, None, None)?;
+    pub(crate) fn demux(
+        movie: &'a iso::compat::mov::edits::DemuxMovie,
+        limits: PlanLimits,
+    ) -> Result<Self> {
+        let mut job = Self::assemble(movie, limits, IndexMode::Demux(None))?;
         if !movie.recovery()
             && movie.read_scope() == crate::mp4::open::MetadataReadScope::CompleteEntity
             && movie
@@ -506,16 +572,21 @@ impl<'a> Mp4IndexJob<'a> {
                 .iter()
                 .any(|track| track.edits().is_some() && track.fragments().is_empty())
         {
-            job.edits = Some(Box::new(iso::compat::mov::edits::DemuxEditsJob::new(
-                movie,
-            )?));
+            job.edits = Some(EditPlanning::Reading(Box::new(
+                iso::compat::mov::edits::DemuxEditsJob::with_limits(
+                    movie,
+                    iso::compat::mov::edits::EncodedEditLimits {
+                        max_samples: limits.samples,
+                    },
+                )?,
+            )));
             job.phase = IndexPhase::Edits;
         }
         Ok(job)
     }
     pub(crate) fn for_forward_encoded_edits(
         movie: &'a Movie,
-        plans: &'a [Option<iso::compat::mov::edits::EncodedEditPlan>],
+        plans: &'a [Option<EncodedEditPlan>],
         limits: PlanLimits,
     ) -> Result<Self> {
         if plans.len() != movie.tracks().len() {
@@ -535,7 +606,7 @@ impl<'a> Mp4IndexJob<'a> {
                 "forward encoded edits require regular front media",
             ));
         }
-        Self::new_inner(movie, PlanView::Demux, limits, true, Some(plans), None)
+        Self::assemble(movie, limits, IndexMode::Front(Some(plans)))
     }
 
     /// The demux view of a complete source with encoded edit plans, which also
@@ -543,7 +614,7 @@ impl<'a> Mp4IndexJob<'a> {
     /// [`compat::mov::index_encoded_range`](crate::compat::mov::index_encoded_range).
     pub(crate) fn encoded_range(
         movie: &'a Movie,
-        plans: &'a [Option<iso::compat::mov::edits::EncodedEditPlan>],
+        plans: &'a [Option<EncodedEditPlan>],
         limits: PlanLimits,
     ) -> Result<Self> {
         if movie.recovery()
@@ -553,12 +624,12 @@ impl<'a> Mp4IndexJob<'a> {
                 "encoded edits require metadata from a complete MP4 source opened without recovery",
             ));
         }
-        Self::new_inner(movie, PlanView::Demux, limits, false, Some(plans), None)
+        Self::assemble(movie, limits, IndexMode::Demux(Some(plans)))
     }
 
     pub(crate) fn for_range(
         movie: &'a Movie,
-        plans: Option<&'a [Option<iso::compat::mov::edits::EncodedEditPlan>]>,
+        plans: Option<&'a [Option<EncodedEditPlan>]>,
         limits: PlanLimits,
         media_tracks_only: bool,
     ) -> Result<Self> {
@@ -577,41 +648,43 @@ impl<'a> Mp4IndexJob<'a> {
             Err(Error::Overflow) => 0,
             Err(error) => return Err(error),
         };
-        Self::new_inner(
+        Self::assemble(
             movie,
-            PlanView::Demux,
             limits,
-            false,
-            plans,
-            Some(RangeDuration {
-                micros,
-                scan: micros == 0,
-                media_tracks_only,
-            }),
+            IndexMode::Range {
+                edits: plans,
+                duration: RangeDuration {
+                    micros,
+                    scan: micros == 0,
+                    media_tracks_only,
+                },
+            },
         )
     }
 
-    fn new_inner(
-        movie: &'a Movie,
-        view: PlanView,
-        limits: PlanLimits,
-        demux_front: bool,
-        encoded_edits: Option<&'a [Option<iso::compat::mov::edits::EncodedEditPlan>]>,
-        range_duration: Option<RangeDuration>,
-    ) -> Result<Self> {
+    fn assemble(movie: &'a Movie, limits: PlanLimits, mode: IndexMode<'a>) -> Result<Self> {
+        let view = if matches!(mode, IndexMode::Source) {
+            PlanView::Source
+        } else {
+            PlanView::Demux
+        };
+        let demux_front = matches!(mode, IndexMode::Front(_));
+        let encoded_edits = match &mode {
+            IndexMode::Demux(edits) | IndexMode::Front(edits) | IndexMode::Range { edits, .. } => {
+                *edits
+            }
+            IndexMode::Source => None,
+        };
         if movie.recovery() && view == PlanView::Source {
             return Err(Error::Invalid(
                 "MP4 opened with recovery requires a demux packet plan",
             ));
         }
-        if limits.tracks == 0
-            || limits.tracks > crate::MAXIMUM_TRACKS
-            || movie.tracks().len() > limits.tracks
-        {
-            return Err(Error::Limit {
-                requested: movie.tracks().len(),
-                maximum: limits.tracks.min(crate::MAXIMUM_TRACKS),
-            });
+        if !(1..=crate::MAXIMUM_TRACKS).contains(&limits.tracks) {
+            return Err(Error::Invalid("MP4 index track policy"));
+        }
+        if movie.tracks().len() > limits.tracks {
+            return Err(Error::Policy("MP4 index track count"));
         }
         if movie.terminal_mdat().is_some() && view != PlanView::Source && !demux_front {
             return Err(Error::Unsupported(
@@ -624,10 +697,7 @@ impl<'a> Mp4IndexJob<'a> {
             .checked_add(usize::from(movie.terminal_mdat().is_some()))
             .ok_or(Error::Overflow)?;
         if media_count > limits.media_extents {
-            return Err(Error::Limit {
-                requested: media_count,
-                maximum: limits.media_extents,
-            });
+            return Err(Error::Policy("MP4 index media extent count"));
         }
         let b = movie.pool();
         let mut sources = BudgetVec::new(b);
@@ -652,25 +722,13 @@ impl<'a> Mp4IndexJob<'a> {
             } else {
                 t.header().time_base()?
             };
-            if range_duration.is_none() {
+            if !matches!(mode, IndexMode::Range { .. }) {
                 push(
                     &mut sources,
                     SourceTrack::new(t.header().track_id, Some(t.table()), t.fragments())?,
                 )?;
             }
-            push(
-                &mut demux_tracks,
-                DemuxTrack {
-                    track_id: t.header().track_id,
-                    table: t.table(),
-                    fragments: t.fragments(),
-                    media_base,
-                    edits: t
-                        .edits()
-                        .map(|e| Ok::<_, Error>((e, movie.header().time_base()?)))
-                        .transpose()?,
-                },
-            )?;
+            push(&mut demux_tracks, demux_track(movie, t, media_base)?)?;
         }
         let interleave_limits = PhysicalInterleaveLimits {
             max_tracks: limits.tracks,
@@ -699,10 +757,8 @@ impl<'a> Mp4IndexJob<'a> {
             }
             _ => None,
         };
-        let source = if range_duration.is_some() {
-            None
-        } else if let Some(bounds) = forward_regular {
-            Some(
+        let physical = || -> Result<PhysicalSampleCursor<'a>> {
+            if let Some(bounds) = forward_regular {
                 PhysicalSampleCursor::new_forward_regular_with_timing_policy(
                     b,
                     sources.as_slice(),
@@ -710,114 +766,82 @@ impl<'a> Mp4IndexJob<'a> {
                     bounds,
                     interleave_limits,
                     timing_policy,
-                )?,
-            )
-        } else if movie.terminal_mdat().is_some() {
-            // Metadata traversal preserves declared source coordinates. Each row
-            // is checked against the terminal declaration, then read physically.
-            Some(PhysicalSampleCursor::with_timing_policy(
-                b,
-                sources.as_slice(),
-                None,
-                interleave_limits,
-                timing_policy,
-            )?)
-        } else {
-            Some(PhysicalSampleCursor::with_timing_policy(
-                b,
-                sources.as_slice(),
-                Some(movie.media()),
-                interleave_limits,
-                timing_policy,
-            )?)
-        };
-        let demux = if view == PlanView::Demux {
-            let packet_limits = limits.packet_limits();
-            let media_tracks_only = range_duration
-                .as_ref()
-                .is_some_and(|range| range.media_tracks_only);
-            Some(if media_tracks_only {
-                PacketCursor::new_projected(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    packet_limits,
-                    encoded_edits,
-                    |index| include_media_track(movie, index),
-                )?
-            } else if let Some(plans) = encoded_edits.filter(|_| demux_front) {
-                PacketCursor::new_front_with_encoded_edits(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    packet_limits,
-                    plans,
-                )?
-            } else if let Some(plans) = encoded_edits {
-                PacketCursor::new_encoded_regular(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    packet_limits,
-                    plans,
-                )?
-            } else if let Some(bounds) = forward_regular {
-                PacketCursor::new_front_regular(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    bounds,
-                    packet_limits,
-                    DemuxProfile::NoParseNoFillin,
-                )?
-            } else if demux_front && !movie.trex().is_empty() {
-                PacketCursor::new_front_fragmented(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    movie.terminal_mdat(),
-                    movie.trex(),
-                    packet_limits,
-                )?
-            } else if demux_front {
-                PacketCursor::new_front_source(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    movie.terminal_mdat(),
-                    packet_limits,
-                    DemuxProfile::NoParseNoFillin,
-                )?
-            } else if movie.read_scope() == crate::mp4::open::MetadataReadScope::CompleteEntity {
-                PacketCursor::new_complete_source(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    packet_limits,
-                    DemuxProfile::NoParseNoFillin,
-                )?
+                )
             } else {
-                PacketCursor::new(
+                // A terminal declaration is checked as its rows are merged.
+                PhysicalSampleCursor::with_timing_policy(
                     b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    packet_limits,
-                    DemuxProfile::NoParseNoFillin,
-                )?
-            })
-        } else {
-            None
-        };
-        let encoded_edits = if let Some(plans) = encoded_edits {
-            let mut retained = BudgetVec::new(b);
-            retained.try_reserve_exact(plans.len())?;
-            for plan in plans {
-                push(&mut retained, plan.clone())?;
+                    sources.as_slice(),
+                    movie.terminal_mdat().is_none().then_some(movie.media()),
+                    interleave_limits,
+                    timing_policy,
+                )
             }
-            Some(retained)
-        } else {
-            None
         };
+        let tracks = demux_tracks.as_slice();
+        let media = movie.media();
+        let packet_limits = limits.packet_limits();
+        let complete = |plans: Option<&'a [Option<EncodedEditPlan>]>| {
+            if let Some(plans) = plans {
+                PacketCursor::new_encoded_regular(b, tracks, media, packet_limits, plans)
+            } else if movie.read_scope() == crate::mp4::open::MetadataReadScope::CompleteEntity {
+                PacketCursor::new_complete_source(b, tracks, media, packet_limits)
+            } else {
+                PacketCursor::new(b, tracks, media, packet_limits)
+            }
+        };
+        let cursors = match mode {
+            IndexMode::Source => Cursors::Source(physical()?),
+            IndexMode::Demux(edits) => Cursors::Demux {
+                source: physical()?,
+                packets: complete(edits)?,
+            },
+            IndexMode::Range { edits, duration } => {
+                let packets = if duration.media_tracks_only {
+                    PacketCursor::new_projected(b, tracks, media, packet_limits, edits, |index| {
+                        include_media_track(movie, index)
+                    })?
+                } else {
+                    complete(edits)?
+                };
+                Cursors::Range { packets, duration }
+            }
+            IndexMode::Front(edits) => {
+                let source = physical()?;
+                let packets = if let Some(plans) = edits {
+                    PacketCursor::new_front_with_encoded_edits(
+                        b,
+                        tracks,
+                        media,
+                        packet_limits,
+                        plans,
+                    )?
+                } else if let Some(bounds) = forward_regular {
+                    PacketCursor::new_front_regular(b, tracks, media, bounds, packet_limits)?
+                } else if !movie.trex().is_empty() {
+                    PacketCursor::new_front_fragmented(
+                        b,
+                        tracks,
+                        media,
+                        movie.terminal_mdat(),
+                        movie.trex(),
+                        packet_limits,
+                    )?
+                } else {
+                    PacketCursor::new_front_source(
+                        b,
+                        tracks,
+                        media,
+                        movie.terminal_mdat(),
+                        packet_limits,
+                    )?
+                };
+                Cursors::Demux { source, packets }
+            }
+        };
+        let encoded_edits = encoded_edits
+            .map(|plans| retain_edits(b, plans))
+            .transpose()?;
         let empty_duration = if demux_front
             && let [track] = movie.tracks()
             && track.edits().is_none()
@@ -831,7 +855,7 @@ impl<'a> Mp4IndexJob<'a> {
         };
         Ok(Self {
             movie,
-            plan: Some(PreparedMp4 {
+            plan: PreparedMp4 {
                 read_scope: movie.read_scope(),
                 demux_recovery: movie.recovery(),
                 unavailable_first: None,
@@ -852,19 +876,15 @@ impl<'a> Mp4IndexJob<'a> {
                 media_cache: BudgetVec::new(b),
                 forward_regular_extents: None,
                 terminal_mdat: movie.terminal_mdat(),
-                raw_roots: BudgetVec::new(b),
                 movie_base: movie.header().time_base()?,
                 pool: b.clone(),
-            }),
-            source,
-            demux,
-            range_duration,
+            },
+            cursors,
             limits,
             phase: IndexPhase::Tracks,
             track: 0,
             description: 0,
             fragment_aac_trim: None,
-            root: 0,
             extent: 0,
             pending_source: None,
             pending_demux: None,
@@ -873,31 +893,30 @@ impl<'a> Mp4IndexJob<'a> {
             edits: None,
         })
     }
-    /// Indexes within `w`, and returns whether the plan is complete.
-    pub fn poll(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        if c.load(Ordering::Relaxed) {
+    /// Indexes within `work`, and returns whether the plan is complete.
+    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
+        if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         if self.phase >= IndexPhase::Ready {
             return if self.phase == IndexPhase::Ready {
                 Ok(true)
             } else {
-                self.read_edits(w, c)
+                self.read_edits(work, cancel)
             };
         }
-        if w.remaining() == 0 {
+        if work.remaining() == 0 {
             return Ok(false);
         }
         match self.phase {
-            IndexPhase::Tracks => self.index_tracks(w),
-            IndexPhase::Roots => self.copy_roots(w),
-            IndexPhase::Media => self.copy_media(w),
-            IndexPhase::SourceRows => self.merge_source_rows(w, c),
-            IndexPhase::RangeCheck => self.check_range(w, c),
-            IndexPhase::FragmentTrim => self.read_fragment_trim(w, c),
-            IndexPhase::FrontTracks => self.project_front_tracks(w),
+            IndexPhase::Tracks => self.index_tracks(work),
+            IndexPhase::Media => self.copy_media(work),
+            IndexPhase::SourceRows => self.merge_source_rows(work, cancel),
+            IndexPhase::RangeCheck => self.check_range(work, cancel),
+            IndexPhase::FragmentTrim => self.read_fragment_trim(work, cancel),
+            IndexPhase::FrontTracks => self.project_front_tracks(work),
             IndexPhase::Ready => Ok(true),
-            IndexPhase::Edits => self.read_edits(w, c),
+            IndexPhase::Edits => self.read_edits(work, cancel),
         }
     }
 
@@ -906,59 +925,50 @@ impl<'a> Mp4IndexJob<'a> {
     #[cold]
     #[inline(never)]
     fn read_edits(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        let job = self
-            .edits
-            .as_mut()
-            .ok_or(Error::Invalid("encoded edit job missing"))?;
-        if job.poll(w, c)? == BuildStatus::Yield {
-            return Ok(false);
-        }
-        let plans = self
+        let plans = match self
             .edits
             .take()
-            .ok_or(Error::Invalid("encoded edit job missing"))?
-            .finish()?;
+            .ok_or(Error::Internal("encoded edit job missing"))?
+        {
+            EditPlanning::Reading(mut job) => match job.poll(w, c) {
+                Ok(BuildStatus::Ready) => job.finish()?,
+                result => {
+                    self.edits = Some(EditPlanning::Reading(job));
+                    return result.map(|_| false);
+                }
+            },
+            EditPlanning::Resolved(plans) => plans,
+        };
+        self.edits = Some(EditPlanning::Resolved(plans));
         if plans.iter().any(Option::is_some) {
             let movie = self.movie;
             let b = movie.pool();
             let mut tracks = BudgetVec::new(b);
             tracks.try_reserve_exact(movie.tracks().len())?;
             for t in movie.tracks() {
-                push(
-                    &mut tracks,
-                    DemuxTrack {
-                        track_id: t.header().track_id,
-                        table: t.table(),
-                        fragments: t.fragments(),
-                        media_base: t.header().time_base()?,
-                        edits: t
-                            .edits()
-                            .map(|e| Ok::<_, Error>((e, movie.header().time_base()?)))
-                            .transpose()?,
-                    },
-                )?;
+                push(&mut tracks, demux_track(movie, t, t.header().time_base()?)?)?;
             }
-            let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
-            let mut retained = BudgetVec::new(b);
-            retained.try_reserve_exact(plans.len())?;
-            for plan in plans {
-                push(&mut retained, plan.clone())?;
-            }
-            self.demux = Some(PacketCursor::new_encoded_regular(
+            let p = &mut self.plan;
+            let retained = retain_edits(b, plans)?;
+            let Cursors::Demux { packets, .. } = &mut self.cursors else {
+                return Err(Error::Internal("encoded edit cursor choice"));
+            };
+            *packets = PacketCursor::new_encoded_regular(
                 b,
                 tracks.as_slice(),
                 movie.media(),
                 self.limits.packet_limits(),
                 plans,
-            )?);
+            )?;
             p.encoded_edits = Some(retained);
         }
+        self.edits = None;
         self.phase = IndexPhase::Tracks;
         Ok(false)
     }
 
     fn index_tracks(&mut self, w: &mut WorkBudget) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         if let Some(t) = self.movie.tracks().get(self.track) {
             if self.description == 0 {
                 if !w.try_charge(1) {
@@ -1007,12 +1017,9 @@ impl<'a> Mp4IndexJob<'a> {
                             base,
                             handler: h.handler,
                             enabled: h.enabled,
-                            raw_tkhd: h.raw_tkhd.clone(),
                             raw_mdhd: h.raw_mdhd.clone(),
-                            raw_hdlr: h.raw_hdlr.clone(),
-                            raw_table: t.table().raw().clone(),
+                            #[cfg(feature = "reference-trace")]
                             raw_edits: t.edits().map(|e| e.raw().clone()),
-                            raw_dref: t.raw_dref().clone(),
                             demux_stream,
                             _charge: TrackSnapshot::reserve(&p.pool)?,
                         })),
@@ -1041,27 +1048,13 @@ impl<'a> Mp4IndexJob<'a> {
             self.track += 1;
             self.description = 0;
         } else {
-            self.phase = IndexPhase::Roots;
-        }
-        Ok(false)
-    }
-
-    fn copy_roots(&mut self, w: &mut WorkBudget) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
-        if let Some(raw) = self.movie.raw_roots().get(self.root) {
-            if !w.try_charge(1) {
-                return Ok(false);
-            }
-            push(&mut p.raw_roots, raw.clone())?;
-            self.root += 1;
-        } else {
             self.phase = IndexPhase::Media;
         }
         Ok(false)
     }
 
     fn copy_media(&mut self, w: &mut WorkBudget) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         if let Some(range) = self.movie.media().get(self.extent) {
             if !w.try_charge(1) {
                 return Ok(false);
@@ -1074,15 +1067,13 @@ impl<'a> Mp4IndexJob<'a> {
             }
             push(&mut p.media_cache, extent.clone())?;
         } else {
-            self.phase = if let Some(duration) = &self.range_duration {
-                if let Some(cursor) = &mut self.demux {
-                    if duration.scan {
-                        cursor.check_duration_before_replay()?;
-                    } else {
-                        cursor.check_projections_before_replay()?;
-                    }
-                    cursor.enable_range_seek_checkpoints();
+            self.phase = if let Cursors::Range { packets, duration } = &mut self.cursors {
+                if duration.scan {
+                    packets.check_duration_before_replay()?;
+                } else {
+                    packets.check_projections_before_replay()?;
                 }
+                packets.enable_range_seek_checkpoints();
                 IndexPhase::RangeCheck
             } else {
                 IndexPhase::SourceRows
@@ -1094,11 +1085,11 @@ impl<'a> Mp4IndexJob<'a> {
     /// Merges the next source sample into the physical rows.
     #[inline(always)]
     fn merge_source_rows(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
-        let source = self
-            .source
-            .as_mut()
-            .ok_or(Error::Invalid("missing physical sample cursor"))?;
+        let p = &mut self.plan;
+        let source = match &mut self.cursors {
+            Cursors::Source(source) | Cursors::Demux { source, .. } => source,
+            Cursors::Range { .. } => return Err(Error::Internal("physical index cursor choice")),
+        };
         if let Some((probe, refusal)) = self.first_sample_probe.as_mut() {
             let media_end = p
                 .media
@@ -1128,12 +1119,6 @@ impl<'a> Mp4IndexJob<'a> {
         if let Some(row) = self.pending_source.take() {
             if let Some(terminal) = p.terminal_mdat {
                 terminal.require_sample(&row.sample)?;
-            }
-            if p.source_rows.len() as u64 >= self.limits.samples {
-                return Err(Error::Limit {
-                    requested: p.source_rows.len() + 1,
-                    maximum: self.limits.samples as usize,
-                });
             }
             match p.source_rows.try_push(row) {
                 Ok(()) => {}
@@ -1201,24 +1186,20 @@ impl<'a> Mp4IndexJob<'a> {
 
     #[inline(always)]
     fn check_range(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
-        if let Some(duration) = &mut self.range_duration {
-            let cursor = self
-                .demux
-                .as_mut()
-                .ok_or(Error::Invalid("demux range cursor missing"))?;
-            match cursor.poll(w, c)? {
+        let p = &mut self.plan;
+        if let Cursors::Range { packets, duration } = &mut self.cursors {
+            match packets.poll(w, c)? {
                 CursorStatus::Yield => return Ok(false),
                 CursorStatus::Ready => {
                     return Err(Error::Invalid("range check yielded a packet"));
                 }
                 CursorStatus::End => {
                     if duration.scan {
-                        duration.micros = cursor
+                        duration.micros = packets
                             .checked_duration_us()
                             .ok_or(Error::Invalid("range duration scan incomplete"))?;
                     }
-                    cursor.rewind_at_end()?;
+                    packets.rewind_at_end()?;
                     self.track = 0;
                     self.phase = IndexPhase::FragmentTrim;
                     return Ok(false);
@@ -1259,12 +1240,6 @@ impl<'a> Mp4IndexJob<'a> {
                     }
                 }
             }
-            if p.demux_rows.len() as u64 >= self.limits.occurrences {
-                return Err(Error::Limit {
-                    requested: p.demux_rows.len() + 1,
-                    maximum: self.limits.occurrences as usize,
-                });
-            }
             let duration = if row.source.range.is_empty() {
                 None
             } else {
@@ -1282,11 +1257,11 @@ impl<'a> Mp4IndexJob<'a> {
             }
             return Ok(false);
         }
-        if let Some(cursor) = self.demux.as_mut() {
-            match cursor.poll(w, c)? {
+        if let Cursors::Demux { packets, .. } = &mut self.cursors {
+            match packets.poll(w, c)? {
                 CursorStatus::Yield => {}
                 CursorStatus::Ready => {
-                    self.pending_demux = Some(cursor.take_occurrence()?);
+                    self.pending_demux = Some(packets.take_occurrence()?);
                 }
                 CursorStatus::End => {
                     self.track = 0;
@@ -1301,7 +1276,7 @@ impl<'a> Mp4IndexJob<'a> {
 
     /// Reads the leading trim of the next track's first fragment AAC packets.
     fn read_fragment_trim(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         if p.view == PlanView::Demux && self.track < p.tracks.len() {
             if self.fragment_aac_trim.is_none() {
                 if !w.try_charge(1) {
@@ -1314,11 +1289,8 @@ impl<'a> Mp4IndexJob<'a> {
                     Ok(Some(samples)) => samples,
                     Ok(None) => return Ok(false),
                     Err(Error::Backpressure { .. })
-                        if self.range_duration.is_some()
-                            && self
-                                .demux
-                                .as_mut()
-                                .is_some_and(PacketCursor::discard_seek_checkpoints) =>
+                        if let Cursors::Range { packets, .. } = &mut self.cursors
+                            && packets.discard_seek_checkpoints() =>
                     {
                         // The configuration is required. Resume its parser on
                         // the next poll after releasing optional seek state.
@@ -1338,7 +1310,7 @@ impl<'a> Mp4IndexJob<'a> {
     }
 
     fn project_front_tracks(&mut self, w: &mut WorkBudget) -> Result<bool> {
-        let p = self.plan.as_mut().ok_or(Error::Invalid("plan consumed"))?;
+        let p = &mut self.plan;
         if !(p.demux_front && self.track < p.tracks.len()) {
             self.phase = IndexPhase::Ready;
             return Ok(true);
@@ -1346,33 +1318,29 @@ impl<'a> Mp4IndexJob<'a> {
         if !w.try_charge(1) {
             return Ok(false);
         }
-        let state = self
-            .demux
-            .as_ref()
-            .ok_or(Error::Invalid("front demux cursor missing"))?
-            .front_track(self.track)?;
-        push(&mut p.front_tracks, state)?;
+        let Cursors::Demux { packets, .. } = &self.cursors else {
+            return Err(Error::Internal("front demux index cursor choice"));
+        };
+        push(&mut p.front_tracks, packets.front_track(self.track)?)?;
         self.track += 1;
         Ok(false)
     }
     /// The plan. Fails with `Invalid` before it is complete.
-    pub fn finish(mut self) -> Result<PreparedMp4> {
+    pub fn finish(self) -> Result<PreparedMp4> {
         if self.phase != IndexPhase::Ready {
             return Err(Error::Invalid("playback plan not ready"));
         }
-        self.plan.take().ok_or(Error::Invalid("plan consumed"))
+        Ok(self.plan)
     }
 
-    pub(crate) fn finish_demux_range(mut self) -> Result<(PreparedMp4, PacketCursor<'a>, i64)> {
-        let duration = self
-            .range_duration
-            .take()
-            .ok_or(Error::Invalid("missing range duration"))?;
-        let cursor = self
-            .demux
-            .take()
-            .ok_or(Error::Invalid("demux range cursor missing"))?;
-        Ok((self.finish()?, cursor, duration.micros))
+    pub(crate) fn finish_demux_range(self) -> Result<(PreparedMp4, PacketCursor<'a>, i64)> {
+        if self.phase != IndexPhase::Ready {
+            return Err(Error::Invalid("playback plan not ready"));
+        }
+        let Cursors::Range { packets, duration } = self.cursors else {
+            return Err(Error::Internal("range index cursor choice"));
+        };
+        Ok((self.plan, packets, duration.micros))
     }
 }
 /// Maps a movie time through one track's edit list, within work budgets.
@@ -1381,7 +1349,9 @@ pub struct MovieSeekJob<'a> {
     locator: iso::seek::MovieEditLocator<'a>,
     track: u32,
     demux_base: TimeBase,
+    #[cfg(feature = "reference-trace")]
     raw_media_clock: BoxView,
+    #[cfg(feature = "reference-trace")]
     raw_edits: Option<BoxView>,
 }
 /// Where a movie time falls on a track: the point its edit list maps it to, and the
@@ -1391,15 +1361,9 @@ pub struct MovieSeekCommand {
     point: iso::seek::MoviePoint,
     track: u32,
     demux_base: TimeBase,
-    #[cfg_attr(
-        not(feature = "reference-trace"),
-        expect(dead_code, reason = "read only by the comparison accessor")
-    )]
+    #[cfg(feature = "reference-trace")]
     raw_media_clock: BoxView,
-    #[cfg_attr(
-        not(feature = "reference-trace"),
-        expect(dead_code, reason = "read only by the comparison accessor")
-    )]
+    #[cfg(feature = "reference-trace")]
     raw_edits: Option<BoxView>,
 }
 impl MovieSeekCommand {
@@ -1488,15 +1452,17 @@ impl PreparedMp4 {
             locator,
             track,
             demux_base: MediaClock::from_source(media_base)?.demux_base,
+            #[cfg(feature = "reference-trace")]
             raw_media_clock: t.snapshot.raw_mdhd.clone(),
+            #[cfg(feature = "reference-trace")]
             raw_edits: t.snapshot.raw_edits.clone(),
         })
     }
 }
 impl MovieSeekJob<'_> {
-    /// Maps within `w`, and returns whether the mapping is complete.
-    pub fn poll(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
-        Ok(self.locator.poll(w, c)? == BuildStatus::Ready)
+    /// Maps within `work`, and returns whether the mapping is complete.
+    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
+        Ok(self.locator.poll(work, cancel)? == BuildStatus::Ready)
     }
     /// The command. Fails as the edit search does before it is complete.
     pub fn finish(self) -> Result<MovieSeekCommand> {
@@ -1504,7 +1470,9 @@ impl MovieSeekJob<'_> {
             point: self.locator.finish()?,
             track: self.track,
             demux_base: self.demux_base,
+            #[cfg(feature = "reference-trace")]
             raw_media_clock: self.raw_media_clock,
+            #[cfg(feature = "reference-trace")]
             raw_edits: self.raw_edits,
         })
     }

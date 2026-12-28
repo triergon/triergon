@@ -9,9 +9,9 @@ impl TransportStream {
         let packet = &self
             .held
             .as_ref()
-            .ok_or(Error::Invalid("TS packet missing"))?
+            .ok_or(Error::Internal("TS packet missing"))?
             .packet;
-        if self.pcr_pid != Some(packet.pid) {
+        if self.pcr_pid() != Some(packet.pid) {
             return Ok(None);
         }
         let signalled = packet.discontinuity_indicator();
@@ -74,12 +74,10 @@ impl TransportStream {
             self.clock_samples = PcrSamples::One;
             for route in self.routes.as_mut_slice() {
                 route.epochs.clock = self.clock_epoch;
-                if let Some(assembler) = route.assembler.as_mut() {
-                    assembler.discard(route.epochs);
-                }
+                route.assembler.discard(route.epochs);
             }
             return Ok(Some(TraceEvent::Timeline {
-                program: self.program,
+                program: self.program_number(),
                 clock_epoch: self.clock_epoch,
             }));
         }

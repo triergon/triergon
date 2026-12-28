@@ -2,8 +2,8 @@
 //! with no detection and no replacement characters. The source bytes and
 //! the declared label are kept beside the result.
 use super::{
-    Encoding, Limits,
-    unicode::{Cursor, Outside, Poll, Probe},
+    Limits,
+    unicode::{Cursor, Outside, Poll, Probe, Resolved, Selector},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -12,6 +12,9 @@ pub mod multibyte;
 mod tables;
 
 use multibyte::MultibyteCharset;
+
+/// The longest label matched, in bytes.
+pub(super) const MAX_LABEL_BYTES: usize = 256;
 
 /// A charset to convert from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,14 +46,11 @@ impl Charset {
     /// utf8, utf-16, utf-16be, utf-16le, us-ascii, ascii, iso-8859-1,
     /// windows-1251, cp1251, windows-1252 or cp1252. `Error::Limit` for a
     /// label over 256 bytes, `Error::Unsupported` for any other; multibyte
-    /// labels resolve with [`MultibyteCharset::from_label`].
+    /// labels resolve with [`MultibyteCharset::from_label`]. Single-byte
+    /// labels select ASCII, ISO-8859-1 or the Microsoft code-page tables
+    /// directly; undefined bytes are refused.
     pub fn from_label(label: &[u8]) -> Result<Self> {
-        if label.len() > 256 {
-            return Err(Error::Limit {
-                requested: label.len(),
-                maximum: 256,
-            });
-        }
+        crate::bound_bytes(label.len(), MAX_LABEL_BYTES)?;
         for (name, value) in [
             ("utf-8", Self::Utf8),
             ("utf8", Self::Utf8),
@@ -71,20 +71,20 @@ impl Charset {
         }
         Err(Error::Unsupported("declared charset conversion"))
     }
-    /// The reader of `range` in this charset, before any of it is read.
+    /// The reader of `range` in this charset; a byte-order mark still to be
+    /// read may replace it.
     fn reader(self, range: Range<usize>) -> Reader {
         let encoding = match self {
-            Self::Utf8 => Encoding::Utf8,
-            Self::Utf16Bom => Encoding::Utf16Bom,
-            Self::Utf16Be => Encoding::Utf16Be,
-            Self::Utf16Le => Encoding::Utf16Le,
-            Self::Multibyte(profile) => Encoding::Multibyte(profile),
+            Self::Utf8 => Resolved::UTF8,
+            Self::Utf16Bom | Self::Utf16Be => Resolved::UTF16_BE,
+            Self::Utf16Le => Resolved::UTF16_LE,
+            Self::Multibyte(profile) => Resolved::Multibyte(profile),
             Self::Ascii => return Reader::Table(Table::Ascii, range.start),
             Self::Latin1 => return Reader::Table(Table::Latin1, range.start),
             Self::Windows1251 => return Reader::Table(Table::Windows1251, range.start),
             Self::Windows1252 => return Reader::Table(Table::Windows1252, range.start),
         };
-        Reader::Probe(Probe::new(range, encoding))
+        Reader::Scalars(Cursor::new(range, encoding))
     }
 }
 
@@ -114,9 +114,6 @@ impl Table {
 enum Reader {
     /// A single-byte charset and the offset of its next byte.
     Table(Table, usize),
-    /// A Unicode or multibyte charset whose leading bytes have not chosen
-    /// its encoding yet.
-    Probe(Probe),
     /// The scalar decoder of the chosen encoding.
     Scalars(Cursor),
 }
@@ -124,7 +121,7 @@ enum Reader {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CharsetStatus {
     /// The work budget ran out; poll again.
-    Pending,
+    Yield,
     /// The conversion is complete; take it with
     /// [`take_output`](CharsetJob::take_output).
     Ready,
@@ -147,21 +144,20 @@ const SINGLE_BYTE_RUN: usize = 4096;
 
 #[derive(Debug)]
 enum Phase {
+    /// Reading the byte-order mark.
+    Probe(Probe),
     /// Validating the source and counting the output.
     Count,
-    /// Reserving the output; whether the reservation's unit is paid.
-    Allocate {
-        paid: bool,
-    },
+    /// Reserving the output.
+    Allocate,
     /// Writing the output.
     Encode,
-    /// Freezing the output; whether the freeze's unit is paid.
-    Freeze {
-        paid: bool,
-    },
+    /// Freezing the output.
+    Freeze,
     /// The conversion, ready to take.
     Ready(Bytes),
-    Taken,
+    /// It failed or was taken: what every later call returns.
+    Ended(Error),
 }
 
 /// Converts one byte stream from an explicit [`Charset`] to UTF-8 in two
@@ -189,18 +185,17 @@ pub struct CharsetJob {
     pending_len: usize,
     pending_at: usize,
     phase: Phase,
-    failed: Option<Error>,
 }
 impl CharsetJob {
     /// A job converting `source`, declared with `label`, from `charset`.
-    /// `Error::ForeignPool` when either is not charged to `budget`;
+    /// `Error::ForeignPool` when either is not charged to `pool`;
     /// `Error::Limit` when the source exceeds `limits.max_input_bytes` or
     /// the label `limits.max_label_bytes`.
     pub fn new(
+        pool: &Budget,
         source: &Bytes,
         label: Option<&Bytes>,
         charset: Charset,
-        budget: &Budget,
         limits: Limits,
     ) -> Result<Self> {
         for (bytes, maximum) in [
@@ -210,32 +205,27 @@ impl CharsetJob {
         .into_iter()
         .filter_map(|(v, m)| v.map(|b| (b, m)))
         {
-            if !bytes.belongs_to(budget) {
-                return Err(Error::ForeignPool);
-            }
-            if bytes.len() > maximum {
-                return Err(Error::Limit {
-                    requested: bytes.len(),
-                    maximum,
-                });
-            }
+            super::check_bytes(pool, bytes, maximum)?;
         }
         let range = 0..source.len();
         Ok(Self {
             source: source.clone(),
             label: label.cloned(),
             charset,
-            budget: budget.clone(),
+            budget: pool.clone(),
             limits,
             reader: charset.reader(range.clone()),
             range,
             length: 0,
-            output: BudgetVec::new(budget),
+            output: BudgetVec::new(pool),
             pending: [0; 4],
             pending_len: 0,
             pending_at: 0,
-            phase: Phase::Count,
-            failed: None,
+            phase: if charset == Charset::Utf16Bom {
+                Phase::Probe(Probe::new(0..source.len(), Selector::Utf16Bom))
+            } else {
+                Phase::Count
+            },
         })
     }
     /// Advances the conversion, spending a unit per source byte in each pass
@@ -243,16 +233,12 @@ impl CharsetJob {
     /// `Error::Truncated` for a byte or sequence the charset refuses,
     /// `Error::Limit` when the output would exceed `limits.max_decoded_bytes`.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CharsetStatus> {
-        cancelled(cancel)?;
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
         let value = self.inner(work, cancel);
         if let Err(error) = value
             && !matches!(error, Error::Backpressure { .. } | Error::Cancelled)
         {
             self.output = BudgetVec::new(&self.budget);
-            self.failed = Some(error);
+            self.phase = Phase::Ended(error);
         }
         value
     }
@@ -266,19 +252,28 @@ impl CharsetJob {
             cancelled(cancel)?;
             match self.phase {
                 Phase::Ready(_) => return Ok(CharsetStatus::Ready),
-                Phase::Taken => return Err(Error::Invalid("charset output already taken")),
+                Phase::Ended(error) => return Err(error),
                 _ => {}
             }
             if work.remaining() == 0 {
-                return Ok(CharsetStatus::Pending);
+                return Ok(CharsetStatus::Yield);
             }
             match self.phase {
+                Phase::Probe(ref mut probe) => {
+                    let Some((encoding, range)) = probe.poll(self.source.as_ref(), work, cancel)?
+                    else {
+                        return Ok(CharsetStatus::Yield);
+                    };
+                    self.reader = Reader::Scalars(Cursor::new(range.clone(), encoding));
+                    self.range = range;
+                    self.phase = Phase::Count;
+                }
                 Phase::Count => match &mut self.reader {
                     // A run of single-byte characters, a unit each; it stops
                     // where the budget does.
                     Reader::Table(table, offset) => {
                         if *offset == self.range.end {
-                            self.phase = Phase::Allocate { paid: false };
+                            self.phase = Phase::Allocate;
                             continue;
                         }
                         for &byte in run(&self.source, *offset..self.range.end) {
@@ -290,25 +285,16 @@ impl CharsetJob {
                             self.length = counted(self.length, value, &self.limits)?;
                         }
                     }
-                    Reader::Probe(probe) => {
-                        let Some((encoding, range)) =
-                            probe.poll(self.source.as_ref(), work, cancel)?
-                        else {
-                            return Ok(CharsetStatus::Pending);
-                        };
-                        self.reader = Reader::Scalars(Cursor::new(range.clone(), encoding));
-                        self.range = range;
-                    }
                     Reader::Scalars(cursor) => {
                         match cursor.step(self.source.as_ref(), work, cancel) {
-                            Ok(Poll::Yield) => return Ok(CharsetStatus::Pending),
+                            Ok(Poll::Yield) => return Ok(CharsetStatus::Yield),
                             Ok(Poll::Ready(scalar)) => {
                                 self.length = counted(self.length, scalar.value, &self.limits)?;
                             }
                             Ok(Poll::End) if self.charset == Charset::Utf8 => {
                                 self.phase = Phase::Ready(self.source.slice(self.range.clone())?);
                             }
-                            Ok(Poll::End) => self.phase = Phase::Allocate { paid: false },
+                            Ok(Poll::End) => self.phase = Phase::Allocate,
                             Err(error) => {
                                 if !self.outside_table()? {
                                     return Err(error);
@@ -317,31 +303,23 @@ impl CharsetJob {
                         }
                     }
                 },
-                Phase::Allocate { paid } => {
-                    if !paid {
-                        if !work.try_charge(1) {
-                            return Ok(CharsetStatus::Pending);
-                        }
-                        self.phase = Phase::Allocate { paid: true };
-                    }
+                Phase::Allocate => {
                     self.output.try_reserve_exact(self.length)?;
+                    work.take(1);
                     // The second pass reads the text again from its start.
                     match &mut self.reader {
                         Reader::Table(_, offset) => *offset = self.range.start,
                         Reader::Scalars(cursor) => {
                             *cursor = Cursor::new(self.range.clone(), cursor.encoding());
                         }
-                        Reader::Probe(_) => {}
                     }
                     self.phase = Phase::Encode;
                 }
                 Phase::Encode if self.pending_at < self.pending_len => {
                     if !work.try_charge(1) {
-                        return Ok(CharsetStatus::Pending);
+                        return Ok(CharsetStatus::Yield);
                     }
-                    self.output
-                        .try_push(self.pending[self.pending_at])
-                        .map_err(|e| e.error)?;
+                    self.output.try_push(self.pending[self.pending_at])?;
                     self.pending_at += 1;
                 }
                 Phase::Encode => {
@@ -352,7 +330,7 @@ impl CharsetJob {
                         // written a byte at a time.
                         Reader::Table(table, offset) => {
                             if *offset == self.range.end {
-                                self.phase = Phase::Freeze { paid: false };
+                                self.phase = Phase::Freeze;
                                 continue;
                             }
                             let from = *offset;
@@ -370,22 +348,18 @@ impl CharsetJob {
                                 continue;
                             }
                             if !work.try_charge(1) {
-                                return Ok(CharsetStatus::Pending);
+                                return Ok(CharsetStatus::Yield);
                             }
                             let value = table.scalar(self.source.as_ref()[from])?;
                             *offset += 1;
                             value
                         }
-                        Reader::Probe(_) => {
-                            self.phase = Phase::Count;
-                            continue;
-                        }
                         Reader::Scalars(cursor) => {
                             match cursor.step(self.source.as_ref(), work, cancel) {
-                                Ok(Poll::Yield) => return Ok(CharsetStatus::Pending),
+                                Ok(Poll::Yield) => return Ok(CharsetStatus::Yield),
                                 Ok(Poll::Ready(scalar)) => scalar.value,
                                 Ok(Poll::End) => {
-                                    self.phase = Phase::Freeze { paid: false };
+                                    self.phase = Phase::Freeze;
                                     continue;
                                 }
                                 Err(error) => {
@@ -400,16 +374,13 @@ impl CharsetJob {
                     self.pending_len = value.encode_utf8(&mut self.pending).len();
                     self.pending_at = 0;
                 }
-                Phase::Freeze { paid } => {
-                    if !paid {
-                        if !work.try_charge(1) {
-                            return Ok(CharsetStatus::Pending);
-                        }
-                        self.phase = Phase::Freeze { paid: true };
-                    }
+                Phase::Freeze => {
                     match std::mem::replace(&mut self.output, BudgetVec::new(&self.budget)).freeze()
                     {
-                        Ok(bytes) => self.phase = Phase::Ready(bytes),
+                        Ok(bytes) => {
+                            work.take(1);
+                            self.phase = Phase::Ready(bytes);
+                        }
                         Err(e) => {
                             self.output = e.value;
                             return Err(e.error);
@@ -419,7 +390,7 @@ impl CharsetJob {
                 // The loop's head returns in these phases; returning here as well,
                 // not looping, keeps the per-character dispatch short.
                 Phase::Ready(_) => return Ok(CharsetStatus::Ready),
-                Phase::Taken => return Err(Error::Invalid("charset output already taken")),
+                Phase::Ended(error) => return Err(error),
             }
         }
     }
@@ -453,14 +424,16 @@ impl CharsetJob {
     /// [`CharsetStatus::Ready`]; `Error::Invalid` before then and once taken.
     pub fn take_output(&mut self, cancel: &AtomicBool) -> Result<ConvertedText> {
         cancelled(cancel)?;
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        let utf8 = match std::mem::replace(&mut self.phase, Phase::Taken) {
+        let taken = Phase::Ended(Error::Invalid("charset output already taken"));
+        let utf8 = match std::mem::replace(&mut self.phase, taken) {
             Phase::Ready(utf8) => utf8,
             phase => {
+                let error = match phase {
+                    Phase::Ended(error) => error,
+                    _ => Error::Invalid("charset output not ready"),
+                };
                 self.phase = phase;
-                return Err(Error::Invalid("charset output not ready"));
+                return Err(error);
             }
         };
         Ok(ConvertedText {
@@ -485,11 +458,6 @@ fn counted(length: usize, character: char, limits: &Limits) -> Result<usize> {
     let length = length
         .checked_add(character.len_utf8())
         .ok_or(Error::Overflow)?;
-    if length > limits.max_decoded_bytes {
-        return Err(Error::Limit {
-            requested: length,
-            maximum: limits.max_decoded_bytes,
-        });
-    }
+    crate::bound_bytes(length, limits.max_decoded_bytes)?;
     Ok(length)
 }

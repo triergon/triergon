@@ -49,26 +49,12 @@ fn get<'a>(value: &'a Value, field: &str) -> Result<&'a Value> {
     value.get(field).ok_or_else(|| format!("missing {field}"))
 }
 
-fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
-    get(value, field)?
-        .as_str()
-        .ok_or_else(|| format!("{field} must be text"))
-}
-
-fn list<'a>(value: &'a Value, field: &str) -> Result<&'a [Value]> {
-    get(value, field)?
-        .as_array()
-        .ok_or_else(|| format!("{field} must be a list"))
-}
-
 fn cases(root: &Path) -> Result<Vec<Case>> {
     let mkv = json::read(&root.join(MKV))?;
-    let mp4 = json::read(&root.join(MP4))?;
+    let (mp4, _) = crate::harness::manifest::read(root, &root.join(MP4))?;
     let mut cases = Vec::new();
-    for row in list(&mkv, "cases")? {
-        let input = root
-            .join(".research/seek-fixtures")
-            .join(text(row, "file")?);
+    for row in mkv.list("cases")? {
+        let input = root.join(".research/seek-fixtures").join(row.text("file")?);
         for target in TIMES_NS {
             for state in ["fresh", "after-eof"] {
                 let mut reference = vec![target.to_string()];
@@ -76,9 +62,9 @@ fn cases(root: &Path) -> Result<Vec<Case>> {
                     reference.push(state.to_owned());
                 }
                 cases.push(Case {
-                    id: format!("{}-{target}-{state}", text(row, "id")?),
+                    id: format!("{}-{target}-{state}", row.text("id")?),
                     input: input.clone(),
-                    sha: text(row, "sha256")?.to_owned(),
+                    sha: row.text("sha256")?.to_owned(),
                     candidate: vec!["mkv".into(), target.to_string(), state.into()],
                     reference,
                     matroska: true,
@@ -86,14 +72,15 @@ fn cases(root: &Path) -> Result<Vec<Case>> {
             }
         }
     }
-    for row in list(&mp4, "cases")? {
-        if text(row, "request")? != "seek"
-            || text(row, "schedule")? != "ordinary"
-            || !MOVIES.contains(&text(row, "file")?)
+    for row in mp4.list("cases")? {
+        if row.text("request")? != "seek"
+            || row.text("schedule")? != "ordinary"
+            || !MOVIES.contains(&row.text("file")?)
         {
             continue;
         }
-        let reference = list(row, "arguments")?
+        let reference = row
+            .list("arguments")?
             .iter()
             .map(|value| {
                 value
@@ -107,11 +94,11 @@ fn cases(root: &Path) -> Result<Vec<Case>> {
         };
         let input = get(row, "input")?;
         cases.push(Case {
-            id: text(row, "id")?.to_owned(),
+            id: row.text("id")?.to_owned(),
             input: root
-                .join(text(input, "directory")?)
-                .join(text(input, "path")?),
-            sha: text(input, "sha256")?.to_owned(),
+                .join(input.text("directory")?)
+                .join(input.text("path")?),
+            sha: input.text("sha256")?.to_owned(),
             candidate: vec![
                 "mp4".into(),
                 track.clone(),
@@ -202,12 +189,14 @@ fn reference_value(case: &Case, stdout: &[u8]) -> Result<(Value, Vec<Value>)> {
     if !case.matroska && number(get(&trace, "seek_result")?)? != 0 {
         return Err("the native ISO BMFF seek refused".into());
     }
-    let packets = list(&trace, "packets")?
+    let packets = trace
+        .list("packets")?
         .iter()
         .map(|row| packet(row, true, case.matroska))
         .collect::<Result<Vec<_>>>()?;
     let track = if case.matroska {
-        let ordinal = list(&trace, "tracks")?
+        let ordinal = trace
+            .list("tracks")?
             .iter()
             .position(|track| track.get("kind") == Some(&Value::int(1)))
             .ok_or("no reference video track")?;
@@ -262,8 +251,9 @@ fn matroska_preroll(
     let [source] = source_rows.as_slice() else {
         return Err("expected one sequential Matroska trace".into());
     };
-    let tracks = list(source, "tracks")?;
-    let source = list(source, "packets")?
+    let tracks = source.list("tracks")?;
+    let source = source
+        .list("packets")?
         .iter()
         .map(|row| packet(row, true, true))
         .collect::<Result<Vec<_>>>()?;
@@ -279,7 +269,7 @@ fn matroska_preroll(
         .collect::<Result<Vec<_>>>()?;
 
     let timing = oracle::run(root, oracle::Kind::Timing, &case.input)??;
-    let timing = list(&timing, "packets")?;
+    let timing = timing.list("packets")?;
     if timing.len() != source.len() {
         return Err("sequential Matroska and Block packet counts differ".into());
     }
@@ -530,7 +520,8 @@ fn declared(previous: &Value, cases: &[Case]) -> Result<BTreeMap<String, Vec<Str
     use crate::harness::registry::Form;
     let mut listed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let differences = |entry: &Value, what: &str| -> Result<BTreeSet<String>> {
-        let kinds = list(entry, "differences")
+        let kinds = entry
+            .list("differences")
             .map_err(|_| format!("{what} declares no differences"))?
             .iter()
             .map(|kind| kind.as_str().map(str::to_owned))
@@ -541,12 +532,8 @@ fn declared(previous: &Value, cases: &[Case]) -> Result<BTreeMap<String, Vec<Str
         }
         Ok(kinds)
     };
-    for entry in previous
-        .get("open_cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
-        let id = text(entry, "id")?;
+    for entry in json::items(previous, "open_cases") {
+        let id = entry.text("id")?;
         listed.insert(id.to_owned(), differences(entry, id)?);
     }
     // The lists that group cases, without the `differences` the registry does not
@@ -556,10 +543,7 @@ fn declared(previous: &Value, cases: &[Case]) -> Result<BTreeMap<String, Vec<Str
         Value::Array(crate::gate::TARGETS.into_iter().map(Value::str).collect()),
     )];
     for form in Form::GROUPS {
-        let entries = previous
-            .get(form.list())
-            .and_then(Value::as_array)
-            .unwrap_or_default();
+        let entries = json::items(previous, form.list());
         let entries = entries.iter().map(|entry| match entry {
             Value::Object(fields) => Value::Object(
                 fields
@@ -587,13 +571,9 @@ fn declared(previous: &Value, cases: &[Case]) -> Result<BTreeMap<String, Vec<Str
         &report::gate_target()?,
     )?;
     for form in Form::GROUPS {
-        for entry in previous
-            .get(form.list())
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
+        for entry in json::items(previous, form.list()) {
             let kinds = differences(entry, form.list())?;
-            for id in list(entry, "cases")? {
+            for id in entry.list("cases")? {
                 let id = id.as_str().ok_or("a listed case is not an id")?;
                 if open.contains(id) {
                     listed
@@ -615,10 +595,7 @@ fn verdict(
     declared: Option<&Vec<String>>,
     pinned: Option<&Value>,
 ) -> Option<String> {
-    let kinds: Vec<&str> = report
-        .get("differences")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let kinds: Vec<&str> = json::items(report, "differences")
         .iter()
         .filter_map(Value::as_str)
         .collect();

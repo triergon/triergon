@@ -1,38 +1,28 @@
+use super::tests::{expect_backpressure, provide};
 use super::*;
+use crate::reader::{ObservationKind, SourceEventView};
 use crate::{Reader, ReaderEvent};
-use triergon_core::container::{Event, PacketInfo, TrackId};
+use triergon_core::container::{Event, TrackId};
 
 const HEADER: [u8; 7] = [0xff, 0xf1, 0x4c, 0x80, 3, 0x7f, 0xfc];
 const ADTS_PID: TrackId = TrackId(257);
 
-fn transport() -> Vec<u8> {
-    // Keep the authored fixture's PAT, PMT and PES header. Only the finite
-    // PES payload is replaced with an ADTS header declaring 27 bytes.
+fn transport(payload_per_pes: usize) -> Vec<u8> {
+    // Retain the authored fixture's PAT, PMT and PES timestamp.
     let source = include_bytes!("../../../tests/data/carriage-aac-adts-direct.ts");
     let mut raw = source[..376].to_vec();
-    let mut packet = [0xff; 188];
-    packet[..4].copy_from_slice(&source[376..380]);
-    packet[4] = 162;
-    packet[5] = 0;
-    packet[167..181].copy_from_slice(&source[523..537]);
-    packet[171..173].copy_from_slice(&15_u16.to_be_bytes());
-    packet[181..].copy_from_slice(&HEADER);
-    raw.extend_from_slice(&packet);
-    raw
-}
-
-fn split_transport() -> Vec<u8> {
-    let source = include_bytes!("../../../tests/data/carriage-aac-adts-direct.ts");
-    let mut raw = source[..376].to_vec();
-    for (counter, byte) in HEADER.iter().enumerate() {
+    let pes = &source[523..537];
+    for (counter, payload) in HEADER.chunks(payload_per_pes).enumerate() {
         let mut packet = [0xff; 188];
         packet[..4].copy_from_slice(&source[376..380]);
         packet[3] = 0x30 | u8::try_from(counter).unwrap();
-        packet[4] = 168;
+        let start = packet.len() - pes.len() - payload.len();
+        packet[4] = u8::try_from(start - 5).unwrap();
         packet[5] = 0;
-        packet[173..187].copy_from_slice(&source[523..537]);
-        packet[177..179].copy_from_slice(&9_u16.to_be_bytes());
-        packet[187] = *byte;
+        packet[start..start + pes.len()].copy_from_slice(pes);
+        let declared = u16::try_from(pes.len() - 6 + payload.len()).unwrap();
+        packet[start + 4..start + 6].copy_from_slice(&declared.to_be_bytes());
+        packet[start + pes.len()..].copy_from_slice(payload);
         raw.extend_from_slice(&packet);
     }
     raw
@@ -44,9 +34,9 @@ fn reader(pool: &Budget, selected: bool) -> Reader {
         length: None,
         random_access: false,
     };
-    let limits = ReaderLimits {
-        audio_eof_policy: AudioEofPolicy::ReportIncomplete,
-        ..ReaderLimits::default()
+    let limits = ReaderConfig {
+        audio_eof_policy: AudioEofPolicy::Report,
+        ..ReaderConfig::default()
     };
     if selected {
         Reader::new_with_packet_tracks(pool, source, caps, limits, 4096, &[ADTS_PID])
@@ -57,25 +47,25 @@ fn reader(pool: &Budget, selected: bool) -> Reader {
 }
 
 fn checkpoint(reader: &Reader) -> Option<usize> {
-    if reader.storage.is_some() {
+    if reader.run.storage.is_some() {
         return Some(4);
     }
-    reader.lanes.as_slice().iter().find_map(|lane| {
+    reader.run.lanes.as_slice().iter().find_map(|lane| {
         if let Some(copy) = &lane.incomplete {
-            if !copy.prepared && copy.piece == lane.pieces.len() {
+            if copy.scan_complete(lane.pieces.len()) {
                 return Some(0);
             }
             if copy.bytes.is_some() {
                 return Some(2);
             }
-            if copy.prepared && copy.piece == lane.pieces.len() {
+            if copy.copy_complete(lane.pieces.len()) {
                 return Some(1);
             }
         }
         let build = lane.build.as_ref()?;
         if !matches!(
             build.unit,
-            BuildUnit::Packet(AccessUnit::IncompleteAudio { .. })
+            BuildUnit::Packet(AccessUnit::IncompleteAudio { .. }, _)
         ) {
             return None;
         }
@@ -83,24 +73,9 @@ fn checkpoint(reader: &Reader) -> Option<usize> {
     })
 }
 
-fn provide(reader: &mut Reader, pool: &Budget, raw: &[u8], request: InputRequest) {
-    let at = usize::try_from(request.offset).unwrap();
-    if at == raw.len() {
-        reader.finish(request.source, request.token).unwrap();
-    } else {
-        let end = raw.len().min(at + request.maximum.min(7));
-        let bytes = Bytes::copy_from_slice(pool, &raw[at..end]).unwrap();
-        reader
-            .provide(
-                &InputWindow::new(request.source, request.token, request.offset, bytes).unwrap(),
-            )
-            .unwrap();
-    }
-}
-
 #[test]
 fn fragment_copy_freeze_origins_and_publication_retry_transactionally() {
-    let raw = transport();
+    let raw = transport(HEADER.len());
     let pool = Budget::new(32 << 20).unwrap();
     let mut reader = reader(&pool, false);
     let cancel = AtomicBool::new(false);
@@ -109,25 +84,15 @@ fn fragment_copy_freeze_origins_and_publication_retry_transactionally() {
     let mut ended = false;
     for _ in 0..1_000_000 {
         if reached < 4 && checkpoint(&reader) == Some(reached) {
-            let pressure = pool.reserve(pool.available()).unwrap();
-            let mut refused = false;
-            for _ in 0..10_000 {
-                match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-                    Step::Yield => (),
-                    Step::Backpressure(_) => {
-                        refused = true;
-                        break;
-                    }
-                    other => panic!("fragment advanced under pressure: {other:?}"),
-                }
-            }
-            assert!(refused, "checkpoint {reached}");
-            drop(pressure);
+            expect_backpressure(&mut reader, &pool, &cancel);
             reached += 1;
         }
         match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-            Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request),
-            Step::Ready(Event::Other(ReaderEvent::IncompleteAudio(packet))) => {
+            Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request, 7),
+            Step::Ready(Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::IncompleteAudio,
+                source: packet,
+            })) => {
                 assert!(fragment.is_none());
                 assert_eq!(reached, 4);
                 assert_eq!(packet.payload(), HEADER);
@@ -153,105 +118,93 @@ fn fragment_copy_freeze_origins_and_publication_retry_transactionally() {
     assert_eq!(pool.used(), Budget::control_storage_bytes());
 }
 
+fn reach_before_publication<T>(
+    reader: &mut Reader,
+    pool: &Budget,
+    raw: &[u8],
+    chunk: usize,
+    cancel: &AtomicBool,
+    mut inspect: impl FnMut(&Reader) -> Option<T>,
+) -> T {
+    for _ in 0..1_000_000 {
+        if let Some(value) = inspect(reader) {
+            return value;
+        }
+        match reader.step(&mut WorkBudget::new(1), cancel).unwrap() {
+            Step::NeedInput(request) => provide(reader, pool, raw, request, chunk),
+            Step::Ready(
+                Event::Packet(_)
+                | Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    ..
+                }),
+            )
+            | Step::End(_) => panic!("fragment advanced past the checkpoint"),
+            Step::Ready(_) | Step::Yield => (),
+            Step::Backpressure(pressure) => panic!("fragment advance refused: {pressure:?}"),
+        }
+    }
+    panic!("fragment checkpoint not reached within the work grant");
+}
+
 #[test]
 fn cancellation_at_each_fragment_allocation_precedes_zero_work_and_releases_storage() {
-    let raw = transport();
+    let raw = transport(HEADER.len());
     for target in 0..5 {
         let pool = Budget::new(32 << 20).unwrap();
         let mut reader = reader(&pool, false);
         let cancel = AtomicBool::new(false);
-        let mut reached = false;
-        for _ in 0..1_000_000 {
-            if checkpoint(&reader) == Some(target) {
-                cancel.store(true, Ordering::Relaxed);
-                assert_eq!(
-                    reader.step(&mut WorkBudget::new(0), &cancel).unwrap_err(),
-                    Error::Cancelled
-                );
-                assert_eq!(pool.used(), Budget::control_storage_bytes());
-                reader.reset().unwrap();
-                reader.close();
-                assert_eq!(pool.used(), Budget::control_storage_bytes());
-                reached = true;
-                break;
-            }
-            match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-                Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request),
-                Step::Ready(Event::Packet(_) | Event::Other(ReaderEvent::IncompleteAudio(_)))
-                | Step::End(_) => panic!("fragment cancellation checkpoint not reached"),
-                Step::Ready(_) | Step::Yield => (),
-                other @ Step::Backpressure(_) => {
-                    panic!("fragment cancellation failed: {other:?}")
-                }
-            }
-        }
-        assert!(reached, "checkpoint {target}");
+        reach_before_publication(&mut reader, &pool, &raw, 7, &cancel, |reader| {
+            (checkpoint(reader) == Some(target)).then_some(())
+        });
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            reader.step(&mut WorkBudget::new(0), &cancel).unwrap_err(),
+            Error::Cancelled
+        );
+        assert_eq!(pool.used(), Budget::control_storage_bytes());
+        reader.reset().unwrap();
+        reader.close();
+        assert_eq!(pool.used(), Budget::control_storage_bytes());
     }
 }
 
 #[test]
 fn fragment_storage_audit_counts_all_reader_owners_and_excludes_external_reservations() {
-    let raw = split_transport();
+    let raw = transport(1);
     for chunk in [7, 4096] {
         let pool = Budget::new(32 << 20).unwrap();
         let mut reader = reader(&pool, false);
         let cancel = AtomicBool::new(false);
         let external = pool.reserve(19_937).unwrap();
-        let mut reached = false;
-        for _ in 0..1_000_000 {
-            if let Some(lane) = reader.lanes.as_slice().iter().find(|lane| {
-                lane.incomplete
-                    .as_ref()
-                    .is_some_and(|copy| copy.reader_storage.is_some())
-            }) {
-                let bytes = lane.incomplete.as_ref().unwrap().reader_storage.unwrap();
-                assert_eq!(bytes, pool.used() - external.bytes());
-                assert_eq!(lane.pieces.len(), 7);
-                if chunk == 7 {
-                    let backings: Vec<_> = lane
-                        .pieces
-                        .as_slice()
-                        .iter()
-                        .map(|piece| piece.source.pes().spans()[0].backing_bytes())
-                        .collect();
-                    assert!(backings.iter().enumerate().all(|(i, backing)| {
-                        backings[..i]
-                            .iter()
-                            .all(|prior| !prior.shares_storage_with(backing))
-                    }));
-                }
-                reached = true;
-                break;
-            }
-            match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-                Step::NeedInput(request) => {
-                    let at = usize::try_from(request.offset).unwrap();
-                    if at == raw.len() {
-                        reader.finish(request.source, request.token).unwrap();
-                    } else {
-                        let end = raw.len().min(at + request.maximum.min(chunk));
-                        let bytes = Bytes::copy_from_slice(&pool, &raw[at..end]).unwrap();
-                        reader
-                            .provide(
-                                &InputWindow::new(
-                                    request.source,
-                                    request.token,
-                                    request.offset,
-                                    bytes,
-                                )
-                                .unwrap(),
-                            )
-                            .unwrap();
-                    }
-                }
-                Step::Ready(Event::Other(ReaderEvent::IncompleteAudio(_))) | Step::End(_) => {
-                    panic!("audit not observed")
-                }
-                Step::Ready(_) | Step::Yield => (),
-                other @ Step::Backpressure(_) => panic!("audit refused: {other:?}"),
-            }
+        let (index, bytes) =
+            reach_before_publication(&mut reader, &pool, &raw, chunk, &cancel, |reader| {
+                reader
+                    .run
+                    .lanes
+                    .as_slice()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, lane)| {
+                        Some((index, lane.incomplete.as_ref()?.reader_storage.bytes()?))
+                    })
+            });
+        let lane = &reader.run.lanes.as_slice()[index];
+        assert_eq!(bytes, pool.used() - external.bytes());
+        assert_eq!(lane.pieces.len(), 7);
+        if chunk == 7 {
+            let backings: Vec<_> = lane
+                .pieces
+                .as_slice()
+                .iter()
+                .map(|piece| piece.source.pes().spans()[0].backing_bytes())
+                .collect();
+            assert!(backings.iter().enumerate().all(|(i, backing)| {
+                backings[..i]
+                    .iter()
+                    .all(|prior| !prior.shares_storage_with(backing))
+            }));
         }
-        assert!(reached);
         reader.close();
         assert_eq!(
             pool.used(),
@@ -268,7 +221,7 @@ fn tight_split_run(
     external_pressure: bool,
     selected: bool,
 ) -> (usize, usize) {
-    let raw = split_transport();
+    let raw = transport(1);
     let pool = Budget::new(limit).unwrap();
     let mut reader = reader(&pool, selected);
     let cancel = AtomicBool::new(false);
@@ -282,10 +235,11 @@ fn tight_split_run(
     for _ in 0..1_000_000 {
         if baseline.is_none()
             && let Some(storage) = reader
+                .run
                 .lanes
                 .as_slice()
                 .iter()
-                .find_map(|lane| lane.incomplete.as_ref()?.reader_storage)
+                .find_map(|lane| lane.incomplete.as_ref()?.reader_storage.bytes())
         {
             baseline = Some(pool.peak());
             minimum = storage
@@ -306,14 +260,17 @@ fn tight_split_run(
         let step = reader.step(&mut work, &cancel);
         assert!(work.spent() <= 1);
         match step {
-            Ok(Step::NeedInput(request)) => provide(&mut reader, &pool, &raw, request),
+            Ok(Step::NeedInput(request)) => provide(&mut reader, &pool, &raw, request, 7),
             Ok(Step::Ready(Event::Other(ReaderEvent::Source(source)))) => {
-                if matches!(source.event(), crate::stream::TraceEvent::Pes(_)) {
+                if matches!(source.event(), SourceEventView::Pes(_)) {
                     sources += 1;
                 }
                 // Every original source event is discarded here.
             }
-            Ok(Step::Ready(Event::Other(ReaderEvent::IncompleteAudio(packet)))) => {
+            Ok(Step::Ready(Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::IncompleteAudio,
+                source: packet,
+            }))) => {
                 assert_eq!(packet.payload(), HEADER);
                 assert_eq!(packet.sources().len(), 7);
                 fragments += 1;
@@ -361,4 +318,25 @@ fn seven_byte_adts_header_in_seven_validated_pes_terminates_across_tight_budgets
         }
         tight_split_run(prefix_peak.max(minimum) + 1, false, true, selected);
     }
+}
+
+#[test]
+fn reset_discards_a_suspended_storage_audit() {
+    let raw = transport(1);
+    let pool = Budget::new(32 << 20).unwrap();
+    let mut reader = reader(&pool, false);
+    let cancel = AtomicBool::new(false);
+    reach_before_publication(&mut reader, &pool, &raw, 7, &cancel, |reader| {
+        reader.run.storage.is_some().then_some(())
+    });
+    let previous = reader.request().unwrap().token;
+    let request = reader.reset().unwrap();
+    assert!(reader.run.storage.is_none());
+    assert_ne!(previous, request.token);
+    assert_eq!(request.offset, 0);
+    assert_eq!(pool.used(), Budget::control_storage_bytes());
+    assert!(matches!(
+        reader.step(&mut WorkBudget::new(1), &cancel).unwrap(),
+        Step::NeedInput(next) if next.token == request.token
+    ));
 }

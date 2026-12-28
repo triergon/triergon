@@ -28,16 +28,12 @@ name = "codec-worker"
 version = "0.0.0"
 dependencies = [
  "triergon",
- "triergon-bitstream",
  "triergon-codec",
  "triergon-codec-aac",
  "triergon-codec-ac3",
  "triergon-codec-dca",
  "triergon-codec-h264",
  "triergon-codec-hevc",
- "triergon-codec-mpeg1",
- "triergon-codec-opus",
- "triergon-core",
  "triergon-harness-protocol",
  "triergon-harness-runner",
  "triergon-isobmff",
@@ -54,6 +50,27 @@ dependencies = [
  "triergon-font",
  "triergon-harness-protocol",
  "triergon-harness-runner",
+ "triergon-worker-entry",
+]
+
+[[package]]
+name = "framing-views-worker"
+version = "0.0.0"
+dependencies = [
+ "triergon-core",
+ "triergon-framing",
+ "triergon-harness-protocol",
+ "triergon-harness-runner",
+ "triergon-worker-entry",
+]
+
+[[package]]
+name = "matroska-views-worker"
+version = "0.0.0"
+dependencies = [
+ "triergon-core",
+ "triergon-harness-runner",
+ "triergon-matroska",
  "triergon-worker-entry",
 ]
 
@@ -84,7 +101,6 @@ dependencies = [
  "triergon-mpegts",
  "triergon-playback",
  "triergon-raw-video",
- "triergon-subtitles",
  "triergon-worker-entry",
 ]
 
@@ -199,7 +215,6 @@ dependencies = [
  "triergon-matroska",
  "triergon-mpegts",
  "triergon-playback",
- "triergon-raw-video",
  "triergon-session",
  "triergon-subtitles",
 ]
@@ -219,6 +234,7 @@ name = "triergon-codec"
 version = "0.0.0"
 dependencies = [
  "triergon-core",
+ "triergon-framing",
  "triergon-pixel",
 ]
 
@@ -228,6 +244,8 @@ version = "0.0.0"
 dependencies = [
  "triergon-bitstream",
  "triergon-codec",
+ "triergon-core",
+ "triergon-framing",
  "triergon-harness-protocol",
 ]
 
@@ -238,14 +256,17 @@ dependencies = [
  "triergon-bitstream",
  "triergon-codec",
  "triergon-harness-protocol",
+ "triergon-harness-test-support",
 ]
 
 [[package]]
 name = "triergon-codec-dca"
 version = "0.0.0"
 dependencies = [
+ "triergon-bitstream",
  "triergon-codec",
  "triergon-harness-protocol",
+ "triergon-harness-test-support",
 ]
 
 [[package]]
@@ -255,9 +276,9 @@ dependencies = [
  "triergon",
  "triergon-bitstream",
  "triergon-codec",
- "triergon-core",
  "triergon-framing",
  "triergon-harness-protocol",
+ "triergon-harness-test-support",
 ]
 
 [[package]]
@@ -268,6 +289,7 @@ dependencies = [
  "triergon-codec",
  "triergon-framing",
  "triergon-harness-protocol",
+ "triergon-pixel",
 ]
 
 [[package]]
@@ -278,6 +300,8 @@ dependencies = [
  "triergon-codec",
  "triergon-framing",
  "triergon-harness-protocol",
+ "triergon-harness-test-support",
+ "triergon-pixel",
 ]
 
 [[package]]
@@ -287,7 +311,6 @@ dependencies = [
  "triergon",
  "triergon-bitstream",
  "triergon-codec",
- "triergon-core",
  "triergon-framing",
 ]
 
@@ -304,9 +327,9 @@ name = "triergon-codec-opus"
 version = "0.0.0"
 dependencies = [
  "triergon",
- "triergon-bitstream",
  "triergon-codec",
  "triergon-framing",
+ "triergon-harness-protocol",
 ]
 
 [[package]]
@@ -316,8 +339,9 @@ dependencies = [
  "triergon",
  "triergon-bitstream",
  "triergon-codec",
- "triergon-core",
  "triergon-framing",
+ "triergon-harness-protocol",
+ "triergon-harness-test-support",
 ]
 
 [[package]]
@@ -347,8 +371,6 @@ dependencies = [
  "triergon-bitstream",
  "triergon-core",
  "triergon-harness-protocol",
- "triergon-harness-runner",
- "triergon-harness-test-support",
  "triergon-worker-entry",
 ]
 
@@ -397,8 +419,6 @@ dependencies = [
  "triergon-bitstream",
  "triergon-core",
  "triergon-harness-protocol",
- "triergon-harness-runner",
- "triergon-worker-entry",
 ]
 
 [[package]]
@@ -424,15 +444,20 @@ dependencies = [
 [[package]]
 name = "triergon-pixel"
 version = "0.0.0"
+dependencies = [
+ "triergon-core",
+]
 
 [[package]]
 name = "triergon-playback"
 version = "0.0.0"
 dependencies = [
  "triergon-core",
+ "triergon-framing",
  "triergon-isobmff",
  "triergon-matroska",
  "triergon-mpegts",
+ "triergon-raw-video",
 ]
 
 [[package]]
@@ -447,10 +472,10 @@ dependencies = [
 name = "triergon-raw-video"
 version = "0.0.0"
 dependencies = [
+ "triergon-bitstream",
  "triergon-core",
  "triergon-framing",
- "triergon-mpegts",
- "triergon-playback",
+ "triergon-harness-test-support",
 ]
 
 [[package]]
@@ -481,6 +506,7 @@ version = "0.0.0"
 dependencies = [
  "triergon-core",
  "triergon-font",
+ "triergon-harness-test-support",
 ]
 
 [[package]]
@@ -491,12 +517,46 @@ dependencies = [
  "triergon-core",
  "triergon-framing",
  "triergon-harness-protocol",
+ "triergon-harness-test-support",
  "triergon-pixel",
 ]
 
 [[package]]
 name = "triergon-worker-entry"
 version = "0.0.0"
+
+[[package]]
+name = "views-worker"
+version = "0.0.0"
+dependencies = [
+ "codec-worker",
+ "playback-worker",
+ "triergon",
+ "triergon-bitstream",
+ "triergon-bridge",
+ "triergon-codec",
+ "triergon-codec-aac",
+ "triergon-codec-ac3",
+ "triergon-codec-dca",
+ "triergon-codec-h264",
+ "triergon-codec-hevc",
+ "triergon-codec-mpeg1",
+ "triergon-codec-opus",
+ "triergon-core",
+ "triergon-framing",
+ "triergon-harness-protocol",
+ "triergon-harness-runner",
+ "triergon-hls",
+ "triergon-isobmff",
+ "triergon-matroska",
+ "triergon-mpegts",
+ "triergon-pixel",
+ "triergon-playback",
+ "triergon-raw-video",
+ "triergon-session",
+ "triergon-subtitles",
+ "triergon-worker-entry",
+]
 
 [[package]]
 name = "xtask"

@@ -80,15 +80,6 @@ pub enum MoviePoint {
         requested_movie_time: Time,
     },
 }
-fn count_limit(value: u64, maximum: u64) -> Result<()> {
-    if value > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
-    }
-    Ok(())
-}
 
 /// Finds where a movie time falls on one track's timeline, walking its edit list one
 /// edit per work unit.
@@ -104,7 +95,7 @@ pub struct MovieEditLocator<'a> {
 }
 impl<'a> MovieEditLocator<'a> {
     /// A locator for the movie time `requested`; without `edits` the movie time is the
-    /// media time. Fails with `Error::Limit` for more edits than `max_edits` and
+    /// media time. Fails with `Error::Policy` for more edits than `max_edits` and
     /// `Error::Invalid` for a negative
     /// [`media_duration`](MovieSeekClocks::media_duration).
     pub fn new(
@@ -114,7 +105,11 @@ impl<'a> MovieEditLocator<'a> {
         max_edits: u32,
     ) -> Result<Self> {
         if let Some(edits) = edits {
-            count_limit(u64::from(edits.len()), u64::from(max_edits))?;
+            crate::require_count(
+                u64::from(edits.len()),
+                u64::from(max_edits),
+                "movie edit count",
+            )?;
         }
         let zero = Time::new(0, 1)?;
         if clocks.media_duration.is_some_and(|end| end < zero) {
@@ -270,30 +265,41 @@ pub enum CompositionTarget {
         source_time: Time,
     },
 }
+/// The requested media time, in the form a sample's presentation ticks compare with.
+#[derive(Clone, Copy, Debug)]
+enum Request {
+    /// The latest tick at or before the request, where whole media ticks are exact
+    /// times and so compare as integers.
+    Ticks(i128),
+    Exact(Time),
+}
+/// The sample presented latest at or before the request among those scanned. Ticks of
+/// one base order as their exact times do, so candidates compare by ticks.
+#[derive(Debug)]
+struct Candidate {
+    sample: Sample,
+    ticks: i128,
+    /// The first later sample with the same presentation time.
+    tied: Option<u64>,
+}
 /// Finds the sample of a track presented latest at or before a media time, scanning
 /// every sample in ordinal order.
 #[derive(Debug)]
 pub struct SourceCompositionLookup<'a> {
     cursor: TrackSampleCursor<'a>,
-    requested: Time,
     media_base: TimeBase,
-    /// The latest tick at or before the request where whole media ticks are
-    /// exact times, so that they compare as integers.
-    latest_tick: Option<i128>,
-    best_tick: Option<i128>,
+    request: Request,
     maximum: u64,
     scanned: u64,
     last_ordinal: Option<u64>,
-    best: Option<Sample>,
-    best_time: Option<Time>,
-    tied: Option<u64>,
+    best: Option<Candidate>,
     unknown: Option<u64>,
     done: bool,
     failed: Option<Error>,
 }
 impl<'a> SourceCompositionLookup<'a> {
     /// A lookup for the media time `requested` on `source`, whose samples count in
-    /// `media_base`. Polling fails with `Error::Limit` past `max_samples` scanned
+    /// `media_base`. Polling fails with `Error::Policy` past `max_samples` scanned
     /// samples.
     pub fn new(
         source: SourceTrack<'a>,
@@ -303,18 +309,15 @@ impl<'a> SourceCompositionLookup<'a> {
     ) -> Result<Self> {
         Ok(Self {
             cursor: TrackSampleCursor::new(source),
-            requested,
             media_base,
-            latest_tick: (media_base.numerator() == 1)
+            request: (media_base.numerator() == 1)
                 .then(|| requested.to_ticks(media_base, Rounding::Floor).ok())
-                .flatten(),
-            best_tick: None,
+                .flatten()
+                .map_or(Request::Exact(requested), Request::Ticks),
             maximum: max_samples,
             scanned: 0,
             last_ordinal: None,
             best: None,
-            best_time: None,
-            tied: None,
             unknown: None,
             done: false,
             failed: None,
@@ -351,7 +354,7 @@ impl<'a> SourceCompositionLookup<'a> {
                 Next::Item(sample) => sample,
             };
             let scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-            count_limit(scanned, self.maximum)?;
+            crate::require_count(scanned, self.maximum, "composition source sample count")?;
             if sample.ordinal == 0 || self.last_ordinal.is_some_and(|last| sample.ordinal <= last) {
                 return Err(Error::Invalid("composition source ordinal order"));
             }
@@ -363,41 +366,24 @@ impl<'a> SourceCompositionLookup<'a> {
                 }
                 continue;
             };
-            if let Some(latest) = self.latest_tick {
-                // Ticks of a unit-numerator base order as their times do.
-                if ticks > latest {
-                    continue;
-                }
-                match self.best_tick {
-                    Some(best) if ticks < best => {}
-                    Some(best) if ticks == best => {
-                        if self.tied.is_none() {
-                            self.tied = Some(sample.ordinal);
-                        }
-                    }
-                    _ => {
-                        self.best_tick = Some(ticks);
-                        self.best = Some(sample);
-                        self.tied = None;
-                    }
-                }
+            let later = match self.request {
+                Request::Ticks(latest) => ticks > latest,
+                Request::Exact(time) => Time::from_ticks(ticks, self.media_base)? > time,
+            };
+            if later {
                 continue;
             }
-            let cts = Time::from_ticks(ticks, self.media_base)?;
-            if cts > self.requested {
-                continue;
-            }
-            match self.best_time {
-                Some(best) if cts < best => {}
-                Some(best) if cts == best => {
-                    if self.tied.is_none() {
-                        self.tied = Some(sample.ordinal);
-                    }
+            match &mut self.best {
+                Some(best) if ticks < best.ticks => {}
+                Some(best) if ticks == best.ticks => {
+                    best.tied.get_or_insert(sample.ordinal);
                 }
-                _ => {
-                    self.best_time = Some(cts);
-                    self.best = Some(sample);
-                    self.tied = None;
+                best => {
+                    *best = Some(Candidate {
+                        sample,
+                        ticks,
+                        tied: None,
+                    });
                 }
             }
         }
@@ -418,27 +404,28 @@ impl<'a> SourceCompositionLookup<'a> {
         if let Some(ordinal) = self.unknown {
             return Ok(CompositionTarget::UnknownSourceTime { ordinal });
         }
-        let Some(sample) = self.best.take() else {
+        let Some(Candidate {
+            sample,
+            ticks,
+            tied,
+        }) = self.best.take()
+        else {
             return Ok(CompositionTarget::BeforeFirst);
         };
-        if let Some(ticks) = self.best_tick {
-            self.best_time = Some(Time::from_ticks(ticks, self.media_base)?);
-        }
-        if let Some(second_ordinal) = self.tied {
-            return Ok(CompositionTarget::Ambiguous {
+        let source_time = Time::from_ticks(ticks, self.media_base)?;
+        Ok(match tied {
+            Some(second_ordinal) => CompositionTarget::Ambiguous {
                 first_ordinal: sample.ordinal,
                 second_ordinal,
-                source_time: self
-                    .best_time
-                    .ok_or(Error::Invalid("missing composition candidate time"))?,
-            });
-        }
-        Ok(CompositionTarget::Target(sample))
+                source_time,
+            },
+            None => CompositionTarget::Target(sample),
+        })
     }
 }
 
 /// Bounds on the work of a [`MovieSourceSeekPlanner`]; exceeding one fails with
-/// `Error::Limit`. The defaults allow 4096 edits, 1,000,000 scanned samples and 4096
+/// `Error::Policy`. The defaults allow 4096 edits, 1,000,000 scanned samples and 4096
 /// recovery scopes, with the default [`SourceSeekLimits`] and [`RecoveryLimits`].
 #[derive(Clone, Copy, Debug)]
 pub struct MovieSeekLimits {
@@ -634,7 +621,7 @@ pub struct MovieSourceSeekPlanner<'a> {
     phase: Phase<'a>,
 }
 impl<'a> MovieSourceSeekPlanner<'a> {
-    /// A planner for the movie time `requested`. Fails with `Error::Limit` for more
+    /// A planner for the movie time `requested`. Fails with `Error::Policy` for more
     /// recovery scopes than `limits` allow, and as [`MovieEditLocator::new`].
     pub fn new(
         context: MovieSourceSeekContext<'a>,
@@ -642,10 +629,7 @@ impl<'a> MovieSourceSeekPlanner<'a> {
         limits: MovieSeekLimits,
     ) -> Result<Self> {
         if context.recovery_scopes.len() > limits.max_recovery_scopes {
-            return Err(Error::Limit {
-                requested: context.recovery_scopes.len(),
-                maximum: limits.max_recovery_scopes,
-            });
+            return Err(Error::Policy("seek recovery scopes"));
         }
         let edit =
             MovieEditLocator::new(context.edits, context.clocks, requested, limits.max_edits)?;

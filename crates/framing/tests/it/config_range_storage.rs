@@ -1,13 +1,24 @@
 use std::mem::size_of;
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Bytes, Error, SourceId, WorkBudget};
 use triergon_framing::{
     BuildStep,
     avc::{
         AvcConfigArrayKind, AvcConfigLimits, AvcConfigParser, AvcConfigSource, AvcConfiguration,
     },
     hevc::{HvcConfigLimits, HvcConfigParser, HvcConfigSource, HvcConfiguration},
+    opus,
 };
+
+#[test]
+fn refused_canonical_configuration_preserves_the_existing_output() {
+    let budget = Budget::new(Budget::control_storage_bytes() + 4).unwrap();
+    let mut output = BudgetVec::new(&budget);
+    output.try_extend_from_slice(b"prev").unwrap();
+    let head = b"OpusHead\x01\x02\x38\x01\x80\xbb\x00\x00\x00\x00\x00";
+    assert!(opus::canonical_configuration(head, &mut output).is_err());
+    assert_eq!(output.as_slice(), b"prev");
+}
 
 fn avcc() -> Vec<u8> {
     let mut raw = vec![1, 66, 0, 10, 255, 225, 255, 255];

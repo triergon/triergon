@@ -102,6 +102,7 @@ enum Placement {
     Grade,
 }
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Debug)]
 struct Step {
     name: String,
@@ -116,6 +117,7 @@ struct Step {
     batch: Option<&'static str>,
 }
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Debug)]
 pub struct Item {
     pub name: String,

@@ -20,7 +20,7 @@ use triergon_core::{Budget, Bytes};
 use triergon_font::compat::libass;
 use triergon_font::{Font, GlyphId, Limits};
 use triergon_harness_runner::records::Dump;
-use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, measure};
+use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, byte_lines, measure};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -134,21 +134,6 @@ fn read(
     Ok(())
 }
 
-/// The lines of a text file, without their newlines; a final newline ends the
-/// last line.
-fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut rest = data;
-    std::iter::from_fn(move || {
-        if rest.is_empty() {
-            return None;
-        }
-        let end = rest.iter().position(|&b| b == b'\n');
-        let line = &rest[..end.unwrap_or(rest.len())];
-        rest = end.map_or(&[][..], |at| &rest[at + 1..]);
-        Some(line)
-    })
-}
-
 fn parse(args: &[String]) -> Result<(Invocation<'_>, Input)> {
     let (mode, rest) = args.split_first().ok_or(USAGE)?;
     // The crate computes what libass's C engine does; `raster-simd` names the
@@ -199,7 +184,7 @@ fn run(args: &[String]) -> Result<()> {
             cases.iter().map(|c| case::parse(c)).collect(),
         ),
         Input::Lines => {
-            let cases = lines(file.as_ref())
+            let cases = byte_lines(file.as_ref())
                 .map(|line| std::str::from_utf8(line).ok().and_then(case::parse))
                 .collect();
             (None, cases)

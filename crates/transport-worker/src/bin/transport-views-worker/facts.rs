@@ -2,26 +2,24 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
-use triergon_core::{
-    Budget, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId,
-    Step, WorkBudget,
-};
-use triergon_mpegts::compat::input::{InputBootstrap, InputContext, InputStep};
+use triergon_core::{Budget, Bytes, Error, InputCursor, Step, WorkBudget};
+use triergon_mpegts::compat::input::InputContext;
 use triergon_mpegts::compat::pes::{
-    ClockOrigin, DemuxClock, DemuxScope, DvbSubtitlesDescriptors, PrivateAudioCarriage,
-    PrivateAudioDescriptors, RegisteredCarriage, SourceContext,
+    ClockOrigin, DemuxClock, DemuxScope, DvbSubtitlesDescriptors, PesFaultKind,
+    PrivateAudioCarriage, PrivateAudioDescriptors, RegisteredCarriage, SourceContext,
 };
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence, ProgramMap, TableStep};
+use triergon_mpegts::psi::{DescriptorNamespace, ProgramMap, TableStep};
 use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, PatRoute, PatSelection, RecoveryObserver, RejectedPolicy,
+    DemuxObservation, PatRoute, PatSelection, RecoveryObserver,
 };
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits};
 
-use super::reader::{Stop, explain, refusal_detail, row};
+use super::input::{
+    SOURCE, Stop, capabilities, explain, probe_input, refusal_detail, report_refusal, supply,
+};
 use triergon_harness_runner::{Operation, Outcome};
 
-const SOURCE: SourceId = SourceId(1);
 const WORK: u64 = 64 * 1024;
 
 mod completion;
@@ -45,11 +43,7 @@ pub(super) fn operation<'a>(
     input: &'a [u8],
     arguments: &[OsString],
 ) -> Result<Operation<'a>, String> {
-    // A registered refusal case asks the worker to name its typed unsupported detail.
-    let (report_refusal, arguments) = match arguments.split_last() {
-        Some((last, rest)) if last == "--report-refusal" => (true, rest),
-        _ => (false, arguments),
-    };
+    let (report_refusal, arguments) = report_refusal(arguments);
     let [program, pid, policy] = arguments else {
         return Err("expected PROGRAM PID opcr|selected|audio|dvb".into());
     };
@@ -99,7 +93,7 @@ pub(super) fn operation<'a>(
                     .and_then(|operation| operation.run(&pool, &bytes, &mut output)),
             };
             match operation {
-                Ok(()) => row(output.work, &mut output.trace, 7, &[], &[]),
+                Ok(()) => output.work.record_trace(&mut output.trace, 7, &[], &[]),
                 Err(Stop::Refused(error)) => {
                     if let Some(trace) = &mut output.trace {
                         writeln!(trace, "# {error}").map_err(explain)?;
@@ -107,7 +101,7 @@ pub(super) fn operation<'a>(
                     if report_refusal {
                         output.work.unsupported = Some(refusal_detail(&error));
                     }
-                    row(output.work, &mut output.trace, 8, &[], &[])
+                    output.work.record_trace(&mut output.trace, 8, &[], &[])
                 }
                 Err(Stop::Failed(failure)) => Err(failure),
             }
@@ -136,7 +130,7 @@ struct Recovery {
 impl Recovery {
     fn new(program: u16, pid: u16, policy: Policy, pool: &Budget) -> Result<Self, Stop> {
         let namespace = if matches!(policy, Policy::PrivateAudio | Policy::DvbSubtitles) {
-            DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile)
+            DescriptorNamespace::Dvb
         } else {
             DescriptorNamespace::Unspecified
         };
@@ -176,13 +170,13 @@ impl Recovery {
         output: &mut Output<'_, '_>,
     ) -> Result<(), Stop> {
         let bound = matches!(self.policy, Policy::Input(_));
-        let caps = SourceCapabilities {
-            length: Some(bytes.len() as u64),
-            random_access: bound,
-        };
+        let caps = capabilities(bytes.len(), bound);
         let mut cursor = InputCursor::new(pool, SOURCE, caps, (32 * 1024).max(bytes.len()))?;
         let startup = if let Policy::Input(format) = self.policy {
-            Some(position_probe(&mut cursor, bytes, format, &self.cancel)?)
+            Some(
+                probe_input(&mut cursor, bytes, format, WORK, &self.cancel)?
+                    .ok_or(Error::Invalid("position probe lost input EOF"))?,
+            )
         } else {
             None
         };
@@ -218,7 +212,7 @@ impl Recovery {
                     }
                 }
                 Step::NeedInput(request) => {
-                    provide(&mut cursor, bytes, request)?;
+                    supply(&mut cursor, bytes, request)?;
                 }
                 Step::End(_) => self.source.end_of_source()?,
                 Step::Yield => {}
@@ -293,14 +287,15 @@ impl Recovery {
                         observer
                             .push_diagnostic_rejection(fault, context)
                             .map_err(|refused| Stop::Refused(refused.error))?;
-                    } else if matches!(
-                        fault.error,
-                        Error::Invalid(
-                            "TS transport error indicator"
-                                | "PES timestamp markers"
-                                | "forbidden PES time flags"
-                        ) | Error::Unsupported("scrambled TS payload")
-                    ) {
+                    } else if [
+                        PesFaultKind::TransportError,
+                        PesFaultKind::TimestampMarkers,
+                        PesFaultKind::ForbiddenTimeFlags,
+                        PesFaultKind::Scrambling,
+                    ]
+                    .into_iter()
+                    .any(|kind| fault.error == kind.source_error())
+                    {
                         observer
                             .confirm_source_fault(&fault, context)
                             ?;
@@ -422,13 +417,9 @@ impl Recovery {
         let elementary = stream.descriptor_bytes.as_ref();
         let limits = ParseLimits::default();
         match self.policy {
-            Policy::Opcr | Policy::Input(_) => RecoveryObserver::new(
-                scope,
-                RegisteredCarriage::Avc,
-                RejectedPolicy::OpcrWithoutPcr,
-                pool.clone(),
-                limits,
-            ),
+            Policy::Opcr | Policy::Input(_) => {
+                RecoveryObserver::new_avc(scope, pool.clone(), limits)
+            }
             Policy::Selected => {
                 RecoveryObserver::new_selected_avc_faults(scope, pool.clone(), limits)
             }
@@ -512,7 +503,7 @@ impl Recovery {
                 AssemblyStep::Output(DemuxObservation::FromRejectedCarrier(packet)) => {
                     recovery::check_rejected(source, &packet, program)?;
                     let time = checked_projection(packet.pid, &mut grant, cancel, |pid, w, c| {
-                        clock.project_encoded_header(pid, &packet.encoded_header, w, c)
+                        clock.project_diagnostic_header(pid, &packet.encoded_header, w, c)
                     })?;
                     let raw = packet
                         .encoded_header
@@ -521,18 +512,18 @@ impl Recovery {
                         .and_then(wire_timestamp)
                         .ok_or("missing encoded PTS")?;
                     let expected = clock_origin(first, Some(raw)).ok_or("missing clock origin")?;
-                    if time.encoded_pts_raw33 != raw
+                    if time.encoded_pts_raw33 != Some(raw)
                         || time.encoded_dts_raw33.is_some()
-                        || time.origin != expected
-                        || time.pts90 != lift(expected, raw)
+                        || time.origin != Some(expected)
+                        || time.pts90 != Some(lift(expected, raw))
                         || time.dts90 != time.pts90
                     {
                         return Err("encoded header clock differs from the source bits".into());
                     }
                     out.packet(
                         packet.pid,
-                        Some(time.pts90),
-                        Some(time.dts90),
+                        time.pts90,
+                        time.dts90,
                         packet.position,
                         packet.flags,
                         packet.payload(),
@@ -640,8 +631,7 @@ fn lift(origin: ClockOrigin, raw: u64) -> i128 {
 
 impl Output<'_, '_> {
     fn header(&mut self, flags: u8, pts: Option<u64>, data: &[u8]) -> Result<(), Stop> {
-        Ok(row(
-            self.work,
+        Ok(self.work.record_trace(
             &mut self.trace,
             3,
             &[
@@ -665,8 +655,7 @@ impl Output<'_, '_> {
         let timestamp =
             |ticks: Option<i128>| ticks.map_or(Ok(i64::MIN), i64::try_from).map_err(explain);
         let bytes: Vec<u8> = payload.flatten().copied().collect();
-        Ok(row(
-            self.work,
+        Ok(self.work.record_trace(
             &mut self.trace,
             1,
             &[
@@ -679,46 +668,5 @@ impl Output<'_, '_> {
             ],
             &bytes,
         )?)
-    }
-}
-
-fn provide(
-    cursor: &mut InputCursor,
-    bytes: &Bytes,
-    request: InputRequest,
-) -> triergon_core::Result<()> {
-    let start = usize::try_from(request.offset).map_err(|_| Error::Overflow)?;
-    if start == bytes.len() {
-        cursor.finish(request.source, request.token)
-    } else {
-        let end = bytes.len().min(start.saturating_add(request.maximum));
-        cursor.provide(&InputWindow::new(
-            request.source,
-            request.token,
-            request.offset,
-            bytes.slice(start..end)?,
-        )?)
-    }
-}
-
-fn position_probe(
-    input: &mut InputCursor,
-    bytes: &Bytes,
-    format: PacketFormat,
-    cancel: &AtomicBool,
-) -> triergon_core::Result<InputContext> {
-    let request = input.request();
-    let window = InputWindow::new(request.source, request.token, 0, bytes.clone())?;
-    input.provide(&window)?;
-    let mut bootstrap = InputBootstrap::new(input, &window, format)?;
-    bootstrap.observe_entity_eof(input, window.source, &window.token, bytes.len() as u64)?;
-    loop {
-        match bootstrap.poll(input, &mut WorkBudget::new(WORK), cancel)? {
-            InputStep::Ready(context) => return Ok(context),
-            InputStep::Yield => {}
-            InputStep::NeedEntityEof => {
-                return Err(Error::Invalid("position probe lost input EOF"));
-            }
-        }
     }
 }

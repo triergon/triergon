@@ -1,4 +1,5 @@
 //! Packet clock projection shared by the selected AVC and HEVC feeds.
+use super::hevc_startup as hevc;
 use super::{
     Association, FeedCodec, MatroskaFeedPacket, MatroskaFeedPayload, MatroskaPacketTiming,
     MatroskaTrackFeed,
@@ -9,7 +10,6 @@ use triergon_framing::{
     nal::{Codec, NalHeader},
 };
 use triergon_matroska::TypedPacket as Packet;
-use triergon_raw_video::hevc_startup as hevc;
 
 /// One timing projection for an ordered progressive AVC feed, beginning at
 /// an admitted IDR. Observe each checked sample once.
@@ -55,14 +55,21 @@ impl MatroskaAvcClock<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum ClockState {
+    FirstPicture,
+    Running,
+    Refused,
+}
+
 #[derive(Debug)]
 pub(super) struct DecodeClock {
     codec: Codec,
     pps: u8,
     reorder: usize,
     pts: [Option<i64>; 17],
-    started: bool,
-    valid: bool,
+    state: ClockState,
 }
 
 impl DecodeClock {
@@ -72,8 +79,7 @@ impl DecodeClock {
             pps,
             reorder: usize::from(reorder),
             pts: [None; 17],
-            started: false,
-            valid: true,
+            state: ClockState::FirstPicture,
         }
     }
 
@@ -84,38 +90,29 @@ impl DecodeClock {
         repeated_parameter_set: impl FnMut(&[u8]) -> Result<bool>,
         fallback_duration: impl FnOnce(u64) -> Option<u64>,
     ) -> Result<MatroskaPacketTiming> {
-        if !self.valid {
+        if self.state == ClockState::Refused {
             return Err(Error::Invalid(
                 "video demux clock cannot continue after an invalid sample",
             ));
         }
         let timing = source.packet.timing;
         if timing.frames != 1 {
-            self.valid = false;
+            self.state = ClockState::Refused;
             return Err(Error::Unsupported(
                 "video demux clock requires one frame per packet",
             ));
         }
         if let Err(error) = self.validate_picture(nals, repeated_parameter_set) {
-            self.valid = false;
+            self.state = ClockState::Refused;
             return Err(error);
         }
-        let exact = triergon_matroska::compat::clock::packet_timing(timing)?;
-        let pts_ns = exact
-            .pts
-            .map(triergon_matroska::timing::ExactTime::rounded_ns)
-            .transpose()?;
-        let duration_ns = match exact.duration {
-            Some(duration) => Some(duration.rounded_duration_ns()?),
-            None => fallback_duration(timing.scale_ns),
-        };
-        self.started = true;
-        let dts_ns = pts_ns.and_then(|pts| self.push_pts(pts));
-        Ok(MatroskaPacketTiming {
-            pts_ns,
-            dts_ns,
-            duration_ns,
-        })
+        let mut clock = MatroskaPacketTiming::demux(source)?;
+        clock.duration_ns = clock
+            .duration_ns
+            .or_else(|| fallback_duration(timing.scale_ns.get()));
+        self.state = ClockState::Running;
+        clock.dts_ns = clock.pts_ns.and_then(|pts| self.push_pts(pts));
+        Ok(clock)
     }
 
     fn validate_picture<'a>(
@@ -123,23 +120,27 @@ impl DecodeClock {
         nals: impl Iterator<Item = &'a [u8]>,
         mut repeated_parameter_set: impl FnMut(&[u8]) -> Result<bool>,
     ) -> Result<()> {
+        const MAXIMUM_NALS: usize = 128;
         let mut picture = false;
         for (index, nal) in nals.enumerate() {
-            if index == 128 {
-                return Err(Error::Limit {
-                    requested: index + 1,
-                    maximum: 128,
-                });
+            if index == MAXIMUM_NALS {
+                return Err(Error::Policy("Matroska video clock NAL count"));
             }
             if !picture && repeated_parameter_set(nal)? {
                 continue;
             }
-            let Some((first, random_access, pps)) =
-                picture_nal(self.codec, nal, self.reorder != 0)?
+            let hevc::StartupNal::Picture {
+                first,
+                random_access,
+                pps,
+            } = picture_nal(self.codec, nal, self.reorder != 0)?
             else {
                 continue;
             };
-            if pps != self.pps || first == picture || (!self.started && !random_access) {
+            if pps != self.pps
+                || first == picture
+                || (self.state == ClockState::FirstPicture && !random_access)
+            {
                 return Err(Error::Unsupported(
                     "video demux clock needs one picture with the configured PPS and an initial random-access picture",
                 ));
@@ -193,14 +194,7 @@ pub(super) fn avc_chain<'a>(nals: impl Iterator<Item = &'a [u8]>) -> Result<(u8,
     Ok((pps, reorder))
 }
 
-/// The AVC NAL unit type of filler data (H.264 Table 7-1).
-const FILLER_DATA: u8 = 12;
-
-pub(super) fn picture_nal(
-    codec: Codec,
-    nal: &[u8],
-    reorders: bool,
-) -> Result<Option<(bool, bool, u8)>> {
+pub(super) fn picture_nal(codec: Codec, nal: &[u8], reorders: bool) -> Result<hevc::StartupNal> {
     match NalHeader::parse(codec, nal)? {
         NalHeader::Avc {
             nal_unit_type: kind @ (avc::SLICE | avc::IDR),
@@ -210,20 +204,17 @@ pub(super) fn picture_nal(
             if !(matches!(slice_type, 0 | 2) || reorders && slice_type == 1) {
                 return Err(Error::Unsupported("AVC clock slice type"));
             }
-            Ok(Some((address == 0, kind == avc::IDR, pps)))
+            Ok(hevc::StartupNal::Picture {
+                first: address == 0,
+                random_access: kind == avc::IDR,
+                pps,
+            })
         }
         NalHeader::Avc {
-            nal_unit_type: avc::SEI | avc::AUD | FILLER_DATA,
+            nal_unit_type: avc::SEI | avc::AUD | avc::FILLER_DATA,
             ..
-        } => Ok(None),
-        header @ NalHeader::Hevc { .. } => match hevc::startup_nal(nal, header)? {
-            hevc::StartupNal::Picture {
-                first,
-                random_access,
-                pps,
-            } => Ok(Some((first, random_access, pps))),
-            hevc::StartupNal::Supplemental => Ok(None),
-        },
+        } => Ok(hevc::StartupNal::Supplemental),
+        header @ NalHeader::Hevc { .. } => hevc::startup_nal(nal, header),
         _ => Err(Error::Unsupported("AVC clock sample NAL")),
     }
 }

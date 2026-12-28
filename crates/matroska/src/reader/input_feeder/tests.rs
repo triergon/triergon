@@ -4,11 +4,43 @@ use crate::{
     element::{ElementReader, control::EnvelopeProgress, refill::HeaderRefillRequest},
     step::ParseStep,
 };
-use std::{io::Cursor, sync::atomic::Ordering};
+use std::{
+    io::{Cursor, Seek, SeekFrom},
+    sync::atomic::Ordering,
+};
 use triergon_core::{Budget, Reservation, SourceCapabilities, SourceId};
 
 mod inline_input;
 mod owned_windows;
+
+fn reposition<R: Seek>(source: &mut R, offset: u64) -> io::Result<u64> {
+    source.seek(SeekFrom::Start(offset))
+}
+
+#[test]
+fn bytes_beyond_the_declared_length_are_a_sticky_transport_failure() {
+    let pool = Budget::new(4096).unwrap();
+    let mut input = InputCursor::new(
+        &pool,
+        SourceId(30),
+        SourceCapabilities {
+            length: Some(0),
+            random_access: false,
+        },
+        1,
+    )
+    .unwrap();
+    let mut feeder = InputFeeder::new(&b"x"[..], 1).unwrap();
+    let cancel = AtomicBool::new(false);
+    assert!(matches!(
+        feeder.feed_sequential(&mut input, &cancel),
+        Err(Error::Transport)
+    ));
+    assert!(matches!(
+        input.read_into(&mut [0], &mut WorkBudget::new(1), &cancel),
+        Err(Error::Transport)
+    ));
+}
 
 #[test]
 fn blocking_feeder_retries_freeze_without_reading_again_and_observes_known_eof() {
@@ -134,14 +166,61 @@ fn blocking_reposition_observes_cancellation_during_seek() {
     let request = input.request_range(6).unwrap();
     let mut feeder = InputFeeder::new(CancelOnSeek(&cancel), 4).unwrap();
     assert!(matches!(
-        feeder.synchronize_seekable_position(&mut input, &request, &cancel),
+        feeder.synchronize_position(&mut input, &request, &cancel, reposition),
         Err(Error::Cancelled)
     ));
     cancel.store(false, Ordering::Relaxed);
     feeder
-        .synchronize_seekable_position(&mut input, &request, &cancel)
+        .synchronize_position(&mut input, &request, &cancel, reposition)
         .unwrap();
     assert!(!cancel.load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_seek_to_the_wrong_position_is_a_transport_error() {
+    struct WrongPosition;
+    impl Read for WrongPosition {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+    impl Seek for WrongPosition {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            Ok(0)
+        }
+    }
+    let pool = Budget::new(4096).unwrap();
+    let cancel = AtomicBool::new(false);
+    for synchronize in [false, true] {
+        let mut input = InputCursor::new(
+            &pool,
+            SourceId(31),
+            SourceCapabilities {
+                length: None,
+                random_access: true,
+            },
+            4,
+        )
+        .unwrap();
+        let request = input.request_range(8).unwrap();
+        let mut feeder = InputFeeder::new(WrongPosition, 4).unwrap();
+        let error = if synchronize {
+            feeder
+                .synchronize_position(&mut input, &request, &cancel, reposition)
+                .unwrap_err()
+        } else {
+            feeder
+                .feed_request(&mut input, &request, false, &cancel, Some(reposition))
+                .unwrap_err()
+        };
+        assert_eq!(error, Error::Transport);
+        assert_eq!(
+            input
+                .read_into(&mut [0], &mut WorkBudget::new(1), &cancel)
+                .unwrap_err(),
+            Error::Transport
+        );
+    }
 }
 
 #[test]
@@ -213,7 +292,7 @@ fn header_refill_retains_full_owner_and_consumes_only_actual_byte_work() {
     let mut feeder = InputFeeder::new(Cursor::new(vec![b'q'; 4096]), 8192).unwrap();
     assert!(matches!(
         feeder
-            .feed_typed_header_refill(envelope.range_input(), &plan, &AtomicBool::new(false), None)
+            .feed_header_refill(envelope.range_input(), &plan, &AtomicBool::new(false), None)
             .unwrap(),
         FeedStep::Provided
     ));
@@ -250,14 +329,14 @@ fn header_refill_retains_full_owner_and_consumes_only_actual_byte_work() {
 }
 
 #[test]
-fn header_refill_pressure_falls_back_to_original_fixed_inline_hint() {
+fn header_pressure_supplies_only_the_exact_inline_prefix() {
     let pool = Budget::new(Budget::control_storage_bytes()).unwrap();
     let baseline = pool.used();
     let (mut envelope, plan) = pending(&pool);
     let mut feeder = InputFeeder::new(Cursor::new(vec![b'q'; 4096]), 8192).unwrap();
     assert!(matches!(
         feeder
-            .feed_typed_header_refill(envelope.range_input(), &plan, &AtomicBool::new(false), None)
+            .feed_header_refill(envelope.range_input(), &plan, &AtomicBool::new(false), None)
             .unwrap(),
         FeedStep::Provided
     ));
@@ -265,6 +344,15 @@ fn header_refill_pressure_falls_back_to_original_fixed_inline_hint() {
     assert_eq!(feeder.retained_buffer_bytes(), 0);
     assert!(envelope.range_input().buffered_owner().is_none());
     assert_eq!(pool.used(), baseline);
+    let mut byte = [0];
+    assert!(matches!(
+        envelope
+            .range_input()
+            .read_into(&mut byte, &mut WorkBudget::new(1), &AtomicBool::new(false))
+            .unwrap(),
+        Step::Ready(1)
+    ));
+    assert_eq!(byte, *b"q");
     assert_eq!(pool.peak(), baseline);
 }
 
@@ -300,12 +388,7 @@ fn header_refill_freeze_pressure_retains_read_once_and_retries_same_chunk() {
     for _ in 0..2 {
         assert!(matches!(
             feeder
-                .feed_typed_header_refill(
-                    envelope.range_input(),
-                    &plan,
-                    &AtomicBool::new(false),
-                    None
-                )
+                .feed_header_refill(envelope.range_input(), &plan, &AtomicBool::new(false), None)
                 .unwrap(),
             FeedStep::Backpressure { .. }
         ));
@@ -316,20 +399,14 @@ fn header_refill_freeze_pressure_retains_read_once_and_retries_same_chunk() {
     drop(feeder.reader_mut().held.take());
     assert!(matches!(
         feeder
-            .feed_typed_header_refill(envelope.range_input(), &plan, &AtomicBool::new(false), None)
+            .feed_header_refill(envelope.range_input(), &plan, &AtomicBool::new(false), None)
             .unwrap(),
         FeedStep::Provided
     ));
     assert_eq!(feeder.reader_mut().reads, 1);
-    assert_eq!(
-        envelope
-            .range_input()
-            .buffered_owner()
-            .cloned()
-            .unwrap()
-            .retained_capacity(),
-        1024
-    );
+    let owner = envelope.range_input().buffered_owner().unwrap();
+    assert_eq!(owner.retained_capacity(), 1024);
+    assert_eq!(owner.as_ref(), &[b'q'; 1024]);
     drop((envelope, feeder, plan));
     assert_eq!(pool.used(), baseline);
 }
@@ -361,14 +438,14 @@ fn header_refill_cancellation_after_read_never_publishes_or_rereads() {
     )
     .unwrap();
     assert!(matches!(
-        feeder.feed_typed_header_refill(envelope.range_input(), &plan, &cancel, None),
+        feeder.feed_header_refill(envelope.range_input(), &plan, &cancel, None),
         Err(Error::Cancelled)
     ));
     assert_eq!(envelope.position(), 0);
     assert!(envelope.range_input().buffered_owner().is_none());
     cancel.store(false, Ordering::Relaxed);
     assert!(matches!(
-        feeder.feed_typed_header_refill(envelope.range_input(), &plan, &cancel, None),
+        feeder.feed_header_refill(envelope.range_input(), &plan, &cancel, None),
         Err(Error::Cancelled)
     ));
     assert_eq!(feeder.reader_mut().reads, 1);
@@ -392,12 +469,7 @@ fn header_refill_transport_error_is_sticky_and_never_end() {
     let (mut envelope, plan) = pending(&pool);
     let mut feeder = InputFeeder::new(Broken { reads: 0 }, 8192).unwrap();
     assert!(matches!(
-        feeder.feed_typed_header_refill(
-            envelope.range_input(),
-            &plan,
-            &AtomicBool::new(false),
-            None
-        ),
+        feeder.feed_header_refill(envelope.range_input(), &plan, &AtomicBool::new(false), None),
         Err(Error::Io(_))
     ));
     assert!(matches!(
@@ -410,7 +482,7 @@ fn header_refill_transport_error_is_sticky_and_never_end() {
     ));
     assert!(
         feeder
-            .feed_typed_header_refill(envelope.range_input(), &plan, &AtomicBool::new(false), None)
+            .feed_header_refill(envelope.range_input(), &plan, &AtomicBool::new(false), None)
             .is_err()
     );
     assert_eq!(feeder.reader_mut().reads, 1);
@@ -458,7 +530,7 @@ fn header_refill_known_entity_end_keeps_real_one_byte_eof_probe() {
     let mut feeder = InputFeeder::new(Empty { sizes: Vec::new() }, 8192).unwrap();
     assert!(matches!(
         feeder
-            .feed_typed_request(
+            .feed_request(
                 envelope.range_input(),
                 &exact,
                 true,

@@ -340,7 +340,7 @@
         "regular-front-1800-t1-end-eof-seek-ordinary",
         "regular-front-1800-t1-between-one-seek-ordinary"
       ],
-      "cause": "Equivalent container seek runtime, peak live heap and total RSS need paired gate-host collection."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
@@ -631,7 +631,7 @@
         "regular-front-1800-t1-end-eof-seek-ordinary",
         "regular-front-1800-t1-between-one-seek-ordinary"
       ],
-      "cause": "Equivalent container seek runtime, peak live heap and total RSS need paired gate-host collection."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
@@ -922,7 +922,7 @@
         "regular-front-1800-t1-end-eof-seek-ordinary",
         "regular-front-1800-t1-between-one-seek-ordinary"
       ],
-      "cause": "Equivalent container seek runtime, peak live heap and total RSS need paired gate-host collection."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "open_cases": [],
@@ -1129,7 +1129,7 @@
       "rule": "lands on the sync sample presented at 843000 ticks (decoded at 840000) for the target 924000",
       "documented": "crates/isobmff/README.md#container-reader",
       "reference_rule": "av_seek_frame lands on the key decoded at 924000 and presented at 927000, after the target",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: source seek receipts preserve the selected timestamp basis so callers can distinguish a decode landing from the presentation target",
       "differences": [
         "dts",
         "payload",
@@ -1140,7 +1140,8 @@
       "cases": [
         "regular-composition-600-t1-sync-seek-ordinary",
         "regular-composition-600-t1-sync-eof-seek-ordinary"
-      ]
+      ],
+      "states": "on the track's media clock"
     },
     {
       "policy": "Whether a seek replays the preroll before its target",
@@ -1148,7 +1149,7 @@
       "rule": "The facade replays the preroll: it delivers the Opus packets, and a subtitle packet, before the first wanted packet on their track, each verified against the sequential source and the Block timing oracle",
       "documented": "crates/matroska/README.md#behaviour-and-limits",
       "reference_rule": "Its seek starts at the cue without those packets",
-      "compat": "none: no compat item seeks without the preroll packets",
+      "compat": "none: preroll can restore state required to decode the selected target and the other selected tracks",
       "differences": [
         "preroll"
       ],
@@ -1201,7 +1202,8 @@
         "cues-opus-before-first-keyframe-15500000000-after-eof",
         "cues-opus-before-first-keyframe-25000000000-fresh",
         "cues-opus-before-first-keyframe-25000000000-after-eof"
-      ]
+      ],
+      "states": "replays the landing Cluster, including interleaved audio before the keyframe"
     }
   ],
   "pins": {

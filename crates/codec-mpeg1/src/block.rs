@@ -6,7 +6,7 @@ use crate::tables::{COEFFICIENTS, DCT_ESCAPE, INTRA_MATRIX, SCAN_BIT, ZIGZAG};
 
 const SHIFT: u32 = 20;
 
-/// Per-quantiser reciprocal tables, built once per encoder.
+/// Reciprocal tables indexed by quantiser scale.
 #[derive(Debug)]
 pub(crate) struct Quantizer {
     /// Intra AC: round(8·2^20 / (q·W)) per raster position.
@@ -21,22 +21,26 @@ pub(crate) struct Quantizer {
 /// Non-intra levels truncate, with their dead zone.
 const INTRA_BIAS: u32 = (3 << SHIFT) / 8;
 
-impl Quantizer {
-    pub(crate) fn new() -> Box<Quantizer> {
-        let mut q = Box::new(Quantizer {
-            intra: [[0; 64]; 32],
-            inter: [0; 32],
-        });
-        for scale in 1..32u32 {
-            for (i, &w) in INTRA_MATRIX.iter().enumerate() {
-                let d = scale * w as u32;
-                q.intra[scale as usize][i] = ((8u64 << SHIFT) + d as u64 / 2) as u32 / d;
-            }
-            q.inter[scale as usize] = ((1u32 << SHIFT) + scale) / (2 * scale);
+pub(crate) static QUANTIZER: Quantizer = {
+    let mut tables = Quantizer {
+        intra: [[0; 64]; 32],
+        inter: [0; 32],
+    };
+    let mut scale = 1;
+    while scale < 32 {
+        let mut i = 0;
+        while i < INTRA_MATRIX.len() {
+            let divisor = scale as u32 * INTRA_MATRIX[i] as u32;
+            tables.intra[scale][i] = ((8 << SHIFT) + divisor / 2) / divisor;
+            i += 1;
         }
-        q
+        tables.inter[scale] = ((1 << SHIFT) + scale as u32) / (2 * scale as u32);
+        scale += 1;
     }
+    tables
+};
 
+impl Quantizer {
     /// Quantise intra AC coefficients (raster order) into `levels`; DC is
     /// handled separately. Returns the raster mask of non-zero AC levels.
     /// Refinement can be omitted when only the lengths of the codes are needed.
@@ -229,12 +233,11 @@ mod tests {
     #[test]
     fn same_bits_intra_refines_run_zero_plateau() {
         // W = 16, q = 2: levels 5 and 6 reconstruct 19 and 23; both codes are nine bits.
-        let quant = Quantizer::new();
         for sign in [-1, 1] {
             let mut coefficients = [0; 64];
             coefficients[1] = sign * 22;
             let mut levels = [0; 64];
-            assert_eq!(quant.intra::<true>(&coefficients, 2, &mut levels), 2);
+            assert_eq!(QUANTIZER.intra::<true>(&coefficients, 2, &mut levels), 2);
             assert_eq!(levels[1], sign * 6);
         }
     }
@@ -242,24 +245,22 @@ mod tests {
     #[test]
     fn same_bits_intra_refines_extended_escape_plateau() {
         // Levels 129 and 130 both take the 16-bit escape level.
-        let quant = Quantizer::new();
         for sign in [-1, 1] {
             let mut coefficients = [0; 64];
             coefficients[1] = sign * 518;
             let mut levels = [0; 64];
-            quant.intra::<true>(&coefficients, 2, &mut levels);
+            QUANTIZER.intra::<true>(&coefficients, 2, &mut levels);
             assert_eq!(levels[1], sign * 130);
         }
     }
 
     #[test]
     fn same_bits_intra_preserves_zero_and_expensive_neighbour() {
-        let quant = Quantizer::new();
         for (coefficient, expected) in [(2, 0), (-2, 0), (6, 1), (-6, -1)] {
             let mut coefficients = [0; 64];
             coefficients[1] = coefficient;
             let mut levels = [0; 64];
-            let mask = quant.intra::<true>(&coefficients, 2, &mut levels);
+            let mask = QUANTIZER.intra::<true>(&coefficients, 2, &mut levels);
             assert_eq!(levels[1], expected);
             assert_eq!(mask, if expected == 0 { 0 } else { 2 });
         }
@@ -267,12 +268,11 @@ mod tests {
 
     #[test]
     fn same_bits_intra_keeps_escape_width_boundary() {
-        let quant = Quantizer::new();
         for sign in [-1, 1] {
             let mut coefficients = [0; 64];
             coefficients[1] = sign * 510;
             let mut levels = [0; 64];
-            quant.intra::<true>(&coefficients, 2, &mut levels);
+            QUANTIZER.intra::<true>(&coefficients, 2, &mut levels);
             // The closer level 128 would grow the escape from 20 to 28 bits.
             assert_eq!(levels[1], sign * 127);
         }
@@ -310,7 +310,6 @@ mod tests {
 
     #[test]
     fn same_bits_intra_keeps_the_written_length_and_support() {
-        let quant = Quantizer::new();
         for q in 1..=31 {
             for seed in 0..16 {
                 let coefficients = std::array::from_fn(|i| {
@@ -322,11 +321,11 @@ mod tests {
                 });
                 let rounded = rounded_levels(&coefficients, q);
                 let mut selected = [0; 64];
-                let mask = quant.intra::<true>(&coefficients, q, &mut selected);
+                let mask = QUANTIZER.intra::<true>(&coefficients, q, &mut selected);
                 let expected_mask = nonzero(&rounded) & !1;
                 let mut trial = [0; 64];
                 assert_eq!(
-                    quant.intra::<false>(&coefficients, q, &mut trial),
+                    QUANTIZER.intra::<false>(&coefficients, q, &mut trial),
                     expected_mask
                 );
                 assert_eq!(trial, rounded);
@@ -344,7 +343,7 @@ mod tests {
                 coefficients[position] = coefficient;
                 let rounded = rounded_levels(&coefficients, 2);
                 let mut selected = [0; 64];
-                let mask = quant.intra::<true>(&coefficients, 2, &mut selected);
+                let mask = QUANTIZER.intra::<true>(&coefficients, 2, &mut selected);
                 let expected_mask = nonzero(&rounded) & !1;
                 assert_eq!(mask, expected_mask);
                 let mut before = BitWriter::default();
@@ -358,14 +357,13 @@ mod tests {
 
     #[test]
     fn same_bits_intra_never_increases_scalar_error() {
-        let quant = Quantizer::new();
         for q in 1..=31 {
             for seed in 0..16 {
                 let coefficients =
                     std::array::from_fn(|i| ((i * 131 + seed * 271) % 4096) as i32 - 2048);
                 let rounded = rounded_levels(&coefficients, q);
                 let mut selected = [0; 64];
-                quant.intra::<true>(&coefficients, q, &mut selected);
+                QUANTIZER.intra::<true>(&coefficients, q, &mut selected);
                 for (i, &coefficient) in coefficients.iter().enumerate().skip(1) {
                     let target = i64::from(coefficient);
                     let rounded_error =
@@ -380,27 +378,25 @@ mod tests {
 
     #[test]
     fn same_bits_intra_keeps_the_rounded_level_on_equal_error() {
-        let quant = Quantizer::new();
         for sign in [-1, 1] {
             let mut coefficients = [0; 64];
             coefficients[1] = sign * 21;
             let mut levels = [0; 64];
-            quant.intra::<true>(&coefficients, 2, &mut levels);
+            QUANTIZER.intra::<true>(&coefficients, 2, &mut levels);
             assert_eq!(levels[1], sign * 5);
         }
     }
 
     #[test]
     fn same_bits_intra_leaves_dc_zero_scale_and_inter_levels_rounded() {
-        let quant = Quantizer::new();
         let coefficients = std::array::from_fn(|i| i as i32 * 59 - 1871);
         for q in 0..=31 {
             let rounded = rounded_levels(&coefficients, q);
             let mut selected = [0; 64];
-            quant.intra::<true>(&coefficients, q, &mut selected);
+            QUANTIZER.intra::<true>(&coefficients, q, &mut selected);
             assert_eq!(selected[0], rounded[0]);
             let mut inter = [0; 64];
-            quant.inter(&coefficients, q, &mut inter);
+            QUANTIZER.inter(&coefficients, q, &mut inter);
             let reciprocal = if q == 0 {
                 0
             } else {

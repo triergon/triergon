@@ -5,9 +5,9 @@
 //! Arithmetic is identical to the scalar path: 8-bit filter sums fit i16 (coefficient sign
 //! sums of Tables 8-12 / 8-13), 2-D vertical sums and bi-prediction sums use i32.
 
-use std::simd::Simd;
 use std::simd::cmp::SimdOrd;
 use std::simd::num::{SimdInt, SimdUint};
+use std::simd::{Simd, simd_swizzle};
 
 use crate::inter::PRED_OFFSET;
 
@@ -185,8 +185,6 @@ pub(super) fn vpass4_row(
 // from one 16-sample load with lane swizzles; vertical taps use a sliding window of rows so
 // each source row is loaded once per 8-column strip.
 
-use std::simd::simd_swizzle;
-
 /// Output destination for a block: (pred buffer, stride 64), (dst, offset, stride), other.
 pub(super) struct BlockOut<'a> {
     pub(crate) pred: &'a mut [i16],
@@ -308,7 +306,6 @@ pub(super) fn luma_block(
     cy: &[i8; 8],
     mode: u8,
     o: &mut BlockOut<'_>,
-    tmp: &mut [i16],
 ) {
     let csx = mag8(cx);
     let msy = mag8(cy);
@@ -357,7 +354,6 @@ pub(super) fn luma_block(
         }
         x += 8;
     }
-    let _ = tmp;
 }
 
 pub(super) fn chroma_block(
@@ -509,12 +505,11 @@ fn int_block16<const MODE: u8, const W: usize>(
 // u16 sample kernels (bit depth 9..10). Sums use u32 wrapping arithmetic with |c| and the
 // fixed tap signs; the exact sum fits i32, so the wrapped result reinterpreted as i32 is exact.
 
-type U16x8b = Simd<u16, 8>;
 type U32x8 = Simd<u32, 8>;
 
 #[inline(always)]
 fn lw(r: &[u16], x: usize) -> U32x8 {
-    U16x8b::from_slice(&r[x..x + 8]).cast()
+    U16x8::from_slice(&r[x..x + 8]).cast()
 }
 
 #[inline(always)]
@@ -582,7 +577,7 @@ fn put_hi(v: I32x8, x: usize, y: usize, mode: u8, o: &mut BlockOut16<'_>, k: &Hi
             let p = ((v + k.rnd1) >> k.shu)
                 .simd_max(I32x8::splat(0))
                 .simd_min(k.max);
-            let b: U16x8b = p.cast();
+            let b: U16x8 = p.cast();
             let d = o.dst_off + y * o.dst_stride + x;
             b.copy_to_slice(&mut o.dst[d..d + 8]);
         }
@@ -591,7 +586,7 @@ fn put_hi(v: I32x8, x: usize, y: usize, mode: u8, o: &mut BlockOut16<'_>, k: &Hi
             let p = ((v + ot + k.rnd2) >> k.shb)
                 .simd_max(I32x8::splat(0))
                 .simd_min(k.max);
-            let b: U16x8b = p.cast();
+            let b: U16x8 = p.cast();
             let d = o.dst_off + y * o.dst_stride + x;
             b.copy_to_slice(&mut o.dst[d..d + 8]);
         }

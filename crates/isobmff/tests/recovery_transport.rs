@@ -18,7 +18,7 @@ use triergon_isobmff::{
         seek::IndexLimits,
     },
     reference_trace::mov::transport::{
-        EntryRevisit, RawVideoTransportBuilder, RawVideoTransportModel, RawVideoTransportProfile,
+        EntryRevisit, RawVideoTransportBuilder, RawVideoTransportModel,
     },
 };
 
@@ -80,6 +80,12 @@ impl Source {
             length: bytes.len() as u64,
         }
     }
+    fn context(&self, read: usize) -> DescriptionContext {
+        DescriptionContext {
+            physical_length: self.length,
+            custom_read_maximum: read,
+        }
+    }
     fn builder(&self, read: usize) -> Result<RawVideoTransportBuilder<'_>, Error> {
         RawVideoTransportBuilder::new(
             self.ftyp.clone(),
@@ -87,11 +93,7 @@ impl Source {
             &self.headers,
             &self.table,
             &self.pool,
-            DescriptionContext {
-                physical_length: self.length,
-                custom_read_maximum: read,
-            },
-            RawVideoTransportProfile,
+            self.context(read),
         )
     }
     fn model(&self, read: usize, work: u64) -> Result<RawVideoTransportModel, Error> {
@@ -220,14 +222,15 @@ fn index_keeps_every_raw_entry_after_the_first_modeled_packet_eof() {
     let bytes = set_first_offset(BASE, 33444);
     let source = Source::new(&bytes);
     let model = source.model(65536, 1).unwrap();
+    assert!(model.models_initial_eof(33444..33456));
     let mut index = source
         .table
-        .description_index_cursor_with_transport(
+        .description_index_cursor(
             &source.pool,
             &source.track,
             &source.media,
             IndexLimits::default(),
-            &model,
+            source.context(65536),
         )
         .unwrap();
     let mut positions = Vec::new();
@@ -390,12 +393,12 @@ fn modeled_pending_packet_and_index_cancellation_clears_ready_outputs() {
     };
     let mut index = source
         .table
-        .description_index_cursor_with_transport(
+        .description_index_cursor(
             &source.pool,
             &source.track,
             &source.media,
             limits,
-            &model,
+            source.context(65536),
         )
         .unwrap();
     let error = loop {
@@ -405,5 +408,5 @@ fn modeled_pending_packet_and_index_cancellation_clears_ready_outputs() {
             _ => panic!("zero-entry policy was waived"),
         }
     };
-    assert!(matches!(error, Error::Limit { .. }));
+    assert_eq!(error, Error::Policy("MOV index entry count"));
 }

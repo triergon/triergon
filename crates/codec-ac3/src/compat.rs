@@ -5,11 +5,11 @@ pub mod ffmpeg {
     /// How to interpret syntax where the reference and A/52 differ.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub enum Policy {
-        /// Uses the reference's dither, HEBAP-4 and first-frame conventions.
-        /// Refuses E-AC-3 reduced sample rates.
-        #[default]
+        /// Uses the reference's synthesis, downmix and recovery conventions.
+        /// Decodes AC-3 bitstream IDs 9 and 10 and refuses E-AC-3 reduced rates.
         Reference,
-        /// Uses the A/52 conventions and decodes E-AC-3 reduced sample rates.
+        /// Follows A/52, including Annex D downmix metadata and Annex E reduced rates.
+        #[default]
         Specification,
     }
 }

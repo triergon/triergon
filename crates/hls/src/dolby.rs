@@ -1,7 +1,8 @@
 //! Aligned Dolby syncframes for one selected independent HLS TS segment.
+use crate::feed::AdmittedCarriage;
 use crate::{
     ELEMENTARY_SOURCE,
-    pes::{PES_CORRUPT, clock_describes, lane_track, pes_time},
+    pes::{PesRule, admit, clock_describes, pes_time},
     segment::HlsMediaAudioUnit,
 };
 use std::sync::atomic::AtomicBool;
@@ -10,17 +11,13 @@ use triergon_core::{
     Time, WorkBudget,
 };
 use triergon_framing::ac3::{Ac3FrameDetails, Ac3FrameLimits, Ac3FrameReader, Ac3StreamSelection};
+use triergon_mpegts::compat::pes::Carriage;
+use triergon_mpegts::compat::pes::PesInput;
 use triergon_mpegts::{
     AssemblyStep,
-    compat::pes::{
-        DemuxBoundary, DemuxPacket, DemuxPayloadKind, DemuxSpan, DemuxTimeView,
-        PrivateAudioCarriage,
-    },
-    pes::stream_id,
+    compat::pes::{DemuxBoundary, DemuxPacket, DemuxSpan, DemuxTimeView, PrivateAudioCarriage},
     transport::pid,
 };
-use triergon_playback::{TrackKey, pes_feed::PesInput};
-use triergon_playback::{compat::pes::AdmittedCarriage, compat::pes::Carriage};
 
 const MAXIMUM_SYNCFRAME_BYTES: usize = 4096;
 const TS_PAYLOAD_BYTES: usize = 184;
@@ -36,19 +33,23 @@ struct PendingPes {
     remaining: usize,
 }
 
+struct ActiveReader {
+    frames: Ac3FrameReader,
+    ending: bool,
+}
+
 /// One charged PES and one frame under construction. Published frames own
 /// their bytes, and their timestamps describe only applicable PES facts.
 pub(crate) struct HlsDolby {
     pool: Budget,
     config: AdmittedCarriage,
-    reader: Result<Ac3FrameReader>,
+    reader: Result<ActiveReader>,
     pending: Option<PendingPes>,
     source_clock_epoch: Option<(SourceId, u64)>,
     frame_start: u64,
     frame_anchor: PesAnchor,
     next_anchor: PesAnchor,
     last_duration: Option<(u32, u16, Time)>,
-    eof: bool,
 }
 
 impl HlsDolby {
@@ -66,8 +67,7 @@ impl HlsDolby {
                 ));
             }
         };
-        if !matches!(config.track, TrackKey::Ts { program, pid: selected } if program != 0 && selected < pid::NULL)
-        {
+        if config.track.program == 0 || !(1..pid::NULL).contains(&config.track.pid) {
             return Err(Error::Invalid("HLS Dolby track"));
         }
         let reader = Ac3FrameReader::new(
@@ -88,14 +88,16 @@ impl HlsDolby {
         Ok(Self {
             pool: pool.clone(),
             config,
-            reader: Ok(reader),
+            reader: Ok(ActiveReader {
+                frames: reader,
+                ending: false,
+            }),
             pending: None,
             source_clock_epoch: None,
             frame_start: 0,
             frame_anchor: PesAnchor::default(),
             next_anchor: PesAnchor::default(),
             last_duration: None,
-            eof: false,
         })
     }
 
@@ -107,37 +109,20 @@ impl HlsDolby {
         clock: DemuxTimeView,
     ) -> Result<bool> {
         let reader = self.reader.as_ref().map_err(|error| *error)?;
-        if self.eof {
+        if reader.ending {
             return Err(Error::Invalid("HLS Dolby input after EOF"));
         }
-        if self.pending.is_some() {
-            return Ok(false);
-        }
-        let Some(packet) = mailbox.as_ref() else {
+        let Some(packet) = mailbox.as_ref().filter(|_| self.pending.is_none()) else {
             return Ok(false);
         };
         let facts = packet.facts();
-        if !lane_track(self.config.track, self.config.configuration_epoch, &facts)
-            || packet.stream_id != stream_id::PRIVATE_STREAM_1
-            || packet.source_header.stream_id != packet.stream_id
-        {
-            return Err(Error::Invalid("HLS Dolby PES track or configuration"));
-        }
-        if packet.flags & PES_CORRUPT != 0
-            || packet.payload_kind != DemuxPayloadKind::DeclaredComplete
-            || packet.boundary != DemuxBoundary::FiniteLength
-            || packet.payload_len == 0
-            || packet.spans.is_empty()
-        {
-            return Err(Error::Invalid(
-                "HLS Dolby needs a complete clean finite PES",
-            ));
-        }
-        if !packet.spans.budget().same_pool(&self.pool)
-            || !packet.header_source_ranges.budget().same_pool(&self.pool)
-        {
-            return Err(Error::ForeignPool);
-        }
+        admit(
+            &self.config,
+            &facts,
+            &self.pool,
+            PesRule::Dolby,
+            packet.boundary == DemuxBoundary::FiniteLength,
+        )?;
         let origin = (packet.source_origin.source, packet.source_epochs.clock);
         if self
             .source_clock_epoch
@@ -157,7 +142,7 @@ impl HlsDolby {
             pts: pes_time(header.pts_raw33, clock.pts90, TIMESTAMP)?,
             dts: pes_time(header.dts_raw33, clock.dts90, TIMESTAMP)?,
         };
-        if reader.position() == self.frame_start {
+        if reader.frames.position() == self.frame_start {
             self.frame_anchor = anchor;
         } else {
             // A PES beginning in a frame cannot replace that frame's anchor.
@@ -173,7 +158,9 @@ impl HlsDolby {
     }
 
     pub(crate) fn finish(&mut self) {
-        self.eof = true;
+        if let Ok(reader) = &mut self.reader {
+            reader.ending = true;
+        }
     }
 
     pub(crate) fn poll(
@@ -198,7 +185,7 @@ impl HlsDolby {
     ) -> Result<AssemblyStep<HlsMediaAudioUnit>> {
         let reader = self.reader.as_mut().map_err(|error| *error)?;
         loop {
-            match reader.step(work, cancel)? {
+            match reader.frames.step(work, cancel)? {
                 Step::Ready(frame) => {
                     let header = frame.facts().header;
                     match header.details {
@@ -233,7 +220,7 @@ impl HlsDolby {
                         &mut self.frame_anchor,
                         std::mem::take(&mut self.next_anchor),
                     );
-                    self.frame_start = reader.position();
+                    self.frame_start = reader.frames.position();
                     return Ok(AssemblyStep::Output(HlsMediaAudioUnit {
                         bytes: frame.into_bytes(),
                         pts: anchor.pts,
@@ -264,10 +251,10 @@ impl HlsDolby {
                             .ok_or(Error::Invalid("HLS Dolby PES payload extent"))?;
                         let window =
                             InputWindow::new(request.source, request.token, request.offset, bytes)?;
-                        reader.provide_owned(window)?;
+                        reader.frames.provide_owned(window)?;
                         input.remaining = remaining;
-                    } else if self.eof {
-                        reader.finish(request.source, request.token)?;
+                    } else if reader.ending {
+                        reader.frames.finish(request.source, request.token)?;
                     } else {
                         return Ok(AssemblyStep::NeedPayload);
                     }
@@ -284,13 +271,29 @@ const TIMESTAMP: &str = "HLS Dolby PES timestamp representative";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use triergon_core::Bytes;
-    use triergon_mpegts::transport::parse_transport;
+
+    #[test]
+    fn elementary_payload_cannot_bind_reserved_pid() {
+        let pool = Budget::new(16 << 10).unwrap();
+        for pid in [pid::PAT, pid::NULL] {
+            let config = AdmittedCarriage {
+                track: ProgramTrack::new(1, pid),
+                configuration_epoch: 0,
+                carriage: Carriage::PrivateAudio(PrivateAudioCarriage::PrivateType81Ac3),
+            };
+            assert!(matches!(
+                HlsDolby::new(&pool, config),
+                Err(Error::Invalid("HLS Dolby track"))
+            ));
+        }
+    }
+    use crate::feed::ProgramTrack;
+    use crate::pes_fixture::{self, Drained, PesFixture};
+    use triergon_mpegts::compat::pes::DemuxPayloadKind;
+    use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{
-        PacketFormat, ParseLimits, SourceEpochs,
-        compat::pes::{
-            DemuxClock, DemuxObserver, DemuxScope, PrivateAudioDescriptors, SourceContext,
-        },
+        ParseLimits, SourceEpochs,
+        compat::pes::{DemuxObserver, DemuxScope, PrivateAudioDescriptors},
         psi::stream_type,
     };
 
@@ -300,26 +303,24 @@ mod tests {
         configuration: 2,
     };
 
-    struct PesFixture {
-        pool: Budget,
+    struct DolbyFixture {
+        pes: PesFixture,
         reader: HlsDolby,
-        observer: DemuxObserver,
-        clock: DemuxClock,
-        carrier: u8,
     }
 
-    impl PesFixture {
+    impl DolbyFixture {
         fn new(carriage: PrivateAudioCarriage, stream_type: u8) -> Self {
             let pool = Budget::new(16 * 1024).unwrap();
+            let scope = DemuxScope {
+                program: 1,
+                pid: 257,
+                stream_type,
+                stream_id: stream_id::PRIVATE_STREAM_1,
+                entity: SOURCE,
+                epochs: EPOCHS,
+            };
             let observer = DemuxObserver::new_private_audio(
-                DemuxScope {
-                    program: 1,
-                    pid: 257,
-                    stream_type,
-                    stream_id: stream_id::PRIVATE_STREAM_1,
-                    entity: SOURCE,
-                    epochs: EPOCHS,
-                },
+                scope,
                 carriage,
                 PrivateAudioDescriptors::default(),
                 pool.clone(),
@@ -329,21 +330,15 @@ mod tests {
             let reader = HlsDolby::new(
                 &pool,
                 AdmittedCarriage {
-                    track: TrackKey::Ts {
-                        program: 1,
-                        pid: 257,
-                    },
+                    track: ProgramTrack::new(scope.program, scope.pid),
                     configuration_epoch: EPOCHS.configuration,
                     carriage: Carriage::PrivateAudio(carriage),
                 },
             )
             .unwrap();
             Self {
-                pool,
+                pes: PesFixture::new(pool, scope, observer),
                 reader,
-                observer,
-                clock: DemuxClock::new(1).unwrap(),
-                carrier: 0,
             }
         }
 
@@ -353,86 +348,9 @@ mod tests {
             pts: u32,
             dts: Option<u32>,
         ) -> (Option<DemuxPacket>, DemuxTimeView) {
-            let optional = if dts.is_some() { 10 } else { 5 };
-            let length = u16::try_from(3 + optional + bytes.len())
-                .unwrap()
-                .to_be_bytes();
-            let mut pes = vec![
-                0,
-                0,
-                1,
-                0xbd,
-                length[0],
-                length[1],
-                0x80,
-                if dts.is_some() { 0xc0 } else { 0x80 },
-                optional as u8,
-            ];
-            pes.extend_from_slice(&timestamp(if dts.is_some() { 3 } else { 2 }, pts));
-            if let Some(dts) = dts {
-                pes.extend_from_slice(&timestamp(1, dts));
-            }
-            pes.extend_from_slice(bytes);
-            let cancel = AtomicBool::new(false);
-            let mut work = WorkBudget::new(4096);
-            for (i, payload) in pes.chunks(TS_PAYLOAD_BYTES).enumerate() {
-                let mut raw = [0xff; 188];
-                raw[..4].copy_from_slice(&[
-                    0x47,
-                    if i == 0 { 0x41 } else { 1 },
-                    1,
-                    0x10 | (self.carrier & 15),
-                ]);
-                if payload.len() < TS_PAYLOAD_BYTES {
-                    raw[3] |= 0x20;
-                    raw[4] = (183 - payload.len()) as u8;
-                    raw[5] = 0;
-                }
-                raw[188 - payload.len()..].copy_from_slice(payload);
-                let ordinal = u64::from(self.carrier);
-                self.carrier += 1;
-                let mut packet = parse_transport(
-                    Bytes::copy_from_slice(&self.pool, &raw).unwrap(),
-                    PacketFormat::Ts188,
-                    ordinal * 188,
-                )
-                .unwrap();
-                packet.source_id = Some(SOURCE);
-                self.observer
-                    .push(
-                        packet,
-                        SourceContext {
-                            source_event_ordinal: ordinal,
-                            epochs: EPOCHS,
-                            byte_run_epoch: None,
-                        },
-                    )
-                    .unwrap();
-                match self.observer.poll(&mut work, &cancel).unwrap() {
-                    AssemblyStep::Output(packet) => {
-                        let clock = self
-                            .clock
-                            .project_header(257, EPOCHS, packet.time_header(), &mut work, &cancel)
-                            .unwrap()
-                            .unwrap();
-                        return (Some(packet), clock);
-                    }
-                    AssemblyStep::NeedPayload => {}
-                    other => panic!("unexpected PES fixture step {other:?}"),
-                }
-            }
-            panic!("fixture PES must emit")
+            self.pes
+                .packet(bytes, Some(u64::from(pts)), dts.map(u64::from))
         }
-    }
-
-    fn timestamp(tag: u8, ticks: u32) -> [u8; 5] {
-        [
-            (tag << 4) | (((ticks >> 30) as u8) << 1) | 1,
-            (ticks >> 22) as u8,
-            (((ticks >> 15) as u8) << 1) | 1,
-            (ticks >> 7) as u8,
-            ((ticks as u8) << 1) | 1,
-        ]
     }
 
     fn eac3(stream_type: u8, substream: u8, rate_blocks: u8) -> [u8; 16] {
@@ -450,22 +368,13 @@ mod tests {
         frame
     }
 
-    fn drain(reader: &mut HlsDolby, frames: &mut Vec<HlsMediaAudioUnit>) -> AssemblyStep<()> {
-        let cancel = AtomicBool::new(false);
-        for _ in 0..128 {
-            match reader.poll(&mut WorkBudget::new(1), &cancel).unwrap() {
-                AssemblyStep::Output(frame) => frames.push(frame),
-                AssemblyStep::Yield => {}
-                AssemblyStep::NeedPayload => return AssemblyStep::NeedPayload,
-                AssemblyStep::Finished => return AssemblyStep::Finished,
-            }
-        }
-        panic!("Dolby reader stalled at work quantum 1")
+    fn drain(reader: &mut HlsDolby, frames: &mut Vec<HlsMediaAudioUnit>) -> Drained {
+        pes_fixture::drain(frames, 128, |work, cancel| reader.poll(work, cancel)).unwrap()
     }
 
     #[test]
     fn split_syncframe_keeps_its_anchor_and_next_start_uses_current_pes() {
-        let mut fixture = PesFixture::new(
+        let mut fixture = DolbyFixture::new(
             PrivateAudioCarriage::PrivateType87Eac3,
             stream_type::ATSC_EAC3,
         );
@@ -482,16 +391,13 @@ mod tests {
             let (mut packet, clock) = fixture.packet(bytes, pts, dts);
             assert!(fixture.reader.push(&mut packet, clock).unwrap());
             assert!(packet.is_none());
-            assert!(matches!(
+            assert_eq!(
                 drain(&mut fixture.reader, &mut frames),
-                AssemblyStep::NeedPayload
-            ));
+                Drained::NeedPayload
+            );
         }
         fixture.reader.finish();
-        assert!(matches!(
-            drain(&mut fixture.reader, &mut frames),
-            AssemblyStep::Finished
-        ));
+        assert_eq!(drain(&mut fixture.reader, &mut frames), Drained::Finished);
         assert_eq!(frames.len(), 3);
         assert_eq!(frames[0].bytes.as_ref(), first);
         assert_eq!(frames[1].bytes.as_ref(), second);
@@ -508,7 +414,7 @@ mod tests {
 
     #[test]
     fn ac3_across_ts_spans_retries_after_pool_pressure() {
-        let mut fixture = PesFixture::new(
+        let mut fixture = DolbyFixture::new(
             PrivateAudioCarriage::PrivateType81Ac3,
             stream_type::ATSC_AC3,
         );
@@ -518,7 +424,11 @@ mod tests {
         assert_eq!(packet.as_ref().unwrap().spans.len(), 2);
         assert!(fixture.reader.push(&mut packet, clock).unwrap());
         fixture.reader.finish();
-        let pressure = fixture.pool.reserve(fixture.pool.available()).unwrap();
+        let pressure = fixture
+            .pes
+            .pool
+            .reserve(fixture.pes.pool.available())
+            .unwrap();
         let cancel = AtomicBool::new(false);
         assert!(matches!(
             fixture.reader.poll(&mut WorkBudget::new(512), &cancel),
@@ -559,7 +469,7 @@ mod tests {
                 Error::Unsupported("HLS E-AC-3 additional substream"),
             ),
         ] {
-            let mut fixture = PesFixture::new(
+            let mut fixture = DolbyFixture::new(
                 PrivateAudioCarriage::PrivateType87Eac3,
                 stream_type::ATSC_EAC3,
             );
@@ -581,17 +491,17 @@ mod tests {
 
     #[test]
     fn rejects_damaged_and_stale_pes_without_taking_the_mailbox() {
-        let mut fixture = PesFixture::new(
+        let mut fixture = DolbyFixture::new(
             PrivateAudioCarriage::PrivateType87Eac3,
             stream_type::ATSC_EAC3,
         );
         let bytes = eac3(0, 0, 0);
         let (mut packet, clock) = fixture.packet(&bytes[..7], 90_000, None);
         assert!(fixture.reader.push(&mut packet, clock).unwrap());
-        assert!(matches!(
+        assert_eq!(
             drain(&mut fixture.reader, &mut Vec::new()),
-            AssemblyStep::NeedPayload
-        ));
+            Drained::NeedPayload
+        );
         let (mut packet, mut clock) = fixture.packet(&bytes[7..], 180_000, None);
         packet.as_mut().unwrap().payload_kind = DemuxPayloadKind::DeclaredIncomplete;
         assert!(matches!(

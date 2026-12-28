@@ -1,17 +1,45 @@
 //! Prediction unit syntax (7.3.8.6, 7.3.8.9) and motion vector derivation: merge
 //! candidates, temporal motion vectors and AMVP (8.5.3.2).
 
-use super::{
-    Cu, PART_2NX2N, PART_2NXN, PART_2NXND, PART_2NXNU, PART_NLX2N, PART_NRX2N, PART_NX2N,
-    SliceDecoder,
-};
-use crate::cabac::ctx;
+use super::{Cu, Partition, RefEntry, SliceDecoder};
+use crate::cabac::{Bins, ctx};
 use crate::picture::{ColMotion, Mv, Pixel, PuMotion};
 use crate::slice::SliceType;
 use crate::state::*;
 use crate::{DecodeError, Result};
 
+/// Reference lists selected by inter_pred_idc (7.4.9.9).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum InterPrediction {
+    L0 = 0,
+    L1 = 1,
+    Bi = 2,
+}
+
 impl<P: Pixel> SliceDecoder<'_, P> {
+    #[inline]
+    fn inter_prediction(&mut self, cu: &Cu, w: u32, h: u32) -> InterPrediction {
+        if self.sh.slice_type != SliceType::B {
+            return InterPrediction::L0;
+        }
+        if w + h != 12 {
+            let depth = self.blk(cu.x0, cu.y0).depth as usize;
+            if self
+                .cabac
+                .decision(&mut self.c[ctx::INTER_PRED_IDC + depth])
+                != 0
+            {
+                return InterPrediction::Bi;
+            }
+        }
+        if self.cabac.decision(&mut self.c[ctx::INTER_PRED_IDC + 4]) == 0 {
+            InterPrediction::L0
+        } else {
+            InterPrediction::L1
+        }
+    }
+
     /// Parses a prediction unit, derives its motion, stores it and performs motion
     /// compensation. Returns merge_flag.
     #[inline(never)]
@@ -42,33 +70,21 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             }
             m = self.merge_candidate(cu, xp, yp, w, h, part_idx, idx as usize);
         } else {
-            let mut pred_idc = 0u32; // 0 = L0, 1 = L1, 2 = BI
-            if self.sh.slice_type == SliceType::B {
-                if w + h != 12 {
-                    let d = self.blk(cu.x0, cu.y0).depth as usize;
-                    if self.cabac.decision(&mut self.c[ctx::INTER_PRED_IDC + d]) != 0 {
-                        pred_idc = 2;
-                    } else {
-                        pred_idc = self.cabac.decision(&mut self.c[ctx::INTER_PRED_IDC + 4]);
-                    }
-                } else {
-                    pred_idc = self.cabac.decision(&mut self.c[ctx::INTER_PRED_IDC + 4]);
-                }
-            }
+            let prediction = self.inter_prediction(cu, w, h);
             let mut mvd = [[0i32; 2]; 2];
             let mut ref_idx = [-1i32; 2];
             let mut mvp_flag = [0u32; 2];
-            if pred_idc != 1 {
+            if prediction != InterPrediction::L1 {
                 ref_idx[0] = self.parse_ref_idx(self.sh.num_ref_idx[0]) as i32;
-                mvd[0] = self.mvd_coding();
+                mvd[0] = self.mvd_coding()?;
                 mvp_flag[0] = self.cabac.decision(&mut self.c[ctx::MVP_FLAG]);
             }
-            if pred_idc != 0 {
+            if prediction != InterPrediction::L0 {
                 ref_idx[1] = self.parse_ref_idx(self.sh.num_ref_idx[1]) as i32;
-                if self.sh.mvd_l1_zero && pred_idc == 2 {
+                if self.sh.mvd_l1_zero && prediction == InterPrediction::Bi {
                     mvd[1] = [0, 0];
                 } else {
-                    mvd[1] = self.mvd_coding();
+                    mvd[1] = self.mvd_coding()?;
                 }
                 mvp_flag[1] = self.cabac.decision(&mut self.c[ctx::MVP_FLAG]);
             }
@@ -125,7 +141,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         v
     }
 
-    fn mvd_coding(&mut self) -> [i32; 2] {
+    fn mvd_coding(&mut self) -> Result<[i32; 2]> {
         let g0x = self.cabac.decision(&mut self.c[ctx::ABS_MVD_GT0]) != 0;
         let g0y = self.cabac.decision(&mut self.c[ctx::ABS_MVD_GT0]) != 0;
         let g1x = if g0x {
@@ -141,35 +157,10 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         let mut out = [0i32; 2];
         for (i, (g0, g1)) in [(g0x, g1x), (g0y, g1y)].into_iter().enumerate() {
             if g0 {
-                let mut a = 1i32;
-                if g1 {
-                    a = 2 + self.eg_k(1) as i32;
-                }
-                if self.cabac.bypass() == 1 {
-                    a = -a;
-                }
-                out[i] = a;
+                out[i] = self.cabac.mvd_component(g1)?;
             }
         }
-        out
-    }
-
-    /// k-th order Exp-Golomb bypass decoding (9.3.3.3).
-    pub(super) fn eg_k(&mut self, mut k: u32) -> u32 {
-        let mut v = 0u32;
-        let mut guard = 0;
-        while self.cabac.bypass() == 1 {
-            v = v.wrapping_add(1 << k);
-            k += 1;
-            guard += 1;
-            if guard > 31 {
-                break;
-            }
-        }
-        if k > 0 {
-            v = v.wrapping_add(self.cabac.bypass_bits(k.min(31)));
-        }
-        v
+        Ok(out)
     }
 
     // ------------------------------------------------------------------ motion derivation
@@ -198,9 +189,10 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 && yc + h as i32 <= yn
                 && xc + w as i32 > xn)
         };
-        avail && self.blk(xn as u32, yn as u32).flags & F_INTRA == 0
+        avail && !self.blk(xn as u32, yn as u32).flags.has(BlockFlags::INTRA)
     }
 
+    /// Visit candidates in the order of 8.5.3.2 and stop at the signalled merge index.
     #[inline(never)]
     fn merge_candidate(
         &self,
@@ -222,7 +214,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             part_idx = 0;
         }
         let part = if pml > 2 && cu.log2 == 3 {
-            PART_2NX2N
+            Partition::Full
         } else {
             cu.part
         };
@@ -244,7 +236,11 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         let a1 = (xp as i32 - 1, yp as i32 + h as i32 - 1);
         let av_a1 = self.avail_pb(cu, xp, yp, w, h, part_idx, a1.0, a1.1)
             && !same_mer(a1.0, a1.1)
-            && !(part_idx == 1 && matches!(part, PART_NX2N | PART_NLX2N | PART_NRX2N));
+            && !(part_idx == 1
+                && matches!(
+                    part,
+                    Partition::Vertical | Partition::LeftQuarter | Partition::RightQuarter
+                ));
         let m_a1 = if av_a1 {
             self.motion_at(a1.0 as u32, a1.1 as u32)
         } else {
@@ -261,7 +257,11 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         let b1 = (xp as i32 + w as i32 - 1, yp as i32 - 1);
         let av_b1 = self.avail_pb(cu, xp, yp, w, h, part_idx, b1.0, b1.1)
             && !same_mer(b1.0, b1.1)
-            && !(part_idx == 1 && matches!(part, PART_2NXN | PART_2NXNU | PART_2NXND));
+            && !(part_idx == 1
+                && matches!(
+                    part,
+                    Partition::Horizontal | Partition::TopQuarter | Partition::BottomQuarter
+                ));
         let m_b1 = if av_b1 {
             self.motion_at(b1.0 as u32, b1.1 as u32)
         } else {
@@ -408,6 +408,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         if td == 0 {
             return mv;
         }
+        // A reciprocal table measured 14 instructions more per call on ARMv7.
         let tx = (16384 + (td.abs() >> 1)) / td;
         let dsf = ((tb * tx + 32) >> 6).clamp(-4096, 4095);
         let s = |v: i16| {
@@ -448,8 +449,8 @@ impl<P: Pixel> SliceDecoder<'_, P> {
 
     fn col_mv(&self, col: &ColMotion, x: u32, y: u32, ref_idx: usize, lx: usize) -> Option<Mv> {
         let cm = col.data[(y >> 4) as usize * col.w16 + (x >> 4) as usize];
-        let p0 = cm.flags & 1 != 0;
-        let p1 = cm.flags & 2 != 0;
+        let p0 = cm.predicts_from(0);
+        let p1 = cm.predicts_from(1);
         if !p0 && !p1 {
             return None;
         }
@@ -464,7 +465,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         } else {
             0
         };
-        let col_lt = cm.flags & (4 << l) != 0;
+        let col_lt = cm.uses_long_term(l);
         let cur = &self.refs.list[lx][ref_idx];
         if cur.lt != col_lt {
             return None;
@@ -481,7 +482,41 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         }
     }
 
+    /// First available candidate with the requested short- or long-term reference type.
+    #[inline(always)]
+    fn scaled_candidate<const N: usize>(
+        &self,
+        positions: [(i32, i32); N],
+        available: [bool; N],
+        lx: usize,
+        current: RefEntry<'_, P>,
+    ) -> Option<Mv> {
+        for ((x, y), available) in positions.into_iter().zip(available) {
+            if !available {
+                continue;
+            }
+            let motion = self.motion_at(x as u32, y as u32);
+            for list in [lx, 1 - lx] {
+                let index = motion.ref_idx[list];
+                if index < 0 {
+                    continue;
+                }
+                let reference = self.refs.list[list][index as usize];
+                if reference.lt == current.lt {
+                    let mv = motion.mv[list];
+                    return Some(if reference.poc != current.poc && !current.lt {
+                        Self::scale_mv(mv, self.poc - reference.poc, self.poc - current.poc)
+                    } else {
+                        mv
+                    });
+                }
+            }
+        }
+        None
+    }
+
     /// Luma motion vector prediction (8.5.3.2.6 / 8.5.3.2.7).
+    /// The left and above groups keep their distinct availability and scaled fallback rules.
     #[inline(never)]
     fn amvp(
         &self,
@@ -498,7 +533,6 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         let ly = 1 - lx;
         let cur = self.refs.list[lx][ref_idx];
         let poc_of = |l: usize, i: i8| self.refs.list[l][i as usize].poc;
-        let lt_of = |l: usize, i: i8| self.refs.list[l][i as usize].lt;
         let a_pos = [
             (xp as i32 - 1, yp as i32 + h as i32),
             (xp as i32 - 1, yp as i32 + h as i32 - 1),
@@ -522,33 +556,9 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 }
             }
         }
-        if !avail_a {
-            for k in 0..2 {
-                if av_a[k] && !avail_a {
-                    let m = self.motion_at(a_pos[k].0 as u32, a_pos[k].1 as u32);
-                    let mut found = None;
-                    if m.ref_idx[lx] >= 0 && lt_of(lx, m.ref_idx[lx]) == cur.lt {
-                        found = Some((
-                            m.mv[lx],
-                            poc_of(lx, m.ref_idx[lx]),
-                            lt_of(lx, m.ref_idx[lx]),
-                        ));
-                    } else if m.ref_idx[ly] >= 0 && lt_of(ly, m.ref_idx[ly]) == cur.lt {
-                        found = Some((
-                            m.mv[ly],
-                            poc_of(ly, m.ref_idx[ly]),
-                            lt_of(ly, m.ref_idx[ly]),
-                        ));
-                    }
-                    if let Some((mv, rpoc, rlt)) = found {
-                        avail_a = true;
-                        mv_a = mv;
-                        if rpoc != cur.poc && !rlt && !cur.lt {
-                            mv_a = Self::scale_mv(mv, self.poc - rpoc, self.poc - cur.poc);
-                        }
-                    }
-                }
-            }
+        if !avail_a && let Some(mv) = self.scaled_candidate(a_pos, av_a, lx, cur) {
+            avail_a = true;
+            mv_a = mv;
         }
         // mvpListLX[0] is mvLXA whenever A is available (B only replaces an unavailable A).
         if flag == 0 && avail_a {
@@ -583,33 +593,9 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             mv_a = mv_b;
         }
         if !is_scaled {
-            avail_b = false;
-            for k in 0..3 {
-                if av_b[k] && !avail_b {
-                    let m = self.motion_at(b_pos[k].0 as u32, b_pos[k].1 as u32);
-                    let mut found = None;
-                    if m.ref_idx[lx] >= 0 && lt_of(lx, m.ref_idx[lx]) == cur.lt {
-                        found = Some((
-                            m.mv[lx],
-                            poc_of(lx, m.ref_idx[lx]),
-                            lt_of(lx, m.ref_idx[lx]),
-                        ));
-                    } else if m.ref_idx[ly] >= 0 && lt_of(ly, m.ref_idx[ly]) == cur.lt {
-                        found = Some((
-                            m.mv[ly],
-                            poc_of(ly, m.ref_idx[ly]),
-                            lt_of(ly, m.ref_idx[ly]),
-                        ));
-                    }
-                    if let Some((mv, rpoc, rlt)) = found {
-                        avail_b = true;
-                        mv_b = mv;
-                        if rpoc != cur.poc && !rlt && !cur.lt {
-                            mv_b = Self::scale_mv(mv, self.poc - rpoc, self.poc - cur.poc);
-                        }
-                    }
-                }
-            }
+            let scaled = self.scaled_candidate(b_pos, av_b, lx, cur);
+            avail_b = scaled.is_some();
+            mv_b = scaled.unwrap_or(Mv::ZERO);
         }
         let mut list = [Mv::ZERO; 2];
         let mut i = 0;
@@ -632,9 +618,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             && let Some(mv) = self.temporal_mv(xp, yp, w, h, ref_idx, lx)
         {
             list[i] = mv;
-            i += 1;
         }
-        let _ = i;
         list[flag as usize]
     }
 }

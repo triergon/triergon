@@ -45,7 +45,7 @@ fn open(policy: PayloadOwnership) -> (Budget, Bytes, BlockingReader<Cursor<Owned
     let pool = Budget::new(Limits::default().live_storage_bytes).unwrap();
     let input = OwnedInputBytes::try_from_vec(&pool, source()).unwrap();
     let root = input.as_bytes().clone();
-    let reader = BlockingReader::open_source_in(
+    let reader = BlockingReader::open_in(
         BlockingSource::owned(input).with_payload_ownership(policy),
         Limits::default(),
         &pool,
@@ -131,7 +131,7 @@ fn an_unrelated_pool_cannot_admit_a_charged_source_as_operation_storage() {
     let alias = root.as_bytes().clone();
     let before = (first.used(), second.used());
     assert!(matches!(
-        BlockingReader::open_source_in(
+        BlockingReader::open_in(
             BlockingSource::owned(root).with_payload_ownership(PayloadOwnership::SharedBounded),
             Limits::default(),
             &second
@@ -141,6 +141,28 @@ fn an_unrelated_pool_cannot_admit_a_charged_source_as_operation_storage() {
     assert_eq!(first.used(), before.0);
     assert_eq!(second.used(), before.1);
     assert_eq!(alias.as_ref(), source());
+}
+
+#[test]
+fn owned_openers_without_an_explicit_pool_use_the_input_pool() {
+    let pool = Budget::new(64 * 1024).unwrap();
+    let cancel = AtomicBool::new(false);
+    for make_source in [
+        BlockingSource::owned,
+        triergon_matroska::compat::block_additions::owned_source,
+    ] {
+        let input = OwnedInputBytes::try_from_vec(&pool, source()).unwrap();
+        let root = input.as_bytes().clone();
+        let mut reader = BlockingReader::open(
+            make_source(input).with_payload_ownership(PayloadOwnership::SharedBounded),
+            Limits::default(),
+        )
+        .unwrap();
+        let packet = reader.next_packet(&cancel).unwrap().unwrap();
+        assert_eq!(packet.data.as_ref().as_ptr(), input_payload(&root).as_ptr());
+        assert_eq!(packet.data.as_ref(), b"xy");
+    }
+    assert_eq!(pool.used(), Budget::control_storage_bytes());
 }
 
 #[test]
@@ -159,33 +181,34 @@ fn explicit_seek_preserves_old_retained_packet_and_current_input_owner() {
 }
 
 #[test]
-fn every_physical_prefix_keeps_the_existing_error_or_complete_packet_outcome() {
+fn owned_and_borrowed_sources_agree_at_each_physical_cut() {
     let raw = source();
     type PacketObservation = (Vec<u8>, Option<i64>);
-    type DrainOutcome = (Vec<PacketObservation>, Option<String>);
+    type DrainOutcome = (Vec<PacketObservation>, Option<Error>);
     fn drain<R: Read>(opened: Result<BlockingReader<R>>) -> DrainOutcome {
         let mut packets = Vec::new();
         let mut reader = match opened {
             Ok(reader) => reader,
-            Err(error) => return (packets, Some(format!("{error:?}"))),
+            Err(error) => return (packets, Some(error)),
         };
-        loop {
+        for _ in 0..=2 {
             match reader.next_packet(&AtomicBool::new(false)) {
                 Ok(Some(packet)) => packets.push((packet.data.as_ref().to_vec(), packet.pts_ns)),
                 Ok(None) => return (packets, None),
-                Err(error) => return (packets, Some(format!("{error:?}"))),
+                Err(error) => return (packets, Some(error)),
             }
         }
+        panic!("more than two packets in the authored input");
     }
     for end in 0..=raw.len() {
-        let before = drain(BlockingReader::open_source(
+        let before = drain(BlockingReader::open(
             BlockingSource::from(Cursor::new(&raw[..end]))
                 .with_payload_ownership(PayloadOwnership::SharedBounded),
             Limits::default(),
         ));
         let pool = Budget::new(Limits::default().live_storage_bytes).unwrap();
         let root = OwnedInputBytes::try_from_vec(&pool, raw[..end].to_vec()).unwrap();
-        let after = drain(BlockingReader::open_source_in(
+        let after = drain(BlockingReader::open_in(
             BlockingSource::owned(root).with_payload_ownership(PayloadOwnership::SharedBounded),
             Limits::default(),
             &pool,

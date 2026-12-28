@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use triergon_harness_protocol::test_report::skipped;
 
+use triergon_codec_ac3::compat::ffmpeg::Policy;
 use triergon_codec_ac3::{AudioFrame, Decoder, access_unit_len};
 
 fn suite() -> PathBuf {
@@ -103,7 +104,7 @@ fn fate_vectors_frame_counts_layouts_and_coarse_values() {
             skipped(format_args!("the AC-3 vector {}: absent", v.path));
             continue;
         };
-        let mut dec = Decoder::new();
+        let mut dec = Decoder::new().with_policy(Policy::Reference);
         let mut frame = AudioFrame::default();
         let mut interleaved: Vec<f32> = Vec::new();
         let (mut frames, mut pos) = (0usize, 0usize);
@@ -187,7 +188,7 @@ fn corrupted_vectors_never_panic() {
                 data[i] ^= 1 << (rnd() % 8);
             }
         }
-        let mut dec = Decoder::new();
+        let mut dec = Decoder::new().with_policy(Policy::Reference);
         let mut frame = AudioFrame::default();
         let mut pos = 0;
         while pos + 8 <= data.len() {

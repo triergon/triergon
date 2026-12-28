@@ -1,4 +1,4 @@
-//! Spectral Band Replication (ISO/IEC 14496-3 subpart 4, 4.4.2.8 syntax / 4.6.18 decoding)
+//! Spectral Band Replication (ISO/IEC 14496-3 subpart 4, 4.6.18)
 //! for one SCE or CPE, including the Parametric Stereo extension (ps.rs).
 
 mod freq;
@@ -18,6 +18,7 @@ pub(crate) mod tables;
 
 pub(crate) use qmf::Modulation;
 
+use crate::Concealment;
 use crate::compat::ffmpeg::extensions::Policy;
 use crate::error::{DecodeError, Result};
 use crate::fft::Cpx;
@@ -27,7 +28,7 @@ use tables::NOISE;
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{Budget, BudgetVec};
 
-/// SBR envelope border classes (Table 4.69).
+/// SBR envelope border classes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum FrameClass {
@@ -49,16 +50,16 @@ impl FrameClass {
 }
 
 const NUM_TIME_SLOTS: usize = 16;
-/// t_HFAdj (4.6.18.2): offset of the HF signals in QMF subsamples.
+/// t_HFAdj: offset of the HF signals in QMF subsamples.
 const T_HFADJ: usize = 2;
 /// t_HFGen: history length of the low band buffer in QMF subsamples.
 const T_HFGEN: usize = 8;
 /// Length of the low band buffer: history + 32 current subsamples.
 const XL_LEN: usize = T_HFGEN + 2 * NUM_TIME_SLOTS;
 
-/// limGain (4.6.18.7.5).
+/// limGain.
 const LIM_GAIN: [f32; 4] = [0.70795, 1.0, 1.41254, 10_000_000_000.0];
-/// Smoothing window h_smooth (4.6.18.7.6).
+/// Smoothing window h_smooth.
 #[expect(
     clippy::excessive_precision,
     reason = "the digits the specification prints"
@@ -71,7 +72,7 @@ const H_SMOOTH: [f32; 5] = [
     0.03183050093751,
 ];
 const EPS0: f32 = 1e-12;
-/// Maximum boost factor G_boost,max = 10^(2/10) (1.584893192, 4.6.18.7.5).
+/// Maximum boost factor G_boost,max = 10^(2/10) (1.584893192).
 #[expect(
     clippy::excessive_precision,
     reason = "the digits the specification prints"
@@ -80,17 +81,17 @@ const BOOST_MAX: f32 = 1.584893192;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Header {
-    pub amp_res: bool,
-    pub start_freq: u8,
-    pub stop_freq: u8,
-    pub xover_band: u8,
-    pub freq_scale: u8,
-    pub alter_scale: bool,
-    pub noise_bands: u8,
-    pub limiter_bands: u8,
-    pub limiter_gains: u8,
-    pub interpol_freq: bool,
-    pub smoothing_mode: bool,
+    pub(crate) amp_res: bool,
+    pub(crate) start_freq: u8,
+    pub(crate) stop_freq: u8,
+    pub(crate) xover_band: u8,
+    pub(crate) freq_scale: u8,
+    pub(crate) alter_scale: bool,
+    pub(crate) noise_bands: u8,
+    pub(crate) limiter_bands: u8,
+    pub(crate) limiter_gains: u8,
+    pub(crate) interpol_freq: bool,
+    pub(crate) smoothing_mode: bool,
 }
 
 impl Header {
@@ -122,36 +123,81 @@ impl Default for Header {
     }
 }
 
-/// Time grid and quantizer resolution of one SBR channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Grid {
+/// Boundary after which a transient affects the high band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(i32)]
+enum Transient {
+    #[default]
+    None = -1,
+    AfterFirst = 1,
+    AfterSecond = 2,
+    AfterThird = 3,
+    AfterFourth = 4,
+    AfterFifth = 5,
+}
+
+impl Transient {
+    fn from_border(border: usize) -> Self {
+        match border {
+            1 => Self::AfterFirst,
+            2 => Self::AfterSecond,
+            3 => Self::AfterThird,
+            4 => Self::AfterFourth,
+            5 => Self::AfterFifth,
+            _ => Self::None,
+        }
+    }
+}
+
+/// A transient at the previous frame's last border starts the current one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(i32)]
+enum PreviousTransient {
+    #[default]
+    None = -1,
+    First = 0,
+}
+
+/// Fields saved while reading a payload that can be refused.
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+struct SavedGrid {
     num_env: usize,
     t_env: [usize; 6],
     num_noise: usize,
     t_q: [usize; 3],
-    /// Transient envelope index l_A (-1 when absent).
-    l_a: i32,
+    transient: Transient,
     freq_res: [bool; 6],
     amp_res: bool,
 }
 
-impl Default for Grid {
-    fn default() -> Self {
-        Self {
-            num_env: 0,
-            t_env: [0; 6],
-            num_noise: 0,
-            t_q: [0; 3],
-            l_a: -1,
-            freq_res: [false; 6],
-            amp_res: false,
+/// Inverse filtering strength for a noise band.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
+#[repr(u8)]
+enum InverseFilter {
+    #[default]
+    Off,
+    Low,
+    Mid,
+    High,
+}
+
+impl InverseFilter {
+    fn read(br: &mut CachedBitReader<'_>) -> Self {
+        match br.read(2) {
+            0 => Self::Off,
+            1 => Self::Low,
+            2 => Self::Mid,
+            _ => Self::High,
         }
     }
 }
 
 /// Per-channel SBR data and state.
 #[derive(Debug)]
-#[repr(C)]
+// Grouping the live grid fields adds 0.251% instructions on HE-AAC stereo.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Chan {
     analysis: qmf::Analysis,
     synthesis: qmf::Synthesis,
@@ -163,7 +209,6 @@ pub(crate) struct Chan {
     y: BudgetVec<[Cpx; 64]>,
     /// sinusoid mapping of the last envelope of the previous frame (per subband - kx)
     s_index_prev: [bool; 64],
-    // Grouping the live fields in a Grid adds 0.251% instructions on HE-AAC stereo.
     num_env: usize,
     t_env: [usize; 6],
     num_noise: usize,
@@ -171,7 +216,6 @@ pub(crate) struct Chan {
     /// quantised envelopes; [0] = last envelope of the previous frame
     env_q: [[i32; 49]; 6],
     q_orig: [[f32; 5]; 2],
-    prev_num_env: usize,
     prev_t_env_last: usize,
     /// gain / noise smoothing history (4 slots) per subband
     g_hist: [[f32; 64]; 4],
@@ -182,15 +226,14 @@ pub(crate) struct Chan {
     kx_prev: usize,
     m_prev: usize,
     /// Scratch: the prediction coefficients of this frame's source bands, by band.
-    alpha: [(Cpx, Cpx); 32],
-    // An Option<u8> envelope and a boolean border add 0.097% instructions on HE-AAC stereo.
-    /// transient envelope index l_A (-1 = none)
-    l_a: i32,
+    alpha: [Prediction; 32],
+    /// Transient border l_A of the current frame.
+    l_a: Transient,
     bw_prev: [f32; 5],
     noise_q: [[i32; 5]; 3],
     e_orig: [[f32; 49]; 5],
-    /// l_A of the previous frame expressed relative to the current frame (0 or -1)
-    l_a_prev: i32,
+    /// The previous transient border expressed relative to the current frame.
+    l_a_prev: PreviousTransient,
     freq_res: [bool; 6],
     df_noise: [bool; 2],
     amp_res: bool,
@@ -199,27 +242,32 @@ pub(crate) struct Chan {
     env_prev_res: bool,
     add_harmonic_flag: bool,
     add_harmonic: [bool; 49],
-    invf: [u8; 5],
-    invf_prev: [u8; 5],
+    invf: [InverseFilter; 5],
+    invf_prev: [InverseFilter; 5],
 }
 
 impl Chan {
-    /// A channel's state. Without `analysed` it holds only the synthesis bank: the right
-    /// output of a single channel element, which Parametric Stereo synthesises from the left.
-    fn new(budget: &Budget, analysed: bool) -> Result<Chan> {
-        let rows = |n: usize| if analysed { n } else { 0 };
+    #[cfg(test)]
+    fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [s_index_prev, num_env, t_env, num_noise, t_q, env_q, q_orig, prev_t_env_last, g_hist, q_hist, index_noise, index_sine, kx_prev, m_prev, alpha, l_a, bw_prev, noise_q, e_orig, l_a_prev, freq_res, df_noise, amp_res, df_env, env_prev_res, add_harmonic_flag, add_harmonic, invf, invf_prev], [xl, y_prev, xh, y]);
+        self.analysis.assert_same_state(&fresh.analysis);
+        self.synthesis.assert_same_state(&fresh.synthesis);
+    }
+
+    /// The analysis, synthesis and high-band state of a coded channel.
+    fn new(budget: &Budget) -> Result<Chan> {
         Ok(Chan {
             num_env: 0,
             t_env: [0; 6],
             freq_res: [false; 6],
             num_noise: 0,
             t_q: [0; 3],
-            l_a: -1,
+            l_a: Transient::None,
             amp_res: false,
             df_env: [false; 5],
             df_noise: [false; 2],
-            invf: [0; 5],
-            invf_prev: [0; 5],
+            invf: [InverseFilter::Off; 5],
+            invf_prev: [InverseFilter::Off; 5],
             bw_prev: [0.0; 5],
             env_q: [[0; 49]; 6],
             env_prev_res: false,
@@ -229,45 +277,73 @@ impl Chan {
             s_index_prev: [false; 64],
             e_orig: [[0.0; 49]; 5],
             q_orig: [[0.0; 5]; 2],
-            prev_num_env: 0,
             prev_t_env_last: NUM_TIME_SLOTS,
-            l_a_prev: -1,
-            analysis: qmf::Analysis::new(budget, analysed)?,
+            l_a_prev: PreviousTransient::None,
+            analysis: qmf::Analysis::new(budget)?,
             synthesis: qmf::Synthesis::new(budget)?,
-            xl: BudgetVec::try_filled(budget, [Cpx::default(); XL_LEN], rows(32))?,
-            y_prev: BudgetVec::try_filled(budget, [Cpx::default(); 64], rows(8))?,
+            xl: BudgetVec::try_filled(budget, [Cpx::default(); XL_LEN], 32)?,
+            y_prev: BudgetVec::try_filled(budget, [Cpx::default(); 64], 8)?,
             g_hist: [[0.0; 64]; 4],
             q_hist: [[0.0; 64]; 4],
             index_noise: 0,
             index_sine: 0,
             kx_prev: 32,
             m_prev: 0,
-            xh: BudgetVec::try_filled(budget, [Cpx::default(); 40], rows(64))?,
-            y: BudgetVec::try_filled(budget, [Cpx::default(); 64], rows(40))?,
-            alpha: [(Cpx::default(), Cpx::default()); 32],
+            xh: BudgetVec::try_filled(budget, [Cpx::default(); 40], 64)?,
+            y: BudgetVec::try_filled(budget, [Cpx::default(); 64], 40)?,
+            alpha: [Prediction::default(); 32],
         })
     }
 
-    fn grid(&self) -> Grid {
-        Grid {
+    fn save_grid(&self) -> SavedGrid {
+        SavedGrid {
             num_env: self.num_env,
             t_env: self.t_env,
             num_noise: self.num_noise,
             t_q: self.t_q,
-            l_a: self.l_a,
+            transient: self.l_a,
             freq_res: self.freq_res,
             amp_res: self.amp_res,
         }
     }
 
-    fn set_grid(&mut self, grid: Grid) {
+    fn restore_grid(&mut self, grid: SavedGrid) {
         self.num_env = grid.num_env;
         self.t_env = grid.t_env;
         self.num_noise = grid.num_noise;
         self.t_q = grid.t_q;
-        self.l_a = grid.l_a;
+        self.l_a = grid.transient;
         self.freq_res = grid.freq_res;
         self.amp_res = grid.amp_res;
+    }
+
+    /// Dequantises this channel's envelope and noise energies.
+    fn dequantize(&mut self, ft: &FreqTables) {
+        let alpha = if self.amp_res { 1.0f32 } else { 0.5 };
+        for e in 0..self.num_env {
+            let n = if self.freq_res[e] {
+                ft.high_bands()
+            } else {
+                ft.low_bands()
+            };
+            for k in 0..n {
+                self.e_orig[e][k] = (self.env_q[e + 1][k] as f32 * alpha + 6.0).exp2();
+            }
+        }
+        for nn in 0..self.num_noise {
+            for k in 0..ft.noise_bands() {
+                self.q_orig[nn][k] = (6.0 - self.noise_q[nn + 1][k] as f32).exp2();
+            }
+        }
+        self.save_envelopes();
+    }
+
+    /// Keeps the final envelope and noise floor as references for differential coding.
+    fn save_envelopes(&mut self) {
+        let ne = self.num_env;
+        self.env_q[0] = self.env_q[ne];
+        self.env_prev_res = self.freq_res[ne - 1];
+        self.noise_q[0] = self.noise_q[self.num_noise];
     }
 
     fn reset_signal(&mut self) {
@@ -276,276 +352,294 @@ impl Chan {
         self.xl.fill([Cpx::default(); XL_LEN]);
         self.y_prev.fill([Cpx::default(); 64]);
         self.prev_t_env_last = NUM_TIME_SLOTS;
-        self.prev_num_env = 0;
-        self.l_a_prev = -1;
+        self.l_a_prev = PreviousTransient::None;
         self.kx_prev = 32;
         self.m_prev = 0;
         self.env_q = [[0; 49]; 6];
         self.noise_q = [[0; 5]; 3];
         self.bw_prev = [0.0; 5];
-        self.invf_prev = [0; 5];
+        self.invf_prev = [InverseFilter::Off; 5];
         self.s_index_prev = [false; 64];
         self.index_noise = 0;
         self.index_sine = 0;
     }
 
-    /// Return to the state of `new` in place. Every field is named, so a new one cannot
-    /// be missed.
+    /// Resets the channel while keeping its allocations.
     fn renew(&mut self) {
         self.reset_signal();
-        let Chan {
-            num_env,
-            t_env,
-            freq_res,
-            num_noise,
-            t_q,
-            l_a,
-            amp_res,
-            df_env,
-            df_noise,
-            invf,
-            invf_prev: _,
-            bw_prev: _,
-            env_q: _,
-            env_prev_res,
-            noise_q: _,
-            add_harmonic_flag,
-            add_harmonic,
-            s_index_prev: _,
-            e_orig,
-            q_orig,
-            prev_num_env: _,
-            prev_t_env_last: _,
-            l_a_prev: _,
-            analysis: _,
-            synthesis: _,
-            xl: _,
-            y_prev: _,
-            g_hist,
-            q_hist,
-            index_noise: _,
-            index_sine: _,
-            kx_prev: _,
-            m_prev: _,
-            xh,
-            y,
-            alpha: _,
-        } = self; // the fields set to `_` are reset_signal's, and scratch
-        *num_env = 0;
-        *t_env = [0; 6];
-        *freq_res = [false; 6];
-        *num_noise = 0;
-        *t_q = [0; 3];
-        *l_a = -1;
-        *amp_res = false;
-        *df_env = [false; 5];
-        *df_noise = [false; 2];
-        *invf = [0; 5];
-        *env_prev_res = false;
-        *add_harmonic_flag = false;
-        *add_harmonic = [false; 49];
-        *e_orig = [[0.0; 49]; 5];
-        *q_orig = [[0.0; 5]; 2];
-        *g_hist = [[0.0; 64]; 4];
-        *q_hist = [[0.0; 64]; 4];
-        xh.fill([Cpx::default(); 40]);
-        y.fill([Cpx::default(); 64]);
+        self.num_env = 0;
+        self.t_env = [0; 6];
+        self.freq_res = [false; 6];
+        self.num_noise = 0;
+        self.t_q = [0; 3];
+        self.l_a = Transient::None;
+        self.amp_res = false;
+        self.df_env = [false; 5];
+        self.df_noise = [false; 2];
+        self.invf = [InverseFilter::Off; 5];
+        self.env_prev_res = false;
+        self.add_harmonic_flag = false;
+        self.add_harmonic = [false; 49];
+        self.e_orig = [[0.0; 49]; 5];
+        self.q_orig = [[0.0; 5]; 2];
+        self.g_hist = [[0.0; 64]; 4];
+        self.q_hist = [[0.0; 64]; 4];
+        self.xh.fill([Cpx::default(); 40]);
+        self.y.fill([Cpx::default(); 64]);
     }
+}
+
+/// The analysed channels and the output bank needed by a single channel element.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the enclosing SBR allocation charges both channels in place"
+)]
+enum Channels {
+    Single {
+        channel: Chan,
+        right: qmf::Synthesis,
+        stereo: ps::Stereo,
+    },
+    Pair([Chan; 2]),
+}
+
+impl Channels {
+    fn analysed_mut(&mut self) -> &mut [Chan] {
+        match self {
+            Self::Single { channel, .. } => std::slice::from_mut(channel),
+            Self::Pair(pair) => pair,
+        }
+    }
+}
+
+#[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+struct Running {
+    header: Header,
+    tables: FreqTables,
+    /// A new frequency grid still needs to reset the high-band state.
+    tables_changed: bool,
+}
+
+/// Whether the current block supplied a usable SBR payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Payload {
+    Absent,
+    Skipped,
+    Independent,
+    Coupled,
 }
 
 #[derive(Debug)]
 pub(crate) struct Sbr {
     fs: u32,
-    hdr: Header,
-    have_header: bool,
-    /// frequency tables changed in this frame (4.6.18.3.1 reset)
-    reset: bool,
-    ft: FreqTables,
-    coupling: bool,
-    ch: [Chan; 2],
+    running: Option<Running>,
+    channels: Channels,
     /// data of the current frame was parsed successfully
-    data_ok: bool,
-    pub(crate) ps: ps::Ps,
-    ps_seen: bool,
-    /// The Parametric Stereo output of a single channel element.
-    stereo: Option<ps::Stereo>,
-    // scratch
+    payload: Payload,
+    ps: ps::Ps,
+    policy: Policy,
     x: BudgetVec<[Cpx; 64]>,
     #[cfg(feature = "reference-trace")]
     pub(crate) ps_input: Vec<f32>,
 }
 
 impl Sbr {
+    #[cfg(test)]
+    pub(crate) fn assert_same_state(&self, fresh: &Self) {
+        assert_state_fields!(self, fresh; [fs, running, payload, policy, ps], [x]);
+        #[cfg(feature = "reference-trace")]
+        assert_eq!(self.ps_input, fresh.ps_input);
+        match (&self.channels, &fresh.channels) {
+            (Channels::Pair(chans), Channels::Pair(fresh)) => {
+                for (channel, fresh) in chans.iter().zip(fresh) {
+                    channel.assert_same_state(fresh);
+                }
+            }
+            (
+                Channels::Single {
+                    channel,
+                    right,
+                    stereo,
+                },
+                Channels::Single {
+                    channel: fresh,
+                    right: fresh_right,
+                    stereo: fresh_stereo,
+                },
+            ) => {
+                channel.assert_same_state(fresh);
+                right.assert_same_state(fresh_right);
+                stereo.assert_same_state(fresh_stereo);
+            }
+            _ => panic!("renewal changed the channel element kind"),
+        }
+    }
+
     /// SBR state of a channel pair (`pair`) or of a single channel element, which holds
     /// what Parametric Stereo needs instead of a second analysed channel.
     pub(crate) fn new(core_rate: u32, pair: bool, budget: &Budget) -> Result<Sbr> {
         Ok(Sbr {
             fs: core_rate * 2,
-            hdr: Header::default(),
-            have_header: false,
-            reset: false,
-            ft: FreqTables::default(),
-            coupling: false,
-            ch: [Chan::new(budget, true)?, Chan::new(budget, pair)?],
-            data_ok: false,
+            running: None,
+            channels: if pair {
+                Channels::Pair([Chan::new(budget)?, Chan::new(budget)?])
+            } else {
+                Channels::Single {
+                    channel: Chan::new(budget)?,
+                    right: qmf::Synthesis::new(budget)?,
+                    stereo: ps::Stereo::new(budget)?,
+                }
+            },
+            payload: Payload::Absent,
             ps: ps::Ps::new(),
-            ps_seen: false,
-            stereo: (!pair).then(|| ps::Stereo::new(budget)).transpose()?,
+            policy: Policy::default(),
             x: BudgetVec::try_filled(budget, [Cpx::default(); 64], 38)?,
             #[cfg(feature = "reference-trace")]
             ps_input: Vec::new(),
         })
     }
 
+    pub(crate) fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
+    }
+
     pub(crate) fn reset(&mut self) {
-        for c in &mut self.ch {
+        for c in self.channels.analysed_mut() {
             c.reset_signal();
         }
         self.ps.reset();
-        if let Some(stereo) = &mut self.stereo {
+        if let Channels::Single { right, stereo, .. } = &mut self.channels {
+            right.reset();
             stereo.reset();
         }
     }
 
     /// Return to the state of `new` in place, header and frequency tables included.
     pub(crate) fn renew(&mut self) {
-        let Sbr {
-            fs: _,
-            hdr,
-            have_header,
-            reset,
-            ft,
-            coupling,
-            ch,
-            data_ok,
-            ps,
-            ps_seen,
-            stereo,
-            x,
-            #[cfg(feature = "reference-trace")]
-                ps_input: _,
-        } = self; // the core rate, and so fs, is the same for every element of a layout
-        *hdr = Header::default();
-        *have_header = false;
-        *reset = false;
-        *ft = FreqTables::default();
-        *coupling = false;
-        for c in ch {
-            c.renew();
+        self.running = None;
+        self.payload = Payload::Absent;
+        self.ps.renew();
+        for channel in self.channels.analysed_mut() {
+            channel.renew();
         }
-        *data_ok = false;
-        ps.renew();
-        *ps_seen = false;
-        if let Some(stereo) = stereo {
+        if let Channels::Single { right, stereo, .. } = &mut self.channels {
+            right.reset();
             stereo.renew();
         }
-        x.fill([Cpx::default(); 64]);
+        self.x.fill([Cpx::default(); 64]);
     }
 
-    /// sbr_extension_data(): returns true when a PS extension was found.
+    /// Reads one bounded SBR payload and reports an extension skipped before its first header.
     pub(crate) fn parse(
         &mut self,
         br: &mut CachedBitReader<'_>,
         crc: bool,
         bits: usize,
-        is_cpe: bool,
-    ) -> Result<bool> {
+    ) -> Result<Concealment> {
         let end = br.position() + bits;
-        self.data_ok = false;
+        self.payload = Payload::Skipped;
         if crc {
             br.skip(10); // bs_sbr_crc_bits
         }
         if br.bit() {
-            return self.parse_with_header(br, end, is_cpe);
+            self.parse_with_header(br, end)?;
+            return Ok(Concealment::default());
         }
-        if !self.have_header {
+        if self.running.is_none() {
             if br.position() > end {
                 return Err(DecodeError::Invalid("SBR data overrun"));
             }
             br.seek(end);
-            return Ok(false);
+            return Ok(Concealment::EXTENSION_SKIPPED);
         }
-        self.parse_body(br, end, is_cpe)
+        self.parse_body(br, end)?;
+        Ok(Concealment::default())
     }
 
     // Keeps the frequency table update's stack frame out of headerless payloads.
     #[inline(never)]
-    fn parse_with_header(
-        &mut self,
-        br: &mut CachedBitReader<'_>,
-        end: usize,
-        is_cpe: bool,
-    ) -> Result<bool> {
+    fn parse_with_header(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<()> {
         let hdr = Self::read_header(br);
-        let needs_reset = !self.have_header || hdr.changes_bands(self.hdr);
+        let previous = self.running.as_ref().map(|running| running.header);
+        let needs_reset = previous.is_none_or(|header| hdr.changes_bands(header));
         let mut saved_bands = None;
         let mut saved_limiter = None;
         if needs_reset {
-            let bands = freq::compute(&hdr, self.fs)?;
-            saved_bands = Some(core::mem::replace(&mut self.ft, bands));
-        } else if hdr.limiter_bands != self.hdr.limiter_bands {
-            let limiter = freq::limiter_table(
-                hdr.limiter_bands,
-                &self.ft.low,
-                self.ft.kx,
-                &self.ft.patch_num,
-            )?;
-            saved_limiter = Some(core::mem::replace(&mut self.ft.lim, limiter));
-            self.ft.n_lim = self.ft.lim.len() - 1;
+            let tables = freq::compute(&hdr, self.fs)?;
+            saved_bands = self.running.replace(Running {
+                header: hdr,
+                tables,
+                tables_changed: true,
+            });
+        } else if let Some(running) = &mut self.running {
+            if hdr.limiter_bands != running.header.limiter_bands {
+                let tables = &mut running.tables;
+                let limiter = freq::limiter_table(
+                    hdr.limiter_bands,
+                    &tables.low,
+                    tables.kx,
+                    tables.patches.as_slice(),
+                )?;
+                saved_limiter = Some(core::mem::replace(&mut tables.lim, limiter));
+            }
+            running.header = hdr;
         }
-        let previous = core::mem::replace(&mut self.hdr, hdr);
-        let result = self.parse_body(br, end, is_cpe);
-        if result.is_ok() {
-            self.have_header = true;
-            self.reset |= needs_reset;
-        } else {
-            self.hdr = previous;
-            if let Some(bands) = saved_bands {
-                self.ft = bands;
-            } else if let Some(limiter) = saved_limiter {
-                self.ft.n_lim = limiter.len() - 1;
-                self.ft.lim = limiter;
+        let result = self.parse_body(br, end);
+        if result.is_err() {
+            if needs_reset {
+                self.running = saved_bands;
+            } else if let (Some(running), Some(header)) = (&mut self.running, previous) {
+                running.header = header;
+                if let Some(limiter) = saved_limiter {
+                    running.tables.lim = limiter;
+                }
             }
         }
         result
     }
 
-    fn parse_body(
-        &mut self,
-        br: &mut CachedBitReader<'_>,
-        end: usize,
-        is_cpe: bool,
-    ) -> Result<bool> {
-        let previous = self.ch.each_ref().map(Chan::grid);
-        let coupling = self.coupling;
-        let result = if is_cpe {
-            self.parse_cpe(br, end)
-        } else {
-            self.parse_sce(br, end)
+    fn parse_body(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<()> {
+        let previous = match &self.channels {
+            Channels::Single { channel, .. } => [channel.save_grid(), SavedGrid::default()],
+            Channels::Pair(pair) => pair.each_ref().map(Chan::save_grid),
         };
-        let result = result.and_then(|ps| {
+        let Some(running) = &self.running else {
+            return Err(DecodeError::Invalid("SBR data without a header"));
+        };
+        let result = match &mut self.channels {
+            Channels::Single { channel, .. } => {
+                Self::parse_sce(br, channel, &running.tables, running.header.amp_res)
+                    .map(|()| Payload::Independent)
+            }
+            Channels::Pair(pair) => {
+                Self::parse_cpe(br, pair, &running.tables, running.header.amp_res)
+            }
+        }
+        .and_then(|payload| {
+            self.parse_extended(br, end)?;
             if br.position() > end {
                 Err(DecodeError::Invalid("SBR data overrun"))
             } else {
-                Ok(ps)
+                Ok(payload)
             }
         });
-        if result.is_ok() {
-            self.data_ok = true;
-            for (channel, grid) in self.ch[..1 + usize::from(is_cpe)].iter_mut().zip(previous) {
-                channel.l_a_prev = if grid.l_a >= 0 && grid.l_a as usize == grid.num_env {
-                    0
+        if let Ok(payload) = result {
+            self.payload = payload;
+            for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
+                channel.l_a_prev = if grid.transient as i32 == grid.num_env as i32 {
+                    PreviousTransient::First
                 } else {
-                    -1
+                    PreviousTransient::None
                 };
             }
         } else {
-            self.coupling = coupling;
-            for (channel, grid) in self.ch[..1 + usize::from(is_cpe)].iter_mut().zip(previous) {
-                channel.set_grid(grid);
+            for (channel, grid) in self.channels.analysed_mut().iter_mut().zip(previous) {
+                channel.restore_grid(grid);
             }
         }
-        result
+        result.map(|_| ())
     }
 
     fn read_header(br: &mut CachedBitReader<'_>) -> Header {
@@ -573,77 +667,68 @@ impl Sbr {
         h
     }
 
-    fn parse_sce(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
+    fn parse_sce(
+        br: &mut CachedBitReader<'_>,
+        c: &mut Chan,
+        ft: &FreqTables,
+        amp: bool,
+    ) -> Result<()> {
         if br.bit() {
             br.skip(4);
         }
-        self.coupling = false;
-        let ft = &self.ft;
-        let c = &mut self.ch[0];
-        c.set_grid(parse_grid(br)?);
+        parse_grid(br, c)?;
         parse_dtdf(br, c);
-        parse_invf(br, c, ft.n_q);
-        parse_envelope(br, c, ft, self.hdr.amp_res, false)?;
+        parse_invf(br, c, ft.noise_bands());
+        parse_envelope(br, c, ft, amp, false)?;
         parse_noise(br, c, ft, false)?;
-        c.add_harmonic_flag = br.bit();
-        if c.add_harmonic_flag {
-            for h in &mut c.add_harmonic[..ft.n_high] {
-                *h = br.bit();
-            }
-        } else {
-            c.add_harmonic = [false; 49];
-        }
-        self.parse_extended(br, end)
+        parse_harmonics(br, c, ft.high_bands());
+        Ok(())
     }
 
-    fn parse_cpe(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
+    fn parse_cpe(
+        br: &mut CachedBitReader<'_>,
+        [c0, c1]: &mut [Chan; 2],
+        ft: &FreqTables,
+        amp: bool,
+    ) -> Result<Payload> {
         if br.bit() {
             br.skip(8);
         }
-        self.coupling = br.bit();
-        let ft = &self.ft;
-        let amp = self.hdr.amp_res;
-        let (a, b) = self.ch.split_at_mut(1);
-        let (c0, c1) = (&mut a[0], &mut b[0]);
-        if self.coupling {
-            let grid = parse_grid(br)?;
-            c0.set_grid(grid);
-            c1.set_grid(grid);
-            parse_dtdf(br, c0);
-            parse_dtdf(br, c1);
-            parse_invf(br, c0, ft.n_q);
-            c1.invf = c0.invf;
-            parse_envelope(br, c0, ft, amp, false)?;
-            parse_noise(br, c0, ft, false)?;
-            parse_envelope(br, c1, ft, amp, true)?;
-            parse_noise(br, c1, ft, true)?;
+        let coupled = br.bit();
+        parse_grid(br, c0)?;
+        if coupled {
+            c1.restore_grid(c0.save_grid());
         } else {
-            c0.set_grid(parse_grid(br)?);
-            c1.set_grid(parse_grid(br)?);
-            parse_dtdf(br, c0);
-            parse_dtdf(br, c1);
-            parse_invf(br, c0, ft.n_q);
-            parse_invf(br, c1, ft.n_q);
-            parse_envelope(br, c0, ft, amp, false)?;
-            parse_envelope(br, c1, ft, amp, false)?;
+            parse_grid(br, c1)?;
+        }
+        parse_dtdf(br, c0);
+        parse_dtdf(br, c1);
+        parse_invf(br, c0, ft.noise_bands());
+        if coupled {
+            c1.invf = c0.invf;
+        } else {
+            parse_invf(br, c1, ft.noise_bands());
+        }
+
+        parse_envelope(br, c0, ft, amp, false)?;
+        if coupled {
             parse_noise(br, c0, ft, false)?;
-            parse_noise(br, c1, ft, false)?;
         }
-        for c in [c0, c1] {
-            c.add_harmonic_flag = br.bit();
-            if c.add_harmonic_flag {
-                for h in &mut c.add_harmonic[..ft.n_high] {
-                    *h = br.bit();
-                }
-            } else {
-                c.add_harmonic = [false; 49];
-            }
+        parse_envelope(br, c1, ft, amp, coupled)?;
+        if !coupled {
+            parse_noise(br, c0, ft, false)?;
         }
-        self.parse_extended(br, end)
+        parse_noise(br, c1, ft, coupled)?;
+        parse_harmonics(br, c0, ft.high_bands());
+        parse_harmonics(br, c1, ft.high_bands());
+        Ok(if coupled {
+            Payload::Coupled
+        } else {
+            Payload::Independent
+        })
     }
 
-    fn parse_extended(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<bool> {
-        let mut ps = false;
+    fn parse_extended(&mut self, br: &mut CachedBitReader<'_>, end: usize) -> Result<()> {
         let ext = br.bit();
         if ext {
             let mut cnt = br.read(4) as usize;
@@ -659,9 +744,7 @@ impl Sbr {
                 left -= 2;
                 if id == 2 {
                     // EXTENSION_ID_PS
-                    left -= self.ps.parse(br, left as usize) as isize;
-                    ps = true;
-                    self.ps_seen = true;
+                    left -= self.ps.parse(br, left as usize, self.policy) as isize;
                 } else {
                     br.skip(left.max(0) as usize);
                     left = 0;
@@ -671,7 +754,11 @@ impl Sbr {
                 br.skip(left as usize);
             }
         }
-        Ok(ps)
+        Ok(())
+    }
+
+    fn accepted_payload(&self) -> bool {
+        matches!(self.payload, Payload::Independent | Payload::Coupled)
     }
 
     /// Apply SBR (and PS) to one element. `l`/`r` hold 1024 core samples on input and
@@ -680,39 +767,55 @@ impl Sbr {
         &mut self,
         l: &mut [f32],
         r: &mut [f32],
-        nch: usize,
         ps: bool,
-        _cpe: bool,
         qmf: &mut Modulation,
-    ) {
-        let ready = self.have_header && self.data_ok;
-        let reset = self.reset && ready;
-        let conceal_missing = !ready && self.ps.policy == Policy::Conceal;
-        if ready {
-            for c in 0..nch {
-                dequant(&mut self.ch[..], c, &self.ft, self.coupling, nch);
+    ) -> Concealment {
+        let mut info = Concealment::default();
+        if self.payload == Payload::Absent {
+            info.insert(Concealment::EXTENSION_MISSING);
+        }
+        let accepted = self.accepted_payload();
+        let running = self.running.as_mut().filter(|_| accepted);
+        let ready = running.is_some();
+        let conceal_missing = !ready && self.policy == Policy::Conceal;
+        let (channels, mut stereo_output) = match &mut self.channels {
+            Channels::Single {
+                channel,
+                right,
+                stereo,
+            } => (std::slice::from_mut(channel), ps.then_some((right, stereo))),
+            Channels::Pair(pair) => (pair.as_mut_slice(), None),
+        };
+        if let Some(running) = &running {
+            if self.payload == Payload::Coupled
+                && let [left, right] = &mut *channels
+            {
+                dequantize_pair(left, right, &running.tables);
+            } else {
+                for channel in channels.iter_mut() {
+                    channel.dequantize(&running.tables);
+                }
             }
         }
-        for c in 0..nch {
+        for (c, ch) in channels.iter_mut().enumerate() {
             let buf: &mut [f32] = if c == 0 { &mut l[..] } else { &mut r[..] };
-            let ch = &mut self.ch[c];
             if conceal_missing {
                 ch.prev_t_env_last = NUM_TIME_SLOTS;
                 ch.kx_prev = 32;
                 ch.m_prev = 0;
             }
-            let (kx, m) = if ready {
-                (self.ft.kx, self.ft.m)
+            let (kx, m) = if let Some(running) = &running {
+                (running.tables.kx, running.tables.m)
             } else {
                 (32, 0)
             };
             analyse_core(ch, buf, kx, qmf);
-            if ready {
-                hf_generate(ch, &self.ft);
-                hf_adjust(ch, &self.ft, &self.hdr, reset);
+            if let Some(running) = &running {
+                hf_generate(ch, &running.tables);
+                hf_adjust(ch, &running.tables, &running.header, running.tables_changed);
             }
             prepare_synthesis(ch, &mut self.x, (kx, m), ready);
-            if let (0, true, Some(stereo)) = (c, ps, &mut self.stereo) {
+            if let Some((right, stereo)) = stereo_output.take() {
                 // look-ahead slots (low band only) for the PS hybrid filters
                 for i in 32..38 {
                     let row = &mut self.x[i];
@@ -728,45 +831,44 @@ impl Sbr {
                         .extend(self.x.iter().flatten().flat_map(|v| [v.re, v.im]));
                 }
                 // Parametric Stereo: the mono QMF matrix becomes the left and right matrices (ps.rs)
-                if self.ps_seen {
+                if self.ps.has_seen_extension() {
+                    if self.ps.is_concealing() {
+                        info.insert(Concealment::STEREO_FALLBACK);
+                    }
                     self.ps.apply(stereo, &mut self.x);
                     if !ready {
-                        // without its SBR element the frame's PS output above kx is zero,
-                        // the decorrelated signal of earlier frames included (observed
-                        // behaviour: probes o00, o31, o32 in
-                        // harness/codecs/aac/ps/signal/open, all with kx = 32)
+                        // Without SBR data, mute the PS output above kx, including the
+                        // decorrelator's carry from earlier frames.
                         for row in self.x[..32].iter_mut().chain(stereo.right[..32].iter_mut()) {
                             row[kx..].fill(Cpx::default());
                         }
                     }
                 } else {
                     // no PS data yet: both outputs carry the mono signal
-                    for i in 0..32 {
-                        stereo.right[i] = self.x[i];
-                    }
+                    stereo.right[..32].copy_from_slice(&self.x[..32]);
                 }
                 for (x, out) in self.x[..32].iter().zip(l.as_chunks_mut::<64>().0) {
-                    self.ch[0].synthesis.run(qmf, x, 1.0 / 32768.0, out);
+                    ch.synthesis.run(qmf, x, 1.0 / 32768.0, out);
                 }
                 for (x, out) in stereo.right[..32].iter().zip(r.as_chunks_mut::<64>().0) {
-                    self.ch[1].synthesis.run(qmf, x, 1.0 / 32768.0, out);
+                    right.run(qmf, x, 1.0 / 32768.0, out);
                 }
                 continue;
             }
-            let chn = &mut self.ch[c];
             let out: &mut [f32] = if c == 0 { &mut l[..] } else { &mut r[..] };
             for (x, out) in self.x[..32].iter().zip(out.as_chunks_mut::<64>().0) {
-                chn.synthesis.run(qmf, x, 1.0 / 32768.0, out);
+                ch.synthesis.run(qmf, x, 1.0 / 32768.0, out);
             }
         }
-        if ready {
-            self.reset = false;
+        if let Some(running) = running {
+            running.tables_changed = false;
         }
-        self.data_ok = false;
+        self.payload = Payload::Absent;
+        info
     }
 }
 
-/// Analyzes the core PCM into the QMF low bands and bounds the available history.
+/// Analyses the core PCM into the QMF low bands and bounds the available history.
 #[inline]
 fn analyse_core(ch: &mut Chan, input: &[f32], kx: usize, qmf: &mut Modulation) {
     // QMF analysis of the core output (float scale -> 16-bit domain)
@@ -815,7 +917,6 @@ fn prepare_synthesis(ch: &mut Chan, x: &mut [[Cpx; 64]], (kx, m): (usize, usize)
         }
         row[hf.end..].fill(Cpx::default());
     }
-    // keep state for the next frame
     for xl in ch.xl.iter_mut() {
         xl.copy_within(32..32 + T_HFGEN, 0);
     }
@@ -837,9 +938,11 @@ fn prepare_synthesis(ch: &mut Chan, x: &mut [[Cpx; 64]], (kx, m): (usize, usize)
     }
 }
 
-/// sbr_grid() and the derived time borders (4.6.18.3.3).
-fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
-    let mut grid = Grid::default();
+/// sbr_grid() and the derived time borders.
+fn parse_grid(br: &mut CachedBitReader<'_>, channel: &mut Chan) -> Result<()> {
+    channel.freq_res.fill(false);
+    channel.t_env.fill(0);
+    channel.t_q.fill(0);
     let class = FrameClass::read(br);
     let mut rel0 = [0usize; 4];
     let mut rel1 = [0usize; 4];
@@ -855,7 +958,7 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
                 return Err(DecodeError::Invalid("SBR FIXFIX envelopes"));
             }
             let fr = br.bit();
-            grid.freq_res[..num_env].fill(fr);
+            channel.freq_res[..num_env].fill(fr);
             abs0 = 0;
             abs1 = NUM_TIME_SLOTS;
             nrel0 = num_env - 1;
@@ -873,7 +976,7 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
             }
             pointer = br.read(ptr_bits(num_env)) as usize;
             for e in 0..num_env {
-                grid.freq_res[num_env - 1 - e] = br.bit();
+                channel.freq_res[num_env - 1 - e] = br.bit();
             }
             abs0 = 0;
         }
@@ -885,7 +988,7 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
                 *r = 2 * br.read(2) as usize + 2;
             }
             pointer = br.read(ptr_bits(num_env)) as usize;
-            for f in &mut grid.freq_res[..num_env] {
+            for f in &mut channel.freq_res[..num_env] {
                 *f = br.bit();
             }
             abs1 = NUM_TIME_SLOTS;
@@ -906,7 +1009,7 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
                 *r = 2 * br.read(2) as usize + 2;
             }
             pointer = br.read(ptr_bits(num_env)) as usize;
-            for f in &mut grid.freq_res[..num_env] {
+            for f in &mut channel.freq_res[..num_env] {
                 *f = br.bit();
             }
         }
@@ -914,29 +1017,26 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
     if pointer > num_env {
         return Err(DecodeError::Invalid("SBR bs_pointer"));
     }
-    grid.num_env = num_env;
-    grid.t_env[0] = abs0;
-    grid.t_env[num_env] = abs1;
+    channel.num_env = num_env;
+    channel.t_env[0] = abs0;
+    channel.t_env[num_env] = abs1;
     for l in 1..=nrel0 {
-        grid.t_env[l] = grid.t_env[l - 1] + rel0[l - 1];
+        channel.t_env[l] = channel.t_env[l - 1] + rel0[l - 1];
     }
     let mut l = num_env;
     for &r in &rel1[..nrel1] {
         l -= 1;
-        grid.t_env[l] = grid.t_env[l + 1] - r.min(grid.t_env[l + 1]);
+        channel.t_env[l] = channel.t_env[l + 1] - r.min(channel.t_env[l + 1]);
     }
     for l in 0..num_env {
-        if grid.t_env[l] >= grid.t_env[l + 1] {
+        if channel.t_env[l] >= channel.t_env[l + 1] {
             return Err(DecodeError::Invalid("SBR time borders"));
         }
     }
-    if grid.t_env[num_env] > NUM_TIME_SLOTS + 3 {
-        return Err(DecodeError::Invalid("SBR time borders"));
-    }
-    grid.num_noise = if num_env > 1 { 2 } else { 1 };
-    grid.t_q[0] = grid.t_env[0];
+    channel.num_noise = if num_env > 1 { 2 } else { 1 };
+    channel.t_q[0] = channel.t_env[0];
     if num_env == 1 {
-        grid.t_q[1] = grid.t_env[1];
+        channel.t_q[1] = channel.t_env[1];
     } else {
         let mid = match class {
             FrameClass::FixFix => num_env / 2,
@@ -957,38 +1057,24 @@ fn parse_grid(br: &mut CachedBitReader<'_>) -> Result<Grid> {
                 }
             }
         };
-        grid.t_q[1] = grid.t_env[mid];
-        grid.t_q[2] = grid.t_env[num_env];
+        channel.t_q[1] = channel.t_env[mid];
+        channel.t_q[2] = channel.t_env[num_env];
     }
-    grid.l_a = match class {
-        FrameClass::FixFix => -1,
-        FrameClass::VarFix => {
-            if pointer > 1 {
-                pointer as i32 - 1
-            } else {
-                -1
-            }
+    let transient = match class {
+        FrameClass::VarFix if pointer > 1 => Transient::from_border(pointer - 1),
+        FrameClass::FixVar | FrameClass::VarVar if pointer > 0 => {
+            Transient::from_border(num_env + 1 - pointer)
         }
-        FrameClass::FixVar | FrameClass::VarVar => {
-            if pointer > 0 {
-                num_env as i32 + 1 - pointer as i32
-            } else {
-                -1
-            }
-        }
+        _ => Transient::None,
     };
+    channel.l_a = transient;
     // FIXFIX with a single envelope uses 1.5 dB resolution regardless of bs_amp_res
-    grid.amp_res = !(class == FrameClass::FixFix && num_env == 1);
-    Ok(grid)
+    channel.amp_res = !(class == FrameClass::FixFix && num_env == 1);
+    Ok(())
 }
 
 fn ptr_bits(num_env: usize) -> u32 {
-    // ceil(log2(num_env + 1))
-    let mut b = 0;
-    while (1usize << b) < num_env + 1 {
-        b += 1;
-    }
-    b
+    usize::BITS - num_env.leading_zeros()
 }
 
 fn parse_dtdf(br: &mut CachedBitReader<'_>, c: &mut Chan) {
@@ -1000,9 +1086,18 @@ fn parse_dtdf(br: &mut CachedBitReader<'_>, c: &mut Chan) {
     }
 }
 
+fn parse_harmonics(br: &mut CachedBitReader<'_>, channel: &mut Chan, bands: usize) {
+    channel.add_harmonic_flag = br.bit();
+    if channel.add_harmonic_flag {
+        channel.add_harmonic[..bands].fill_with(|| br.bit());
+    } else {
+        channel.add_harmonic.fill(false);
+    }
+}
+
 fn parse_invf(br: &mut CachedBitReader<'_>, c: &mut Chan, n_q: usize) {
     for v in &mut c.invf[..n_q] {
-        *v = br.read(2) as u8;
+        *v = InverseFilter::read(br);
     }
 }
 
@@ -1012,7 +1107,7 @@ fn huff(br: &mut CachedBitReader<'_>, v: &Vlc) -> Result<i32> {
         .ok_or(DecodeError::Invalid("SBR Huffman code"))
 }
 
-/// sbr_envelope() with delta decoding (4.6.18.3.4).
+/// sbr_envelope() with delta decoding.
 fn parse_envelope(
     br: &mut CachedBitReader<'_>,
     c: &mut Chan,
@@ -1020,18 +1115,23 @@ fn parse_envelope(
     hdr_amp: bool,
     balance: bool,
 ) -> Result<()> {
-    let bk = books();
+    let bk = &books().sbr;
     let amp = hdr_amp && c.amp_res;
     c.amp_res = amp;
     // tables: (t, f, lav, start bits)
     let (t, f, lav, bits) = match (amp, balance) {
-        (false, false) => (&bk.sbr[0], &bk.sbr[1], 60, 7),
-        (false, true) => (&bk.sbr[2], &bk.sbr[3], 24, 6),
-        (true, false) => (&bk.sbr[4], &bk.sbr[5], 31, 6),
-        (true, true) => (&bk.sbr[6], &bk.sbr[7], 12, 5),
+        (false, false) => (&bk.envelope_fine_time, &bk.envelope_fine_frequency, 60, 7),
+        (false, true) => (&bk.balance_fine_time, &bk.balance_fine_frequency, 24, 6),
+        (true, false) => (
+            &bk.envelope_coarse_time,
+            &bk.envelope_coarse_frequency,
+            31,
+            6,
+        ),
+        (true, true) => (&bk.balance_coarse_time, &bk.balance_coarse_frequency, 12, 5),
     };
     let delta = if balance { 2 } else { 1 };
-    let n_res = |r: bool| if r { ft.n_high } else { ft.n_low };
+    let n_res = |r: bool| if r { ft.high_bands() } else { ft.low_bands() };
     for e in 0..c.num_env {
         let res = c.freq_res[e];
         let n = n_res(res);
@@ -1047,20 +1147,24 @@ fn parse_envelope(
                     c.env_q[e][j]
                 } else if res {
                     // high from low: f_low[k] <= f_high[j] < f_low[k + 1]
-                    let k = (j + (ft.n_high & 1)) >> 1;
+                    let k = (j + (ft.high_bands() & 1)) >> 1;
                     c.env_q[e][k]
                 } else {
                     // low from high: f_high[k] == f_low[j]
-                    let k = if j == 0 { 0 } else { 2 * j - (ft.n_high & 1) };
+                    let k = if j == 0 {
+                        0
+                    } else {
+                        2 * j - (ft.high_bands() & 1)
+                    };
                     c.env_q[e][k]
                 };
-                c.env_q[e + 1][j] = base + d;
+                c.env_q[e + 1][j] = base.saturating_add(d);
             }
         } else {
             c.env_q[e + 1][0] = delta * br.read(bits) as i32;
             for j in 1..n {
                 let d = delta * (huff(br, f)? - lav);
-                c.env_q[e + 1][j] = c.env_q[e + 1][j - 1] + d;
+                c.env_q[e + 1][j] = c.env_q[e + 1][j - 1].saturating_add(d);
             }
         }
     }
@@ -1074,101 +1178,71 @@ fn parse_noise(
     ft: &FreqTables,
     balance: bool,
 ) -> Result<()> {
-    let bk = books();
+    let bk = &books().sbr;
     let (t, f, lav) = if balance {
-        (&bk.sbr[9], &bk.sbr[7], 12)
+        (&bk.noise_balance_time, &bk.balance_coarse_frequency, 12)
     } else {
-        (&bk.sbr[8], &bk.sbr[5], 31)
+        (&bk.noise_time, &bk.envelope_coarse_frequency, 31)
     };
     let delta = if balance { 2 } else { 1 };
     for n in 0..c.num_noise {
         if c.df_noise[n] {
-            for j in 0..ft.n_q {
+            for j in 0..ft.noise_bands() {
                 let d = delta * (huff(br, t)? - lav);
-                c.noise_q[n + 1][j] = c.noise_q[n][j] + d;
+                c.noise_q[n + 1][j] = c.noise_q[n][j].saturating_add(d);
             }
         } else {
             c.noise_q[n + 1][0] = delta * br.read(5) as i32;
-            for j in 1..ft.n_q {
+            for j in 1..ft.noise_bands() {
                 let d = delta * (huff(br, f)? - lav);
-                c.noise_q[n + 1][j] = c.noise_q[n + 1][j - 1] + d;
+                c.noise_q[n + 1][j] = c.noise_q[n + 1][j - 1].saturating_add(d);
             }
         }
     }
     Ok(())
 }
 
-/// Envelope / noise dequantisation (4.6.18.3.5) incl. the coupled stereo case, then the
-/// bookkeeping that makes the last envelope / noise floor the "previous" for delta decoding.
-fn dequant(chans: &mut [Chan], ci: usize, ft: &FreqTables, coupling: bool, nch: usize) {
-    if coupling && nch == 2 {
-        if ci == 1 {
-            return; // both channels handled together with ci == 0
-        }
-        let (a, b) = chans.split_at_mut(1);
-        let (c0, c1) = (&mut a[0], &mut b[0]);
-        let alpha = if c0.amp_res { 1.0f32 } else { 0.5 };
-        let pan = if c0.amp_res { 12.0f32 } else { 24.0 };
-        for e in 0..c0.num_env {
-            let n = if c0.freq_res[e] { ft.n_high } else { ft.n_low };
-            for k in 0..n {
-                let t1 = (c0.env_q[e + 1][k] as f32 * alpha + 7.0).exp2();
-                let t2 = ((pan - c1.env_q[e + 1][k] as f32) * alpha).exp2();
-                if t1 > 2.0f32.powi(46) {
-                    // out of range: treat as zero like an invalid frame would be muted
-                }
-                c0.e_orig[e][k] = t1 / (1.0 + t2);
-                c1.e_orig[e][k] = c0.e_orig[e][k] * t2;
-            }
-        }
-        for nn in 0..c0.num_noise {
-            for k in 0..ft.n_q {
-                let t1 = (6.0 - c0.noise_q[nn + 1][k] as f32 + 1.0).exp2();
-                let t2 = (12.0 - c1.noise_q[nn + 1][k] as f32).exp2();
-                c0.q_orig[nn][k] = t1 / (1.0 + t2);
-                c1.q_orig[nn][k] = c0.q_orig[nn][k] * t2;
-            }
-        }
-        for c in [c0, c1] {
-            finish_dequant(c);
-        }
-        return;
-    }
-    let c = &mut chans[ci];
-    let alpha = if c.amp_res { 1.0f32 } else { 0.5 };
-    for e in 0..c.num_env {
-        let n = if c.freq_res[e] { ft.n_high } else { ft.n_low };
+/// Dequantises the level and balance into a pair's envelope and noise energies.
+fn dequantize_pair(c0: &mut Chan, c1: &mut Chan, ft: &FreqTables) {
+    let alpha = if c0.amp_res { 1.0f32 } else { 0.5 };
+    let pan = if c0.amp_res { 12.0f32 } else { 24.0 };
+    for e in 0..c0.num_env {
+        let n = if c0.freq_res[e] {
+            ft.high_bands()
+        } else {
+            ft.low_bands()
+        };
         for k in 0..n {
-            c.e_orig[e][k] = (c.env_q[e + 1][k] as f32 * alpha + 6.0).exp2();
+            let t1 = (c0.env_q[e + 1][k] as f32 * alpha + 7.0).exp2();
+            let t2 = ((pan - c1.env_q[e + 1][k] as f32) * alpha).exp2();
+            c0.e_orig[e][k] = t1 / (1.0 + t2);
+            c1.e_orig[e][k] = c0.e_orig[e][k] * t2;
         }
     }
-    for nn in 0..c.num_noise {
-        for k in 0..ft.n_q {
-            c.q_orig[nn][k] = (6.0 - c.noise_q[nn + 1][k] as f32).exp2();
+    for nn in 0..c0.num_noise {
+        for k in 0..ft.noise_bands() {
+            let t1 = (6.0 - c0.noise_q[nn + 1][k] as f32 + 1.0).exp2();
+            let t2 = (12.0 - c1.noise_q[nn + 1][k] as f32).exp2();
+            c0.q_orig[nn][k] = t1 / (1.0 + t2);
+            c1.q_orig[nn][k] = c0.q_orig[nn][k] * t2;
         }
     }
-    finish_dequant(c);
+    c0.save_envelopes();
+    c1.save_envelopes();
 }
 
-fn finish_dequant(c: &mut Chan) {
-    // last envelope / noise floor become the reference for the next frame's delta coding
-    let ne = c.num_env;
-    c.env_q[0] = c.env_q[ne];
-    c.env_prev_res = c.freq_res[ne - 1];
-    c.noise_q[0] = c.noise_q[c.num_noise];
-}
-
-/// Chirp factors per noise band (4.6.18.6.2, Table 4.177/4.178).
+/// Chirp factors per noise band.
 fn chirp(c: &mut Chan, n_q: usize) -> [f32; 5] {
     let mut bw = [0f32; 5];
     for i in 0..n_q {
         let new = match (c.invf[i], c.invf_prev[i]) {
-            (0, 1) => 0.6,
-            (0, _) => 0.0,
-            (1, 0) => 0.6,
-            (1, _) => 0.75,
-            (2, _) => 0.9,
-            _ => 0.98,
+            (InverseFilter::Off, InverseFilter::Low) | (InverseFilter::Low, InverseFilter::Off) => {
+                0.6
+            }
+            (InverseFilter::Off, _) => 0.0,
+            (InverseFilter::Low, _) => 0.75,
+            (InverseFilter::Mid, _) => 0.9,
+            (InverseFilter::High, _) => 0.98,
         };
         let mut b = if new < c.bw_prev[i] {
             0.75 * new + 0.25 * c.bw_prev[i]
@@ -1188,23 +1262,27 @@ fn chirp(c: &mut Chan, n_q: usize) -> [f32; 5] {
 
 /// HF generation (4.6.18.6): LPC estimation on the low band and patching.
 fn hf_generate(c: &mut Chan, ft: &FreqTables) {
-    let bw = chirp(c, ft.n_q);
+    let bw = chirp(c, ft.noise_bands());
     let s0 = 2 * c.t_env[0] + T_HFADJ;
     let s1 = 2 * c.t_env[c.num_env] + T_HFADJ;
     // the prediction coefficients of every source band, once each: patches can share
     // source bands
-    let first = ft.patch_start.iter().copied().min().unwrap_or(0);
-    let end = (ft.patch_start.iter().zip(ft.patch_num.iter()))
-        .map(|(&start, &num)| start + num)
+    let patches = ft.patches.as_slice();
+    let first = patches.iter().map(|patch| patch.source).min().unwrap_or(0);
+    let end = patches
+        .iter()
+        .map(|patch| patch.source + patch.width)
         .max()
         .unwrap_or(0);
     let alpha = &mut c.alpha;
     kernels::predictors(&c.xl[first..end], &mut alpha[first..end]);
     let mut k = ft.kx;
-    for (p, &num) in ft.patch_num.iter().enumerate() {
-        for x in 0..num {
-            let src = ft.patch_start[p] + x;
-            let (a0, a1) = alpha[src];
+    for patch in patches {
+        for src in patch.source..patch.source + patch.width {
+            let Prediction {
+                first: a0,
+                second: a1,
+            } = alpha[src];
             let mut g = 0;
             while g + 1 < ft.noise.len() - 1 && k >= ft.noise[g + 1] {
                 g += 1;
@@ -1235,7 +1313,7 @@ fn hf_generate(c: &mut Chan, ft: &FreqTables) {
 }
 
 /// The covariances phi(i, j) = sum_{n=0}^{37} x\[n + 2 - i\] conj(x\[n + 2 - j\]) of one
-/// band that the predictor needs (4.6.18.6.2).
+/// band that the predictor needs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Covariance {
     r01: Cpx,
@@ -1245,8 +1323,15 @@ struct Covariance {
     r22: f32,
 }
 
-/// Covariance-method second order prediction coefficients (4.6.18.6.2).
-fn predictor(sums: &Covariance) -> (Cpx, Cpx) {
+/// Coefficients for the first and second delayed samples.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Prediction {
+    first: Cpx,
+    second: Cpx,
+}
+
+/// Covariance-method second order prediction coefficients.
+fn predictor(sums: &Covariance) -> Prediction {
     let Covariance {
         r01,
         r02,
@@ -1268,9 +1353,12 @@ fn predictor(sums: &Covariance) -> (Cpx, Cpx) {
         a0.im = -(r01.im + a1.im * r12.re - a1.re * r12.im) / r11;
     }
     if a0.re * a0.re + a0.im * a0.im >= 16.0 || a1.re * a1.re + a1.im * a1.im >= 16.0 {
-        return (Cpx::default(), Cpx::default());
+        return Prediction::default();
     }
-    (a0, a1)
+    Prediction {
+        first: a0,
+        second: a1,
+    }
 }
 
 /// Maps envelope energy, noise and sinusoids to QMF bands (4.6.18.7.2).
@@ -1294,17 +1382,19 @@ fn map_envelopes(
             }
         }
         let nf = usize::from(c.num_noise > 1 && c.t_env[e] >= c.t_q[1]);
-        for i in 0..ft.n_q {
+        for i in 0..ft.noise_bands() {
             for mm in ft.noise[i]..ft.noise[i + 1] {
                 q_m[e][mm - kx] = c.q_orig[nf][i];
             }
         }
-        for i in 0..ft.n_high {
+        for i in 0..ft.high_bands() {
             let mid = (ft.high[i] + ft.high[i + 1]) >> 1;
             // a sinusoid starts at the transient envelope, or continues from the last
-            // envelope of the previous frame (4.6.18.7.2)
-            s_idx[e][mid - kx] =
-                c.add_harmonic[i] && (c.l_a < 0 || e as i32 >= c.l_a || c.s_index_prev[mid - kx]);
+            // envelope of the previous frame
+            s_idx[e][mid - kx] = c.add_harmonic[i]
+                && (c.l_a == Transient::None
+                    || e as i32 >= c.l_a as i32
+                    || c.s_index_prev[mid - kx]);
         }
         for i in 0..n {
             let any = (table[i]..table[i + 1]).any(|mm| s_idx[e][mm - kx]);
@@ -1368,16 +1458,15 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     let mut e_curr = [[0f32; 64]; 5];
     map_envelopes(c, ft, &mut e_orig_m, &mut q_m, &mut s_idx, &mut s_map);
     estimate_envelope_energies(c, ft, hdr.interpol_freq, &mut e_curr);
-    // gains (4.6.18.7.4) and limiter (4.6.18.7.5)
     let mut gain = [[0f32; 64]; 5];
     let mut qm = [[0f32; 64]; 5];
     let mut sm = [[0f32; 64]; 5];
     // Limiter pruning can drop the final low-band boundary after a short
     // patch is discarded. No gain, noise, or sinusoid is defined above
     // the last retained limiter boundary.
-    let adjusted_bands = ft.lim[ft.n_lim] - kx;
+    let adjusted_bands = ft.lim[ft.limiter_bands()] - kx;
     for e in 0..ne {
-        let delta = !(e as i32 == c.l_a || e as i32 == c.l_a_prev);
+        let delta = !(e as i32 == c.l_a as i32 || e as i32 == c.l_a_prev as i32);
         for mm in 0..adjusted_bands {
             let eo = e_orig_m[e][mm];
             let q = q_m[e][mm];
@@ -1391,44 +1480,77 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
                 (eo * q / ((1.0 + ec) * (1.0 + q))).sqrt()
             };
         }
-        for k in 0..ft.n_lim {
-            let lo = ft.lim[k] - kx;
-            let hi = ft.lim[k + 1] - kx;
-            let (mut so, mut sc) = (0f32, 0f32);
-            for mm in lo..hi {
-                so += e_orig_m[e][mm];
-                sc += e_curr[e][mm];
+        limit_gains(
+            ft,
+            LIM_GAIN[hdr.limiter_gains as usize],
+            delta,
+            [&e_orig_m[e], &e_curr[e]],
+            [&mut gain[e], &mut qm[e], &mut sm[e]],
+        );
+    }
+    assemble_high_bands(c, ft, &gain, &qm, &sm, !hdr.smoothing_mode, reset);
+    for mm in 0..64 {
+        c.s_index_prev[mm] = if mm < m { s_idx[ne - 1][mm] } else { false };
+    }
+}
+
+/// Apply the limiter and energy boost to one envelope (4.6.18.7.5).
+#[inline]
+fn limit_gains(
+    ft: &FreqTables,
+    ceiling: f32,
+    noise_allowed: bool,
+    [target, current]: [&[f32; 64]; 2],
+    [gain, noise, sine]: [&mut [f32; 64]; 3],
+) {
+    for k in 0..ft.limiter_bands() {
+        let lo = ft.lim[k] - ft.kx;
+        let hi = ft.lim[k + 1] - ft.kx;
+        let (mut target_sum, mut current_sum) = (0f32, 0f32);
+        for band in lo..hi {
+            target_sum += target[band];
+            current_sum += current[band];
+        }
+        let max_gain = (ceiling * ((EPS0 + target_sum) / (EPS0 + current_sum)).sqrt()).min(1.0e5);
+        for band in lo..hi {
+            let max_noise = noise[band] * max_gain / gain[band];
+            if max_noise < noise[band] {
+                noise[band] = max_noise;
             }
-            let gmax = (LIM_GAIN[hdr.limiter_gains as usize] * ((EPS0 + so) / (EPS0 + sc)).sqrt())
-                .min(1.0e5);
-            for mm in lo..hi {
-                let qmax = qm[e][mm] * gmax / gain[e][mm];
-                if qmax < qm[e][mm] {
-                    qm[e][mm] = qmax;
-                }
-                gain[e][mm] = gain[e][mm].min(gmax);
-            }
-            let (mut so, mut sd) = (0f32, 0f32);
-            for mm in lo..hi {
-                so += e_orig_m[e][mm];
-                sd += e_curr[e][mm] * gain[e][mm] * gain[e][mm]
-                    + sm[e][mm] * sm[e][mm]
-                    + if delta && sm[e][mm] == 0.0 {
-                        qm[e][mm] * qm[e][mm]
-                    } else {
-                        0.0
-                    };
-            }
-            let boost = ((EPS0 + so) / (EPS0 + sd)).sqrt().min(BOOST_MAX);
-            for mm in lo..hi {
-                gain[e][mm] *= boost;
-                qm[e][mm] *= boost;
-                sm[e][mm] *= boost;
-            }
+            gain[band] = gain[band].min(max_gain);
+        }
+        let mut adjusted_sum = 0f32;
+        for band in lo..hi {
+            adjusted_sum += current[band] * gain[band] * gain[band]
+                + sine[band] * sine[band]
+                + if noise_allowed && sine[band] == 0.0 {
+                    noise[band] * noise[band]
+                } else {
+                    0.0
+                };
+        }
+        let boost = ((EPS0 + target_sum) / (EPS0 + adjusted_sum))
+            .sqrt()
+            .min(BOOST_MAX);
+        for band in lo..hi {
+            gain[band] *= boost;
+            noise[band] *= boost;
+            sine[band] *= boost;
         }
     }
-    // assembling (4.6.18.7.6)
-    let smooth = !hdr.smoothing_mode;
+}
+
+/// Assemble gain, noise and sine components over all envelope time slots (4.6.18.7.6).
+fn assemble_high_bands(
+    c: &mut Chan,
+    ft: &FreqTables,
+    gain: &[[f32; 64]; 5],
+    qm: &[[f32; 64]; 5],
+    sm: &[[f32; 64]; 5],
+    smooth: bool,
+    reset: bool,
+) {
+    let (kx, m, ne) = (ft.kx, ft.m, c.num_env);
     let h_sl = if smooth { 4 } else { 0 };
     if reset {
         for j in 0..4 {
@@ -1442,7 +1564,7 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     let mut gf = [0f32; 64];
     let mut qf = [0f32; 64];
     for e in 0..ne {
-        let transient = e as i32 == c.l_a || e as i32 == c.l_a_prev;
+        let transient = e as i32 == c.l_a as i32 || e as i32 == c.l_a_prev as i32;
         for i in 2 * c.t_env[e]..2 * c.t_env[e + 1] {
             let xh_t = i + T_HFADJ;
             if h_sl > 0 && !transient {
@@ -1495,10 +1617,6 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     }
     c.index_noise = idx_noise;
     c.index_sine = idx_sine;
-    for mm in 0..64 {
-        c.s_index_prev[mm] = if mm < m { s_idx[ne - 1][mm] } else { false };
-    }
-    c.prev_num_env = ne;
 }
 
 #[cfg(test)]
@@ -1517,17 +1635,20 @@ mod tests {
             noise_bands: 1,
             ..Header::default()
         };
-        sbr.ft = freq::compute(&previous, 48_000).unwrap();
-        sbr.hdr = previous;
-        sbr.have_header = true;
-        let grid = Grid {
+        let tables = freq::compute(&previous, 48_000).unwrap();
+        let expected_bands = (tables.kx, tables.m);
+        sbr.running = Some(Running {
+            header: previous,
+            tables,
+            tables_changed: false,
+        });
+        let grid = SavedGrid {
             num_env: 1,
             t_env: [0, 19, 0, 0, 0, 0],
-            l_a: 1,
-            ..Grid::default()
+            transient: Transient::AfterFirst,
+            ..SavedGrid::default()
         };
-        sbr.ch[0].set_grid(grid);
-        let expected_bands = (sbr.ft.kx, sbr.ft.m);
+        sbr.channels.analysed_mut()[0].restore_grid(grid);
         let no_header = [0; 8]; // FIXFIX, one envelope, absolute deltas
         let new_header = [0x8b, 0x81, 0x04, 0, 0, 0, 0, 0]; // new start frequency
         for (data, bits) in [
@@ -1538,17 +1659,57 @@ mod tests {
         ] {
             let mut reader = CachedBitReader::with_end(data, bits);
             assert!(matches!(
-                sbr.parse(&mut reader, false, bits, false),
+                sbr.parse(&mut reader, false, bits),
                 Err(DecodeError::Invalid(_))
             ));
-            assert_eq!(sbr.ch[0].grid(), grid);
-            assert_eq!(sbr.ch[0].l_a_prev, -1);
-            assert_eq!(sbr.hdr, previous);
-            assert_eq!((sbr.ft.kx, sbr.ft.m), expected_bands);
-            assert!(sbr.have_header);
-            assert!(!sbr.data_ok);
-            assert!(!sbr.reset);
+            assert_eq!(sbr.channels.analysed_mut()[0].save_grid(), grid);
+            assert_eq!(
+                sbr.channels.analysed_mut()[0].l_a_prev,
+                PreviousTransient::None
+            );
+            let running = sbr.running.as_ref().unwrap();
+            assert_eq!(running.header, previous);
+            assert_eq!((running.tables.kx, running.tables.m), expected_bands);
+            assert!(!sbr.accepted_payload());
+            assert!(!running.tables_changed);
         }
+    }
+
+    #[test]
+    fn time_differences_saturate_instead_of_overflowing() {
+        let header = Header {
+            start_freq: 2,
+            stop_freq: 14,
+            freq_scale: 0,
+            alter_scale: false,
+            noise_bands: 1,
+            ..Header::default()
+        };
+        let bands = freq::compute(&header, 48_000).unwrap();
+        let mut moved = false;
+        for (fill, carried) in [
+            (0x00, i32::MAX),
+            (0x00, i32::MIN),
+            (0xff, i32::MAX),
+            (0xff, i32::MIN),
+        ] {
+            let data = [fill; 256];
+            let mut channel = Chan::new(&Budget::new(1 << 20).unwrap()).unwrap();
+            channel.num_env = 1;
+            channel.num_noise = 1;
+            channel.df_env[0] = true;
+            channel.df_noise[0] = true;
+            channel.env_q[0] = [carried; 49];
+            channel.noise_q[0] = [carried; 5];
+            let mut reader = CachedBitReader::new(&data);
+            parse_envelope(&mut reader, &mut channel, &bands, false, false).unwrap();
+            parse_noise(&mut reader, &mut channel, &bands, false).unwrap();
+            assert_eq!(channel.env_q[1][0].signum(), carried.signum());
+            assert_eq!(channel.noise_q[1][0].signum(), carried.signum());
+            moved |= channel.env_q[1][0] != carried;
+        }
+        // one of the two constant streams codes a non-zero difference in each direction
+        assert!(moved);
     }
 
     #[test]
@@ -1565,22 +1726,24 @@ mod tests {
                 noise_bands: 1,
                 ..Header::default()
             };
-            s.ft = freq::compute(&header, 48_000).unwrap();
-            s.hdr = header;
-            (s.have_header, s.reset, s.coupling, s.data_ok, s.ps_seen) =
-                (true, true, true, true, true);
-            for c in &mut s.ch {
-                (c.num_env, c.l_a, c.kx_prev, c.index_sine) = (2, 1, 9, 3);
+            s.running = Some(Running {
+                header,
+                tables: freq::compute(&header, 48_000).unwrap(),
+                tables_changed: true,
+            });
+            s.payload = if pair {
+                Payload::Coupled
+            } else {
+                Payload::Independent
+            };
+            for c in s.channels.analysed_mut() {
+                (c.num_env, c.l_a, c.kx_prev, c.index_sine) = (2, Transient::AfterFirst, 9, 3);
                 c.g_hist[1][3] = 1.0;
-                // a single channel element's second channel only synthesises
-                if let Some(row) = c.xl.get_mut(0) {
-                    row[0].re = 2.0;
-                }
+                c.xl[0][0].re = 2.0;
             }
             s.x[2][5].re = 3.0;
             s.renew();
-            let without_pools = crate::decoder::tests::without_pools;
-            assert_eq!(without_pools(&s), without_pools(&fresh()), "pair {pair}");
+            s.assert_same_state(&fresh());
         }
     }
 
@@ -1598,11 +1761,11 @@ mod tests {
         assert_eq!(*bands.lim, [10, 12, 18]);
         assert_eq!(bands.kx + bands.m, 20);
 
-        let mut channel = Chan::new(&Budget::new(1 << 20).unwrap(), true).unwrap();
+        let mut channel = Chan::new(&Budget::new(1 << 20).unwrap()).unwrap();
         channel.num_env = 1;
         channel.num_noise = 1;
         channel.t_env[1] = NUM_TIME_SLOTS;
-        channel.e_orig[0][..bands.n_low].fill(4096.0);
+        channel.e_orig[0][..bands.low_bands()].fill(4096.0);
         channel.q_orig[0][0] = 0.25;
         hf_adjust(&mut channel, &bands, &header, true);
 
@@ -1622,26 +1785,19 @@ mod tests {
         for kx in [20, 32] {
             for policy in [Policy::Conceal, Policy::Reference] {
                 let mut sbr = Sbr::new(24_000, false, &budget).unwrap();
-                sbr.ps.policy = policy;
-                let ch = &mut sbr.ch[0];
+                sbr.set_policy(policy);
+                let ch = &mut sbr.channels.analysed_mut()[0];
                 let previous = (NUM_TIME_SLOTS + 3, kx, 12);
                 (ch.prev_t_env_last, ch.kx_prev, ch.m_prev) = previous;
                 ch.y_prev[0][kx].re = 1.0;
                 ch.xl[24][T_HFADJ].re = 1.0;
                 let (mut left, mut right) = ([0f32; 2048], [0f32; 2048]);
-                sbr.process(
-                    &mut left,
-                    &mut right,
-                    1,
-                    false,
-                    false,
-                    &mut Modulation::new(),
-                );
+                sbr.process(&mut left, &mut right, false, &mut Modulation::new());
                 assert_eq!(
                     left.iter().any(|&sample| sample != 0.0),
                     kx == 32 || policy == Policy::Conceal
                 );
-                let ch = &sbr.ch[0];
+                let ch = &sbr.channels.analysed_mut()[0];
                 let expected = match policy {
                     Policy::Conceal => (NUM_TIME_SLOTS, 32, 0),
                     Policy::Reference => previous,

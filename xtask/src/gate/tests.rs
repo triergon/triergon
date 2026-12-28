@@ -140,7 +140,7 @@ fn aarch64_plan_binds_each_isobmff_grade_to_its_shard_and_collections() {
             .collect();
         assert!(isobmff_step_problems(shard, Some("/run"), &assigned).is_empty());
         for (index, record) in assigned.iter().enumerate() {
-            let name = record.get("step").and_then(Value::as_str).unwrap();
+            let name = json::string_field(record, "step").unwrap();
             if !name.starts_with("grade-") {
                 continue;
             }
@@ -280,8 +280,8 @@ done
     for (case, status) in [("passes", 0.0), ("fails", 3.0), ("silent", 1.0)] {
         let record = record(case);
         assert_eq!(record.get("status").and_then(Value::as_f64), Some(status));
-        assert_eq!(record.get("batch").and_then(Value::as_str), Some("batch"));
-        assert_eq!(record.get("item").and_then(Value::as_str), Some(case));
+        assert_eq!(json::string_field(&record, "batch"), Some("batch"));
+        assert_eq!(json::string_field(&record, "item"), Some(case));
         assert_eq!(record.get("seconds"), None);
         // Of the shared log, only its own case's verdict.
         assert_eq!(
@@ -347,18 +347,20 @@ fn every_capture_case_is_an_item_of_its_own() {
 
 #[test]
 fn shards_are_balanced_deterministically_and_hold_every_item() {
-    let total: u32 = plan().iter().map(|i| i.weight).sum();
+    let first = plan();
+    let second = plan();
+    let total: u32 = first.iter().map(|item| item.weight).sum();
+    let heaviest = first.iter().map(|item| item.weight).max().unwrap();
     for count in 1..=6 {
-        let split = shards(plan(), count);
+        let split = shards(first.clone(), count);
         assert_eq!(split.len(), count);
         let weights: Vec<u32> = split
             .iter()
             .map(|s| s.iter().map(|i| i.weight).sum())
             .collect();
         assert_eq!(weights.iter().sum::<u32>(), total);
-        let heaviest = plan().iter().map(|i| i.weight).max().unwrap();
         assert!(weights.iter().max().unwrap() - weights.iter().min().unwrap() <= heaviest);
-        let again: Vec<Vec<String>> = shards(plan(), count)
+        let again: Vec<Vec<String>> = shards(second.clone(), count)
             .iter()
             .map(|s| s.iter().map(|i| i.name.clone()).collect())
             .collect();
@@ -472,8 +474,15 @@ fn every_registered_feature_is_planned_or_excluded() {
 }
 
 #[test]
-fn features_with_committed_inputs_are_preflighted_against_them() {
+fn preflight_checks_committed_and_authored_input_paths_and_pins() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let generated = crate::files::scratch("gate-authored-inputs");
+    let paths = crate::corpus::Paths {
+        root: root.to_path_buf(),
+        out: generated.clone(),
+    };
+    crate::codec_views::generate_bits(&paths).unwrap();
+    crate::fixtures::font_store::generate(&paths).unwrap();
     for item in plan() {
         let args = &item.preflight;
         for (index, arg) in args.iter().enumerate() {
@@ -481,8 +490,14 @@ fn features_with_committed_inputs_are_preflighted_against_them() {
                 continue;
             }
             let id = &args[index + 1];
-            let directory = root.join(format!("harness/features/{id}/inputs"));
-            if !directory.is_dir() {
+            let authored = crate::codec_views::bits_directory(id).or_else(|| {
+                (id == "font-store").then(|| crate::fixtures::font_store::INPUTS.to_owned())
+            });
+            let directory = authored.as_ref().map_or_else(
+                || root.join(format!("harness/features/{id}/inputs")),
+                |relative| root.join(relative),
+            );
+            if authored.is_none() && !directory.is_dir() {
                 continue;
             }
             let prefix = format!("{id}=");
@@ -496,8 +511,10 @@ fn features_with_committed_inputs_are_preflighted_against_them() {
             }
             // A manifest can locate its inputs without a corpus override.
             // Check the paths and pins the generated preflight actually uses.
-            let inputs =
-                crate::harness::preflight::inputs(root, &feature_args, &json::read).unwrap();
+            let inputs = crate::harness::preflight::inputs(root, &feature_args, &|path| {
+                crate::harness::manifest::read(root, path).map(|(manifest, _)| manifest)
+            })
+            .unwrap();
             let mut pinned = inputs
                 .iter()
                 .filter_map(|input| Some((&input.path, input.sha256.as_deref()?)))
@@ -515,10 +532,16 @@ fn features_with_committed_inputs_are_preflighted_against_them() {
                     file.display(),
                     directory.display()
                 );
-                assert_eq!(sha256::file_hex(file).unwrap(), pin, "{}", file.display());
+                let bytes = if authored.is_some() {
+                    generated.join(file.strip_prefix(root).unwrap())
+                } else {
+                    file.clone()
+                };
+                assert_eq!(sha256::file_hex(&bytes).unwrap(), pin, "{}", file.display());
             }
         }
     }
+    fs::remove_dir_all(generated).unwrap();
 }
 
 /// An item's preflight in the AArch64 plan, which leaves no item out.

@@ -1,25 +1,27 @@
 //! Authored codec configuration controls and reused pinned decoder vectors.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::fixtures::{BitWriter, Input, Rows, Writer};
+use crate::harness::view_corpus;
 use crate::{
+    DECODER,
     codecs::derived,
     corpus::Paths,
+    files::{read as bytes, unhex, unhex_or_empty},
     json::{self, Value},
     sha256,
-    worker_tests::unhex,
 };
 
 type Result<T> = std::result::Result<T, String>;
 
-pub(super) const IDS: [&str; 4] = [
+pub(crate) const IDS: [&str; 4] = [
     "codec-config-views",
     "hevc-hvcc-prefix",
     "vp9-config",
     "eac3-bsi",
 ];
-const DIRECTORY: &str = "config-view-fixtures";
+pub(crate) const DIRECTORY: &str = "config-view-fixtures";
 const AAC_ACCESS_UNITS: &[(&str, &str, &str)] = &[
     ("asc-frame-lc", "al18_44.adts", "1208"),
     ("asc-frame-explicit-sbr", "al_sbr_cm_48_2.adts", "2b118800"),
@@ -35,23 +37,11 @@ enum View {
 }
 
 struct Corpus {
-    root: PathBuf,
-    cases: [Vec<Value>; 4],
+    writer: Writer,
+    cases: [Rows; 4],
 }
 
 impl Corpus {
-    fn case(&mut self, view: View, id: &str, profile: &str, input: [&str; 3], args: &[&str]) {
-        let [file, hash, rights] = input;
-        self.cases[view as usize].push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(file)),
-            ("sha256", Value::str(hash)),
-            ("rights", Value::str(rights)),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
-    }
-
     fn authored(
         &mut self,
         view: View,
@@ -60,21 +50,8 @@ impl Corpus {
         bytes: &[u8],
         args: &[&str],
     ) -> Result<()> {
-        let file = format!("{DIRECTORY}/{id}.bin");
-        let path = self.root.join(&file);
-        if fs::read(&path).as_deref().ok() != Some(bytes) {
-            let pending = path.with_extension(format!("{}.partial", std::process::id()));
-            fs::write(&pending, bytes)
-                .map_err(|error| format!("{}: {error}", pending.display()))?;
-            fs::rename(&pending, &path).map_err(|error| format!("{}: {error}", path.display()))?;
-        }
-        self.case(
-            view,
-            id,
-            profile,
-            [&file, &sha256::hex(bytes), "authored-synthetic"],
-            args,
-        );
+        let input = self.writer.write(&format!("{id}.bin"), bytes)?;
+        self.cases[view as usize].case(&input, id, profile, args.iter().copied());
         Ok(())
     }
 
@@ -90,69 +67,41 @@ impl Corpus {
             .path
             .strip_prefix(".research/")
             .ok_or("vector outside corpus directory")?;
-        self.case(
-            view,
-            id,
-            profile,
-            [file, &input.sha256, "fetched-not-redistributed"],
-            args,
-        );
+        let input = Input::fetched(file, &input.sha256);
+        self.cases[view as usize].case(&input, id, profile, args.iter().copied());
         Ok(())
     }
 }
 
 fn text(path: &Path) -> Result<String> {
-    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+    crate::files::read_text(path)
 }
 
-fn bytes(path: &Path) -> Result<Vec<u8>> {
-    fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-pub(crate) fn fixtures(paths: &Paths, drafts: bool) -> Result<String> {
+fn rows(paths: &Paths) -> Result<(PathBuf, [Rows; 4])> {
     let directory = paths.fixtures(DIRECTORY)?;
     let mut corpus = Corpus {
-        root: directory
-            .parent()
-            .ok_or("missing corpus parent")?
-            .to_path_buf(),
-        cases: std::array::from_fn(|_| Vec::new()),
+        writer: Writer::new(directory.clone(), DIRECTORY),
+        cases: std::array::from_fn(|_| Rows::default()),
     };
     hvcc(&paths.root, &mut corpus)?;
     vpcc(&paths.root, &mut corpus)?;
     asc(&paths.root, &mut corpus)?;
     eac3(&paths.root, &mut corpus)?;
-    for (id, cases) in IDS.into_iter().zip(corpus.cases) {
-        if drafts {
-            json::write(
-                &directory.join(format!("{id}-draft.json")),
-                &Value::object([
-                    ("schema", Value::int(1)),
-                    ("directory", Value::str(".research")),
-                    ("cases", Value::Array(cases)),
-                ]),
-            )?;
-        } else {
-            let path = paths
-                .root
-                .join(format!("harness/features/{id}/corpus.json"));
-            let pinned = json::read(&path)?;
-            let Some(current) = pinned.get("cases").and_then(Value::as_array) else {
-                return Err(format!("{}: missing cases", path.display()));
-            };
-            if cases.len() != current.len()
-                || cases.iter().zip(current).any(|(made, pinned)| {
-                    ["id", "profile", "file", "sha256", "rights", "arguments"]
-                        .into_iter()
-                        .any(|key| made.get(key) != pinned.get(key))
-                })
-            {
-                return Err(format!(
-                    "{}: configuration corpus membership or input changed",
-                    path.display()
-                ));
-            }
-        }
+    Ok((directory, corpus.cases))
+}
+
+pub(crate) fn manifest(paths: &Paths, id: &str) -> Result<Value> {
+    IDS.into_iter()
+        .zip(rows(paths)?.1)
+        .find_map(|(name, rows)| (name == id).then(|| rows.manifest(".research")))
+        .ok_or_else(|| format!("unknown configuration corpus {id}"))
+}
+
+pub(crate) fn fixtures(paths: &Paths, drafts: bool) -> Result<String> {
+    let (directory, rows) = rows(paths)?;
+    for (id, cases) in IDS.into_iter().zip(rows) {
+        let manifest = cases.manifest(".research");
+        view_corpus::publish(&paths.root, &directory, id, manifest, drafts)?;
     }
     Ok("Prepared the authored codec configuration views".into())
 }
@@ -242,19 +191,12 @@ fn hvcc(root: &Path, corpus: &mut Corpus) -> Result<()> {
     }
 
     let scripts = json::read(&root.join("harness/features/packet-framing/inputs.json"))?;
-    for case in scripts
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing framing cases")?
-    {
+    for case in scripts.list("cases")? {
         let data = crate::worker_tests::hex_bytes(case.get("hex"))?;
         if data.get(8) != Some(&2) {
             continue;
         }
-        let id = case
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("missing framing case name")?;
+        let id = case.text("id")?;
         let count = u32::from_be_bytes(data[9..13].try_into().unwrap()) as usize;
         let config = data
             .get(13..13 + count)
@@ -336,37 +278,8 @@ fn vpcc(root: &Path, corpus: &mut Corpus) -> Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
-struct Bits {
-    data: Vec<u8>,
-    count: usize,
-}
-
-impl Bits {
-    fn put(&mut self, value: u32, width: usize) {
-        for i in (0..width).rev() {
-            if self.count.is_multiple_of(8) {
-                self.data.push(0);
-            }
-            let bit = ((value >> i) & 1) as u8;
-            *self.data.last_mut().unwrap() |= bit << (7 - self.count % 8);
-            self.count += 1;
-        }
-    }
-
-    fn fields(&mut self, list: &[(u32, usize)]) {
-        for &(value, width) in list {
-            self.put(value, width);
-        }
-    }
-
-    fn align(&mut self) {
-        self.put(0, (8 - self.count % 8) % 8);
-    }
-}
-
-fn ga(object: u32, index: u32, channel: u32) -> Bits {
-    let mut bits = Bits::default();
+fn ga(object: u32, index: u32, channel: u32) -> BitWriter {
+    let mut bits = BitWriter::default();
     bits.fields(&[(object, 5), (index, 4)]);
     if index == 15 {
         bits.put(48_000, 24);
@@ -375,7 +288,7 @@ fn ga(object: u32, index: u32, channel: u32) -> Bits {
     bits
 }
 
-fn pce(counts: [u32; 6], tagged_mix: bool) -> Bits {
+fn pce(counts: [u32; 6], tagged_mix: bool) -> BitWriter {
     let mut bits = ga(2, 3, 0);
     bits.fields(&[(9, 4), (1, 2), (3, 4)]);
     for (count, width) in counts.into_iter().zip([4, 4, 4, 2, 3, 4]) {
@@ -442,7 +355,7 @@ fn asc(root: &Path, corpus: &mut Corpus) -> Result<()> {
         sample(&format!("object-{object}"), &bits.data, bits.count)?;
     }
     for extension in [0, 10, 63] {
-        let mut bits = Bits::default();
+        let mut bits = BitWriter::default();
         bits.fields(&[(31, 5), (extension, 6), (3, 4), (2, 4), (0, 3)]);
         sample(
             &format!("escaped-object-{extension}"),
@@ -467,7 +380,7 @@ fn asc(root: &Path, corpus: &mut Corpus) -> Result<()> {
         let record = pce(counts, true);
         sample(&format!("pce-{label}"), &record.data, record.count)?;
     }
-    let record = bytes(&root.join("crates/framing/tests/aac-fixtures/compat-pce-93.bin"))?;
+    let record = bytes(root.join("crates/framing/tests/aac-fixtures/compat-pce-93.bin"))?;
     sample("pce-declared-93", &record, 93)?;
     sample("pce-physical", &record, record.len() * 8)?;
 
@@ -519,11 +432,7 @@ fn eac3(root: &Path, corpus: &mut Corpus) -> Result<()> {
         let list = text(&root.join(format!("crates/framing/fixtures/{fixture}.tsv")))?;
         for line in list.lines().skip(1) {
             let columns: Vec<_> = line.split('\t').collect();
-            let bytes = if columns[1] == "~" {
-                Vec::new()
-            } else {
-                unhex(columns[1])?
-            };
+            let bytes = unhex_or_empty(columns[1])?;
             if baseline.is_none() && fixture == "eac3-bsi-v1" {
                 let end = columns[2]
                     .parse::<usize>()
@@ -576,7 +485,7 @@ fn eac3(root: &Path, corpus: &mut Corpus) -> Result<()> {
 }
 
 pub(super) fn ensure_fetched(root: &Path) -> Result<()> {
-    let ffmpeg = root.join(".research/reference-decode/install/bin/ffmpeg");
+    let ffmpeg = root.join(DECODER);
     for stream in derived::streams_matching(root, ".eac3")?.into_iter().chain(
         derived::streams_matching(root, ".adts")?
             .into_iter()

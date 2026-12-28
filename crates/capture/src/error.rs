@@ -3,6 +3,18 @@ use std::fmt;
 /// The result of opening a session or capturing a frame.
 pub type Result<T> = std::result::Result<T, CaptureError>;
 
+/// A sink refused or only partly wrote a frame's transport stream bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkError;
+
+impl fmt::Display for SinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("output sink failed")
+    }
+}
+
+impl std::error::Error for SinkError {}
+
 /// Why a capture session refused to open or to capture a frame. Nothing is retried
 /// or replaced silently.
 #[derive(Clone, Debug, PartialEq, Eq)]

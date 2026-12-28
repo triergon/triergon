@@ -1,14 +1,16 @@
 use std::sync::atomic::AtomicBool;
+use triergon_bridge::subtitles::BitmapQueueLimits;
 use triergon_bridge::subtitles::ts::dvb::{
     DvbQueueAction, DvbServiceSelection, DvbStep, DvbTsBridge,
 };
 use triergon_core::{Budget, Bytes, InputCursor, SourceCapabilities, SourceId, WorkBudget};
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence, PsiCrc32};
+use triergon_mpegts::psi::{DescriptorNamespace, PsiCrc32};
 use triergon_mpegts::stream::{FaultKind, TraceEvent, TraceFault};
 use triergon_mpegts::{PacketFormat, ParseLimits, clock::SourceTimePolicy};
+use triergon_playback::ProgramOptions;
 use triergon_playback::{
-    ByteSource, Engine, Event, Output, Player, PlayerPolicy, Progress, Selection, SourceOwner,
-    TsEvent,
+    ByteSource, Engine, Event, Output, PlayerPolicy, Progress, QueuedPlayer, Selection,
+    SourceOwner, TsEvent,
 };
 use triergon_subtitles::dvb::Size;
 
@@ -21,7 +23,7 @@ fn play(
     source: &[u8],
     read: usize,
     policy: SourceTimePolicy,
-) -> (Player<ByteSource>, Option<Output>, Vec<Output>) {
+) -> (QueuedPlayer<ByteSource>, Option<Output>, Vec<Output>) {
     let id = SourceId(331);
     let input = InputCursor::new(
         budget,
@@ -36,15 +38,17 @@ fn play(
     let engine = Engine::ts(
         input,
         PacketFormat::Ts188,
-        1,
-        ParseLimits::default(),
-        policy,
-        DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile),
+        ProgramOptions {
+            program: 1,
+            limits: ParseLimits::default(),
+            clock: policy,
+            namespace: DescriptorNamespace::Dvb,
+        },
     )
     .unwrap();
     let source =
         ByteSource::new(id, Bytes::copy_from_slice(budget, source).unwrap(), read).unwrap();
-    let mut player = Player::new(
+    let mut player = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(source),
         Selection::All,
@@ -95,9 +99,16 @@ enum Seen {
 
 fn decode(bridge: &mut DvbTsBridge, pes: Output) -> Seen {
     let cancel = AtomicBool::new(false);
-    assert!(bridge.push(&mut Some(pes)).unwrap());
+    assert!(bridge.provide(&mut Some(pes)).unwrap());
     for polls in 0..100_000 {
-        match bridge.poll(&mut WorkBudget::new(1), &cancel).unwrap() {
+        match bridge
+            .step(
+                BitmapQueueLimits::default(),
+                &mut WorkBudget::new(1),
+                &cancel,
+            )
+            .unwrap()
+        {
             DvbStep::Yield => {}
             DvbStep::NeedPacket => return Seen::Nothing,
             DvbStep::Refused(error) => return Seen::Refused(error),
@@ -206,9 +217,15 @@ fn selected_ts_service_reaches_the_bitmap_queue() {
             }
             Seen::Nothing | Seen::Refused(_) | Seen::Discarded(_) => panic!("no subtitle"),
         }
-        bridge.finish_input();
+        bridge.finish();
         assert!(matches!(
-            bridge.poll(&mut WorkBudget::new(1), &cancel).unwrap(),
+            bridge
+                .step(
+                    BitmapQueueLimits::default(),
+                    &mut WorkBudget::new(1),
+                    &cancel
+                )
+                .unwrap(),
             DvbStep::Finished
         ));
         drop(bridge);
@@ -338,9 +355,15 @@ fn ts_bridge_accepts_a_continuation_after_a_refused_or_partial_pes() {
             }
         }
         assert_eq!(shown, 1);
-        bridge.finish_input();
+        bridge.finish();
         assert!(matches!(
-            bridge.poll(&mut WorkBudget::new(1), &cancel).unwrap(),
+            bridge
+                .step(
+                    BitmapQueueLimits::default(),
+                    &mut WorkBudget::new(1),
+                    &cancel
+                )
+                .unwrap(),
             DvbStep::Finished
         ));
     }
@@ -369,7 +392,13 @@ fn ts_bridge_reports_a_pes_the_player_discarded() {
         Seen::Discarded(triergon_core::Error::Invalid(_))
     ));
     assert!(matches!(
-        bridge.poll(&mut WorkBudget::new(1), &cancel).unwrap(),
+        bridge
+            .step(
+                BitmapQueueLimits::default(),
+                &mut WorkBudget::new(1),
+                &cancel
+            )
+            .unwrap(),
         DvbStep::NeedPacket
     ));
 }
@@ -388,11 +417,15 @@ fn ts_bridge_retries_a_pes_refused_for_memory() {
         let (_player, map, mut inputs) =
             play(&pool, source, 37, SourceTimePolicy::RelativeEpochZero);
         let mut bridge = DvbTsBridge::new(&map.unwrap(), 256, PACKET_LIMIT, &cancel).unwrap();
-        assert!(bridge.push(&mut Some(inputs.remove(0))).unwrap());
+        assert!(bridge.provide(&mut Some(inputs.remove(0))).unwrap());
         let taken = pool.reserve(pool.available() - room).unwrap();
         let mut taken = Some(taken);
         let pixels = loop {
-            match bridge.poll(&mut WorkBudget::new(u64::MAX), &cancel) {
+            match bridge.step(
+                BitmapQueueLimits::default(),
+                &mut WorkBudget::new(u64::MAX),
+                &cancel,
+            ) {
                 Ok(DvbStep::Action(DvbQueueAction::Show(picture))) => {
                     break picture.rectangles().next().unwrap().pixels.to_vec();
                 }
@@ -469,7 +502,11 @@ fn refused_with_limit(bridge: &mut DvbTsBridge) -> bool {
     let cancel = AtomicBool::new(false);
     let mut refused = false;
     for _ in 0..1000 {
-        match bridge.poll(&mut WorkBudget::new(u64::MAX), &cancel) {
+        match bridge.step(
+            BitmapQueueLimits::default(),
+            &mut WorkBudget::new(u64::MAX),
+            &cancel,
+        ) {
             Ok(DvbStep::Yield | DvbStep::Action(_)) => {}
             Err(triergon_core::Error::Limit { .. }) => refused = true,
             Ok(DvbStep::NeedPacket) => return refused,
@@ -511,7 +548,7 @@ fn ts_bridge_drops_a_pes_that_never_fits() {
         let mut bridge = DvbTsBridge::new(&map.unwrap(), 256, PACKET_LIMIT, &cancel).unwrap();
         assert_eq!(inputs.len(), data.len() + 1);
         for &expected in refused {
-            assert!(bridge.push(&mut Some(inputs.remove(0))).unwrap());
+            assert!(bridge.provide(&mut Some(inputs.remove(0))).unwrap());
             assert_eq!(refused_with_limit(&mut bridge), expected);
         }
         match decode(&mut bridge, inputs.remove(0)) {

@@ -3,6 +3,7 @@ use super::{DtsAudioFrame, DtsExtensionFrame, aligned_audio};
 use crate::pes::{Pes, stream_id};
 use crate::psi::DvbDtsHd;
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_bitstream::crc::Crc16Ccitt;
 use triergon_bitstream::{BitCursor, BitSource};
 use triergon_core::{
     Budget, Error, InputCursor, InputRequest, InputWindow, Result, SourceCapabilities, SourceId,
@@ -31,12 +32,7 @@ impl HeaderCrc {
 
     fn step(&mut self, bytes: &[u8], work: &mut WorkBudget) -> Result<bool> {
         let end = self.at + work.take((self.end - self.at).min(256) as u64) as usize;
-        for &byte in &bytes[self.at..end] {
-            // Fold the high byte through x^16 + x^12 + x^5 + 1.
-            let high = (self.remainder >> 8) ^ u16::from(byte);
-            let folded = high ^ (high >> 4);
-            self.remainder = (self.remainder << 8) ^ (folded << 12) ^ (folded << 5) ^ folded;
-        }
+        self.remainder = Crc16Ccitt::of_seeded(self.remainder, &bytes[self.at..end]);
         self.at = end;
         if end < self.end {
             Ok(false)
@@ -56,11 +52,9 @@ struct Validation {
 }
 
 pub(super) struct Reader {
-    input: aligned_audio::Reader<15, DtsCoreHeader>,
+    pub(super) input: DtsInput<15, DtsCoreHeader>,
     extensions: u8,
-    pes_bytes: usize,
     validation: Option<Validation>,
-    incomplete: bool,
 }
 
 impl Reader {
@@ -72,46 +66,15 @@ impl Reader {
         window: usize,
         descriptor: DvbDtsHd<'_>,
     ) -> Result<Self> {
-        let extensions = descriptor
-            .extensions
-            .iter()
-            .enumerate()
-            .fold(0_u8, |mask, (index, stream)| {
-                mask | (u8::from(stream.is_some()) << index)
-            });
+        let extensions = extension_mask(descriptor);
         if descriptor.core.is_none() || extensions == 0 {
             return Err(Error::Unsupported("DVB DTS-HD core and extension layout"));
         }
         Ok(Self {
-            input: aligned_audio::Reader::new(pool, source, caps, maximum, window)?,
+            input: DtsInput::new(pool, source, caps, maximum, window)?,
             extensions,
-            pes_bytes: 0,
             validation: None,
-            incomplete: false,
         })
-    }
-
-    pub(super) fn check_pes(&self, pes: &Pes) -> Result<()> {
-        if self.incomplete {
-            return Err(Error::Truncated);
-        }
-        check_pes(pes, 15, self.input.maximum())
-    }
-
-    pub(super) fn begin_pes(&mut self, bytes: usize) {
-        self.pes_bytes = bytes;
-    }
-
-    pub(super) fn input_wait_buffer_capacity(&self) -> usize {
-        self.input.input_wait_buffer_capacity()
-    }
-
-    pub(super) fn provide(&mut self, window: InputWindow) -> Result<()> {
-        self.input.provide(window)
-    }
-
-    pub(super) fn finish(&mut self, request: InputRequest) -> Result<()> {
-        self.input.finish(request)
     }
 
     pub(super) fn step(
@@ -119,12 +82,14 @@ impl Reader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<DtsAudioFrame>> {
-        if self.incomplete {
-            return await_logical_end(self.input.input(), work, cancel);
+        if self.input.incomplete {
+            return await_logical_end(self.input.reader.input(), work, cancel);
         }
-        if self.validation.is_none() {
-            let size = self.pes_bytes;
-            let frame = match self.input.step(work, cancel, |prefix| {
+        let mut validation = if let Some(validation) = self.validation.take() {
+            validation
+        } else {
+            let size = self.input.pes_bytes;
+            let frame = match self.input.reader.step(work, cancel, |prefix| {
                 Ok((dts::probe_core_header(prefix)?, size))
             })? {
                 Step::Ready(frame) => frame,
@@ -133,33 +98,29 @@ impl Reader {
                 Step::End(end) => return Ok(Step::End(end)),
                 Step::Backpressure(never) => match never {},
             };
-            self.validation = Some(Validation {
+            Validation {
                 offset: frame.header.frame_bytes,
                 frame,
                 remaining: self.extensions,
                 crc: None,
-            });
-        }
-        let validation = self
-            .validation
-            .as_mut()
-            .ok_or(Error::Invalid("complete DTS-HD PES bytes"))?;
-        match validation.check(self.input.maximum(), work, cancel) {
-            Ok(false) => return Ok(Step::Yield),
+            }
+        };
+        match validation.check(self.input.reader.maximum(), work, cancel) {
+            Ok(false) => {
+                self.validation = Some(validation);
+                return Ok(Step::Yield);
+            }
             Err(Error::Truncated) => {
-                self.validation = None;
-                self.incomplete = true;
-                return await_logical_end(self.input.input(), work, cancel);
+                self.input.incomplete = true;
+                return await_logical_end(self.input.reader.input(), work, cancel);
             }
-            result => {
-                result?;
+            Err(error) => {
+                self.validation = Some(validation);
+                return Err(error);
             }
+            Ok(true) => (),
         }
-        let frame = self
-            .validation
-            .take()
-            .ok_or(Error::Invalid("validated DTS-HD PES"))?
-            .frame;
+        let frame = validation.frame;
         Ok(Step::Ready(DtsAudioFrame {
             core_bytes: frame.header.frame_bytes,
             bytes: frame.bytes,
@@ -177,56 +138,21 @@ impl Validation {
         cancel: &AtomicBool,
     ) -> Result<bool> {
         let bytes = self.frame.bytes.as_ref();
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if let Some(crc) = &mut self.crc {
-                if !crc.step(bytes, work)? {
-                    if work.remaining() == 0 {
-                        return Ok(false);
-                    }
-                    continue;
-                }
-                self.crc = None;
-            }
-            if self.remaining == 0 {
-                return if self.offset == bytes.len() {
-                    Ok(true)
-                } else {
-                    Err(Error::Invalid("DTS-HD PES access unit extent"))
-                };
-            }
-            if !work.try_charge(1) {
-                return Ok(false);
-            }
-            let aligned = self.offset.next_multiple_of(4);
-            if bytes
-                .get(self.offset..aligned)
-                .ok_or(Error::Truncated)?
-                .iter()
-                .any(|&byte| byte != 0)
-            {
-                return Err(Error::Invalid("DTS-HD substream alignment"));
-            }
-            let tail = bytes.get(aligned..).ok_or(Error::Truncated)?;
-            let ext = dts::probe_extension_substream_extent(
-                tail,
-                DtsFrameExtentLimits {
-                    maximum_header_bytes: 4096,
-                    maximum_frame_bytes: maximum,
-                },
-            )?;
-            if ext.frame_bytes > tail.len() {
-                return Err(Error::Truncated);
-            }
-            if u32::from(ext.substream_index) != self.remaining.trailing_zeros() {
-                return Err(Error::Invalid("DTS-HD extension substream order"));
-            }
-            self.remaining &= !(1 << ext.substream_index);
-            self.crc = Some(HeaderCrc::new(aligned, ext.header_bytes));
-            self.offset = aligned + ext.frame_bytes;
+        if !check_extensions(
+            &mut self.crc,
+            &mut self.offset,
+            &mut self.remaining,
+            bytes,
+            maximum,
+            work,
+            cancel,
+        )? {
+            return Ok(false);
         }
+        if self.offset != bytes.len() {
+            return Err(Error::Invalid("DTS-HD PES access unit extent"));
+        }
+        Ok(true)
     }
 }
 
@@ -245,18 +171,70 @@ fn await_logical_end<T>(
     }
 }
 
-fn check_pes(pes: &Pes, minimum: usize, maximum: usize) -> Result<()> {
-    if pes.header.stream_id != stream_id::PRIVATE_STREAM_1
-        || pes.header.declared_packet_length == 0
-        || !pes.header.data_alignment_indicator
-        || pes.payload_len < minimum
-    {
-        return Err(Error::Invalid("DTS-HD aligned PES"));
+pub(super) struct DtsInput<const PREFIX: usize, H> {
+    reader: aligned_audio::Reader<PREFIX, H>,
+    pes_bytes: usize,
+    incomplete: bool,
+}
+
+impl<const PREFIX: usize, H: Copy> DtsInput<PREFIX, H> {
+    fn new(
+        pool: &Budget,
+        source: SourceId,
+        caps: SourceCapabilities,
+        maximum: usize,
+        window: usize,
+    ) -> Result<Self> {
+        Ok(Self {
+            reader: aligned_audio::Reader::new(pool, source, caps, maximum, window)?,
+            pes_bytes: 0,
+            incomplete: false,
+        })
     }
-    if pes.payload_len > maximum {
-        return Err(crate::limit(pes.payload_len, maximum));
+
+    pub(super) fn check_pes(&self, pes: &Pes, minimum: usize) -> Result<()> {
+        if self.incomplete {
+            return Err(Error::Truncated);
+        }
+        if pes.header.stream_id != stream_id::PRIVATE_STREAM_1
+            || pes.header.declared_packet_length == 0
+            || !pes.header.data_alignment_indicator
+            || pes.payload_len < minimum
+        {
+            return Err(Error::Invalid("DTS-HD aligned PES"));
+        }
+        let maximum = self.reader.maximum();
+        if pes.payload_len > maximum {
+            return Err(crate::limit(pes.payload_len, maximum));
+        }
+        Ok(())
     }
-    Ok(())
+
+    pub(super) fn begin_pes(&mut self, bytes: usize) {
+        self.pes_bytes = bytes;
+    }
+
+    pub(super) fn input_wait_buffer_capacity(&self) -> usize {
+        self.reader.input_wait_buffer_capacity()
+    }
+
+    pub(super) fn provide(&mut self, window: InputWindow) -> Result<()> {
+        self.reader.provide(window)
+    }
+
+    pub(super) fn finish(&mut self, request: InputRequest) -> Result<()> {
+        self.reader.finish(request)
+    }
+}
+
+fn extension_mask(descriptor: DvbDtsHd<'_>) -> u8 {
+    descriptor
+        .extensions
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (index, stream)| {
+            mask | (u8::from(stream.is_some()) << index)
+        })
 }
 
 struct ExtensionPacket {
@@ -274,11 +252,9 @@ struct Batch {
 
 // Annex F.4.3 allows multiple AUs in one PES only for a single substream.
 pub(super) struct ExtensionReader {
-    input: aligned_audio::Reader<10, ()>,
+    pub(super) input: DtsInput<10, ()>,
     extensions: u8,
-    pes_bytes: usize,
     batch: Option<Batch>,
-    incomplete: bool,
     duration: Option<Time>,
 }
 
@@ -291,47 +267,16 @@ impl ExtensionReader {
         window: usize,
         descriptor: DvbDtsHd<'_>,
     ) -> Result<Self> {
-        let extensions = descriptor
-            .extensions
-            .iter()
-            .enumerate()
-            .fold(0_u8, |mask, (index, stream)| {
-                mask | (u8::from(stream.is_some()) << index)
-            });
+        let extensions = extension_mask(descriptor);
         if extensions == 0 {
             return Err(Error::Invalid("DTS-HD extension substream"));
         }
         Ok(Self {
-            input: aligned_audio::Reader::new(pool, source, caps, maximum, window)?,
+            input: DtsInput::new(pool, source, caps, maximum, window)?,
             extensions,
-            pes_bytes: 0,
             batch: None,
-            incomplete: false,
             duration: None,
         })
-    }
-
-    pub(super) fn check_pes(&self, pes: &Pes) -> Result<()> {
-        if self.incomplete {
-            return Err(Error::Truncated);
-        }
-        check_pes(pes, 12, self.input.maximum())
-    }
-
-    pub(super) fn begin_pes(&mut self, bytes: usize) {
-        self.pes_bytes = bytes;
-    }
-
-    pub(super) fn input_wait_buffer_capacity(&self) -> usize {
-        self.input.input_wait_buffer_capacity()
-    }
-
-    pub(super) fn provide(&mut self, window: InputWindow) -> Result<()> {
-        self.input.provide(window)
-    }
-
-    pub(super) fn finish(&mut self, request: InputRequest) -> Result<()> {
-        self.input.finish(request)
     }
 
     pub(super) fn step(
@@ -339,68 +284,71 @@ impl ExtensionReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<DtsExtensionFrame>> {
-        if self.incomplete {
-            return await_logical_end(self.input.input(), work, cancel);
+        if self.input.incomplete {
+            return await_logical_end(self.input.reader.input(), work, cancel);
         }
-        if self.batch.is_none() {
-            let size = self.pes_bytes;
-            let frame = match self.input.step(work, cancel, |_| Ok(((), size)))? {
+        let batch = if let Some(batch) = &mut self.batch {
+            batch
+        } else {
+            let size = self.input.pes_bytes;
+            let frame = match self.input.reader.step(work, cancel, |_| Ok(((), size)))? {
                 Step::Ready(frame) => frame,
                 Step::Yield => return Ok(Step::Yield),
                 Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                 Step::End(end) => return Ok(Step::End(end)),
                 Step::Backpressure(never) => match never {},
             };
-            self.batch = Some(Batch {
+            self.batch.insert(Batch {
                 frame,
                 cursor: 0,
                 current: None,
-            });
-        }
-        let batch = self
-            .batch
-            .as_mut()
-            .ok_or(Error::Invalid("complete DTS-HD PES"))?;
+            })
+        };
         let bytes = batch.frame.bytes.as_ref();
-        if batch.current.is_none() {
+        let mut pending = if let Some(pending) = batch.current.take() {
+            pending
+        } else {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             if !work.try_charge(1) {
                 return Ok(Step::Yield);
             }
-            match next_extension(bytes, batch.cursor, self.input.maximum(), self.extensions) {
-                Ok(pending) => batch.current = Some(pending),
+            match next_extension(
+                bytes,
+                batch.cursor,
+                self.input.reader.maximum(),
+                self.extensions,
+            ) {
+                Ok(pending) => pending,
                 Err(Error::Truncated) => {
                     self.batch = None;
-                    self.incomplete = true;
-                    return await_logical_end(self.input.input(), work, cancel);
+                    self.input.incomplete = true;
+                    return await_logical_end(self.input.reader.input(), work, cancel);
                 }
                 Err(error) => return Err(error),
             }
-        }
-        let pending = batch
-            .current
-            .as_mut()
-            .ok_or(Error::Invalid("extension header"))?;
-        match pending.check(bytes, self.input.maximum(), work, cancel) {
-            Ok(false) => return Ok(Step::Yield),
+        };
+        match pending.check(bytes, self.input.reader.maximum(), work, cancel) {
+            Ok(false) => {
+                batch.current = Some(pending);
+                return Ok(Step::Yield);
+            }
             Err(Error::Truncated) => {
                 self.batch = None;
-                self.incomplete = true;
-                return await_logical_end(self.input.input(), work, cancel);
+                self.input.incomplete = true;
+                return await_logical_end(self.input.reader.input(), work, cancel);
             }
-            result => {
-                result?;
+            Err(error) => {
+                batch.current = Some(pending);
+                return Err(error);
             }
+            Ok(true) => (),
         }
         if self.extensions.count_ones() > 1 && pending.end != bytes.len() {
+            batch.current = Some(pending);
             return Err(Error::Invalid("DTS-HD PES access unit extent"));
         }
-        let pending = batch
-            .current
-            .take()
-            .ok_or(Error::Invalid("validated extension header"))?;
         self.duration = pending.duration.or(self.duration);
         let unit = DtsExtensionFrame {
             bytes: batch.frame.bytes.slice(batch.cursor..pending.end)?,
@@ -443,6 +391,65 @@ fn next_extension(
     })
 }
 
+// Keep the CRC loop out of the two readers that advance it.
+#[inline(never)]
+fn check_extensions(
+    crc: &mut Option<HeaderCrc>,
+    end: &mut usize,
+    remaining: &mut u8,
+    bytes: &[u8],
+    maximum: usize,
+    work: &mut WorkBudget,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if let Some(checksum) = crc.as_mut() {
+            if !checksum.step(bytes, work)? {
+                if work.remaining() == 0 {
+                    return Ok(false);
+                }
+                continue;
+            }
+            *crc = None;
+        }
+        if *remaining == 0 {
+            return Ok(true);
+        }
+        if !work.try_charge(1) {
+            return Ok(false);
+        }
+        let aligned = end.next_multiple_of(4);
+        if bytes
+            .get(*end..aligned)
+            .ok_or(Error::Truncated)?
+            .iter()
+            .any(|&byte| byte != 0)
+        {
+            return Err(Error::Invalid("DTS-HD substream alignment"));
+        }
+        let tail = bytes.get(aligned..).ok_or(Error::Truncated)?;
+        let extent = dts::probe_extension_substream_extent(
+            tail,
+            DtsFrameExtentLimits {
+                maximum_header_bytes: 4096,
+                maximum_frame_bytes: maximum,
+            },
+        )?;
+        if extent.frame_bytes > tail.len() {
+            return Err(Error::Truncated);
+        }
+        if u32::from(extent.substream_index) != remaining.trailing_zeros() {
+            return Err(Error::Invalid("DTS-HD extension substream order"));
+        }
+        *remaining &= !(1 << extent.substream_index);
+        *crc = Some(HeaderCrc::new(aligned, extent.header_bytes));
+        *end = aligned + extent.frame_bytes;
+    }
+}
+
 impl ExtensionPacket {
     fn check(
         &mut self,
@@ -451,52 +458,15 @@ impl ExtensionPacket {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if let Some(crc) = &mut self.crc {
-                if !crc.step(bytes, work)? {
-                    if work.remaining() == 0 {
-                        return Ok(false);
-                    }
-                    continue;
-                }
-                self.crc = None;
-            }
-            if self.remaining == 0 {
-                return Ok(true);
-            }
-            if !work.try_charge(1) {
-                return Ok(false);
-            }
-            let aligned = self.end.next_multiple_of(4);
-            if bytes
-                .get(self.end..aligned)
-                .ok_or(Error::Truncated)?
-                .iter()
-                .any(|&byte| byte != 0)
-            {
-                return Err(Error::Invalid("DTS-HD substream alignment"));
-            }
-            let tail = bytes.get(aligned..).ok_or(Error::Truncated)?;
-            let extent = dts::probe_extension_substream_extent(
-                tail,
-                DtsFrameExtentLimits {
-                    maximum_header_bytes: 4096,
-                    maximum_frame_bytes: maximum,
-                },
-            )?;
-            if extent.frame_bytes > tail.len() {
-                return Err(Error::Truncated);
-            }
-            if u32::from(extent.substream_index) != self.remaining.trailing_zeros() {
-                return Err(Error::Invalid("DTS-HD extension substream order"));
-            }
-            self.remaining &= !(1 << extent.substream_index);
-            self.crc = Some(HeaderCrc::new(aligned, extent.header_bytes));
-            self.end = aligned + extent.frame_bytes;
-        }
+        check_extensions(
+            &mut self.crc,
+            &mut self.end,
+            &mut self.remaining,
+            bytes,
+            maximum,
+            work,
+            cancel,
+        )
     }
 }
 

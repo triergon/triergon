@@ -4,6 +4,7 @@ use crate::{
     Error, Result,
     timing::{BlockTiming, ExactTime, PacketTiming},
 };
+use std::num::NonZeroU64;
 
 /// The packet timestamp and duration FFmpeg reports for one block or lace frame,
 /// in whole Segment ticks.
@@ -15,14 +16,14 @@ use crate::{
 /// source values stay available from [`BlockTiming::source`].
 pub fn packet_timing(timing: BlockTiming) -> Result<PacketTiming> {
     timing.validate()?;
-    let scale = i128::from(timing.scale_ns);
+    let scale = i128::from(timing.scale_ns.get());
     let total_ticks = match timing.duration_ticks.filter(|d| *d != 0) {
         Some(d) => i128::from(d),
         None => match timing.default_duration_ns {
             Some(duration) if timing.frames == 1 => i128::from(duration / timing.scale_ns),
             Some(duration) => divide_ticks(
                 i128::from(duration) * i128::from(timing.frames),
-                timing.scale_ns,
+                timing.scale_ns.get(),
             ),
             None => 0,
         },
@@ -68,10 +69,11 @@ pub fn packet_timing(timing: BlockTiming) -> Result<PacketTiming> {
 }
 
 #[inline]
-pub(crate) fn block_start_ticks(ticks: i128, delay_ns: u64, scale_ns: u64) -> Result<i128> {
+pub(crate) fn block_start_ticks(ticks: i128, delay_ns: u64, scale_ns: NonZeroU64) -> Result<i128> {
     if delay_ns == 0 {
         return Ok(ticks);
     }
+    let scale_ns = scale_ns.get();
     let delay_ticks = match delay_ns.checked_add(scale_ns / 2) {
         Some(value) => i128::from(value / scale_ns),
         None => (i128::from(delay_ns) + i128::from(scale_ns / 2)) / i128::from(scale_ns),

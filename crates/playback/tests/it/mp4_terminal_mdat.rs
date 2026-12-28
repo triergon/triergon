@@ -23,7 +23,7 @@ fn open(raw: &[u8], known: bool) -> (OpenedMp4<ByteSource>, Budget) {
     (opener.finish().unwrap(), pool)
 }
 
-fn selected_native_plan(known: bool) {
+fn selected_demux_plan(known: bool) {
     let (opened, _pool) = open(REGULAR, known);
     let mut job = compat::mov::index_front(&opened.movie, PlanLimits::default())
         .expect("front demux index must admit metadata read before the terminal mdat");
@@ -59,23 +59,23 @@ fn selected_native_plan(known: bool) {
 }
 
 #[test]
-fn native_terminal_unknown_length_regular_index_is_complete() {
-    selected_native_plan(false);
+fn demux_terminal_unknown_length_regular_index_is_complete() {
+    selected_demux_plan(false);
 }
 
 #[test]
-fn native_terminal_known_length_regular_index_is_complete() {
-    selected_native_plan(true);
+fn demux_terminal_known_length_regular_index_is_complete() {
+    selected_demux_plan(true);
 }
 
 #[test]
-fn default_native_terminal_refusal_stays_explicit() {
+fn default_demux_terminal_refusal_stays_explicit() {
     let (opened, _pool) = open(REGULAR, false);
     assert!(compat::mov::index(&opened.movie, PlanLimits::default()).is_err());
 }
 
 #[test]
-fn finite_initial_native_front_plan_cannot_use_unattached_indexed_end() {
+fn finite_initial_demux_front_plan_cannot_use_unattached_indexed_end() {
     let raw = include_bytes!("../fixtures/open-ended/pending-terminal.mp4");
     let (opened, _pool) = open(raw, false);
     let mut job = compat::mov::index_front(&opened.movie, PlanLimits::default()).unwrap();

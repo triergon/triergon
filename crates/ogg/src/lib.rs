@@ -12,17 +12,16 @@
 
 mod blocking;
 pub mod compat;
+mod headers;
 mod mapping;
 mod packets;
 pub mod page;
 mod queue;
 mod reader;
-mod seek;
 mod timing;
 mod track;
 
 pub use blocking::BlockingReader;
-pub use page::PageHeader;
 pub use reader::{Limits, Reader, ReaderEvent};
 pub use track::{Packet, Track};
 
@@ -68,7 +67,11 @@ pub fn read_packets(
                 at += skipped;
                 continue;
             }
-            Examined::Need(_) => break,
+            // No page starts here: it would run past the end of the file.
+            Examined::Need(_) => {
+                at += 1;
+                continue;
+            }
         };
         let page = file.slice(at..at + header.page_len())?;
         let found = streams
@@ -98,7 +101,7 @@ pub fn read_packets(
 
 #[cfg(test)]
 mod tests {
-    use super::page::{BEGIN_OF_STREAM, CONTINUED, END_OF_STREAM, write_page};
+    use super::page::{BEGIN_OF_STREAM, CONTINUED, END_OF_STREAM, PageHeader, write_page};
     use super::*;
 
     #[test]

@@ -24,6 +24,9 @@
 //!   neutral stretch takes their direction only between two of a kind;
 //! - in `class.rs` and `sequence.rs`: RLE and RLO count as R in N0
 //!   (`BidiClass::strong_rtl`) and in I1 and I2 (`raise`).
+//!
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::charge;
 use super::class::{BaseDirection, BidiClass, Bracket, Level};
@@ -115,9 +118,11 @@ pub(super) fn resolve(
         end,
         &storage.partner,
         level,
-        &mut storage.types.as_mut_slice()[..end],
-        &mut levels[..end],
-        &mut storage.depths.as_mut_slice()[..end],
+        explicit::Resolved {
+            types: &mut storage.types.as_mut_slice()[..end],
+            levels: &mut levels[..end],
+            depths: &mut storage.depths.as_mut_slice()[..end],
+        },
         work,
     )?;
     // Separators right after the first stay at its depth.

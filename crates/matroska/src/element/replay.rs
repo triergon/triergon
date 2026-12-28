@@ -5,11 +5,11 @@
 use super::control::EnvelopeProgress;
 use super::{
     BLOCK_GROUP, CLUSTER, CRC32, ClusterCheckpoint, Document, EBML, ElementEvent, ElementHeader,
-    ElementReader, Master, ParseStep, Phase, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, VOID,
-    is_segment_metadata,
+    ElementReader, Master, ParseStep, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, VOID, is_segment_metadata,
 };
 use crate::step::Required;
 use crate::{Error, Result};
+use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{InputCursor, InputRequest, WorkBudget};
 
@@ -41,7 +41,7 @@ impl ElementReader {
     ) -> Result<()> {
         self.input.read_into(&mut [], work, cancel)?;
         if self.failed {
-            return Err(Error::Invalid("reader requires explicit reset after error"));
+            return Err(Error::Closed);
         }
         Ok(())
     }
@@ -50,7 +50,7 @@ impl ElementReader {
     pub(crate) fn range_input(&mut self) -> &mut InputCursor {
         &mut self.input
     }
-    fn check_anchor(&self, anchor: &ClusterCheckpoint, offset: u64) -> Result<()> {
+    pub(super) fn check_anchor(&self, anchor: &ClusterCheckpoint, offset: u64) -> Result<()> {
         if !anchor.pool.same_pool(self.input.budget()) {
             return Err(Error::ForeignPool);
         }
@@ -65,16 +65,6 @@ impl ElementReader {
         }
         Ok(())
     }
-    fn install_cluster_range(&mut self, anchor: &ClusterCheckpoint) {
-        self.phase = Phase::Between;
-        self.document = Document::Segment(anchor.segment);
-        self.cluster = None;
-        self.pending_header = None;
-        self.elements_left = self.limits.elements;
-        self.scan_left = self.limits.scan_bytes;
-        self.failed = false;
-        self.expected_cluster = true;
-    }
     pub(crate) fn begin_internal_cluster_range(
         &mut self,
         anchor: &ClusterCheckpoint,
@@ -82,23 +72,26 @@ impl ElementReader {
     ) -> Result<InputRequest> {
         self.check_anchor(anchor, offset)?;
         let request = self.input.request_range(offset)?;
-        self.install_cluster_range(anchor);
+        self.restart_at_cluster(anchor);
         Ok(request)
     }
     fn replay_block_context(&self, header: ElementHeader) -> Result<(Master, Master)> {
         if !matches!(header.id, BLOCK_GROUP | SIMPLE_BLOCK)
             || header.generation != self.generation()
         {
-            return Err(Error::Invalid("invalid replay block identity"));
+            return Err(Error::Internal("invalid replay block identity"));
         }
-        let cluster = self.cluster.required("replay block outside Cluster")?;
+        let Document::Segment {
+            segment,
+            cluster: Some(cluster),
+        } = self.document
+        else {
+            return Err(Error::Internal("replay block outside Cluster"));
+        };
         if header.start < cluster.start {
-            return Err(Error::Invalid("replay block outside Cluster"));
+            return Err(Error::Internal("replay block outside Cluster"));
         }
         self.check_parent(header, cluster.end)?;
-        let Document::Segment(segment) = self.document else {
-            return Err(Error::Invalid("missing replay Cluster context"));
-        };
         Ok((cluster, segment))
     }
     fn replay_location_from_context(
@@ -130,7 +123,7 @@ impl ElementReader {
         let (cluster, segment) = self.replay_block_context(header)?;
         Ok(self.replay_location_from_context(header, cluster_time, cluster, segment))
     }
-    /// Validate before mutating the slot's value. Earlier cloned locations
+    /// Validate before mutating the slot's value. Cloned locations
     /// remain independent; only this slot's scalar wire context changes.
     #[inline]
     pub(crate) fn refresh_block_replay_location(
@@ -169,14 +162,10 @@ impl ElementReader {
             });
         }
         let request = self.input.request_range(location.position)?;
-        self.phase = Phase::Between;
-        self.document = Document::Segment(location.checkpoint.segment);
-        self.cluster = Some(location.cluster);
-        self.pending_header = None;
-        self.elements_left = self.limits.elements;
-        self.scan_left = self.limits.scan_bytes;
-        self.failed = false;
-        self.expected_cluster = false;
+        self.restart(Document::Segment {
+            segment: location.checkpoint.segment,
+            cluster: Some(location.cluster),
+        });
         Ok(request)
     }
     /// Keep one scan limit for the whole seek operation. The normal
@@ -197,7 +186,7 @@ impl ElementReader {
             .required("range changed inside envelope step")?;
         let Some(left) = remaining.checked_sub(consumed) else {
             self.failed = true;
-            return Err(Error::Policy("operation read bytes"));
+            return Err(crate::step::scan_limit_error(consumed, *remaining));
         };
         *remaining = left;
         self.scan_left = left;
@@ -218,25 +207,42 @@ impl ElementReader {
     /// including the header of the Cluster at `boundary`. Only finite Clusters
     /// whose children are SimpleBlocks, Timestamps and other non-master leaves
     /// qualify; segment-level Void/CRC-32 are skipped. Any BlockGroup, unknown
-    /// size, level-one element, malformed/truncated header, limit or parent
-    /// violation returns `None`, leaving the ordinary scan to report it.
+    /// size, level-one element, malformed or over-limit input returns `None`.
+    /// Each inspected header costs one work unit. One unit remains for replay
+    /// or the ordinary scan.
     pub(crate) fn owned_plain_prefix(
         &self,
         root: &[u8],
-        start: u64,
-        boundary: u64,
+        offsets: Range<u64>,
         segment_end: Option<u64>,
         scan_left: u64,
+        work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Option<PrefixBoundary> {
-        let header = |at: u64| -> Option<(u64, Option<u64>, u64)> {
+        let Range {
+            start,
+            end: boundary,
+        } = offsets;
+        let initial_work = work.remaining();
+        let reserve = initial_work
+            .saturating_sub(self.limits.elements.saturating_sub(1))
+            .max(1);
+        let mut header = |at: u64| -> Option<(u64, Option<u64>, u64)> {
+            if work.remaining() <= reserve {
+                return None;
+            }
+            work.take(1);
+            if (initial_work - work.remaining()).is_multiple_of(1024)
+                && cancel.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return None;
+            }
             let bytes = root.get(usize::try_from(at).ok()?..)?;
             let head = crate::ebml::header(bytes).ok()?;
             let data = at.checked_add(head.len as u64)?;
             Some((head.id, head.size, data))
         };
         let mut left = scan_left;
-        let mut elements = 0_u64;
         let consume = |bytes: u64, left: &mut u64| -> Option<()> {
             *left = left.checked_sub(bytes)?;
             Some(())
@@ -246,13 +252,6 @@ impl ElementReader {
             let (id, size, data) = header(position)?;
             // The ordinary range reader requires the anchor to be a Cluster.
             if position == start && id != CLUSTER {
-                return None;
-            }
-            elements += 1;
-            if elements.is_multiple_of(1024) && cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                return None;
-            }
-            if elements >= self.limits.elements {
                 return None;
             }
             consume(data - position, &mut left)?;
@@ -273,15 +272,6 @@ impl ElementReader {
                     let mut child = data;
                     while child < end {
                         let (id, size, child_data) = header(child)?;
-                        elements += 1;
-                        if elements.is_multiple_of(1024)
-                            && cancel.load(std::sync::atomic::Ordering::Relaxed)
-                        {
-                            return None;
-                        }
-                        if elements >= self.limits.elements {
-                            return None;
-                        }
                         consume(child_data - child, &mut left)?;
                         let size = size?;
                         let child_end = child_data.checked_add(size)?;
@@ -310,10 +300,8 @@ impl ElementReader {
             }
         }
     }
-    /// The seek byte policy, with the ordinary typed leaf admission
-    /// boundary exposed to the state-history job. One parser and one cursor.
-    /// With `admission`, that job's own admission rule is applied inside the
-    /// envelope instead of pausing for it after each leaf header.
+    /// Advance the seek scan within its byte allowance. When present, `admission`
+    /// decides whether to retain a leaf as soon as its header is known.
     pub(crate) fn step_typed_seek_operation(
         &mut self,
         remaining: &mut u64,
@@ -324,6 +312,13 @@ impl ElementReader {
         self.scan_left = *remaining;
         let before = self.input.position();
         let result = self.step_typed_envelope_admitting(admission, work, cancel);
+        if let Ok(EnvelopeProgress::Step(ParseStep::Event(ElementEvent::Skipped(header)))) = &result
+            && header.id == VOID
+        {
+            // Ordinary padding debits its bytes; a range move changes only the offset.
+            *remaining = self.scan_left;
+            return result;
+        }
         let consumed = self
             .input
             .position()
@@ -331,7 +326,7 @@ impl ElementReader {
             .required("range changed inside envelope step")?;
         let Some(left) = remaining.checked_sub(consumed) else {
             self.failed = true;
-            return Err(Error::Policy("operation read bytes"));
+            return Err(crate::step::scan_limit_error(consumed, *remaining));
         };
         *remaining = left;
         self.scan_left = left;

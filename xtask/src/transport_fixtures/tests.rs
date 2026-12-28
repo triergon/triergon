@@ -95,7 +95,7 @@ fn single_input_pins_stay_identical_when_sequence_reference_outputs_change() {
     );
     for (row, (suffix, packets)) in rows[141..143].iter().zip([("eof", 2), ("lookahead", 3)]) {
         assert_eq!(
-            text(row, "id").unwrap(),
+            row.text("id").unwrap(),
             format!("au-dvb-ac3-aac-interleaved-{suffix}")
         );
         assert_eq!(
@@ -236,7 +236,7 @@ fn wrap_control_encodes_all33_source_clock_bits() {
     let authored = all_cases(root()).unwrap();
     let case = authored
         .iter()
-        .find(|c| text(&c.row, "id").unwrap() == "au-avc-clock-wrap")
+        .find(|c| c.row.text("id").unwrap() == "au-avc-clock-wrap")
         .unwrap();
     let timestamps: Vec<_> = case
         .bytes
@@ -280,7 +280,7 @@ fn prefix_loading_uses_the_shared_report_and_keeps_all_required_profiles() {
     assert_eq!(
         contract.get("required_profiles"),
         Some(&Value::strings(
-            au.cases.iter().map(|c| text(c, "profile").unwrap())
+            au.cases.iter().map(|c| c.text("profile").unwrap())
         ))
     );
     assert!(contract.get("open_cases").is_none());
@@ -310,7 +310,7 @@ fn reference_pins_prove_multiple_aus_per_pes_and_keep_raw_logs_private() {
             ("m2ts192", 2),
         ] {
             let id = format!("au-{codec}-{suffix}");
-            let row = rows.iter().find(|r| text(r, "id").unwrap() == id).unwrap();
+            let row = rows.iter().find(|r| r.text("id").unwrap() == id).unwrap();
             assert_eq!(
                 row.get("expected").unwrap().get("packets"),
                 Some(&Value::int(count)),
@@ -322,7 +322,7 @@ fn reference_pins_prove_multiple_aus_per_pes_and_keep_raw_logs_private() {
         "au-atsc-ac3-multiple-per-pes",
         "au-atsc-eac3-multiple-per-pes",
     ] {
-        let row = rows.iter().find(|r| text(r, "id").unwrap() == id).unwrap();
+        let row = rows.iter().find(|r| r.text("id").unwrap() == id).unwrap();
         assert_eq!(
             row.get("arguments"),
             Some(&Value::strings(["188", "7", "--atsc"]))
@@ -342,7 +342,7 @@ fn reference_pins_prove_multiple_aus_per_pes_and_keep_raw_logs_private() {
         ("recover-pmt-pointer", 1),
     ] {
         let id = format!("au-adts-aac-lc-{suffix}");
-        let row = rows.iter().find(|r| text(r, "id").unwrap() == id).unwrap();
+        let row = rows.iter().find(|r| r.text("id").unwrap() == id).unwrap();
         assert_eq!(
             row.get("expected").unwrap().get("packets"),
             Some(&Value::int(count))
@@ -351,13 +351,13 @@ fn reference_pins_prove_multiple_aus_per_pes_and_keep_raw_logs_private() {
     for row in rows {
         assert!(row.get("reference_observation").is_none());
         assert!(row.get("stdout").is_none() && row.get("stderr").is_none());
-        let digest = text(row, "reference_result_sha256").unwrap();
+        let digest = row.text("reference_result_sha256").unwrap();
         assert_eq!(digest.len(), 64);
         assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
     }
     let opaque = rows
         .iter()
-        .find(|r| text(r, "id").unwrap() == "ts188-basic")
+        .find(|r| r.text("id").unwrap() == "ts188-basic")
         .unwrap();
     assert!(opaque.get("construction").is_none());
 }
@@ -493,7 +493,7 @@ fn regenerating_the_au_corpus_preserves_every_pin_and_file_hash() {
     }
     let manifest = json::read(&out.join(format!("harness/{FEATURE}/corpus.json"))).unwrap();
     for case in &cases(&manifest).unwrap()[97..] {
-        let file = Path::new(text(case, "file").unwrap());
+        let file = Path::new(case.text("file").unwrap());
         let base = if file.starts_with(".research") {
             out.as_path()
         } else {
@@ -501,7 +501,7 @@ fn regenerating_the_au_corpus_preserves_every_pin_and_file_hash() {
         };
         assert_eq!(
             sha256::hex(&fs::read(base.join(file)).unwrap()),
-            text(case, "sha256").unwrap()
+            case.text("sha256").unwrap()
         );
     }
     fs::remove_dir_all(out).unwrap();

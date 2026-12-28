@@ -56,7 +56,7 @@ fn scan_prefix_cancellation_releases_the_complete_span() {
     assert_eq!(pool.used(), retained - charge);
 }
 #[test]
-fn scan_in_place_pending_best_cancel_reset_retained_alias() {
+fn cancelling_a_scan_with_a_landing_keeps_held_source_and_configuration() {
     let fixture = file(
         &entry(1, 1, &u(0x55ee, 1)),
         &[],
@@ -111,26 +111,13 @@ fn scan_in_place_pending_best_cancel_reset_retained_alias() {
     assert_ne!(reader.generation(), old_generation);
     drop((reader, feed));
     assert!(pool.used() > baseline);
-    println!(
-        "SCAN_INPLACE_TRACE|cancel|{position}|{used}|{}|{}|{}",
-        pool.used(),
-        alias.retained_capacity(),
-        configuration.revision()
-    );
+    assert_eq!(configuration.tracks()[0].number, 1);
+    assert!(!alias.is_empty());
     drop((configuration, alias));
     assert_eq!(pool.used(), baseline);
 }
 #[test]
-fn scan_in_place_layout_and_late_fault_priority() {
-    assert!(size_of::<Reader>() <= 10048);
-    assert!(size_of::<PacketBatchJob>() <= 3408);
-    println!(
-        "SCAN_INPLACE_LAYOUT|reader={}|batch={}|scan={}|control_offset={}",
-        size_of::<Reader>(),
-        size_of::<PacketBatchJob>(),
-        size_of::<ScanState>(),
-        std::mem::offset_of!(Reader, control)
-    );
+fn a_late_scan_distinguishes_transport_failure_from_truncation() {
     let fixture = repeated(3, 256);
     let end = fixture.raw.len() - 1;
     for chunk in [1, 64] {
@@ -156,7 +143,7 @@ fn immutable_seek_index_rejects_foreign_owner_and_wrong_offset_views() {
     ];
     for bytes in incorrect_views {
         let window =
-            InputWindow::new(request.source, request.token.clone(), request.offset, bytes).unwrap();
+            InputWindow::new(request.source, request.token, request.offset, bytes).unwrap();
         assert!(matches!(
             reader.provide(&window),
             Err(Error::SourceMismatch)

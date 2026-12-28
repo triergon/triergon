@@ -155,20 +155,15 @@ impl CodedPicture {
             g.height,
             g.mb_height * 16,
         );
-        pad_plane(
-            &mut self.cb,
-            g.chroma_stride(),
-            g.width / 2,
-            g.height / 2,
-            g.mb_height * 8,
-        );
-        pad_plane(
-            &mut self.cr,
-            g.chroma_stride(),
-            g.width / 2,
-            g.height / 2,
-            g.mb_height * 8,
-        );
+        for plane in [&mut self.cb, &mut self.cr] {
+            pad_plane(
+                plane,
+                g.chroma_stride(),
+                g.width / 2,
+                g.height / 2,
+                g.mb_height * 8,
+            );
+        }
     }
 
     /// The visible samples without padding: every Y row, then every Cb row,

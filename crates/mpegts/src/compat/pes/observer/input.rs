@@ -5,10 +5,10 @@ use super::{
     CarrierLayout, CarrierStep, DemuxObserver, DemuxSpan, Pending, SourceContext, TimeBase,
 };
 use crate::SourceRange;
-use crate::pes::stream_id;
-use crate::psi::stream_type;
+use crate::compat::check_cancel;
 use crate::transport::TransportPacket;
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::transport::carrier::TS188_BYTES;
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, Refused, Result, WorkBudget};
 
 /// A carrier from another entity, or with epochs other than the scope's.
@@ -17,8 +17,20 @@ const OTHER_EPOCH: Error =
 /// A PCR discontinuity the fault recovery was not configured to confirm.
 const UNCONFIRMED_PCR_DISCONTINUITY: Error =
     Error::Unsupported("PCR discontinuity requires an explicit PES clock boundary policy");
+/// A damaged carrier outside the stream, epoch or byte run that recovery covers.
+const OTHER_FAULT_CONTEXT: Error =
+    Error::Unsupported("selected diagnostic source context unobserved");
 /// A PCR discontinuity in a carrier that continues a PES.
 const PCR_DISCONTINUITY_INSIDE_PES: Error = Error::Unsupported("PCR discontinuity inside a PES");
+
+/// Whether the carrier signals a discontinuity with a PCR, which starts a new time base.
+pub(crate) fn has_pcr_discontinuity(packet: &TransportPacket) -> bool {
+    packet.discontinuity_indicator()
+        && packet
+            .adaptation
+            .as_ref()
+            .is_some_and(|field| field.pcr.is_some())
+}
 
 impl DemuxObserver {
     pub(crate) fn validate_input(&self, input: Option<&triergon_core::InputCursor>) -> Result<()> {
@@ -43,24 +55,10 @@ impl DemuxObserver {
         context: SourceContext,
         input: &triergon_core::InputCursor,
     ) -> std::result::Result<(), Refused<TransportPacket>> {
-        match self.push_input_boundary(packet, context, false, input) {
+        match self.push_boundary(packet, context, false, Some(input)) {
             Err(refused) => self.push_refused(refused, context),
             admitted => admitted,
         }
-    }
-
-    #[expect(
-        clippy::result_large_err,
-        reason = "recover the original charged inline carrier"
-    )]
-    pub(crate) fn push_input_boundary(
-        &mut self,
-        packet: TransportPacket,
-        context: SourceContext,
-        boundary: bool,
-        input: &triergon_core::InputCursor,
-    ) -> std::result::Result<(), Refused<TransportPacket>> {
-        self.push_boundary(packet, context, boundary, Some(input))
     }
 
     /// Retain the same logical TS/PES/demux-clock operation across a confirmed
@@ -73,9 +71,7 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if work.remaining() == 0 {
             return Ok(false);
         }
@@ -117,9 +113,7 @@ impl DemuxObserver {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         self.scope.entity = input.source();
         self.demux_input = binding;
         self.entity_first = true;
@@ -197,9 +191,7 @@ impl DemuxObserver {
         context: SourceContext,
         input: Option<&triergon_core::InputCursor>,
     ) -> Result<()> {
-        if let Some(error) = self.input_error(packet, context, false, input, false) {
-            return Err(error);
-        }
+        self.check_input(packet, context, false, input, false)?;
         self.retain_carrier(
             CarrierLayout::from(packet),
             packet.source.clone(),
@@ -218,9 +210,7 @@ impl DemuxObserver {
         context: SourceContext,
         error: Error,
     ) -> Result<()> {
-        if let Some(error) = self.cross_time_base(packet, context, error) {
-            return Err(error);
-        }
+        self.cross_time_base(packet, context, error)?;
         self.retain_carrier(
             CarrierLayout::from(packet),
             packet.source.clone(),
@@ -243,7 +233,7 @@ impl DemuxObserver {
         context: SourceContext,
     ) -> std::result::Result<(), Refused<TransportPacket>> {
         let Refused { error, value } = refused;
-        if let Some(error) = self.cross_time_base(&value, context, error) {
+        if let Err(error) = self.cross_time_base(&value, context, error) {
             return Err(Refused { error, value });
         }
         self.retain_carrier(
@@ -255,23 +245,21 @@ impl DemuxObserver {
         Ok(())
     }
 
-    /// Whether a carrier [`Self::input_error`] refused stays refused: only a change of time
-    /// base [`Self::push`] crosses is admitted. Every check before the refusal passed.
+    /// Admits a carrier [`Self::check_input`] refused with `error` when it starts or follows a
+    /// change of time base that [`Self::push`] crosses. Every check before the refusal passed.
     fn cross_time_base(
         &mut self,
         packet: &TransportPacket,
         context: SourceContext,
         error: Error,
-    ) -> Option<Error> {
+    ) -> Result<()> {
         if error == UNCONFIRMED_PCR_DISCONTINUITY {
             if self.active && !packet.payload_unit_start {
-                return Some(PCR_DISCONTINUITY_INSIDE_PES);
+                return Err(PCR_DISCONTINUITY_INSIDE_PES);
             }
-            let refusal = self.order_error(packet, context);
-            if refusal.is_none() {
-                self.time_base = TimeBase::Changing;
-            }
-            return refusal;
+            self.check_order(packet, context)?;
+            self.time_base = TimeBase::Changing;
+            return Ok(());
         }
         let held = self.scope.epochs;
         if error != OTHER_EPOCH
@@ -280,62 +268,64 @@ impl DemuxObserver {
             || context.epochs.configuration != held.configuration
             || context.epochs.clock <= held.clock
         {
-            return Some(error);
+            return Err(error);
         }
         self.scope.epochs = context.epochs;
         self.time_base = TimeBase::Held;
-        let refusal = self
-            .carrier_error(packet, context)
-            .and_then(|error| self.cross_time_base(packet, context, error));
-        if refusal.is_some() {
+        let admission = self
+            .check_carrier(packet, context, false, false)
+            .or_else(|error| self.cross_time_base(packet, context, error));
+        if admission.is_err() {
             self.scope.epochs = held;
             self.time_base = TimeBase::Changing;
         }
-        refusal
+        admission
     }
 
-    /// [`Self::input_error`]'s checks after the entity and epochs, for a carrier the
-    /// observer admits under a later clock epoch.
-    // Its own copy: sharing it with `input_error` cost an instruction per carrier there.
-    fn carrier_error(&self, packet: &TransportPacket, context: SourceContext) -> Option<Error> {
-        if packet.transport_error || packet.scrambling != 0 {
-            Some(Error::Unsupported(
+    /// Carrier checks common to ordinary admission and a confirmed clock change.
+    #[inline]
+    fn check_carrier(
+        &self,
+        packet: &TransportPacket,
+        context: SourceContext,
+        selected_boundary: bool,
+        transport_fault: bool,
+    ) -> Result<()> {
+        if !transport_fault && (packet.transport_error || packet.scrambling != 0) {
+            return Err(Error::Unsupported(
                 "PES carrier has a transport error or scrambling",
-            ))
-        } else if self.finite_private() && packet.prefix.is_some() {
-            Some(self.finite_private_error(
+            ));
+        }
+        if self.finite_private() && packet.prefix.is_some() {
+            return Err(self.finite_private_error(
                 "private audio PES requires TS188 carriers",
                 "DVB subtitle PES requires TS188 carriers",
-            ))
-        } else if self.finite_private()
+            ));
+        }
+        if self.finite_private()
             && (context.byte_run_epoch.is_some() || packet.discontinuity_indicator())
         {
-            Some(self.finite_private_error(
+            return Err(self.finite_private_error(
                 "private audio PES crosses a damaged byte run or signalled discontinuity",
                 "DVB subtitle PES crosses a damaged byte run or signalled discontinuity",
-            ))
-        } else if packet.discontinuity_indicator()
-            && packet
-                .adaptation
-                .as_ref()
-                .is_some_and(|field| field.pcr.is_some())
-        {
-            Some(UNCONFIRMED_PCR_DISCONTINUITY)
-        } else {
-            self.order_error(packet, context)
+            ));
         }
+        if !selected_boundary && has_pcr_discontinuity(packet) {
+            return Err(UNCONFIRMED_PCR_DISCONTINUITY);
+        }
+        self.check_order(packet, context)
     }
 
-    /// [`Self::input_error`]'s last checks: source order and transport bounds.
-    fn order_error(&self, packet: &TransportPacket, context: SourceContext) -> Option<Error> {
+    /// [`Self::check_input`]'s last checks: source order and transport bounds.
+    fn check_order(&self, packet: &TransportPacket, context: SourceContext) -> Result<()> {
         if !self.follows_input(context, packet.source_offset) {
-            Some(Error::Invalid("PES source events are out of order"))
-        } else {
-            let Some(end) = packet.source_offset.checked_add(packet.source.len() as u64) else {
-                return Some(Error::Overflow);
-            };
-            Self::transport_bounds_to(packet, Some(end)).err()
+            return Err(Error::Invalid("PES source events are out of order"));
         }
+        let end = packet
+            .source_offset
+            .checked_add(packet.source.len() as u64)
+            .ok_or(Error::Overflow)?;
+        Self::transport_bounds_to(packet, Some(end))
     }
 
     #[expect(
@@ -346,8 +336,9 @@ impl DemuxObserver {
         &mut self,
         packet: TransportPacket,
         context: SourceContext,
+        input: Option<&triergon_core::InputCursor>,
     ) -> std::result::Result<(), Refused<TransportPacket>> {
-        self.push_boundary(packet, context, true, None)
+        self.push_boundary(packet, context, true, input)
     }
 
     pub(crate) fn commit_clock_epoch(&mut self, context: SourceContext) {
@@ -358,9 +349,8 @@ impl DemuxObserver {
         }
     }
 
-    /// A drained codec-map commit. Returned old packets keep their original
-    /// headers/storage. Retire only the idle internal header alias; preserve wire
-    /// counter/order and charged arena capacity, without copying a payload.
+    /// Moves a drained observer to the scope of a later PMT. The continuity counter, the
+    /// source order and the reserved storage carry over.
     #[cfg(feature = "reference-trace")]
     pub(crate) fn commit_pmt_scope(&mut self, scope: DemuxScope) {
         self.scope = scope;
@@ -379,21 +369,20 @@ impl DemuxObserver {
         context: SourceContext,
         input: Option<&triergon_core::InputCursor>,
     ) -> Result<&Budget> {
-        if let Some(error) = self.input_error(packet, context, false, input, true) {
-            return Err(error);
-        }
+        self.check_input(packet, context, false, input, true)?;
+        self.check_fault_context(context)?;
+        Ok(&self.budget)
+    }
+
+    /// A damaged carrier is recovered only between the packets of an AVC stream.
+    fn check_fault_context(&self, context: SourceContext) -> Result<()> {
         if !self.recovery_idle() {
             return Err(Error::Invalid("selected diagnostic input not drained"));
         }
-        if self.scope.stream_type != stream_type::H264
-            || self.scope.stream_id != stream_id::VIDEO_FIRST
-            || context.byte_run_epoch.is_some()
-        {
-            return Err(Error::Unsupported(
-                "selected diagnostic source context unobserved",
-            ));
+        if !self.scope.is_avc() || context.byte_run_epoch.is_some() {
+            return Err(OTHER_FAULT_CONTEXT);
         }
-        Ok(&self.budget)
+        Ok(())
     }
 
     /// Idle assembly retains arena capacity, but all payload storage moved to
@@ -423,18 +412,9 @@ impl DemuxObserver {
         if !packet.bytes().belongs_to(&self.budget) {
             return Err(Error::ForeignPool);
         }
-        if !self.recovery_idle() {
-            return Err(Error::Invalid("selected diagnostic input not drained"));
-        }
-        if self.scope.stream_type != stream_type::H264
-            || self.scope.stream_id != stream_id::VIDEO_FIRST
-            || packet.source_id() != Some(self.scope.entity)
-            || context.epochs != self.scope.epochs
-            || context.byte_run_epoch.is_some()
-        {
-            return Err(Error::Unsupported(
-                "selected diagnostic source context unobserved",
-            ));
+        self.check_fault_context(context)?;
+        if packet.source_id() != Some(self.scope.entity) || context.epochs != self.scope.epochs {
+            return Err(OTHER_FAULT_CONTEXT);
         }
         if !self.follows_input(context, packet.source_offset()) {
             return Err(Error::Invalid("PES source events are out of order"));
@@ -457,7 +437,7 @@ impl DemuxObserver {
         selected_boundary: bool,
         input: Option<&triergon_core::InputCursor>,
     ) -> std::result::Result<(), Refused<TransportPacket>> {
-        if let Some(error) = self.input_error(&packet, context, selected_boundary, input, false) {
+        if let Err(error) = self.check_input(&packet, context, selected_boundary, input, false) {
             return Err(Refused {
                 error,
                 value: packet,
@@ -491,71 +471,41 @@ impl DemuxObserver {
         });
     }
 
-    pub(super) fn input_error(
+    pub(super) fn check_input(
         &self,
         packet: &TransportPacket,
         context: SourceContext,
         selected_boundary: bool,
         input: Option<&triergon_core::InputCursor>,
         transport_fault: bool,
-    ) -> Option<Error> {
-        if let Err(error) = self.validate_input(input) {
-            Some(error)
-        } else if !packet.source.belongs_to(&self.budget) {
-            Some(Error::Invalid("PES input belongs to a different byte pool"))
-        } else if self.pending.is_some() || self.emission.is_some() {
-            Some(Error::Invalid(
-                "pending PES input or emission must be drained",
-            ))
-        } else if self.ended {
-            Some(Error::Invalid("PES input after EOF"))
-        } else if let Some(error) = self.fault {
-            Some(error)
-        } else if packet.pid != self.scope.pid {
-            Some(Error::Invalid(
-                "PES carrier PID differs from the selected PID",
-            ))
-        } else if packet.continuity_counter > 15 {
-            Some(Error::Invalid("TS continuity counter exceeds four bits"))
-        } else if packet.source_id != Some(self.scope.entity) || context.epochs != self.scope.epochs
-        {
-            Some(Error::Unsupported(
-                "PES carrier belongs to a different entity or source epoch",
-            ))
-        } else if !transport_fault && (packet.transport_error || packet.scrambling != 0) {
-            Some(Error::Unsupported(
-                "PES carrier has a transport error or scrambling",
-            ))
-        } else if self.finite_private() && packet.prefix.is_some() {
-            Some(self.finite_private_error(
-                "private audio PES requires TS188 carriers",
-                "DVB subtitle PES requires TS188 carriers",
-            ))
-        } else if self.finite_private()
-            && (context.byte_run_epoch.is_some() || packet.discontinuity_indicator())
-        {
-            Some(self.finite_private_error(
-                "private audio PES crosses a damaged byte run or signalled discontinuity",
-                "DVB subtitle PES crosses a damaged byte run or signalled discontinuity",
-            ))
-        } else if !selected_boundary
-            && packet.discontinuity_indicator()
-            && packet
-                .adaptation
-                .as_ref()
-                .is_some_and(|field| field.pcr.is_some())
-        {
-            Some(Error::Unsupported(
-                "PCR discontinuity requires an explicit PES clock boundary policy",
-            ))
-        } else if !self.follows_input(context, packet.source_offset) {
-            Some(Error::Invalid("PES source events are out of order"))
-        } else {
-            let Some(end) = packet.source_offset.checked_add(packet.source.len() as u64) else {
-                return Some(Error::Overflow);
-            };
-            Self::transport_bounds_to(packet, Some(end)).err()
+    ) -> Result<()> {
+        self.validate_input(input)?;
+        if !packet.source.belongs_to(&self.budget) {
+            return Err(Error::Invalid("PES input belongs to a different byte pool"));
         }
+        if self.pending.is_some() || self.emission.is_some() {
+            return Err(Error::Invalid(
+                "pending PES input or emission must be drained",
+            ));
+        }
+        if self.ended {
+            return Err(Error::Invalid("PES input after EOF"));
+        }
+        if let Some(error) = self.fault {
+            return Err(error);
+        }
+        if packet.pid != self.scope.pid {
+            return Err(Error::Invalid(
+                "PES carrier PID differs from the selected PID",
+            ));
+        }
+        if packet.continuity_counter > 15 {
+            return Err(Error::Invalid("TS continuity counter exceeds four bits"));
+        }
+        if packet.source_id != Some(self.scope.entity) || context.epochs != self.scope.epochs {
+            return Err(OTHER_EPOCH);
+        }
+        self.check_carrier(packet, context, selected_boundary, transport_fault)
     }
 
     pub(super) fn follows_input(&self, context: SourceContext, offset: u64) -> bool {
@@ -566,14 +516,14 @@ impl DemuxObserver {
             })
     }
 
-    #[cfg(any(test, feature = "reference-trace"))]
+    #[cfg(test)]
     pub(crate) fn transport_bounds(packet: &TransportPacket) -> Result<()> {
         Self::transport_bounds_to(packet, None)
     }
 
     fn transport_bounds_to(packet: &TransportPacket, checked_end: Option<u64>) -> Result<()> {
         let prefix = packet.prefix.as_ref().map_or(0, Bytes::len);
-        if (prefix != 0 && prefix != 4) || packet.source.len() != 188 + prefix {
+        if (prefix != 0 && prefix != 4) || packet.source.len() != TS188_BYTES + prefix {
             return Err(Error::Invalid("invalid TS carrier layout for PES input"));
         }
         if let Some(payload) = packet.payload.as_ref() {

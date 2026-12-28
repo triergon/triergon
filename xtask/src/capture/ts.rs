@@ -43,10 +43,6 @@ fn range(data: &[u8], start: usize, end: usize) -> &[u8] {
     &data[start.min(data.len())..end.min(data.len())]
 }
 
-fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// A 33-bit PES timestamp.
 fn timestamp(b: &[u8]) -> Result<i64, String> {
     let v = |i| at(b, i).map(i64::from);
@@ -115,7 +111,7 @@ pub fn parse(data: &[u8], pmt_pid: u16) -> Result<Facts, String> {
                     (usize::from(at(section, 1)? & 0x0F) << 8) | usize::from(at(section, 2)?);
                 facts.tables.push(Table {
                     pid,
-                    section: hex(range(section, 0, 3 + length)),
+                    section: crate::files::hex(range(section, 0, 3 + length)),
                     pes_index: facts.pes.len(),
                 });
             }

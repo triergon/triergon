@@ -4,14 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use crate::harness::linux::file_sha;
-use crate::isobmff_bench::{strings, text};
-use crate::json::{self, Value};
+use crate::corpus::Paths;
+use crate::fixtures::bmff::{boxes, find, locate, number, patch_marker};
+use crate::fixtures::{Input, Rows, Writer};
+use crate::isobmff_bench::strings;
+use crate::json::Value;
 
 type R<T> = Result<T, String>;
 
 const TRACK: &str = "harness/features/mov-track-seek";
 const SOURCE: &str = "harness/features/isobmff-source-seek";
+const CONTROLS: &str = ".research/isobmff-seek-controls";
 const TESTS: &str = "crates/isobmff/tests/fixtures";
 const MAX_LOOKUPS: usize = 64;
 const PLAIN_AND_INDEX: &[&str] = &[
@@ -63,63 +66,55 @@ const SOURCE_TABLES: &[&str] = &[
     "r-elst-v1.mov",
 ];
 
-#[derive(Clone, PartialOrd, Ord, PartialEq, Eq)]
-struct Input {
-    file: String,
-    sha: String,
-}
-
 #[derive(Default)]
 struct Cases {
-    rows: Vec<Value>,
+    rows: Rows,
     seen: BTreeSet<(String, Vec<String>)>,
 }
 
 impl Cases {
     fn add(&mut self, input: &Input, id: &str, profile: &str, args: Vec<String>) {
-        if self.seen.insert((input.sha.clone(), args.clone())) {
-            self.rows.push(Value::object([
-                ("id", Value::str(id)),
-                ("profile", Value::str(profile)),
-                ("file", Value::str(&input.file)),
-                ("sha256", Value::str(&input.sha)),
-                ("rights", Value::str("authored-synthetic")),
-                ("arguments", Value::strings(args)),
-            ]));
+        if self.seen.insert((input.sha256.clone(), args.clone())) {
+            self.rows.case(input, id, profile, args);
         }
-    }
-
-    fn save(self, out: &Path, path: &str) -> R<()> {
-        let dir = out.join(path);
-        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-        json::write(
-            &dir.join("corpus.json"),
-            &Value::object([
-                ("schema", Value::int(1)),
-                ("directory", Value::str(".")),
-                ("cases", Value::Array(self.rows)),
-            ]),
-        )
     }
 }
 
-pub(super) fn author(root: &Path, out: &Path) -> R<()> {
-    let listing = json::read(&root.join("harness/features/isobmff-seek/corpus.json"))?;
+pub(crate) fn author(root: &Path, out: &Path) -> R<()> {
+    let [track, source] = rows(root, out)?;
+    for (directory, rows) in [(TRACK, track), (SOURCE, source)] {
+        rows.draft(&out.join(directory).join("corpus.json"), ".")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn manifest(paths: &Paths, id: &str) -> R<Value> {
+    let [track, source] = rows(&paths.root, &paths.out)?;
+    Ok(if id == "mov-track-seek" {
+        track
+    } else {
+        source
+    }
+    .manifest("."))
+}
+
+fn rows(root: &Path, out: &Path) -> R<[Rows; 2]> {
+    let (listing, _) = crate::harness::manifest::read(
+        root,
+        &root.join("harness/features/isobmff-seek/corpus.json"),
+    )?;
     let mut seek = Cases::default();
     let mut source = Cases::default();
     let mut existing = BTreeMap::new();
-    for row in listing
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("seek cases absent")?
-    {
+    for row in listing.list("cases")? {
         let entry = row.get("input").ok_or("seek input absent")?;
-        let input = Input {
-            file: format!("{}/{}", text(entry, "directory")?, text(entry, "path")?),
-            sha: text(entry, "sha256")?.into(),
-        };
-        let id = text(row, "id")?;
-        let label = text(row, "case")?
+        let input = Input::authored(
+            format!("{}/{}", entry.text("directory")?, entry.text("path")?),
+            entry.text("sha256")?,
+        );
+        let id = row.text("id")?;
+        let label = row
+            .text("case")?
             .rsplit_once("-t")
             .ok_or("missing seek label")?
             .0;
@@ -158,7 +153,7 @@ pub(super) fn author(root: &Path, out: &Path) -> R<()> {
             if !seek
                 .seen
                 .iter()
-                .any(|(sha, args)| *sha == input.sha && args[0] == track.id.to_string())
+                .any(|(sha, args)| *sha == input.sha256 && args[0] == track.id.to_string())
             {
                 add_track(&mut seek, &input, &label, track, false);
             }
@@ -170,10 +165,7 @@ pub(super) fn author(root: &Path, out: &Path) -> R<()> {
 
     for name in PLAIN_AND_INDEX {
         let file = format!("{TESTS}/{name}");
-        let input = Input {
-            sha: file_sha(&root.join(&file))?,
-            file,
-        };
+        let input = Input::committed(root, &file)?;
         let data = read(root, &input.file)?;
         let layout = layout(&data)?.ok_or_else(|| format!("{name}: no movie box"))?;
         let label = name.split('.').next().ok_or("missing fixture label")?;
@@ -194,9 +186,16 @@ pub(super) fn author(root: &Path, out: &Path) -> R<()> {
         };
         add_track(&mut seek, &input, label, &track, true);
     }
-    tied_composition(root, out, &mut source)?;
-    seek.save(out, TRACK)?;
-    source.save(out, SOURCE)
+    let (input, composition) = tied_composition(root, out)?;
+    for track in &composition.tracks {
+        add_lookup(
+            &mut source,
+            &input,
+            &format!("tied-composition-t{}", track.id),
+            track,
+        );
+    }
+    Ok([seek.rows, source.rows])
 }
 
 fn add_track(cases: &mut Cases, input: &Input, label: &str, track: &Track, tiny: bool) {
@@ -440,99 +439,41 @@ fn read(root: &Path, file: &str) -> R<Vec<u8>> {
     fs::read(root.join(file)).map_err(|err| format!("{file}: {err}"))
 }
 
-fn tied_composition(root: &Path, out: &Path, cases: &mut Cases) -> R<()> {
+pub(crate) fn generate_controls(paths: &Paths) -> R<String> {
+    let count = variants(&paths.root, &paths.out)?.len();
+    tied_composition(&paths.root, &paths.out)?;
+    Ok(format!("Generated {} ISO BMFF seek controls", count + 1))
+}
+
+fn tied_composition(root: &Path, out: &Path) -> R<(Input, Layout)> {
     let mut data = read(root, &format!("{TESTS}/r-ctts-v0.mov"))?;
     // Samples one and two both present at tick 1000 after this offset change.
-    patch(&mut data, b"ctts", 12, &1000_u32.to_be_bytes())?;
+    patch_marker(&mut data, b"ctts", 12, &1000_u32.to_be_bytes())?;
     let layout = layout(&data)?.ok_or("missing composition variant movie")?;
-    let file = format!("{SOURCE}/fixtures/tied-composition.mov");
-    let path = out.join(&file);
-    let dir = path
-        .parent()
-        .ok_or("missing composition fixture directory")?;
-    fs::create_dir_all(dir).map_err(|err| err.to_string())?;
-    fs::write(&path, data).map_err(|err| err.to_string())?;
-    let input = Input {
-        file,
-        sha: file_sha(&path)?,
-    };
-    for track in &layout.tracks {
-        add_lookup(
-            cases,
-            &input,
-            &format!("tied-composition-t{}", track.id),
-            track,
-        );
-    }
-    Ok(())
+    Ok((write_control(out, "tied-composition", &data)?, layout))
 }
 
-fn number(data: &[u8], at: usize) -> R<u32> {
-    let word = data.get(at..at + 4).ok_or("short ISO BMFF word")?;
-    Ok(u32::from_be_bytes(
-        word.try_into().map_err(|_| "short ISO BMFF word")?,
-    ))
-}
-
-type BoxSlice<'a> = ([u8; 4], &'a [u8]);
-
-fn boxes(mut data: &[u8]) -> R<Vec<BoxSlice<'_>>> {
-    let mut boxes = Vec::new();
-    while !data.is_empty() {
-        let size = number(data, 0)?;
-        let kind = data.get(4..8).ok_or("short ISO BMFF box header")?;
-        let (size, header) = match size {
-            0 => (data.len(), 8),
-            1 => {
-                let size = (u64::from(number(data, 8)?) << 32) | u64::from(number(data, 12)?);
-                (usize::try_from(size).map_err(|_| "box size overflow")?, 16)
-            }
-            size => (size as usize, 8),
-        };
-        let payload = data
-            .get(header..size)
-            .ok_or("invalid ISO BMFF box length")?;
-        boxes.push((
-            kind.try_into().map_err(|_| "short ISO BMFF box kind")?,
-            payload,
-        ));
-        data = &data[size..];
-    }
-    Ok(boxes)
-}
-
-fn find<'a>(boxes: &[BoxSlice<'a>], kind: &[u8; 4]) -> Option<&'a [u8]> {
-    boxes
-        .iter()
-        .find(|(tag, _)| tag == kind)
-        .map(|(_, data)| *data)
-}
-
-fn locate<'a>(mut data: &'a [u8], path: &[[u8; 4]]) -> R<&'a [u8]> {
-    for kind in path {
-        data = find(&boxes(data)?, kind)
-            .ok_or_else(|| format!("missing {}", String::from_utf8_lossy(kind)))?;
-    }
-    Ok(data)
+fn write_control(out: &Path, label: &str, data: &[u8]) -> R<Input> {
+    let directory = out.join(CONTROLS);
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    Writer::new(directory, CONTROLS).write(&format!("{label}.mov"), data)
 }
 
 fn variants(root: &Path, out: &Path) -> R<Vec<(Input, &'static str)>> {
-    let dir = out.join(TRACK).join("fixtures");
-    fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     let end = read(root, &format!("{TESTS}/r-end-co64.mov"))?;
     let front = read(root, &format!("{TESTS}/r-front-stco.mov"))?;
     let mut overflow = end.clone();
-    patch(
+    patch_marker(
         &mut overflow,
         b"co64",
         24,
         &(u64::MAX - 0x1000).to_be_bytes(),
     )?;
-    patch(&mut overflow, b"stsz", 32, &u32::MAX.to_be_bytes())?;
+    patch_marker(&mut overflow, b"stsz", 32, &u32::MAX.to_be_bytes())?;
     let mut position = end;
-    patch(&mut position, b"co64", 24, &(1_u64 << 63).to_be_bytes())?;
+    patch_marker(&mut position, b"co64", 24, &(1_u64 << 63).to_be_bytes())?;
     let mut size = front;
-    patch(&mut size, b"stsz", 32, &(1_u32 << 29).to_be_bytes())?;
+    patch_marker(&mut size, b"stsz", 32, &(1_u32 << 29).to_be_bytes())?;
     let mut null = read(root, &format!("{TESTS}/f-tfdt64.mp4"))?;
     let offsets: Vec<_> = null
         .windows(4)
@@ -549,29 +490,6 @@ fn variants(root: &Path, out: &Path) -> R<Vec<(Input, &'static str)>> {
         ("null-index-clock", null),
     ]
     .into_iter()
-    .map(|(label, bytes)| {
-        let file = format!("{TRACK}/fixtures/{label}.mov");
-        let path = out.join(&file);
-        fs::write(&path, bytes).map_err(|err| err.to_string())?;
-        Ok((
-            Input {
-                file,
-                sha: file_sha(&path)?,
-            },
-            label,
-        ))
-    })
+    .map(|(label, bytes)| Ok((write_control(out, label, &bytes)?, label)))
     .collect()
-}
-
-fn patch(data: &mut [u8], kind: &[u8; 4], offset: usize, value: &[u8]) -> R<()> {
-    let tag = data
-        .windows(4)
-        .position(|bytes| bytes == kind)
-        .ok_or("missing variant box")?;
-    let at = tag + 4 + offset;
-    data.get_mut(at..at + value.len())
-        .ok_or("short variant table")?
-        .copy_from_slice(value);
-    Ok(())
 }

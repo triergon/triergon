@@ -17,8 +17,8 @@
   "minimum_pairs": 30,
   "confidence": 0.95,
   "open_unmeasured": [
-    {"bound": "runtime", "cases": ["ebml-over-box", "ordinary-box", "caller-box", "other-box", "ogg-or-box", "ogg-other-version", "both-grids", "ts-first-mismatch", "ts-second-mismatch", "ts-third-mismatch", "m2ts-first-mismatch", "m2ts-second-mismatch", "m2ts-third-mismatch", "neither-grid"], "cause": "The oracle applies caller-defined signature and tie policies that the reference probes do not expose."},
-    {"bound": "heap", "cases": ["ebml-over-box", "ordinary-box", "caller-box", "other-box", "ogg-or-box", "ogg-other-version", "both-grids", "ts-first-mismatch", "ts-second-mismatch", "ts-third-mismatch", "m2ts-first-mismatch", "m2ts-second-mismatch", "m2ts-third-mismatch", "neither-grid"], "cause": "The oracle applies caller-defined signature and tie policies that the reference probes do not expose."},
-    {"bound": "total_rss", "cases": ["ebml-over-box", "ordinary-box", "caller-box", "other-box", "ogg-or-box", "ogg-other-version", "both-grids", "ts-first-mismatch", "ts-second-mismatch", "ts-third-mismatch", "m2ts-first-mismatch", "m2ts-second-mismatch", "m2ts-third-mismatch", "neither-grid"], "cause": "The oracle applies caller-defined signature and tie policies that the reference probes do not expose."}
+    {"bound": "runtime", "cause": "The oracle applies caller-defined signature and tie policies that the reference probes do not expose."},
+    {"bound": "heap", "cause": "The oracle applies caller-defined signature and tie policies that the reference probes do not expose."},
+    {"bound": "total_rss", "cause": "The oracle applies caller-defined signature and tie policies that the reference probes do not expose."}
   ]
 }

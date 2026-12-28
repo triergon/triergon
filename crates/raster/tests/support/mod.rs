@@ -160,8 +160,7 @@ pub fn exercise(source: &Source, rng: &mut Rng, limits: Limits, work: u64) {
     let m = matrix(rng);
     let _ = outline.transform_into(&m, Projection::Affine, &mut moved);
     let _ = outline.transform_into(&m, Projection::Perspective, &mut moved);
-    let mut rotated = Outline::new(&budget);
-    if rotated.copy_from(&outline).is_ok() {
+    if let Ok(mut rotated) = outline.try_clone() {
         let _ = rotated.rotate_90(Vector::new(
             rng.signed(1 << 29) as i32,
             rng.signed(1 << 29) as i32,

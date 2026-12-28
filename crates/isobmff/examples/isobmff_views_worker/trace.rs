@@ -9,7 +9,7 @@ use triergon_isobmff::{
     BuildStatus, CursorStatus, Limits, Next,
     boxes::{BoxHeader, BoxView, HeaderRead},
     compat::mov::{
-        packets::{DemuxProfile, DemuxTrack, PacketCursor, PacketLimits},
+        packets::{DemuxTrack, PacketCursor, PacketLimits},
         recovery::{
             DescriptionContext, DescriptionRead, DescriptionRecoveryBuilder,
             DescriptionRecoveryTable, RecoveryTrackHeader,
@@ -17,20 +17,14 @@ use triergon_isobmff::{
     },
     index::{SegmentIndex, TrackFragmentRandomAccess},
     movie::EntryLayout,
-    open::{MovieOpen, OpenLimits, OpenStep},
+    open::{OpenLimits, OpenStep},
     reference_trace::mov::{
         diagnostics::{DiagnosticKind, PrivateDiagnosticJob},
-        fragment_clock::{FragmentClockProfile, check_signed_decode_runs},
-        operation::{InitialOperationJob, RejectedPacketSeekProfile},
-        receiver::{ReceiverClockProfile, ReceiverPacketTimes},
-        sample_entry::{
-            PrivateCatalogueProfile, PrivateConfigurationJob, SampleEntryHeaderJob,
-            SampleEntryHeaderProfile,
-        },
-        transport::{
-            RootWalkAccess, RootWalkTransportBuilder, RootWalkTransportModel,
-            RootWalkTransportProfile,
-        },
+        fragment_clock::check_signed_decode_runs,
+        operation::InitialOperationJob,
+        receiver::ReceiverPacketTimes,
+        sample_entry::{PrivateConfigurationJob, SampleEntryHeaderJob},
+        transport::{RootWalkAccess, RootWalkTransportBuilder, RootWalkTransportModel},
     },
     table::SampleTableBuilder,
 };
@@ -114,7 +108,8 @@ fn complete(result: Result<()>, out: &mut Output<'_, '_>) -> std::result::Result
             | Error::Unsupported(_)
             | Error::Truncated
             | Error::Overflow
-            | Error::Limit { .. }),
+            | Error::Limit { .. }
+            | Error::Policy(_)),
         ) => {
             if out.trace.is_some() {
                 eprintln!("{error:?}");
@@ -376,12 +371,8 @@ impl RawMovie {
                 out.result(result.demux_open_result.map_or(0, i64::from))
             }
             Model::Header => {
-                let mut header = SampleEntryHeaderJob::new(
-                    description,
-                    EntryLayout::Visual,
-                    limits,
-                    SampleEntryHeaderProfile,
-                )?;
+                let mut header =
+                    SampleEntryHeaderJob::new(description, EntryLayout::Visual, limits)?;
                 while header.poll(&mut WorkBudget::new(quantum), &cancel)? == BuildStatus::Yield {}
                 let result = header.try_finish(&cancel)?;
                 let code = result.demux_open_result().map_or(0, i64::from);
@@ -407,13 +398,8 @@ impl RawMovie {
         cancel: &AtomicBool,
         out: &mut Output<'_, '_>,
     ) -> Result<()> {
-        let mut job = PrivateConfigurationJob::new(
-            description,
-            &self.pool,
-            MAX_PACKET,
-            Limits::default(),
-            PrivateCatalogueProfile,
-        )?;
+        let mut job =
+            PrivateConfigurationJob::new(description, &self.pool, MAX_PACKET, Limits::default())?;
         while job.poll(&mut WorkBudget::new(quantum), cancel)? == BuildStatus::Yield {}
         let result = job.try_finish(cancel)?;
         let code = result.source().demux_open_result().map_or(0, i64::from);
@@ -441,7 +427,6 @@ impl RawMovie {
                 physical_length: self.size,
                 custom_read_maximum: window,
             },
-            RootWalkTransportProfile,
         )?;
         match model {
             Model::Transport(rewind) => builder = builder.with_fixed_rewind(rewind)?,
@@ -476,7 +461,6 @@ impl RawMovie {
             &input,
             limits,
             MAX_PACKET,
-            RejectedPacketSeekProfile,
         )?;
         while job.poll(&mut input, &mut WorkBudget::new(quantum), cancel)? == BuildStatus::Yield {}
         let first = job.try_finish(&mut input, cancel)?;
@@ -485,14 +469,8 @@ impl RawMovie {
         }
         // The rejection job leaves available packets and forward-discard EOF to
         // the root-walk packet cursor. It does not synthesize a return code for them.
-        let mut cursor = table.root_walk_packet_cursor(
-            &self.pool,
-            &track,
-            &self.media,
-            limits,
-            transport,
-            RootWalkTransportProfile,
-        )?;
+        let mut cursor =
+            table.root_walk_packet_cursor(&self.pool, &track, &self.media, limits, transport)?;
         loop {
             match cursor.poll(&mut WorkBudget::new(quantum), cancel)? {
                 CursorStatus::Yield => (),
@@ -544,7 +522,8 @@ fn receiver(input: &[u8], window: usize, quantum: u64, out: &mut Output<'_, '_>)
     let pool = Budget::new(32 << 20)?;
     let cancel = AtomicBool::new(false);
     let mut reader = input_cursor(&pool, input.len() as u64, window)?;
-    let mut open = MovieOpen::new_recovery(&reader, OpenLimits::default())?;
+    let mut open =
+        triergon_isobmff::compat::mov::recovery::open_movie(&reader, OpenLimits::default())?;
     let movie = loop {
         match open.advance(&mut reader, &mut WorkBudget::new(quantum), &cancel)? {
             OpenStep::Ready => break open.finish(&reader)?,
@@ -564,7 +543,7 @@ fn receiver(input: &[u8], window: usize, quantum: u64, out: &mut Output<'_, '_>)
         }
     };
     for track in movie.tracks() {
-        match check_signed_decode_runs(track.fragments(), FragmentClockProfile) {
+        match check_signed_decode_runs(track.fragments()) {
             Ok(()) => (),
             Err(Error::Invalid(_)) => return out.result(INVALID_DATA),
             Err(error) => return Err(error),
@@ -584,20 +563,15 @@ fn receiver(input: &[u8], window: usize, quantum: u64, out: &mut Output<'_, '_>)
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut cursor = PacketCursor::new_complete_source(
-        &pool,
-        &tracks,
-        movie.media(),
-        PacketLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )?;
+    let mut cursor =
+        PacketCursor::new_complete_source(&pool, &tracks, movie.media(), PacketLimits::default())?;
     loop {
         match cursor.poll(&mut WorkBudget::new(quantum), &cancel)? {
             CursorStatus::Yield => (),
             CursorStatus::End => return out.result(EOF),
             CursorStatus::Ready => {
                 let row = cursor.take_occurrence()?;
-                let times = ReceiverPacketTimes::from_demux(&row.demux, ReceiverClockProfile)?;
+                let times = ReceiverPacketTimes::from_demux(&row.demux)?;
                 out.row(
                     1,
                     &[

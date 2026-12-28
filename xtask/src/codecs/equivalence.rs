@@ -138,8 +138,7 @@ pub fn finish(
     summary: &str,
     compare: Option<&Path>,
 ) -> Result<i32, String> {
-    fs::write(output, json::to_python(&record, Some(1)) + "\n")
-        .map_err(|e| format!("{}: {e}", output.display()))?;
+    crate::files::write(output, json::to_python(&record, Some(1)) + "\n")?;
     println!("{summary}");
     let Some(compare) = compare else {
         return Ok(0);
@@ -219,16 +218,12 @@ pub fn run(
     let mut jobs = Vec::new();
     for (codec, folders) in DECODERS {
         let example = format!("decode_{}", if codec == "dca" { "dts" } else { codec });
-        cargo_build(
-            root,
-            &[
-                "--example",
-                &example,
-                "-p",
-                &format!("triergon-codec-{codec}"),
-            ],
-            true,
-        )?;
+        let package = format!("triergon-codec-{codec}");
+        let mut args = vec!["--example", &example, "-p", &package];
+        if matches!(codec, "h264" | "hevc") {
+            args.extend(["--features", "reference-trace"]);
+        }
+        cargo_build(root, &args, true)?;
         let copy = python::path(&examples.join(&example));
         for folder in folders {
             for vector in files(&suite.join(folder)) {
@@ -247,15 +242,9 @@ pub fn run(
         }
     }
     let workloads = json::read(&root.join("harness/codecs/workloads.json"))?;
-    for workload in workloads
-        .get("workloads")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for workload in json::items(&workloads, "workloads") {
         let field = |key: &str| {
-            workload
-                .get(key)
-                .and_then(Value::as_str)
+            json::string_field(workload, key)
                 .map(str::to_owned)
                 .ok_or_else(|| format!("workload without {key}"))
         };

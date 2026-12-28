@@ -126,8 +126,9 @@ impl Normalizer<'_, '_> {
         Self::next_char(buffer, 0)
     }
 
-    fn set_glyph(&self, info: &mut Info) {
-        info.normalized = self.glyph(info.glyph).unwrap_or(0);
+    fn next_mapped(&self, buffer: &mut Buffer) -> Result<()> {
+        let glyph = self.glyph(buffer.cur().glyph).unwrap_or(0);
+        Self::next_char(buffer, glyph)
     }
 
     /// A cluster with variation selectors: a base with a selector becomes the
@@ -136,10 +137,7 @@ impl Normalizer<'_, '_> {
         while buffer.idx + 1 < end {
             let next = buffer.infos()[buffer.idx + 1].glyph;
             if !is_variation_selector(next) {
-                let mut info = *buffer.cur();
-                self.set_glyph(&mut info);
-                *buffer.cur_mut() = info;
-                buffer.next_glyph()?;
+                self.next_mapped(buffer)?;
                 continue;
             }
             let base = buffer.cur().glyph;
@@ -147,31 +145,19 @@ impl Normalizer<'_, '_> {
                 buffer.cur_mut().normalized = glyph;
                 buffer.replace_glyphs(2, &[base])?;
             } else {
-                let mut info = *buffer.cur();
-                self.set_glyph(&mut info);
-                *buffer.cur_mut() = info;
-                buffer.next_glyph()?;
+                self.next_mapped(buffer)?;
                 buffer.scratch.variation_selector_fallback = true;
                 let cur = buffer.cur_mut();
                 cur.unicode.set_category(unicode::GeneralCategory::Format);
                 cur.unicode.set(CharFlag::VariationSelector, true);
-                let mut info = *buffer.cur();
-                self.set_glyph(&mut info);
-                *buffer.cur_mut() = info;
-                buffer.next_glyph()?;
+                self.next_mapped(buffer)?;
             }
             while buffer.idx < end && is_variation_selector(buffer.cur().glyph) {
-                let mut info = *buffer.cur();
-                self.set_glyph(&mut info);
-                *buffer.cur_mut() = info;
-                buffer.next_glyph()?;
+                self.next_mapped(buffer)?;
             }
         }
         if buffer.idx < end {
-            let mut info = *buffer.cur();
-            self.set_glyph(&mut info);
-            *buffer.cur_mut() = info;
-            buffer.next_glyph()?;
+            self.next_mapped(buffer)?;
         }
         Ok(())
     }
@@ -232,6 +218,7 @@ pub(crate) fn normalize(plan: &Plan, buffer: &mut Buffer, font: &Scaled<'_>) -> 
     let mut all_simple = true;
     buffer.clear_output();
     let count = buffer.len();
+    buffer.charge(count)?;
     loop {
         // Characters up to the last base before a mark map directly when the font
         // has them.
@@ -242,7 +229,6 @@ pub(crate) fn normalize(plan: &Plan, buffer: &mut Buffer, font: &Scaled<'_>) -> 
         if end < count {
             end -= 1;
         }
-        buffer.charge(end - buffer.idx)?;
         while short_circuit && buffer.idx < end {
             let Some(glyph) = n.glyph(buffer.cur().glyph) else {
                 break;

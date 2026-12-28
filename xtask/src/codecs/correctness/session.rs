@@ -33,15 +33,13 @@ pub(in crate::codecs) fn registered_refusals(
         .as_array()
         .ok_or("open_unimplemented must be an array")?
     {
-        if group.get("kind").and_then(Value::as_str)
+        if crate::json::string_field(group, "kind")
             == Some(crate::codecs::summary::VIDEO_REFUSAL_KIND)
         {
             continue;
         }
         let line = |key| {
-            group
-                .get(key)
-                .and_then(Value::as_str)
+            crate::json::string_field(group, key)
                 .filter(|value| !value.trim().is_empty() && !value.contains('\n'))
                 .ok_or_else(|| format!("registered session refusal needs {key}"))
         };
@@ -55,14 +53,10 @@ pub(in crate::codecs) fn registered_refusals(
             .filter(|cases| !cases.is_empty())
             .ok_or("registered session refusal needs cases")?;
         for case in cases {
-            let id = case
-                .get("id")
-                .and_then(Value::as_str)
+            let id = crate::json::string_field(case, "id")
                 .filter(|id| id.starts_with("session-h264:") || id.starts_with("session-hevc:"))
                 .ok_or("registered refusal needs a video session case")?;
-            let sha256 = case
-                .get("sha256")
-                .and_then(Value::as_str)
+            let sha256 = crate::json::string_field(case, "sha256")
                 .filter(|sha| {
                     sha.len() == 64
                         && sha
@@ -111,15 +105,15 @@ impl RegisteredRefusal<'_> {
     pub(in crate::codecs) fn matches(&self, row: &Value, decoder: &Value, output: &Value) -> bool {
         let number =
             |section: &Value, key, expected| section.get(key) == Some(&Value::int(expected));
-        row.get("sha256").and_then(Value::as_str) == Some(self.sha256)
+        crate::json::string_field(row, "sha256") == Some(self.sha256)
             && !row.get("open_case").is_some_and(Value::truthy)
-            && decoder.get("status").and_then(Value::as_str) == Some("fail")
+            && crate::json::string_field(decoder, "status") == Some("fail")
             && number(decoder, "ours_blocks", self.candidate)
             && self
                 .reference
                 .is_none_or(|reference| number(decoder, "reference_frames", reference))
             && number(decoder, "first_difference", self.candidate)
-            && output.get("status").and_then(Value::as_str) == Some("failed-exit")
+            && crate::json::string_field(output, "status") == Some("failed-exit")
             && number(output, "pictures_ours", self.candidate)
             && self
                 .reference
@@ -129,9 +123,7 @@ impl RegisteredRefusal<'_> {
             && number(output, "reference_rc", 0)
             && number(output, "ours_partial_bytes", 0)
             && number(output, "reference_partial_bytes", 0)
-            && output
-                .get("ours_stderr_tail")
-                .and_then(Value::as_str)
+            && crate::json::string_field(output, "ours_stderr_tail")
                 .and_then(|tail| tail.lines().last())
                 == Some(format!("Error: Unsupported({:?})", self.detail).as_str())
     }
@@ -187,13 +179,10 @@ pub(super) fn lane(base: &str) -> Option<&'static str> {
 }
 
 pub(super) fn base(lane: &str, vector: &Value) -> Result<String, String> {
-    if let Some(base) = vector.get("base_lane").and_then(Value::as_str) {
+    if let Some(base) = crate::json::string_field(vector, "base_lane") {
         return Ok(base.to_owned());
     }
-    let base = vector
-        .get("lane")
-        .and_then(Value::as_str)
-        .ok_or("no vector lane")?;
+    let base = vector.text("lane")?;
     if self::lane(base) != Some(lane) {
         return Err(format!("{lane}: no session media lane for {base}"));
     }
@@ -254,11 +243,7 @@ fn metadata(
         .and_then(|(n, d)| Some((n.parse::<i128>().ok()?, d.parse::<i128>().ok()?)))
         .filter(|&(n, d)| n > 0 && d > 0)
         .ok_or_else(|| format!("ffprobe {rows} returned no valid time base"))?;
-    let rows = doc
-        .get(rows)
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-        .to_vec();
+    let rows = crate::json::items(&doc, rows).to_vec();
     Ok((rows, base))
 }
 
@@ -298,6 +283,9 @@ pub(super) fn args(
         "--form".into(),
         form.into(),
     ];
+    if matches!(lane, "ac3" | "eac3" | "dts" | "mp3" | "opus") {
+        args.extend(["--audio-policy".into(), "reference".into()]);
+    }
     if video(lane) || lane == "dts" {
         let (packets, base) = metadata(a, path, lane, "packets")?;
         let mut text = String::new();
@@ -326,7 +314,7 @@ pub(super) fn args(
 
 pub(super) fn append_options(args: &mut Vec<String>, vector: &Value) {
     for (field, option) in [("on_refusal", "--on-refusal"), ("reset_at", "--reset-at")] {
-        if let Some(value) = vector.get(field).and_then(Value::as_str) {
+        if let Some(value) = crate::json::string_field(vector, field) {
             args.extend([option.into(), value.into()]);
         }
     }
@@ -350,7 +338,7 @@ pub(super) fn reference_args(
     form: &str,
 ) -> Option<Vec<String>> {
     let reset = vector.get("reset_at")?.as_str()?;
-    let track_reset = vector.get("lane").and_then(Value::as_str) == Some("track-reset");
+    let track_reset = crate::json::string_field(vector, "lane") == Some("track-reset");
     let format = if video(lane) {
         lane
     } else if track_reset {
@@ -468,17 +456,12 @@ pub(super) fn video_timeline(
             .and_then(|_| output_rows("reference_timeline")),
     )?;
     if let Some(output) = output
-        && output.get("status").and_then(Value::as_str) == Some("reference-produced-nothing")
+        && crate::json::string_field(output, "status") == Some("reference-produced-nothing")
         && clock.get("reference_frames").and_then(python::int) == Some(0)
-        && output
-            .get("ours_stderr_tail")
-            .and_then(Value::as_str)
-            .is_some_and(|error| {
-                error.contains("Error: Unsupported(") || error.contains("Error: Invalid(")
-            })
-        && output
-            .get("reference_stderr_tail")
-            .and_then(Value::as_str)
+        && crate::json::string_field(output, "ours_stderr_tail").is_some_and(|error| {
+            error.contains("Error: Unsupported(") || error.contains("Error: Invalid(")
+        })
+        && crate::json::string_field(output, "reference_stderr_tail")
             .is_some_and(|error| !error.is_empty())
     {
         return Ok(Value::object([

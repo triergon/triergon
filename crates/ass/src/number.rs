@@ -8,7 +8,18 @@
 //! nothing converted).
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use crate::scan::{is_blank, is_space, starts_with_ignore_case};
+use crate::scan::{is_space, skip_while, starts_with_ignore_case, trim_start};
+
+fn take_sign(s: &[u8], at: &mut usize) -> bool {
+    let sign = s.get(*at);
+    *at += usize::from(matches!(sign, Some(b'-' | b'+')));
+    sign == Some(&b'-')
+}
+
+fn signed_prefix(s: &[u8]) -> (bool, usize) {
+    let mut at = s.iter().position(|&c| !is_space(c)).unwrap_or(s.len());
+    (take_sign(s, &mut at), at)
+}
 
 /// An optionally signed decimal mantissa of at most 18 significant digits and
 /// an optional exponent, scaled by the product of binary powers of ten taken
@@ -35,11 +46,7 @@ pub(crate) fn strtod(s: &[u8]) -> (f64, usize) {
     };
 
     let byte = |i: usize| s.get(i).copied().unwrap_or(0);
-    let mut at = s.iter().position(|&c| !is_space(c)).unwrap_or(s.len());
-    let negative = byte(at) == b'-';
-    if matches!(byte(at), b'-' | b'+') {
-        at += 1;
-    }
+    let (negative, mut at) = signed_prefix(s);
     let apply_sign = |value: f64| if negative { -value } else { value };
 
     // The mantissa: digits with at most one point.
@@ -85,10 +92,7 @@ pub(crate) fn strtod(s: &[u8]) -> (f64, usize) {
     let mut exponent = fraction_exponent;
     if matches!(byte(at), b'e' | b'E') {
         at += 1;
-        let written_negative = byte(at) == b'-';
-        if matches!(byte(at), b'-' | b'+') {
-            at += 1;
-        }
+        let written_negative = take_sign(s, &mut at);
         let limit = if written_negative == fraction_negative {
             MAX_EXPONENT.saturating_sub(fraction_exponent) / 10
         } else {
@@ -143,11 +147,7 @@ pub(crate) fn strtod(s: &[u8]) -> (f64, usize) {
 /// `i64` range.
 pub(crate) fn strtoll(s: &[u8], base: u32) -> (i64, usize) {
     let byte = |i: usize| s.get(i).copied().unwrap_or(0);
-    let mut at = s.iter().position(|&c| !is_space(c)).unwrap_or(s.len());
-    let negative = byte(at) == b'-';
-    if matches!(byte(at), b'-' | b'+') {
-        at += 1;
-    }
+    let (negative, mut at) = signed_prefix(s);
     if base == 16
         && byte(at) == b'0'
         && matches!(byte(at + 1), b'x' | b'X')
@@ -195,11 +195,10 @@ pub(crate) fn header_int(s: &[u8]) -> i32 {
     } else {
         (10, s)
     };
-    let mut s = &s[s.iter().position(|&c| !is_blank(c)).unwrap_or(s.len())..];
-    let negative = s.first() == Some(&b'-');
-    if matches!(s.first(), Some(b'-' | b'+')) {
-        s = &s[1..];
-    }
+    let s = trim_start(s);
+    let mut start = 0;
+    let negative = take_sign(s, &mut start);
+    let mut s = &s[start..];
     if base == 16 && starts_with_ignore_case(s, b"0x") {
         s = &s[2..];
     }
@@ -216,7 +215,7 @@ pub(crate) fn header_int(s: &[u8]) -> i32 {
 
 /// A header boolean: `yes` in any case, or a positive integer.
 pub(crate) fn header_bool(s: &[u8]) -> bool {
-    let s = &s[s.iter().position(|&c| !is_blank(c)).unwrap_or(s.len())..];
+    let s = trim_start(s);
     starts_with_ignore_case(s, b"yes") || crate::c_long::strtol(s).0 > 0
 }
 
@@ -243,15 +242,13 @@ pub(crate) fn scanf_int(s: &[u8]) -> Option<(i32, usize)> {
 /// The `[&H]` prefix of override colour and alpha arguments: any run of `&`
 /// and uppercase `H`, then `strtoll` in base 16, clamped to `i32`.
 pub(crate) fn hex_tag_value(s: &[u8]) -> i32 {
-    let start = s
-        .iter()
-        .position(|&c| c != b'&' && c != b'H')
-        .unwrap_or(s.len());
-    strtoi32(&s[start..], 16).0
+    strtoi32(skip_while(s, |c| c == b'&' || c == b'H'), 16).0
 }
 
 /// Truncation toward zero, with x86's result, `i32::MIN`, for NaN and values
-/// outside the range.
+/// outside the range. The two-argument times of `\t`, `\be`, karaoke durations
+/// and animated colours and alphas convert this way; the crate's other
+/// conversions saturate (`as i32`).
 pub(crate) fn dtoi32(value: f64) -> i32 {
     if value.is_nan() || value <= f64::from(i32::MIN) || value >= f64::from(i32::MAX) + 1.0 {
         i32::MIN

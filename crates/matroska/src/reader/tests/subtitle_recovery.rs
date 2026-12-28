@@ -112,27 +112,23 @@ impl Driver {
         }
         panic!("no bounded source recovery transition");
     }
-    fn seek_receipt(&mut self) -> SeekReceipt {
+    fn next_non_metadata(&mut self) -> ReaderStep<Event> {
         for _ in 0..1_000_000 {
-            match self.step(false).unwrap() {
-                Step::NeedInput(_) => self.supply(),
-                Step::Yield | Step::Ready(Event::Envelope(_) | Event::Configuration(_)) => (),
-                Step::Ready(Event::Seek(receipt)) => return receipt,
-                other => panic!("invalid recovery seek publication: {other:?}"),
+            match self.step(false) {
+                Ok(Step::NeedInput(_)) => self.supply(),
+                Ok(Step::Yield | Step::Ready(Event::Envelope(_) | Event::Configuration(_))) => (),
+                outcome => return outcome,
             }
         }
-        panic!("bounded recovery did not publish receipt");
+        panic!("bounded recovery did not finish");
     }
-    fn prefix_packet(&mut self) -> TypedPacket {
-        for _ in 0..1_000_000 {
-            match self.step(false).unwrap() {
-                Step::NeedInput(_) => self.supply(),
-                Step::Yield | Step::Ready(Event::Envelope(_) | Event::Configuration(_)) => (),
-                Step::Ready(Event::Packet(packet)) => return packet,
-                other => panic!("actual subtitle prefix absent: {other:?}"),
-            }
-        }
-        panic!("bounded prefix packet did not arrive");
+
+    fn recovering(pool: &Budget) -> Self {
+        let mut driver = Self::new(pool, Limits::default());
+        driver.open();
+        driver.begin();
+        driver.reach_recovery();
+        driver
     }
 }
 
@@ -178,10 +174,7 @@ fn subtitle_recovery_work_zero_cancel_and_reset_keep_real_cursor_and_source_iden
 fn subtitle_recovery_external_pressure_retries_without_consuming_pending_input_or_losing_owner() {
     let pool = Budget::new(8 * 1024 * 1024).unwrap();
     let initial = pool.used();
-    let mut driver = Driver::new(&pool, Limits::default());
-    driver.open();
-    driver.begin();
-    driver.reach_recovery();
+    let mut driver = Driver::recovering(&pool);
     let held = pool.reserve(pool.available()).unwrap();
     let mut blocked = false;
     for _ in 0..100_000 {
@@ -211,9 +204,13 @@ fn subtitle_recovery_external_pressure_retries_without_consuming_pending_input_o
     assert_eq!(zero.spent(), 0);
     assert_eq!(request_fact(&driver.reader), before);
     drop(held);
-    let receipt = driver.seek_receipt();
+    let Step::Ready(Event::Seek(receipt)) = driver.next_non_metadata().unwrap() else {
+        panic!("missing recovery receipt");
+    };
     assert_eq!(receipt.actual_ns, 8_000_000_000);
-    let packet = driver.prefix_packet();
+    let Step::Ready(Event::Packet(packet)) = driver.next_non_metadata().unwrap() else {
+        panic!("missing subtitle prefix");
+    };
     assert_prefix(&packet);
     assert!(packet.packet.data.retained_capacity() >= packet.packet.data.len());
     drop(driver);
@@ -226,10 +223,7 @@ fn subtitle_recovery_external_pressure_retries_without_consuming_pending_input_o
 #[test]
 fn subtitle_recovery_whole_operation_limit_is_not_refilled_for_the_extra_scan() {
     let pool = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut observed = Driver::new(&pool, Limits::default());
-    observed.open();
-    observed.begin();
-    observed.reach_recovery();
+    let observed = Driver::recovering(&pool);
     // An independent count of real InputCursor advancement identifies work
     // already consumed by the validated original destination, not by a receipt.
     let used = observed.read_bytes;
@@ -242,19 +236,13 @@ fn subtitle_recovery_whole_operation_limit_is_not_refilled_for_the_extra_scan() 
     let mut driver = Driver::new(&pool, limits);
     driver.open();
     driver.begin();
-    let mut rejected = false;
-    for _ in 0..1_000_000 {
-        match driver.step(false) {
-            Ok(Step::NeedInput(_)) => driver.supply(),
-            Ok(Step::Yield | Step::Ready(Event::Envelope(_) | Event::Configuration(_))) => (),
-            Err(Error::Policy("operation read bytes")) => {
-                rejected = true;
-                break;
-            }
-            other => panic!("extra pass refilled its allowance or published a receipt: {other:?}"),
-        }
-    }
-    assert!(rejected);
+    assert!(matches!(
+        driver.next_non_metadata(),
+        Err(Error::Limit {
+            requested: 1,
+            maximum: 0
+        })
+    ));
     // Retain the existing one-byte exhausted-header detection position; this
     // does not permit another body, Cluster or phase to reset the allowance.
     assert!(driver.read_bytes <= used + 2);
@@ -263,10 +251,7 @@ fn subtitle_recovery_whole_operation_limit_is_not_refilled_for_the_extra_scan() 
 #[test]
 fn subtitle_recovery_transport_failure_stays_failure_before_any_receipt_or_packet() {
     let pool = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut driver = Driver::new(&pool, Limits::default());
-    driver.open();
-    driver.begin();
-    driver.reach_recovery();
+    let mut driver = Driver::recovering(&pool);
     let mut failed = false;
     for _ in 0..100_000 {
         match driver.step(false).unwrap() {

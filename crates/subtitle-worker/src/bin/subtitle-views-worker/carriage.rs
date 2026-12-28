@@ -11,9 +11,9 @@ use triergon_subtitles::reference_trace::carriage::{
     CallerClock, Discovery, DocumentInput, Limits, Operation as Read, ProgressKind, Session,
     Snapshot, Source, Status,
 };
-use triergon_subtitles::text::{Format, RawClock, Timing};
+use triergon_subtitles::text::Format;
 
-use super::text::{Records, packet_input};
+use super::text::{Records, packet_clock, packet_input, packet_timing};
 use triergon_harness_runner::Operation;
 
 pub(super) fn operation<'a>(
@@ -93,7 +93,7 @@ pub(super) fn operation<'a>(
 
 fn snapshot(pool: &Budget, source: Source, reader: Read) -> triergon::Result<Snapshot> {
     let mut session = Session::new(pool, Limits::default());
-    session.provide(&mut Some(source), reader)?;
+    session.provide(source, reader)?;
     let cancel = AtomicBool::new(false);
     loop {
         match session.poll(&mut WorkBudget::new(4096), &cancel)? {
@@ -193,7 +193,7 @@ fn packet_record(
 }
 
 fn container(records: &mut Records<'_, '_>, input: &[u8], pool: &Budget) -> Result<(), String> {
-    let Ok(mut reader) = triergon::open_blocking(Cursor::new(input), pool) else {
+    let Ok(mut reader) = triergon::open_seekable(Cursor::new(input), pool) else {
         return records.row(3, &[0, (-1_i64) as u64], &[]);
     };
     records.row(3, &[0, 0], &[])?;
@@ -222,34 +222,18 @@ fn container(records: &mut Records<'_, '_>, input: &[u8], pool: &Budget) -> Resu
                     .map_err(|error| error.to_string())?,
             );
         }
-        let mut base = packet.time_base();
-        let mut pts = packet.pts();
-        let mut dts = packet.dts();
-        let mut duration = packet.duration();
-        if let triergon::AnyReader::Matroska(mkv) = reader.reader() {
-            let scale = mkv.timestamp_scale_ns();
-            let n = i64::try_from(scale).map_err(|error| error.to_string())?;
-            base =
-                triergon::TimeBase::new(scale, 1_000_000_000).map_err(|error| error.to_string())?;
-            pts = pts.map(|ticks| ticks.div_euclid(n));
-            dts = dts.map(|ticks| ticks.div_euclid(n));
-            duration = duration.map(|ticks| ticks.div_euclid(n));
-        }
+        let packet_clock =
+            packet_clock(reader.reader(), &packet).map_err(|error| error.to_string())?;
         let clock = CallerClock {
-            numerator: i32::try_from(base.numerator()).map_err(|error| error.to_string())?,
-            denominator: i32::try_from(base.denominator()).map_err(|error| error.to_string())?,
-            pts,
-            dts,
-            duration,
+            numerator: i32::try_from(packet_clock.timebase.numerator())
+                .map_err(|error| error.to_string())?,
+            denominator: i32::try_from(packet_clock.timebase.denominator())
+                .map_err(|error| error.to_string())?,
+            pts: packet_clock.pts,
+            dts: packet_clock.dts,
+            duration: packet_clock.duration,
         };
-        source.timing = Timing::from_ticks(RawClock {
-            numerator: base.numerator(),
-            denominator: base.denominator(),
-            pts_ticks: pts.map(i128::from),
-            dts_ticks: dts.map(i128::from),
-            duration_ticks: duration.map(i128::from),
-        })
-        .map_err(|error| error.to_string())?;
+        source.timing = packet_timing(packet_clock).map_err(|error| error.to_string())?;
         let mut snapshot = snapshot(pool, Source::Sample(source), Read::Sample(clock))
             .map_err(|error| error.to_string())?;
         if let AnyPacket::Matroska(mkv) = &packet {

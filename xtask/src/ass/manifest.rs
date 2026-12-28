@@ -242,7 +242,7 @@ fn fixtures(root: &Path, directory: &str) -> R<Vec<(String, Vec<u8>)>> {
             .and_then(|n| n.to_str())
             .ok_or_else(|| format!("{}: not a UTF-8 name", path.display()))?
             .to_owned();
-        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = crate::files::read(&path)?;
         files.push((name, data));
     }
     files.sort();
@@ -349,7 +349,7 @@ fn settings_rows(root: &Path) -> R<Vec<Value>> {
     let mut rows = Vec::new();
     for name in SETTINGS_FIXTURES {
         let path = root.join(RENDER_FIXTURES).join(name);
-        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = crate::files::read(&path)?;
         for (variant, overrides) in RENDER_SETTINGS {
             rows.push(render_row(
                 name,
@@ -370,7 +370,7 @@ fn settings_rows(root: &Path) -> R<Vec<Value>> {
         }
     }
     let path = root.join(RENDER_FIXTURES).join(PLAY_EXAMPLE);
-    let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data = crate::files::read(&path)?;
     rows.push(render_row(
         PLAY_EXAMPLE,
         &data,
@@ -430,7 +430,6 @@ fn check_inputs(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{Operation, rows};
-    use crate::json::Value;
     use std::path::Path;
 
     #[test]
@@ -440,7 +439,7 @@ mod tests {
             rows(root, id)
                 .unwrap()
                 .iter()
-                .filter_map(|r| r.get("file").and_then(Value::as_str).map(str::to_owned))
+                .filter_map(|r| crate::json::string_field(r, "file").map(str::to_owned))
                 .collect()
         };
         let fixtures = std::fs::read_dir(root.join(super::FIXTURES))
@@ -457,7 +456,7 @@ mod tests {
         let profiles: Vec<String> = rows(root, "ass-parse-events")
             .unwrap()
             .iter()
-            .filter_map(|r| r.get("profile").and_then(Value::as_str).map(str::to_owned))
+            .filter_map(|r| crate::json::string_field(r, "profile").map(str::to_owned))
             .collect();
         assert!(profiles.iter().any(|p| p == "script") && profiles.iter().any(|p| p == "stream"));
         // Each per-target operation is ass-parse-host's alone.

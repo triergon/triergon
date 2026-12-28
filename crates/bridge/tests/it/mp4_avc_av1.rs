@@ -18,7 +18,7 @@ fn mp4_packets(v: &[Output]) -> Vec<&Mp4Packet> {
 }
 
 #[test]
-fn real_mp4_avc_packets_frame_as_annex_b_from_their_source_bytes() {
+fn mp4_avc_packets_frame_as_annex_b_from_their_source_bytes() {
     let raw = include_bytes!("../../../playback/tests/fixtures/mp4/encoded-avc-aac-front.mp4");
     let (mut p, b) = mp4(raw, View::Source, 7, 17).unwrap();
     let out = collect(&mut p, 17).unwrap();
@@ -42,7 +42,7 @@ fn real_mp4_avc_packets_frame_as_annex_b_from_their_source_bytes() {
 }
 
 #[test]
-fn av1_bridge_matches_delimiter_framing_from_real_mp4_and_webm_packets() {
+fn av1_bridge_matches_delimiter_framing_from_mp4_and_webm_packets() {
     use triergon_bridge::av1::{Av1BridgeSetup, Av1Input};
     use triergon_framing::{
         BuildStep,
@@ -106,7 +106,7 @@ fn av1_bridge_matches_delimiter_framing_from_real_mp4_and_webm_packets() {
             )
             .unwrap(),
         );
-        let mut mkv = Player::new(
+        let mut mkv = QueuedPlayer::new_queued(
             engine,
             selected.source,
             Selection::All,

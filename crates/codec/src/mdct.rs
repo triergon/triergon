@@ -39,18 +39,18 @@ fn mul(a: f32, b: f32, c: f32, d: f32) -> (f32, f32) {
 /// transforms of length `radix * span`. The twiddles `e^{-2πi qk / (radix span)}` for
 /// `1 <= q < radix` and `k < span` are stored `q` major in split real and imaginary
 /// parts, so a stage reads them as contiguous runs.
+// Keep the measured twiddle and loop-field order on 64-bit targets.
 #[derive(Debug)]
-#[repr(C)]
-struct Stage {
+#[cfg_attr(target_pointer_width = "64", repr(C))]
+struct StageData {
     re: BudgetVec<f32>,
     im: BudgetVec<f32>,
-    radix: usize,
     span: usize,
     /// Blocks of `radix * span` points in the transform.
     blocks: usize,
 }
 
-impl Stage {
+impl StageData {
     /// The twiddles of `q` (1 to `radix - 1`), real and imaginary.
     #[inline(always)]
     fn twiddles(&self, q: usize) -> (&[f32], &[f32]) {
@@ -60,6 +60,15 @@ impl Stage {
             &self.im[start..][..self.span],
         )
     }
+}
+
+/// A stage dispatches once to the butterfly for its radix.
+#[derive(Debug)]
+enum Stage {
+    Two(StageData),
+    Three(StageData),
+    Four(StageData),
+    Five(StageData),
 }
 
 /// Forward complex FFT, `Z[k] = sum_n z[n] e^{-2πi kn/L}`, by iterative mixed-radix
@@ -126,22 +135,23 @@ impl Fft {
             for ((r, i), a) in re.iter_mut().zip(im.iter_mut()).zip(pairs()) {
                 (*r, *i) = (a.cos() as f32, a.sin() as f32);
             }
-            let stage = Stage {
-                radix,
+            let data = StageData {
                 span,
                 blocks: stride,
                 re,
                 im,
             };
+            let stage = match radix {
+                2 => Stage::Two(data),
+                3 => Stage::Three(data),
+                4 => Stage::Four(data),
+                5 => Stage::Five(data),
+                _ => return Err(Error::Invalid("IMDCT radix")),
+            };
             stages.try_push(stage).map_err(|refused| refused.error)?;
             span *= radix;
         }
         Ok(Fft { len, stages, order })
-    }
-
-    /// The input index each slot of the in-place buffer starts from.
-    fn order(&self) -> &[u32] {
-        &self.order
     }
 
     /// Transform the planes `re` and `im`, already filled in [`Fft::order`].
@@ -152,7 +162,7 @@ impl Fft {
         let Some(first) = self.stages.first() else {
             return;
         };
-        if first.radix == 4 {
+        if matches!(first, Stage::Four(_)) {
             for (r, i) in re.chunks_exact_mut(4).zip(im.chunks_exact_mut(4)) {
                 let x = |j: usize| (r[j], i[j]);
                 let y = leaf4([x(0), x(1), x(2), x(3)]);
@@ -164,12 +174,6 @@ impl Fft {
             run_stage(re, im, first);
         }
         self.transform_after_first(re, im);
-    }
-
-    /// Whether the innermost stage is radix 4, which [`leaf4`] computes as the caller
-    /// fills the planes.
-    fn leaf_is_radix4(&self) -> bool {
-        self.stages.first().is_some_and(|stage| stage.radix == 4)
     }
 
     /// Every stage after the innermost one.
@@ -200,19 +204,26 @@ fn leaf4(x: [(f32, f32); 4]) -> [(f32, f32); 4] {
 
 /// One stage over every block of the planes.
 fn run_stage(re: &mut [f32], im: &mut [f32], stage: &Stage) {
-    let block = stage.radix * stage.span;
-    // Blocks by their count rather than `chunks_exact`, whose remainder is a library
-    // division on ARMv7.
+    match stage {
+        Stage::Two(data) => run_blocks::<2>(re, im, data, butterfly2),
+        Stage::Three(data) => run_blocks::<3>(re, im, data, butterfly3),
+        Stage::Four(data) => run_blocks::<4>(re, im, data, butterfly4),
+        Stage::Five(data) => run_blocks::<5>(re, im, data, butterfly5),
+    }
+}
+
+#[inline(always)]
+fn run_blocks<const N: usize>(
+    re: &mut [f32],
+    im: &mut [f32],
+    stage: &StageData,
+    butterfly: fn(&mut [f32], &mut [f32], &StageData),
+) {
+    let block = N * stage.span;
+    // A counted loop avoids the division for the chunk remainder on ARMv7.
     for b in 0..stage.blocks {
         let points = b * block..(b + 1) * block;
-        let (r, i) = (&mut re[points.clone()], &mut im[points]);
-        match stage.radix {
-            2 => butterfly2(r, i, stage),
-            3 => butterfly3(r, i, stage),
-            4 => butterfly4(r, i, stage),
-            5 => butterfly5(r, i, stage),
-            _ => unreachable!("radices are 2, 3, 4 and 5"),
-        }
+        butterfly(&mut re[points.clone()], &mut im[points], stage);
     }
 }
 
@@ -249,7 +260,7 @@ fn runs<const N: usize>(plane: &mut [f32], span: usize) -> [&mut [f32]; N] {
     })
 }
 
-fn butterfly2(re: &mut [f32], im: &mut [f32], stage: &Stage) {
+fn butterfly2(re: &mut [f32], im: &mut [f32], stage: &StageData) {
     let m = stage.span;
     let [r0, r1] = runs::<2>(re, m);
     let [i0, i1] = runs::<2>(im, m);
@@ -271,7 +282,7 @@ fn radix2([r0, i0, r1, i1]: [&mut [f32]; 4], (wr, wi): (&[f32], &[f32])) {
     }
 }
 
-fn butterfly4(re: &mut [f32], im: &mut [f32], stage: &Stage) {
+fn butterfly4(re: &mut [f32], im: &mut [f32], stage: &StageData) {
     let m = stage.span;
     let [r0, r1, r2, r3] = runs::<4>(re, m);
     let [i0, i1, i2, i3] = runs::<4>(im, m);
@@ -326,7 +337,7 @@ fn radix4(
     }
 }
 
-fn butterfly3(re: &mut [f32], im: &mut [f32], stage: &Stage) {
+fn butterfly3(re: &mut [f32], im: &mut [f32], stage: &StageData) {
     let m = stage.span;
     let [r0, r1, r2] = runs::<3>(re, m);
     let [i0, i1, i2] = runs::<3>(im, m);
@@ -371,7 +382,7 @@ fn radix3(
     }
 }
 
-fn butterfly5(re: &mut [f32], im: &mut [f32], stage: &Stage) {
+fn butterfly5(re: &mut [f32], im: &mut [f32], stage: &StageData) {
     let m = stage.span;
     let [r0, r1, r2, r3, r4] = runs::<5>(re, m);
     let [i0, i1, i2, i3, i4] = runs::<5>(im, m);
@@ -496,7 +507,7 @@ impl Imdct {
             }
             Ok((re, im))
         };
-        let pre = twiddles(1.0, &mut fft.order().iter().map(|&j| j as usize))?;
+        let pre = twiddles(1.0, &mut fft.order.iter().map(|&j| j as usize))?;
         Ok(Imdct {
             dct4: Dct4 {
                 len: n,
@@ -542,11 +553,6 @@ impl Imdct {
 }
 
 impl Dct4 {
-    /// The DCT-IV of size `K = N / 2`:
-    /// `w[m] = scale * sum_k x[k] cos(π/K (m + 1/2)(k + 1/2))`.
-    ///
-    /// # Panics
-    /// If `x` or `w` is shorter than `K`.
     fn run(&mut self, x: &[f32], w: &mut [f32]) {
         let k = self.len / 2;
         // FFT input j is x[2j] + i x[K - 1 - 2j]: the first value of pair j and the
@@ -564,10 +570,10 @@ impl Dct4 {
         };
         let (re, im) = (&mut self.re[..half], &mut self.im[..half]);
         let (pre_re, pre_im) = (&self.pre.0[..half], &self.pre.1[..half]);
-        let order = &self.fft.order()[..half];
+        let order = &self.fft.order[..half];
         // Pre-twiddle straight into the FFT's digit-reversed order, computing the
         // innermost radix-4 stage on each four points before they are stored.
-        if self.fft.leaf_is_radix4() {
+        if matches!(self.fft.stages.first(), Some(Stage::Four(_))) {
             let slots = re.as_chunks_mut::<4>().0.iter_mut();
             let slots = slots.zip(im.as_chunks_mut::<4>().0.iter_mut());
             let twiddles = pre_re.as_chunks::<4>().0.iter();
@@ -666,8 +672,8 @@ mod tests {
             let fft = Fft::new(len, &budget()).unwrap();
             let input: Vec<(f32, f32)> =
                 (0..len).map(|_| (lcg(&mut seed), lcg(&mut seed))).collect();
-            let mut re: Vec<f32> = fft.order().iter().map(|&j| input[j as usize].0).collect();
-            let mut im: Vec<f32> = fft.order().iter().map(|&j| input[j as usize].1).collect();
+            let mut re: Vec<f32> = fft.order.iter().map(|&j| input[j as usize].0).collect();
+            let mut im: Vec<f32> = fft.order.iter().map(|&j| input[j as usize].1).collect();
             fft.transform(&mut re, &mut im);
             for (k, got) in re.iter().zip(&im).enumerate() {
                 let (mut want_re, mut want_im) = (0f64, 0f64);

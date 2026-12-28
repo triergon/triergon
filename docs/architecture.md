@@ -1,36 +1,32 @@
 # Architecture
 
-Triergon is a set of small crates that read media containers, frame codec packets,
-decode subtitles and selected codecs, read fonts, render ASS subtitles, and compose them
-into playback feeds and decode sessions. Every crate is safe Rust with no third-party
-dependencies. The design favours incremental input, explicit resource bounds and exact
-timing over convenience.
+Triergon is a set of small safe-Rust crates with no third-party dependencies. The design
+favours incremental input, explicit resource bounds and exact timing over convenience.
 
 ## Layers
 
-The table lists the layers from the bottom up. A crate depends only on crates in its own
-row or in rows above it; `triergon-core` depends on no format. Formats, subtitles and
-decoders use `triergon-framing` for packet boundaries, header metadata, configuration
-records and NAL unit splitting. The AAC, AC-3 and DTS decoders read the complete
-syntax with their decoder state, including bit positions, CRC coverage and refusals.
+The layers from the bottom up. A crate depends only on crates in its own row or in rows
+above it. The [README](../README.md#crates) says what each crate gives you.
 
-| Layer | Crates | Role |
-|---|---|---|
-| Foundation | [`triergon-core`](../crates/core), [`triergon-bitstream`](../crates/bitstream) | Budgets, shared byte storage, exact time, input windows, resumable steps, the workspace error, the neutral container model (`ContainerReader`); bit readers, RBSP, CABAC and CRCs |
-| Pixels | [`triergon-pixel`](../crates/pixel) | Decoded-picture views, coded YUV 4:2:0 pictures, BT.601 RGBA to YUV, letterboxing into an RGBA canvas, subtitle palette Y'CbCr to RGB |
-| Framing | [`triergon-framing`](../crates/framing) | Codec configuration and packet-format adapters: Annex B, H.264 and HEVC NAL units and their type classes, AV1, VP9, ADTS, AC-3 and E-AC-3, DTS core and DTS-HD substreams; FLAC, Opus, Vorbis and MPEG audio headers and their canonical configurations |
-| Formats | [`triergon-matroska`](../crates/matroska), [`triergon-isobmff`](../crates/isobmff), [`triergon-mpegts`](../crates/mpegts), [`triergon-ogg`](../crates/ogg), [`triergon-elementary`](../crates/elementary) | Container readers: tracks, packets, metadata, seeking |
-| Subtitles | [`triergon-subtitles`](../crates/subtitles) | Text cue extraction, bitmap subtitle decoding, closed captions and teletext |
-| Fonts | [`triergon-font`](../crates/font) | OpenType and TrueType faces: tables, collections, cmap, names, `glyf` and CFF/CFF2 outlines, metrics, kerning, face matching |
-| Shaping | [`triergon-shape`](../crates/shape) | OpenType shaping with the script shapers, the bidirectional algorithm, Unicode properties |
-| Rasterising | [`triergon-raster`](../crates/raster) | Glyph outlines in 26.6 fixed point and their transforms, border stroking, the tile rasteriser, blur, composition and clipping of the alpha bitmaps a subtitle is drawn from |
-| Subtitle scripts | [`triergon-ass`](../crates/ass) | ASS and SSA scripts and Matroska packet streams, styles, typed override tags, the state of every glyph of an event at a time, karaoke, drawings, and rendering them to positioned alpha images |
-| Codecs | [`triergon-codec`](../crates/codec); [`triergon-codec-aac`](../crates/codec-aac), [`-ac3`](../crates/codec-ac3), [`-dca`](../crates/codec-dca), [`-flac`](../crates/codec-flac), [`-mp3`](../crates/codec-mp3), [`-opus`](../crates/codec-opus), [`-vorbis`](../crates/codec-vorbis), [`-h264`](../crates/codec-h264), [`-hevc`](../crates/codec-hevc); [`triergon-codec-mpeg1`](../crates/codec-mpeg1) | Decoder traits, audio vocabulary and the shared inverse MDCT; software decoders; MPEG-1 video encoder |
-| Composition | [`triergon-playback`](../crates/playback), [`triergon-raw-video`](../crates/raw-video), [`triergon-hls`](../crates/hls), [`triergon-bridge`](../crates/bridge), [`triergon-session`](../crates/session), [`triergon-capture`](../crates/capture), [`triergon`](../crates/triergon) | Matroska, MP4 and MPEG-TS packet feeds with probing, track selection and seeking; raw AVC and HEVC Annex B feeds; HLS segments and forward-only TS188; decoder access units and subtitle receivers over playback packets; decode sessions over the codecs; capture from RGBA to MPEG-1 video in MPEG-TS; the consumer facade with `AnyReader` |
-| Tooling | [`media-worker`](../crates/media-worker), [`codec-worker`](../crates/codec-worker), [`capture-worker`](../crates/capture-worker), [`playback-worker`](../crates/playback-worker), [`transport-worker`](../crates/transport-worker), [`subtitle-worker`](../crates/subtitle-worker), [`font-worker`](../crates/font-worker), [`shape-worker`](../crates/shape-worker), [`raster-worker`](../crates/raster-worker), [`ass-worker`](../crates/ass-worker), [`triergon-harness-protocol`](../crates/harness-protocol), [`triergon-harness-runner`](../crates/harness-runner), [`triergon-worker-entry`](../crates/worker-entry), [`harness/`](../harness), [`tools/`](../tools), `xtask` | Differential and benchmark workers and the repository tooling; not part of the library |
+| Layer | Crates |
+|---|---|
+| Foundation | [`core`](../crates/core), [`bitstream`](../crates/bitstream) |
+| Pixels | [`pixel`](../crates/pixel) |
+| Framing: packet boundaries, codec headers and configuration records | [`framing`](../crates/framing) |
+| Container readers | [`matroska`](../crates/matroska), [`isobmff`](../crates/isobmff), [`mpegts`](../crates/mpegts), [`ogg`](../crates/ogg), [`elementary`](../crates/elementary) |
+| Subtitle decoding | [`subtitles`](../crates/subtitles) |
+| Text, each on the one before | [`font`](../crates/font), [`shape`](../crates/shape) and [`raster`](../crates/raster), [`ass`](../crates/ass) |
+| Codecs | [`codec`](../crates/codec) (decoder traits, audio vocabulary, inverse MDCT); decoders [`codec-aac`](../crates/codec-aac), [`-ac3`](../crates/codec-ac3), [`-dca`](../crates/codec-dca), [`-flac`](../crates/codec-flac), [`-mp3`](../crates/codec-mp3), [`-opus`](../crates/codec-opus), [`-vorbis`](../crates/codec-vorbis), [`-h264`](../crates/codec-h264), [`-hevc`](../crates/codec-hevc); encoder [`-mpeg1`](../crates/codec-mpeg1) |
+| Packet feeds | [`playback`](../crates/playback) (Matroska, MP4, MPEG-TS), [`raw-video`](../crates/raw-video) (Annex B), [`hls`](../crates/hls) (TS188 segments) |
+| Adapters | [`bridge`](../crates/bridge): AAC and AV1 access units, Matroska startup and clocks, subtitle receivers over playback packets |
+| Sessions | [`session`](../crates/session): decoding with queues, clocks and output |
+| Capture | [`capture`](../crates/capture): RGBA to MPEG-1 video in MPEG-TS, used directly; the facade does not export it |
+| Facade | [`triergon`](../crates/triergon), with `AnyReader` over every container |
 
-The reference workers (FFmpeg, mpg123, FreeType, HarfBuzz and FriBidi, libass) live in
-`harness/` as separate processes and are never linked into a library crate.
+The packages are named `triergon-` and the name above. The `*-worker` and `harness-*`
+packages, [`worker-entry`](../crates/worker-entry), [`harness/`](../harness),
+[`tools/`](../tools) and `xtask` compare and measure the library and are not part of it.
+The references run as separate processes and are never linked into a library crate.
 
 ## Input and work model
 
@@ -44,27 +40,31 @@ Parsers never perform I/O. The caller owns the transport and feeds bounded windo
   cannot report it. A missing length is not end of file.
 - Each step runs under a `WorkBudget` and a cancellation flag, so a slow or hostile
   input cannot stall the caller.
-- Parser state survives across windows. Zero bytes of new input is never permission to
-  loop.
+- Parser state survives across windows.
 - Transport failure, temporary starvation, malformed data and a known end of file are
   distinct outcomes. A parser never invents a valid-looking packet from incomplete data.
+
+Whatever consumes input over time is meant to share one set of verbs: `provide` hands it
+input, `step(work, cancel)` advances it, `finish` says no more input comes, `reset`
+discards what is held for a seek, and a builder that gives up its result ends in
+`into_…`. Names still differ today. Container readers seek with `request_seek`, and their
+`reset` restarts from the beginning. Many framers, feeds and receivers advance with
+`poll` or `advance`, take input with `push`, and end builders in `finish(self)`. Decoders
+take whole access units and `flush` at the end of a stream.
 
 ## Resources
 
 Every allocation that depends on input is charged to a `Budget` before it happens,
 using checked arithmetic. Shared buffers (`Bytes`, `BudgetVec`) carry their charge
 through clones and caller retention. Work, decompression ratio, nesting depth, index
-size and scan distance have separate limits. Each format exposes its limits as a plain
-struct (`Limits`, `ReaderLimits`) with conservative defaults; there is no unlimited
-mode. Codecs take a `Limits` of the same kind (`live_storage_bytes`, with a default that
-holds every conformance stream) and charge pictures, reference pools, NAL and slice
-storage, per-channel state and the output frames they fill; a refused charge is the
-decoder's `Budget` error. Fixed-size state allocated at construction and short lists
-the specification caps (reference lists, parameter-set slots) are not charged.
+size and scan distance have separate limits. Each format and codec takes its limits as a
+plain struct (`Limits`, `ReaderLimits`) with conservative defaults; there is no unlimited
+mode. Fixed-size state and short lists the specification caps are not charged.
 
-Two outcomes are kept apart everywhere: a *limit* violation is permanent for that
-input, while *backpressure* means the caller is holding too much output and the
-parser can continue once it releases some.
+A `Limit` reports requested and maximum bytes for a permanent byte bound. A
+`Policy` names a configured bound in another unit, such as count, depth or work.
+`Backpressure` reports a current pool shortfall. The operation may succeed after
+enough charges are released, including charges for retained packets.
 
 ## Container contract
 
@@ -95,31 +95,20 @@ choice deliberately and document it. A crate keeps three kinds of API apart:
 
 - **Specification behaviour** lives at the crate root.
 - **Compatibility policies** reproduce the reference where a consumer may choose its
-  result. They live in `compat::<family>` (for example `triergon_framing::compat::nal`
-  or `triergon_font::compat::libass`) and are named for what they do. A version,
-  revision or history marker (a revision hash, `Pinned…`, `…V1`) is never part of an
-  identifier: each family's module documentation names the reference revision it
-  reproduces, once.
-- **Comparison-only projections** are anything a consumer cannot use outside a
-  comparison with the reference, such as FFmpeg return codes, parser byte positions or
-  a whole parser model (`triergon_framing::reference_trace::dts`). They are compiled
-  only with the crate's non-default `reference-trace` feature: types under
-  `reference_trace::<family>`, accessors on other types behind
-  `#[cfg(feature = "reference-trace")]`. Examples and tests that use them declare
-  `required-features = ["reference-trace"]` or gate the individual assertion; workers
-  enable the feature on their dependency.
+  result. They live in `compat::<family>` (for example `triergon_framing::compat::nal`)
+  and are named for what they do. The module documentation, never an identifier, names
+  the reference revision they reproduce.
+- **Comparison-only projections** are of no use outside a comparison with the reference,
+  such as FFmpeg return codes or parser byte positions. They are compiled only with the
+  crate's non-default `reference-trace` feature.
 
 The text stack exposes each layer’s reference-compatible operations at its crate root.
 Its `compat` modules hold the choices a caller makes when composing the layers, such as
-the face metrics used to request a size or the transforms used to composite glyphs.
+the face metrics used to request a size.
 
-A rename keeps every value that reaches a trace (profile strings, error texts)
-unchanged, so worker traces stay byte-identical.
-
-A format whose only consumer need is FFmpeg's result has no specification decoder.
-The DVB, PGS and DVD bitmap subtitles in `triergon-subtitles` are decoded only by
-their receivers in `compat`. The crate root keeps the segment, packet and container
-configuration types that playback binds its tracks with.
+The DVB, PGS and DVD bitmap subtitles are decoded only by their receivers in
+`triergon_subtitles::compat`, because their consumers need FFmpeg's result. The crate
+root keeps the segment, packet and configuration types.
 
 ## Dispatch and errors
 
@@ -127,11 +116,11 @@ Readers are concrete types implementing `ContainerReader`, used through generics
 consumer that accepts several formats uses the closed enum `triergon::AnyReader`.
 There is no global registry and no dynamic dispatch on the per-packet path.
 
-Readers, framers, subtitle decoders, the font and rendering crates and the composition
-crates report `triergon_core::Error`: a small `Copy` enum whose variant is the class of the failure
-(malformed input, a limit, backpressure, truncation, a transport failure,
-cancellation, an unsupported feature) and keeps its detail, such as the requested and
-maximum size of a limit violation or a `&'static str` naming the failed check.
-Decoders report `triergon_codec::DecodeError`, or an enum of their own that names the
-same classes, and convert into `Error`. The capture pipeline's `CaptureError` wraps the
-pixel, encoder and multiplex errors it meets.
+Readers, framers, subtitle decoders, the text crates and the crates that compose them
+report `triergon_core::Error`: a small `Copy` enum whose variant is the class of the
+failure (malformed input, a byte limit, a resource policy, backpressure, truncation, a
+transport failure, cancellation, an unsupported feature) with its detail, such as the
+requested and maximum size or a `&'static str` naming the failed check. Decoders report
+`triergon_codec::DecodeError`, or an enum of their own that names the same classes, and
+convert into `Error`. The capture pipeline's `CaptureError` wraps the pixel, encoder and
+multiplex errors it meets.

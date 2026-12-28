@@ -1,7 +1,7 @@
 //! AC-3 and E-AC-3 syncframe headers (ATSC A/52:2018) and the frames they declare.
 //! A frame is returned whole without further checks: its CRCs, the rest of its bit
 //! stream information and its audio blocks are not read.
-use crate::{freeze_started, retryable, started};
+use crate::{ReaderInput, freeze_started, retryable, started};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_bitstream::bits_at;
 use triergon_core::{
@@ -86,7 +86,9 @@ pub enum Ac3FrameDetails {
         /// `fscod`, the sample rate code: 0 for 48 kHz, 1 for 44.1 kHz, 2 for
         /// 32 kHz, 3 for the halved rate that `fscod2` names.
         fscod: u8,
-        /// fscod2 when fscod == 3; otherwise the physically present numblkscod.
+        /// `fscod2` when `fscod` is 3: 0 for 24 kHz, 1 for 22.05 kHz, 2 for 16 kHz; such a
+        /// frame has six audio blocks. Otherwise `numblkscod`: 0, 1, 2 and 3 for one, two,
+        /// three and six audio blocks.
         rate_or_blocks_code: u8,
         /// `dialnorm`, 5 bits; 0 is reserved.
         dialnorm: u8,
@@ -101,15 +103,28 @@ pub enum Ac3FrameDetails {
     },
 }
 
-/// Bits: 1 reserved mix/surround value; 2 zero dialogue-normalization code;
-/// 4 reserved E-AC-3 stream type. No repair or decoder policy is applied.
+/// Which fields of a syncframe header hold reserved values. The header keeps them as coded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ac3HeaderIssues(u8);
 
 impl Ac3HeaderIssues {
-    /// The issue bits listed on the type; 0 when there is none.
+    /// `cmixlev`, `surmixlev` or `dsurmod` is the reserved code 3; AC-3 only.
+    pub const MIX_LEVEL: Self = Self(1);
+    /// `dialnorm` or `dialnorm2` is 0.
+    pub const DIALNORM: Self = Self(2);
+    /// `strmtyp` is the reserved type 3; E-AC-3 only.
+    pub const STREAM_TYPE: Self = Self(4);
+    /// The set as bits, one for each constant.
     pub const fn bits(self) -> u8 {
         self.0
+    }
+    /// Whether no reserved value was found.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    /// Whether every issue of `issues` is in the set.
+    pub const fn contains(self, issues: Self) -> bool {
+        self.0 & issues.0 == issues.0
     }
 }
 
@@ -141,31 +156,6 @@ pub struct Ac3FrameHeader {
 }
 
 impl Ac3FrameHeader {
-    /// `fscod2` of an E-AC-3 frame whose `fscod` is 3: 0 for 24 kHz, 1 for
-    /// 22.05 kHz, 2 for 16 kHz. `None` for every other frame.
-    pub const fn eac3_fscod2(self) -> Option<u8> {
-        match self.details {
-            Ac3FrameDetails::Eac3 {
-                fscod: 3,
-                rate_or_blocks_code,
-                ..
-            } => Some(rate_or_blocks_code),
-            _ => None,
-        }
-    }
-    /// `numblkscod` of an E-AC-3 frame whose `fscod` is not 3: 0, 1, 2 and 3 for
-    /// one, two, three and six audio blocks. `None` for AC-3, and for an `fscod`
-    /// of 3, where the frame has six blocks and codes `fscod2` in its place.
-    pub const fn eac3_numblkscod(self) -> Option<u8> {
-        match self.details {
-            Ac3FrameDetails::Eac3 {
-                fscod,
-                rate_or_blocks_code,
-                ..
-            } if fscod != 3 => Some(rate_or_blocks_code),
-            _ => None,
-        }
-    }
     /// Samples per channel coded in the frame: 256 for each audio block.
     pub fn coded_samples(self) -> u16 {
         u16::from(self.blocks) * 256
@@ -230,10 +220,10 @@ impl Ac3FrameHeader {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Layout {
     family: Ac3Family,
-    frame_bytes: usize,
+    frame_bytes: u16,
     rate: u32,
     blocks: u8,
     bsid: u8,
@@ -273,17 +263,14 @@ fn layout(prefix: &[u8]) -> Result<Layout> {
         };
         Ok(Layout {
             family: Ac3Family::Ac3,
-            frame_bytes: usize::from(words).checked_mul(2).ok_or(Error::Overflow)?,
+            frame_bytes: words * 2,
             rate: [48000, 44100, 32000][usize::from(fscod)],
             blocks: 6,
             bsid,
         })
     } else if (11..=16).contains(&bsid) {
         let size = (u16::from(prefix[2] & 7) << 8) | u16::from(prefix[3]);
-        let frame_bytes = usize::from(size)
-            .checked_add(1)
-            .and_then(|value| value.checked_mul(2))
-            .ok_or(Error::Overflow)?;
+        let frame_bytes = (size + 1) * 2;
         if frame_bytes < 6 {
             return Err(Error::Invalid("E-AC-3 frame too small for fixed prefix"));
         }
@@ -319,9 +306,7 @@ struct PrefixBits<'a> {
 
 impl PrefixBits<'_> {
     fn take(&mut self, count: usize) -> Result<u16> {
-        if count > 16 {
-            return Err(Error::Invalid("audio probe bit width"));
-        }
+        debug_assert!(count <= 16);
         let end = self.position.checked_add(count).ok_or(Error::Overflow)?;
         if end > self.limit {
             return Err(Error::Invalid("audio BSI probe overlaps final CRC word"));
@@ -377,11 +362,8 @@ pub fn probe_header(prefix: &[u8]) -> Result<Ac3FrameHeader> {
 }
 
 fn probe_with_layout(prefix: &[u8], info: Layout) -> Result<Ac3FrameHeader> {
-    let limit = info
-        .frame_bytes
-        .checked_mul(8)
-        .and_then(|value| value.checked_sub(16))
-        .ok_or(Error::Overflow)?;
+    let frame_bytes = usize::from(info.frame_bytes);
+    let limit = frame_bytes * 8 - 16;
     let mut bits = PrefixBits {
         bytes: prefix,
         position: if info.family == Ac3Family::Ac3 {
@@ -472,7 +454,7 @@ fn probe_with_layout(prefix: &[u8], info: Layout) -> Result<Ac3FrameHeader> {
     };
     Ok(Ac3FrameHeader {
         family: info.family,
-        frame_bytes: info.frame_bytes,
+        frame_bytes,
         sample_rate_hz: info.rate,
         blocks: info.blocks,
         bsid: info.bsid,
@@ -542,47 +524,55 @@ enum Phase {
     Start,
     Common,
     Layout,
-    ProbeBytes,
-    Probe,
+    ProbeBytes(Layout),
+    Probe(Layout),
+    Frame {
+        header: Ac3FrameHeader,
+        stage: FrameStage,
+    },
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameStage {
     Reserve,
     Prefix,
     Body,
     Freeze,
-    End,
 }
 
 /// Strict aligned big-endian elementary syncframes. No search/recovery or byte
 /// swap occurs. A complete frame is emitted only after its declared envelope is
 /// present; later input failure cannot invalidate earlier owned outputs.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct Ac3FrameReader {
-    // Typed input measured +0.17% with one cursor borrow and +1.41% with repeated borrows.
-    cursor: InputCursor,
-    selection: Ac3StreamSelection,
-    limits: Ac3FrameLimits,
+    input: ReaderInput,
+    buffer: Option<BudgetVec<u8>>,
     phase: Phase,
-    prefix: [u8; MAX_PREFIX],
+    // Preserve the reader's footprint inside E-AC-3 access-unit readers.
+    #[cfg(target_pointer_width = "64")]
+    _input_padding: [std::mem::MaybeUninit<u8>; 32],
+    limits: Ac3FrameLimits,
     used: usize,
     target: usize,
     copied: usize,
     offset: u64,
     frame_bytes: usize,
-    layout: Option<Layout>,
-    header: Option<Ac3FrameHeader>,
-    buffer: Option<BudgetVec<u8>>,
     completed: usize,
-    failure: Option<Error>,
+    prefix: [u8; MAX_PREFIX],
+    selection: Ac3StreamSelection,
 }
 
 impl std::fmt::Debug for Ac3FrameReader {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Ac3FrameReader")
-            .field("source", &self.cursor.source())
-            .field("position", &self.cursor.position())
+            .field("source", &self.input.source())
+            .field("position", &self.input.position())
             .field("selection", &self.selection)
             .field("limits", &self.limits)
             .field("completed", &self.completed)
-            .field("failure", &self.failure)
+            .field("failure", &self.input.failure())
             .finish_non_exhaustive()
     }
 }
@@ -604,7 +594,12 @@ impl Ac3FrameReader {
             return Err(Error::Invalid("zero AC-3 frame policy"));
         }
         Ok(Self {
-            cursor: InputCursor::new(pool, source, capabilities, limits.maximum_input_window)?,
+            input: ReaderInput::Open(InputCursor::new(
+                pool,
+                source,
+                capabilities,
+                limits.maximum_input_window,
+            )?),
             selection,
             limits,
             phase: Phase::Start,
@@ -614,11 +609,10 @@ impl Ac3FrameReader {
             copied: 0,
             offset: 0,
             frame_bytes: 0,
-            layout: None,
-            header: None,
             buffer: None,
             completed: 0,
-            failure: None,
+            #[cfg(target_pointer_width = "64")]
+            _input_padding: [const { std::mem::MaybeUninit::uninit() }; 32],
         })
     }
     /// Frame buffer capacity in bytes, excluding source windows. Zero without a buffer.
@@ -630,35 +624,29 @@ impl Ac3FrameReader {
     /// The request for the bytes the reader needs next, which start at
     /// [`position`](Self::position).
     pub fn request(&self) -> InputRequest {
-        self.cursor.request()
+        self.input.request()
     }
     /// The token an answer must carry at this point.
     pub fn token(&self) -> InputToken {
-        self.cursor.token()
+        self.input.token()
     }
     /// [`InputToken::generation`] of the reader's tokens; each frame records it in
     /// [`Ac3FrameFacts::generation`].
     pub fn generation(&self) -> u64 {
-        self.cursor.generation()
+        self.input.generation()
     }
     /// Offset in the source of the next byte the reader takes.
     pub fn position(&self) -> u64 {
-        self.cursor.position()
+        self.input.position()
     }
     /// A refused window leaves the request open. A failed reader returns its error.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        self.cursor.provide(window)
+        self.input.provide(window)
     }
     /// [`provide`](Self::provide) for a window the caller gives away; a refused window
     /// is dropped.
     pub fn provide_owned(&mut self, window: InputWindow) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        self.cursor.provide_owned(window)
+        self.input.provide_owned(window)
     }
 
     /// Try to read one complete aligned syncframe from a segmented response.
@@ -680,7 +668,7 @@ impl Ac3FrameReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Ac3Frame>> {
-        if let Some(error) = self.failure {
+        if let Some(error) = self.input.failure() {
             return Err(error);
         }
         if self.phase != Phase::Common
@@ -698,7 +686,8 @@ impl Ac3FrameReader {
         if work.remaining() < cost {
             return Ok(None);
         }
-        let Some(current) = self.cursor.pending_request(cancel)? else {
+        let cursor = self.input.cursor()?;
+        let Some(current) = cursor.pending_request(cancel)? else {
             return Ok(None);
         };
         if current.source != request.source
@@ -717,7 +706,9 @@ impl Ac3FrameReader {
         let Ok(info) = layout(prefix) else {
             return Ok(None);
         };
-        if info.frame_bytes != length || self.check_layout(info).is_err() {
+        if usize::from(info.frame_bytes) != length
+            || Self::check_layout(self.selection, self.limits.maximum_frame_bytes, info).is_err()
+        {
             return Ok(None);
         }
         let Ok(header) = probe_with_layout(prefix, info) else {
@@ -725,7 +716,7 @@ impl Ac3FrameReader {
         };
 
         work.take(cost);
-        let mut frame = BudgetVec::new(self.cursor.budget());
+        let mut frame = BudgetVec::new(cursor.budget());
         frame.try_reserve_exact(length)?;
         for part in std::iter::once(first).chain(parts) {
             if cancel.load(Ordering::Relaxed) {
@@ -745,8 +736,7 @@ impl Ac3FrameReader {
         // cursor using the copy's byte grant without retaining a second view.
         let mut prepaid = WorkBudget::new(length as u64);
         let consumed =
-            self.cursor
-                .consume_response(&current, length, &mut prepaid, cancel, || Ok(()))?;
+            cursor.consume_response(&current, length, &mut prepaid, cancel, || Ok(()))?;
         debug_assert!(consumed);
         self.completed += 1;
         self.phase = Phase::Start;
@@ -754,7 +744,7 @@ impl Ac3FrameReader {
             bytes,
             facts: Ac3FrameFacts {
                 source: current.source,
-                generation: self.cursor.generation(),
+                generation: cursor.generation(),
                 offset: current.offset,
                 header,
             },
@@ -765,14 +755,7 @@ impl Ac3FrameReader {
     /// the bytes already provided are read, [`step`](Self::step) returns [`Step::End`]
     /// at a frame boundary and fails inside a frame.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let result = self.cursor.finish(source, token);
-        if matches!(result, Err(Error::Truncated)) {
-            self.stop(Error::Truncated);
-        }
-        result
+        self.input.finish(source, token, || self.buffer = None)
     }
     /// Subsequent calls return [`Error::Transport`] or [`Error::Cancelled`].
     pub fn fail(
@@ -781,26 +764,14 @@ impl Ac3FrameReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        self.cursor.fail(source, token, failure)?;
-        self.stop(match failure {
-            SourceFailure::Transport => Error::Transport,
-            SourceFailure::Cancelled => Error::Cancelled,
-        });
-        Ok(())
+        self.input
+            .fail(source, token, failure, || self.buffer = None)
     }
+    // Keep input release out of the syncframe acquisition loop.
+    #[cold]
+    #[inline(never)]
     fn stop(&mut self, error: Error) {
-        if error == Error::Cancelled {
-            let _ = self.cursor.fail(
-                self.cursor.source(),
-                self.cursor.token(),
-                SourceFailure::Cancelled,
-            );
-        }
-        self.failure = Some(error);
-        self.buffer = None;
+        self.input.stop(error, || self.buffer = None);
     }
     /// Advances by at most the work left in `work`.
     ///
@@ -816,7 +787,7 @@ impl Ac3FrameReader {
     /// Every later call returns the same error. A pool without room for the frame
     /// leaves the reader where it was: release output and call again.
     pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Step<Ac3Frame>> {
-        if let Some(error) = self.failure {
+        if let Some(error) = self.input.failure() {
             return Err(error);
         }
         if cancel.load(Ordering::Relaxed) {
@@ -831,9 +802,9 @@ impl Ac3FrameReader {
         }
         result
     }
-    fn check_layout(&self, info: Layout) -> Result<()> {
+    fn check_layout(selection: Ac3StreamSelection, maximum: usize, info: Layout) -> Result<()> {
         if matches!(
-            (self.selection, info.family),
+            (selection, info.family),
             (Ac3StreamSelection::Ac3Only, Ac3Family::Eac3)
                 | (Ac3StreamSelection::Eac3Only, Ac3Family::Ac3)
         ) {
@@ -841,10 +812,11 @@ impl Ac3FrameReader {
                 "audio frame family differs from declared stream selection",
             ));
         }
-        if info.frame_bytes > self.limits.maximum_frame_bytes {
+        let frame_bytes = usize::from(info.frame_bytes);
+        if frame_bytes > maximum {
             return Err(Error::Limit {
-                requested: info.frame_bytes,
-                maximum: self.limits.maximum_frame_bytes,
+                requested: frame_bytes,
+                maximum,
             });
         }
         Ok(())
@@ -852,29 +824,29 @@ impl Ac3FrameReader {
 
     // One loop over every phase: the transport worker's per-frame path.
     fn step_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Step<Ac3Frame>> {
+        let cursor = self.input.cursor()?;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            match self.phase {
+            match &mut self.phase {
                 Phase::Start => {
-                    self.offset = self.cursor.position();
+                    self.offset = cursor.position();
                     self.used = 0;
                     self.copied = 0;
                     self.target = 6;
-                    self.header = None;
                     self.phase = Phase::Common;
                 }
-                Phase::Common | Phase::ProbeBytes => {
+                phase @ (Phase::Common | Phase::ProbeBytes(_)) => {
+                    let common = matches!(phase, Phase::Common);
                     if self.used == self.target {
-                        self.phase = if self.phase == Phase::Common {
-                            Phase::Layout
-                        } else {
-                            Phase::Probe
+                        *phase = match *phase {
+                            Phase::ProbeBytes(layout) => Phase::Probe(layout),
+                            _ => Phase::Layout,
                         };
                         continue;
                     }
-                    match self.cursor.read_into(
+                    match cursor.read_into(
                         &mut self.prefix[self.used..self.target],
                         work,
                         cancel,
@@ -893,7 +865,7 @@ impl Ac3FrameReader {
                         Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                         Step::Yield => return Ok(Step::Yield),
                         Step::End(location) => {
-                            if self.phase == Phase::Common && self.used == 0 {
+                            if common && self.used == 0 {
                                 self.phase = Phase::End;
                                 return Ok(Step::End(location));
                             }
@@ -906,113 +878,103 @@ impl Ac3FrameReader {
                         return Ok(Step::Yield);
                     }
                     if self.completed >= self.limits.maximum_frames {
-                        return Err(Error::Limit {
-                            requested: self.completed.checked_add(1).ok_or(Error::Overflow)?,
-                            maximum: self.limits.maximum_frames,
-                        });
+                        return Err(Error::Policy("AC-3 frame count"));
                     }
                     let info = layout(&self.prefix[..6])?;
-                    self.check_layout(info)?;
+                    Self::check_layout(self.selection, self.limits.maximum_frame_bytes, info)?;
                     let end = self
                         .offset
-                        .checked_add(u64::try_from(info.frame_bytes).map_err(|_| Error::Overflow)?)
+                        .checked_add(u64::from(info.frame_bytes))
                         .ok_or(Error::Overflow)?;
-                    if self
-                        .cursor
+                    if cursor
                         .capabilities()
                         .length
                         .is_some_and(|length| end > length)
                     {
                         return Err(Error::Truncated);
                     }
-                    self.frame_bytes = info.frame_bytes;
-                    self.layout = Some(info);
-                    self.target = info.frame_bytes.min(MAX_PREFIX);
-                    self.phase = Phase::ProbeBytes;
+                    self.frame_bytes = usize::from(info.frame_bytes);
+                    self.target = self.frame_bytes.min(MAX_PREFIX);
+                    self.phase = Phase::ProbeBytes(info);
                 }
-                Phase::Probe => {
+                Phase::Probe(info) => {
                     if !work.try_charge(1) {
                         return Ok(Step::Yield);
                     }
-                    let info = match self.layout.take() {
-                        Some(info) => info,
-                        None => layout(&self.prefix[..6])?,
+                    self.phase = Phase::Frame {
+                        header: probe_with_layout(&self.prefix[..self.used], *info)?,
+                        stage: FrameStage::Reserve,
                     };
-                    self.header = Some(probe_with_layout(&self.prefix[..self.used], info)?);
-                    self.phase = Phase::Reserve;
                 }
-                Phase::Reserve => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
+                Phase::Frame { header, stage } => match stage {
+                    FrameStage::Reserve => {
+                        if !work.try_charge(1) {
+                            return Ok(Step::Yield);
+                        }
+                        started(&mut self.buffer, cursor.budget())
+                            .try_reserve_exact(self.frame_bytes)?;
+                        *stage = FrameStage::Prefix;
                     }
-                    started(&mut self.buffer, self.cursor.budget())
-                        .try_reserve_exact(self.frame_bytes)?;
-                    self.phase = Phase::Prefix;
-                }
-                Phase::Prefix => {
-                    let remaining = self.used.checked_sub(self.copied).ok_or(Error::Overflow)?;
-                    if remaining == 0 {
-                        self.phase = Phase::Body;
-                        continue;
+                    FrameStage::Prefix => {
+                        let remaining =
+                            self.used.checked_sub(self.copied).ok_or(Error::Overflow)?;
+                        if remaining == 0 {
+                            *stage = FrameStage::Body;
+                            continue;
+                        }
+                        let count = usize::try_from(
+                            work.take(u64::try_from(remaining).map_err(|_| Error::Overflow)?),
+                        )
+                        .map_err(|_| Error::Overflow)?;
+                        if count == 0 {
+                            return Ok(Step::Yield);
+                        }
+                        let start = self.copied;
+                        let end = start.checked_add(count).ok_or(Error::Overflow)?;
+                        started(&mut self.buffer, cursor.budget())
+                            .try_extend_from_slice(&self.prefix[start..end])?;
+                        self.copied = end;
                     }
-                    let count = usize::try_from(
-                        work.take(u64::try_from(remaining).map_err(|_| Error::Overflow)?),
-                    )
-                    .map_err(|_| Error::Overflow)?;
-                    if count == 0 {
-                        return Ok(Step::Yield);
+                    FrameStage::Body => {
+                        let buffer = started(&mut self.buffer, cursor.budget());
+                        let remaining = self
+                            .frame_bytes
+                            .checked_sub(buffer.len())
+                            .ok_or(Error::Overflow)?;
+                        if remaining == 0 {
+                            *stage = FrameStage::Freeze;
+                            continue;
+                        }
+                        match cursor.read_append(buffer, remaining.min(4096), work, cancel)? {
+                            Step::Ready(_) => {}
+                            Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
+                            Step::Yield => return Ok(Step::Yield),
+                            Step::End(_) => return Err(Error::Truncated),
+                        }
                     }
-                    let start = self.copied;
-                    let end = start.checked_add(count).ok_or(Error::Overflow)?;
-                    started(&mut self.buffer, self.cursor.budget())
-                        .try_extend_from_slice(&self.prefix[start..end])?;
-                    self.copied = end;
-                }
-                Phase::Body => {
-                    let buffer = started(&mut self.buffer, self.cursor.budget());
-                    let remaining = self
-                        .frame_bytes
-                        .checked_sub(buffer.len())
-                        .ok_or(Error::Overflow)?;
-                    if remaining == 0 {
-                        self.phase = Phase::Freeze;
-                        continue;
+                    FrameStage::Freeze => {
+                        if !work.try_charge(1) {
+                            return Ok(Step::Yield);
+                        }
+                        let header = *header;
+                        let bytes = freeze_started(&mut self.buffer, cursor.budget())?;
+                        self.completed = self.completed.checked_add(1).ok_or(Error::Overflow)?;
+                        self.phase = Phase::Start;
+                        return Ok(Step::Ready(Ac3Frame {
+                            bytes,
+                            facts: Ac3FrameFacts {
+                                source: cursor.source(),
+                                generation: cursor.generation(),
+                                offset: self.offset,
+                                header,
+                            },
+                        }));
                     }
-                    match self
-                        .cursor
-                        .read_append(buffer, remaining.min(4096), work, cancel)?
-                    {
-                        Step::Ready(_) => {}
-                        Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
-                        Step::Yield => return Ok(Step::Yield),
-                        Step::End(_) => return Err(Error::Truncated),
-                    }
-                }
-                Phase::Freeze => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
-                    // Typed header phases measured +1.03%, and a prefix fallback +0.05% on AC-3 preroll.
-                    let header = self
-                        .header
-                        .ok_or(Error::Invalid("missing audio frame header"))?;
-                    let bytes = freeze_started(&mut self.buffer, self.cursor.budget())?;
-                    self.completed = self.completed.checked_add(1).ok_or(Error::Overflow)?;
-                    self.phase = Phase::Start;
-                    return Ok(Step::Ready(Ac3Frame {
-                        bytes,
-                        facts: Ac3FrameFacts {
-                            source: self.cursor.source(),
-                            generation: self.cursor.generation(),
-                            offset: self.offset,
-                            header,
-                        },
-                    }));
-                }
+                },
                 Phase::End => {
                     return Ok(Step::End(SourceLocation {
-                        source: self.cursor.source(),
-                        offset: self.cursor.position(),
+                        source: cursor.source(),
+                        offset: cursor.position(),
                     }));
                 }
             }

@@ -1,9 +1,10 @@
 //! Matroska source time.
 //!
-//! Container time never loses precision to satisfy another API's clock grid. The
-//! packet clock FFmpeg reports is a separate policy,
+//! Container time never loses precision to satisfy another API's clock grid. A
+//! packet clock in whole Segment ticks is a separate policy,
 //! [`compat::clock`](crate::compat::clock).
 use crate::{Error, Result};
+use std::num::NonZeroU64;
 
 /// Exact rational nanoseconds. Denominators are bounded by a block's frame count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +87,7 @@ pub struct BlockTiming {
     /// signed relative timestamp.
     pub timestamp_ticks: i128,
     /// TimestampScale: nanoseconds per Segment tick, nonzero.
-    pub scale_ns: u64,
+    pub scale_ns: NonZeroU64,
     /// The track's CodecDelay in nanoseconds; 0 when absent.
     pub codec_delay_ns: u64,
     /// The track's DefaultDuration in nanoseconds; `None` when absent.
@@ -112,7 +113,7 @@ pub struct PacketTiming {
 
 impl BlockTiming {
     pub(crate) fn validate(self) -> Result<()> {
-        if self.scale_ns == 0 || self.frames == 0 || self.frame >= self.frames {
+        if self.frames == 0 || self.frame >= self.frames {
             return Err(Error::Invalid("block timing parameters"));
         }
         Ok(())
@@ -123,9 +124,22 @@ impl BlockTiming {
     pub(crate) fn source_base_ns(self) -> Result<i128> {
         self.validate()?;
         self.timestamp_ticks
-            .checked_mul(i128::from(self.scale_ns))
+            .checked_mul(i128::from(self.scale_ns.get()))
             .and_then(|n| n.checked_sub(i128::from(self.codec_delay_ns)))
             .ok_or(Error::Overflow)
+    }
+
+    /// Frame presentation time when the track default places the lace.
+    #[inline(always)]
+    pub(crate) fn integral_frame_pts(self, base: i128) -> Result<Option<i128>> {
+        match (self.frame, self.default_duration_ns) {
+            (0, _) => Ok(Some(base)),
+            (frame, Some(duration)) if duration != 0 => Ok(Some(
+                base.checked_add(i128::from(duration) * i128::from(frame))
+                    .ok_or(Error::Overflow)?,
+            )),
+            _ => Ok(None),
+        }
     }
 
     /// The exact source time (RFC 9559 §11.2): the Block timestamp in nanoseconds
@@ -134,37 +148,41 @@ impl BlockTiming {
     /// BlockDuration is absent. The Block timestamp is the first frame's and the
     /// later frames follow one another (§10.3.5), so a later frame has a time only
     /// when a nonzero frame duration places it: a zero BlockDuration places none,
-    /// DefaultDuration still does. Fails with [`Error::Invalid`] for zero
-    /// `scale_ns` or `frame` not below `frames`, and with [`Error::Overflow`] when a
+    /// DefaultDuration still does. Fails with [`Error::Invalid`] for `frame` outside
+    /// `0..frames`, and with [`Error::Overflow`] when a
     /// value does not fit.
     pub fn source(self) -> Result<PacketTiming> {
         let base = self.source_base_ns()?;
-        let duration = if let Some(ticks) = self.duration_ticks {
-            Some(ExactTime::new(
-                i128::from(ticks)
-                    .checked_mul(i128::from(self.scale_ns))
-                    .ok_or(Error::Overflow)?,
-                self.frames,
-            )?)
+        let Some(ticks) = self.duration_ticks else {
+            let pts = self
+                .integral_frame_pts(base)?
+                .map(|pts| ExactTime::new(pts, 1))
+                .transpose()?;
+            let duration = self
+                .default_duration_ns
+                .map(|duration| ExactTime::new(i128::from(duration), 1))
+                .transpose()?;
+            return Ok(PacketTiming { pts, duration });
+        };
+        let duration = ExactTime::new(
+            i128::from(ticks)
+                .checked_mul(i128::from(self.scale_ns.get()))
+                .ok_or(Error::Overflow)?,
+            self.frames,
+        )?;
+        let pts = if self.frames == 1 {
+            Some(ExactTime::new(base, 1)?)
+        } else if duration.numerator != 0 {
+            Some(self.after(base, duration)?)
         } else {
-            self.default_duration_ns
-                .map(|d| ExactTime::new(i128::from(d), 1))
+            self.integral_frame_pts(base)?
+                .map(|pts| ExactTime::new(pts, 1))
                 .transpose()?
         };
-        let pts = match duration {
-            // A validated single frame always has index zero. Its integral
-            // duration does not contribute to its presentation timestamp.
-            _ if self.frames == 1 => Some(ExactTime::new(base, 1)?),
-            Some(step) if step.numerator != 0 => Some(self.after(base, step)?),
-            _ if self.frame == 0 => Some(ExactTime::new(base, 1)?),
-            _ => match self.default_duration_ns {
-                Some(step) if step != 0 && self.duration_ticks == Some(0) => {
-                    Some(self.after(base, ExactTime::new(i128::from(step), 1)?)?)
-                }
-                _ => None,
-            },
-        };
-        Ok(PacketTiming { pts, duration })
+        Ok(PacketTiming {
+            pts,
+            duration: Some(duration),
+        })
     }
     /// The time of this frame when every frame before it in the lace lasts `step`.
     fn after(self, base: i128, step: ExactTime) -> Result<ExactTime> {

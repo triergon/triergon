@@ -9,13 +9,9 @@ use triergon_mpegts::compat::pes::{
 };
 use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::stream_type;
-use triergon_mpegts::psi::{
-    CodecIdentification, DescriptorNamespace, Descriptors, DvbNamespaceEvidence,
-};
+use triergon_mpegts::psi::{CodecIdentification, DescriptorNamespace, Descriptors};
 #[cfg(feature = "reference-trace")]
-use triergon_mpegts::reference_trace::recovery::{
-    DemuxObservation, RecoveryObserver, RejectedPolicy,
-};
+use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::transport::{TransportPacket, parse_transport};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
@@ -24,8 +20,7 @@ const EPOCH: SourceEpochs = SourceEpochs {
     clock: 0,
     configuration: 2,
 };
-const NS: DescriptorNamespace =
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+const NS: DescriptorNamespace = DescriptorNamespace::Dvb;
 const DS: &[u8] = &[0x59, 8, b'e', b'n', b'g', 0x14, 0, 1, 0, 2];
 const BODY: &[u8] = &[0x20, 0, 0x0f, 0x80, 0, 1, 0, 0, 0xff];
 const RAW: &[u8] = include_bytes!("../data/dvb/dvb2-literals-fields.ts");
@@ -46,44 +41,27 @@ fn desc(raw: &[u8]) -> DvbSubtitlesDescriptors<'_> {
         elementary: raw,
     }
 }
-fn context(n: u64) -> SourceContext {
-    SourceContext {
-        source_event_ordinal: n,
-        epochs: EPOCH,
-        byte_run_epoch: None,
-    }
+fn context(ordinal: u64) -> SourceContext {
+    super::support::context(ordinal, EPOCH)
 }
 fn make(b: &Budget, limits: ParseLimits) -> DemuxObserver {
     DemuxObserver::new_dvb_subtitles(scope(), NS, desc(DS), b.clone(), limits)
         .expect("expected a DVB subtitle PES observer")
 }
 fn packet(b: &Budget, raw: &[u8], offset: u64) -> TransportPacket {
-    let mut p = parse_transport(
-        Bytes::copy_from_slice(b, raw).unwrap(),
-        PacketFormat::Ts188,
-        offset,
-    )
-    .unwrap();
-    p.source_id = Some(SourceId(1));
-    p
-}
-fn timestamp(v: u64, prefix: u8) -> [u8; 5] {
-    [
-        (prefix << 4) | (((v >> 30) as u8 & 7) << 1) | 1,
-        (v >> 22) as u8,
-        (((v >> 15) as u8 & 0x7f) << 1) | 1,
-        (v >> 7) as u8,
-        ((v as u8 & 0x7f) << 1) | 1,
-    ]
+    super::support::carrier(raw, b, PacketFormat::Ts188, offset)
 }
 fn pes(body: &[u8], pts: Option<u64>, dts: Option<u64>) -> Vec<u8> {
     assert!(dts.is_none() || pts.is_some());
     let mut header = Vec::new();
     if let Some(p) = pts {
-        header.extend_from_slice(&timestamp(p, if dts.is_some() { 3 } else { 2 }));
+        header.extend_from_slice(&super::support::timestamp(
+            if dts.is_some() { 3 } else { 2 },
+            p,
+        ));
     }
     if let Some(d) = dts {
-        header.extend_from_slice(&timestamp(d, 1));
+        header.extend_from_slice(&super::support::timestamp(1, d));
     }
     let len = u16::try_from(3 + header.len() + body.len()).unwrap();
     let mut p = vec![
@@ -118,18 +96,7 @@ fn ts(payload: &[u8], start: bool, cc: u8) -> [u8; 188] {
     p
 }
 fn drain(o: &mut DemuxObserver) -> Vec<DemuxPacket> {
-    let mut out = Vec::new();
-    for _ in 0..16384 {
-        let mut w = WorkBudget::new(1);
-        match o.poll(&mut w, &AtomicBool::new(false)).unwrap() {
-            AssemblyStep::Output(p) => out.push(p),
-            AssemblyStep::Yield => (),
-            AssemblyStep::NeedPayload => return out,
-            AssemblyStep::Finished => panic!("starvation is not entity EOF"),
-        }
-        assert!(w.spent() <= 1);
-    }
-    panic!("bounded field work stalled")
+    super::support::drain(16_384, Some(false), |work, stop| o.poll(work, stop)).unwrap()
 }
 fn check(p: &DemuxPacket, body: &[u8], offset: u64, pts: Option<u64>, dts: Option<u64>) {
     assert_eq!((p.program, p.pid, p.stream_id), (1, 256, 0xbd));
@@ -664,7 +631,7 @@ fn dvb_real_header_span_limit_not_bypassed() {
     assert!(drain(&mut o).is_empty());
     o.push(packet(&b, &ts(&p[5..], false, 1), 564), context(9))
         .unwrap();
-    assert!(matches!(failure(&mut o), Error::Limit { .. }));
+    assert_eq!(failure(&mut o), Error::Policy("MPEG-TS source span count"));
 }
 #[test]
 fn dvb_wrong_sid_and_time_markers_are_bounded_errors() {
@@ -723,7 +690,12 @@ fn dvb_wrapper_accepted_real_carriers_uses_no_rejected_policy() {
         ParseLimits::default(),
     )
     .expect("expected a DVB subtitle PES recovery observer");
-    assert_eq!(o.policy(), RejectedPolicy::NoRejectedCarrier);
+    let rejected = super::rejected_carrier::original(&b);
+    let refusal = o.push_rejected(rejected, context(7)).unwrap_err();
+    assert_eq!(
+        refusal.error,
+        Error::Unsupported("DVB subtitle PES does not recover rejected carriers")
+    );
     o.push_accepted(
         packet(&b, &ts(&pes(BODY, Some(90000), None), true, 0), 376),
         context(8),

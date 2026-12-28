@@ -22,6 +22,8 @@ struct AlignedStuffing([u8; 182]);
 // A 16-byte-aligned operand avoids extra memcmp instructions on split TS headers.
 static STUFFING: AlignedStuffing = AlignedStuffing([0xff; 182]);
 pub(crate) const TS188_BYTES: usize = 188;
+pub(crate) const M2TS_PREFIX_BYTES: usize = 4;
+pub(crate) const M2TS192_BYTES: usize = TS188_BYTES + M2TS_PREFIX_BYTES;
 pub(crate) const TS_PAYLOAD_START: usize = 4;
 pub(crate) const PLAIN_PAYLOAD_BYTES: usize = TS188_BYTES - TS_PAYLOAD_START;
 
@@ -38,7 +40,7 @@ pub(crate) fn payload_only_continuation(ts: &[u8]) -> Option<(u16, u8)> {
 }
 
 /// The four-byte header of a transport packet (H.222.0 §2.4.3.2), field by field.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CarrierHeader {
     /// `PID`.
     pub(crate) pid: u16,
@@ -294,15 +296,9 @@ impl<'a> From<&'a TransportPacket> for TransportObservation<'a> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Envelope {
-    pub pid: u16,
-    pub pusi: bool,
-    pub priority: bool,
-    pub tei: bool,
-    pub scrambling: u8,
-    pub cc: u8,
-    pub afc: u8,
-    pub flags: u8,
-    pub payload_start: usize,
+    pub(crate) header: CarrierHeader,
+    pub(crate) flags: u8,
+    pub(crate) payload_start: usize,
     adaptation_end: usize,
     pcr: Option<Pcr>,
     opcr: Option<Pcr>,
@@ -330,10 +326,6 @@ impl RejectedTransport {
     pub fn bytes(&self) -> &Bytes {
         &self.bytes
     }
-    /// The storage that holds the rejected carrier; the same bytes as [`bytes`](Self::bytes).
-    pub fn backing_bytes(&self) -> &Bytes {
-        &self.bytes
-    }
     /// The packet format the carrier was inspected as.
     pub fn format(&self) -> PacketFormat {
         self.format
@@ -355,8 +347,7 @@ impl RejectedTransport {
         self.secondary
     }
     /// Whether inspection checked every header, adaptation and stuffing field despite the first
-    /// fault,
-    /// so no further fault can be hidden.
+    /// fault, so no further fault can be hidden.
     pub fn fully_checked(&self) -> bool {
         self.complete_check
     }
@@ -415,7 +406,7 @@ pub struct TransportInspector {
     offset: u64,
     entity: Option<SourceId>,
     phase: Phase,
-    pcr_policy: crate::compat::pes::PcrPolicy,
+    pcr_policy: crate::transport::PcrPolicy,
     position: usize,
     fields: Envelope,
     error: Option<Error>,
@@ -426,10 +417,8 @@ impl TransportInspector {
     /// An inspector for the single carrier `bytes` at `location`, in `format`.
     ///
     /// Refuses `bytes` with `ForeignPool` when they are not charged to `budget`, with `Invalid`
-    /// when
-    /// their length is not one packet of `format`, and with `Overflow` when the carrier's end
-    /// offset
-    /// does not fit in a `u64`.
+    /// when their length is not one packet of `format`, and with `Overflow` when the carrier's
+    /// end offset does not fit in a `u64`.
     pub fn new(
         bytes: Bytes,
         format: PacketFormat,
@@ -469,16 +458,10 @@ impl TransportInspector {
             offset,
             entity,
             phase: Phase::Check(Field::Header),
-            pcr_policy: crate::compat::pes::PcrPolicy::Strict,
+            pcr_policy: crate::transport::PcrPolicy::Strict,
             position: 0,
             fields: Envelope {
-                pid: 0,
-                pusi: false,
-                priority: false,
-                tei: false,
-                scrambling: 0,
-                cc: 0,
-                afc: 0,
+                header: CarrierHeader::default(),
                 flags: 0,
                 payload_start: 4,
                 adaptation_end: 4,
@@ -506,7 +489,7 @@ impl TransportInspector {
         }
         self.phase = Phase::Finish;
     }
-    pub(crate) fn pcr_policy(mut self, policy: crate::compat::pes::PcrPolicy) -> Self {
+    pub(crate) fn pcr_policy(mut self, policy: crate::transport::PcrPolicy) -> Self {
         self.pcr_policy = policy;
         self
     }
@@ -551,7 +534,7 @@ impl TransportInspector {
                 let source = self
                     .bytes
                     .as_ref()
-                    .ok_or(Error::Invalid("carrier owner missing"))?;
+                    .ok_or(Error::Internal("carrier owner missing"))?;
                 let stuffing = &source.as_ref()[start..start + count];
                 let invalid = (stuffing != &STUFFING.0[..count])
                     .then(|| stuffing.iter().position(|&byte| byte != 0xff))
@@ -576,23 +559,16 @@ impl TransportInspector {
             let source = self
                 .bytes
                 .as_ref()
-                .ok_or(Error::Invalid("carrier owner missing"))?;
+                .ok_or(Error::Internal("carrier owner missing"))?;
             let data = &source.as_ref()[self.format.prefix_bytes()..];
             let action: Result<()> = (|| {
                 match field {
                     Field::Header => {
-                        let header = CarrierHeader::parse(data)?;
-                        self.fields.pid = header.pid;
-                        self.fields.pusi = header.pusi;
-                        self.fields.priority = header.priority;
-                        self.fields.tei = header.tei;
-                        self.fields.scrambling = header.scrambling;
-                        self.fields.cc = header.cc;
-                        self.fields.afc = header.afc;
-                        if self.fields.afc == 0 {
+                        self.fields.header = CarrierHeader::parse(data)?;
+                        if self.fields.header.afc == 0 {
                             return Err(Error::Invalid("reserved adaptation control"));
                         }
-                        if self.fields.afc & 2 == 0 {
+                        if self.fields.header.afc & 2 == 0 {
                             self.complete_check = true;
                             self.phase = Phase::Finish;
                         } else {
@@ -601,8 +577,8 @@ impl TransportInspector {
                     }
                     Field::Length => {
                         let length = usize::from(data[4]);
-                        if (self.fields.afc == 2 && length != 183)
-                            || (self.fields.afc == 3 && length > 182)
+                        if (self.fields.header.afc == 2 && length != 183)
+                            || (self.fields.header.afc == 3 && length > 182)
                         {
                             return Err(Error::Invalid("adaptation length/control"));
                         }
@@ -717,7 +693,7 @@ impl TransportInspector {
         let source = self
             .bytes
             .take()
-            .ok_or(Error::Invalid("carrier already delivered"))?;
+            .ok_or(Error::Internal("carrier already delivered"))?;
         if let Some(error) = self.error {
             // Checked encoding is not an accepted source clock on a rejected
             // carrier. Keep original clock bytes, never expose a validated value.
@@ -737,7 +713,7 @@ impl TransportInspector {
         }
         let sync = self.format.prefix_bytes();
         let f = &self.fields;
-        let adaptation = if f.afc & 2 != 0 {
+        let adaptation = if f.header.afc & 2 != 0 {
             Some(Adaptation {
                 source: source.slice(sync + 4..sync + f.adaptation_end)?,
                 discontinuity: f.flags & 128 != 0,
@@ -760,7 +736,7 @@ impl TransportInspector {
         } else {
             None
         };
-        let payload = if f.afc & 1 != 0 {
+        let payload = if f.header.afc & 1 != 0 {
             Some(source.slice(sync + f.payload_start..source.len())?)
         } else {
             None
@@ -774,12 +750,12 @@ impl TransportInspector {
             source,
             source_offset: self.offset,
             source_id: self.entity,
-            pid: f.pid,
-            payload_unit_start: f.pusi,
-            transport_priority: f.priority,
-            transport_error: f.tei,
-            scrambling: f.scrambling,
-            continuity_counter: f.cc,
+            pid: f.header.pid,
+            payload_unit_start: f.header.pusi,
+            transport_priority: f.header.priority,
+            transport_error: f.header.tei,
+            scrambling: f.header.scrambling,
+            continuity_counter: f.header.cc,
             adaptation,
             payload,
             payload_source_offset: self.offset + (sync + f.payload_start) as u64,
@@ -815,10 +791,14 @@ mod tests {
         wire
     }
 
-    fn incremental(bytes: Bytes, offset: u64, quantum: u64) -> (TransportInspection, u64) {
+    fn incremental(
+        bytes: Bytes,
+        format: PacketFormat,
+        offset: u64,
+        quantum: u64,
+    ) -> (TransportInspection, u64) {
         let mut inspector =
-            TransportInspector::detached(bytes, PacketFormat::Ts188, offset, Some(SourceId(7)))
-                .unwrap();
+            TransportInspector::detached(bytes, format, offset, Some(SourceId(7))).unwrap();
         let mut spent = 0;
         loop {
             let mut work = WorkBudget::new(quantum);
@@ -956,9 +936,12 @@ mod tests {
                             );
                             assert_eq!(fast.pcr_range, Some(6..12));
                             for quantum in [1, 4, 9, 64, 4096] {
-                                let (TransportInspection::Accepted(slow), spent) =
-                                    incremental(bytes.clone(), offset, quantum)
-                                else {
+                                let (TransportInspection::Accepted(slow), spent) = incremental(
+                                    bytes.clone(),
+                                    PacketFormat::Ts188,
+                                    offset,
+                                    quantum,
+                                ) else {
                                     panic!("expected valid PCR carrier");
                                 };
                                 assert_eq!(work.spent(), spent);
@@ -985,7 +968,7 @@ mod tests {
             let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
             assert_fallback(&bytes, 188);
             assert!(matches!(
-                incremental(bytes, 188, 1).0,
+                incremental(bytes, PacketFormat::Ts188, 188, 1).0,
                 TransportInspection::Accepted(_)
             ));
         }
@@ -994,7 +977,9 @@ mod tests {
             wire[4] = length;
             let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
             assert_fallback(&bytes, 0);
-            let (TransportInspection::Rejected(rejected), _) = incremental(bytes, 0, 1) else {
+            let (TransportInspection::Rejected(rejected), _) =
+                incremental(bytes, PacketFormat::Ts188, 0, 1)
+            else {
                 panic!("short declared PCR accepted");
             };
             assert_eq!(rejected.error(), Error::Invalid("adaptation field length"));
@@ -1010,7 +995,8 @@ mod tests {
                 }
                 let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
                 assert_fallback(&bytes, 188);
-                let (TransportInspection::Rejected(rejected), _) = incremental(bytes, 188, 1)
+                let (TransportInspection::Rejected(rejected), _) =
+                    incremental(bytes, PacketFormat::Ts188, 188, 1)
                 else {
                     panic!("malformed PCR carrier accepted");
                 };
@@ -1034,7 +1020,7 @@ mod tests {
         let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
         assert_fallback(&bytes, 0);
         assert!(matches!(
-            incremental(bytes, 0, 1).0,
+            incremental(bytes, PacketFormat::Ts188, 0, 1).0,
             TransportInspection::Rejected(_)
         ));
 
@@ -1061,6 +1047,25 @@ mod tests {
         }
     }
 
+    fn compare_plain_and_incremental(
+        bytes: Bytes,
+        format: PacketFormat,
+        offset: u64,
+    ) -> TransportPacket {
+        let mut work = WorkBudget::new(4096);
+        let fast = PlainCarrier::inspect(&bytes, format, offset, &mut work)
+            .unwrap()
+            .into_packet(bytes.clone(), format, offset, Some(SourceId(7)))
+            .unwrap();
+        let (TransportInspection::Accepted(slow), spent) = incremental(bytes, format, offset, 4096)
+        else {
+            panic!("expected a valid carrier");
+        };
+        assert_eq!(work.spent(), spent);
+        assert_same_packet(&fast, &slow);
+        fast
+    }
+
     #[test]
     fn plain_m2ts_keeps_prefix_and_pcr_ranges() {
         let pool = Budget::new(8192).unwrap();
@@ -1069,23 +1074,7 @@ mod tests {
         wire[..4].copy_from_slice(&[0x47, 0x10, 0x80, 0x01]);
         wire[4..].copy_from_slice(&pcr_carrier(90000, 15, 31, 0x40));
         let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
-        let source = Some(SourceId(7));
-        let offset = 192;
-        let mut fast_work = WorkBudget::new(4096);
-        let fast = PlainCarrier::inspect(&bytes, format, offset, &mut fast_work)
-            .unwrap()
-            .into_packet(bytes.clone(), format, offset, source)
-            .unwrap();
-        let mut slow_work = WorkBudget::new(4096);
-        let mut inspector = TransportInspector::detached(bytes, format, offset, source).unwrap();
-        let AssemblyStep::Output(TransportInspection::Accepted(slow)) = inspector
-            .poll(&mut slow_work, &AtomicBool::new(false))
-            .unwrap()
-        else {
-            panic!("expected a valid M2TS carrier");
-        };
-        assert_eq!(fast_work.spent(), slow_work.spent());
-        assert_same_packet(&fast, &slow);
+        compare_plain_and_incremental(bytes, format, 192);
     }
 
     #[test]
@@ -1095,38 +1084,12 @@ mod tests {
         wire[..6].copy_from_slice(&[0x47, 0x61, 0, 0x37, 100, 0xe0]);
         wire[105..].fill(0x42);
         let bytes = Bytes::copy_from_slice(&pool, &wire).unwrap();
-        let source = Some(SourceId(7));
-        let mut fast_work = WorkBudget::new(4096);
-        let plain =
-            PlainCarrier::inspect(&bytes, PacketFormat::Ts188, 188, &mut fast_work).unwrap();
-        let fast = plain
-            .into_packet(bytes.clone(), PacketFormat::Ts188, 188, source)
-            .unwrap();
-        let mut slow_work = WorkBudget::new(4096);
-        let mut inspector =
-            TransportInspector::detached(bytes, PacketFormat::Ts188, 188, source).unwrap();
-        let AssemblyStep::Output(TransportInspection::Accepted(slow)) = inspector
-            .poll(&mut slow_work, &AtomicBool::new(false))
-            .unwrap()
-        else {
-            panic!("expected a valid padded carrier");
-        };
-        assert_eq!(fast_work.spent(), slow_work.spent());
-        assert_eq!(fast.pid, slow.pid);
-        assert_eq!(fast.payload_source_offset, slow.payload_source_offset);
-        assert_eq!(
-            fast.payload.unwrap().as_ref(),
-            slow.payload.unwrap().as_ref()
-        );
+        let fast = compare_plain_and_incremental(bytes, PacketFormat::Ts188, 188);
         let adaptation = fast.adaptation.unwrap();
         assert!(
             adaptation.discontinuity
                 && adaptation.random_access_indicator
                 && adaptation.elementary_priority
-        );
-        assert_eq!(
-            adaptation.source.as_ref(),
-            slow.adaptation.unwrap().source.as_ref()
         );
         wire[104] = 0;
         let malformed = Bytes::copy_from_slice(&pool, &wire).unwrap();

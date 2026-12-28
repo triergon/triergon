@@ -7,9 +7,9 @@ use triergon_isobmff::{
     compat::mov::{
         packets::{PacketLimits, PacketView},
         recovery::{
-            DescriptionAssociation, DescriptionContext, DescriptionEmission, DescriptionEvent,
-            DescriptionRead, DescriptionRecoveryBuilder, DirectContext, DirectRead, PhysicalRead,
-            PhysicalReader, RecoveryTrackHeader, RunRecoveryBuilder,
+            DescriptionAssociation, DescriptionContext, DescriptionEvent, DescriptionRead,
+            DescriptionRecoveryBuilder, DirectContext, DirectRead, PhysicalRead, PhysicalReader,
+            RecoveryTrackHeader, RunRecoveryBuilder,
         },
     },
     open,
@@ -261,7 +261,6 @@ impl RecoveryPayload<'_, '_> {
             let event = DescriptionEvent {
                 declaration: sample,
                 packet: Some(packet.clone()),
-                emission: DescriptionEmission::Packet,
                 association: DescriptionAssociation::DeclarationCoordinate,
                 raw_chunk_description: packet.source_description,
                 physical_chunk: None,

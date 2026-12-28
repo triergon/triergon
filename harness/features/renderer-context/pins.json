@@ -1,0 +1,23 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "89772e11440c50771272517fe4160ec097b7603ea89b41eaebe36d416a8e5bd8",
+  "pins": {
+    "ass-raw-order-overrides": {"expected": {"packets": 2, "bytes": 0, "digest": 59589}},
+    "ass-ssa-empty-layer": {"expected": {"packets": 2, "bytes": 0, "digest": 59589}},
+    "ass-private-verbatim": {"expected": {"packets": 2, "bytes": 52, "digest": 13806774522263961925}},
+    "ass-unknown-charset-opaque": {"expected": {"packets": 2, "bytes": 0, "digest": 59589}},
+    "ass-empty-not-clear": {"expected": {"packets": 2, "bytes": 0, "digest": 59589}},
+    "ass-known-duration-unknown-start": {"expected": {"packets": 2, "bytes": 0, "digest": 59589}},
+    "ass-private-present-empty": {"expected": {"packets": 2, "bytes": 0, "digest": 59589}},
+    "ass-invalid-utf8-unvalidated": {"expected": {"packets": 2, "bytes": 0, "digest": 59589}},
+    "attachments": {"expected": {"packets": 16, "bytes": 385, "digest": 5617291192911949590}},
+    "ass-stream-basic": {"expected": {"packets": 2, "bytes": 614, "digest": 14462610330303652399}},
+    "ass-stream-fonts": {"expected": {"packets": 2, "bytes": 937, "digest": 1772868439664710948}},
+    "ass-stream-read-order-overflow": {"expected": {"packets": 2, "bytes": 32, "digest": 18211067137938947882}},
+    "ass-stream-read-order": {"expected": {"packets": 2, "bytes": 32, "digest": 18211067137938947882}},
+    "ass-stream-styles": {"expected": {"packets": 2, "bytes": 297, "digest": 1100148899381712413}},
+    "ass-render-stream-change": {"expected": {"packets": 2, "bytes": 538, "digest": 922550874807698678}},
+    "ass-render-stream-fallback": {"expected": {"packets": 2, "bytes": 655, "digest": 1246264422427260122}},
+    "ass-render-stream-fonts": {"expected": {"packets": 2, "bytes": 2388, "digest": 14245016938552156537}}
+  }
+}

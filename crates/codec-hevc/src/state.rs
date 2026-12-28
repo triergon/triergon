@@ -1,29 +1,58 @@
 //! Per-picture decoding state shared by the slices of a picture and the in-loop filters.
 
+use core::num::NonZeroU32;
+
 use crate::cabac::ctx;
 use crate::picture::PuMotion;
 use triergon_codec::{Budget, BudgetVec, Error};
 
-pub(crate) const F_INTRA: u8 = 1;
-pub(crate) const F_SKIP: u8 = 2;
-/// Samples must not be modified by the in-loop filters (PCM with pcm_loop_filter_disabled_flag,
-/// or cu_transquant_bypass_flag).
-pub(crate) const F_NOFILTER: u8 = 4;
-pub(crate) const F_PCM: u8 = 8;
-/// The luma transform block covering this 4x4 block has non-zero coefficients.
-pub(crate) const F_NZ: u8 = 16;
+/// Coding and filtering state packed into one byte per 4x4 block.
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(transparent)]
+pub(crate) struct BlockFlags(u8);
+
+impl BlockFlags {
+    pub(crate) const EMPTY: Self = Self(0);
+    pub(crate) const INTRA: Self = Self(1);
+    pub(crate) const SKIP: Self = Self(2);
+    /// PCM with filtering disabled, or transquant bypass.
+    pub(crate) const NO_FILTER: Self = Self(4);
+    pub(crate) const PCM: Self = Self(8);
+    /// The covering luma transform block has nonzero coefficients.
+    pub(crate) const NONZERO: Self = Self(16);
+
+    #[inline]
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[inline]
+    pub(crate) fn has(self, flag: Self) -> bool {
+        self.0 & flag.0 != 0
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct BlkInfo {
-    pub(crate) flags: u8,
+    pub(crate) flags: BlockFlags,
     pub(crate) depth: u8,
     pub(crate) ipm: u8,
     pub(crate) qp: i8,
 }
 
+/// Sample adaptive offset type (7.4.9.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SaoKind {
+    #[default]
+    Off = 0,
+    Band = 1,
+    Edge = 2,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct SaoParams {
-    pub(crate) type_idx: [u8; 3],
+    pub(crate) kind: [SaoKind; 3],
     pub(crate) band_pos: [u8; 3],
     pub(crate) eo_class: [u8; 3],
     pub(crate) offset: [[i16; 4]; 3],
@@ -53,7 +82,8 @@ pub(crate) struct PicState {
     pub(crate) bs_h: BudgetVec<u8>,
     pub(crate) bs_v_stride: usize,
     pub(crate) bs_h_stride: usize,
-    pub(crate) ctb_slice_addr: BudgetVec<u32>,
+    /// Each decoded CTB keeps the complement of its slice address. Zero is unoccupied.
+    pub(crate) ctb_slice_addr: BudgetVec<Option<NonZeroU32>>,
     pub(crate) ctb_slice_idx: BudgetVec<u16>,
     pub(crate) sao: BudgetVec<SaoParams>,
     pub(crate) slices: BudgetVec<SliceInfo>,
@@ -117,7 +147,7 @@ impl PicState {
         let motion = resized(&self.motion, w4 * h4, PuMotion::default())?;
         let bs_v = resized(&self.bs_v, bs_v_stride * h4, 0)?;
         let bs_h = resized(&self.bs_h, bs_h_stride * (height / 8 + 1), 0)?;
-        let ctb_slice_addr = resized(&self.ctb_slice_addr, num_ctb, u32::MAX)?;
+        let ctb_slice_addr = resized(&self.ctb_slice_addr, num_ctb, None)?;
         let ctb_slice_idx = resized(&self.ctb_slice_idx, num_ctb, 0)?;
         let sao = resized(&self.sao, num_ctb, SaoParams::default())?;
         let row_done = resized(&self.row_done, ctb_rows, 0)?;
@@ -134,7 +164,7 @@ impl PicState {
         // read only decoded CTBs. The edge marks and CTB maps are cleared.
         refill(&mut self.bs_v, bs_v, 0);
         refill(&mut self.bs_h, bs_h, 0);
-        refill(&mut self.ctb_slice_addr, ctb_slice_addr, u32::MAX);
+        refill(&mut self.ctb_slice_addr, ctb_slice_addr, None);
         refill(&mut self.ctb_slice_idx, ctb_slice_idx, 0);
         refill(&mut self.sao, sao, SaoParams::default());
         refill(&mut self.row_done, row_done, 0);

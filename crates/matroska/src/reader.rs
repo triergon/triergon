@@ -1,5 +1,4 @@
-use crate::compat::block_additions::BlockAdditionContainer;
-use crate::configuration::Configuration;
+use crate::configuration::{Additions, Configuration};
 use crate::packet::batch::{
     PacketBatchJob, RecoveryCutoff, SimplePacketJob, SimpleProgress, TypedPacket,
 };
@@ -30,6 +29,7 @@ use crate::{
 };
 use head::{EbmlJob, SeekHeadJob};
 use std::convert::Infallible;
+use std::num::NonZeroU64;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Backpressure, Budget, BudgetVec, InputRequest, InputToken, InputWindow, SourceCapabilities,
@@ -55,19 +55,28 @@ pub enum Event {
 }
 
 pub(crate) mod blocking;
+mod checksum;
 pub(crate) mod head;
 pub(crate) mod input_feeder;
+mod options;
 pub(crate) mod range;
 mod resolving;
 mod seek_index;
 mod seeking;
 pub use blocking::{BlockingReader, BlockingSource};
+use checksum::{Copies, MetadataChecksum};
+pub use head::DocType;
+pub use options::ReaderOptions;
 use resolving::{Opened, Opening, Resolver, begin_blocks};
 use seeking::{ReadAhead, ReplayPrefix, ScanContext, ScanSimple, Seek};
 mod projection;
-use projection::{LegacyEvent, LegacyProjection, PacketProjection, TypedProjection};
+use projection::{FrameEvent, FrameProjection, PacketProjection, TypedProjection};
 
 use crate::metadata::{CLUSTER, CUES, INFO, SEEK_HEAD, SEGMENT, TRACKS, is_segment_metadata};
+
+const DEFAULT_TIMESTAMP_SCALE: NonZeroU64 = NonZeroU64::new(1_000_000).unwrap();
+const HEADER_READ_AHEAD: usize = 4096;
+
 fn document(id: u64) -> bool {
     matches!(
         id,
@@ -82,7 +91,7 @@ fn packet_replay_prefix(
 ) -> Result<Option<RecoveryCutoff>> {
     if let Some(value) = *prefix {
         if value.source != envelope.request().source || value.generation != envelope.generation() {
-            return Err(Error::Invalid("recovery replay source identity changed"));
+            return Err(Error::Internal("recovery replay source identity changed"));
         }
         let location = location.required("missing recovery block location")?;
         if location.block_offset() >= value.until_block {
@@ -124,7 +133,18 @@ struct Admission {
     catalogue: CataloguePrepareJob,
 }
 
-// Reporting byte counts at admission costs up to 0.132% more instructions on late-metadata views.
+/// Whether a SimpleBlock can use prefix scanning before a finite stop.
+#[inline(always)]
+fn scan_prefix_allowed(header: &ElementHeader, stop: Option<u64>) -> bool {
+    header.id == SIMPLE_BLOCK
+        && stop.is_none_or(|stop| {
+            header
+                .size
+                .and_then(|size| header.data.checked_add(size))
+                .is_some_and(|end| end < stop)
+        })
+}
+
 /// The payload bytes a level-one leaf `id` may hold: the unused metadata allowance
 /// `left`, and for Attachments also the unused attachment payload allowance.
 #[inline(always)]
@@ -132,22 +152,19 @@ fn leaf_allowance(limits: &Limits, catalogue: &Catalogue, id: u64, left: usize) 
     if id != crate::metadata::ATTACHMENTS {
         return Ok(left);
     }
-    let attachments = limits
-        .attachment_bytes
-        .checked_sub(catalogue.attachment_bytes())
-        .ok_or(Error::Policy("attachment payload bytes"))?;
+    let attachments =
+        crate::step::byte_allowance(limits.attachment_bytes, catalogue.attachment_bytes())?;
     left.checked_add(attachments).ok_or(Error::Overflow)
 }
 // Exactly one transaction is live. A union keeps the maximum fixed workspace,
 // rather than the sum, and adds no per-packet heap allocation/pressure seam.
-// An explicit tag: kept in a niche of a job, it costs the demux step a decode on
-// every dispatch.
+// Encoding the tag in the job's niche adds 0.3% median demux instructions.
 #[allow(
     clippy::large_enum_variant,
     reason = "exclusive bounded inline jobs, whose sizes differ by target; boxing one would allocate"
 )]
 #[derive(Debug)]
-#[repr(u64)]
+#[cfg_attr(target_pointer_width = "64", repr(u64))]
 enum State {
     Envelope,
     Admission(Admission),
@@ -181,13 +198,22 @@ enum State {
     Simple(SimplePacketJob),
     Packet(PacketBatchJob),
     ScanSimple(ScanSimple),
-    Cue(CueValidationJob),
-    Epoch(EpochRestoreJob),
+    Cue {
+        job: CueValidationJob,
+        plan: crate::seek::plan::SeekPlan,
+        scan_after_validation: Option<crate::seek::plan::ScanPlan>,
+    },
+    Epoch {
+        job: EpochRestoreJob,
+        receipt: SeekReceipt,
+    },
+    VerifyMetadata(MetadataChecksum),
 }
 
 /// Whether a step may run.
+// Behind the inline workspace, byte tags peak at +0.247% media instructions and word tags at +0.158%.
 #[derive(Debug)]
-#[repr(u32)]
+#[cfg_attr(target_pointer_width = "64", repr(u32))]
 enum Gate {
     Open,
     /// An allocation was refused: the storage the reader itself holds is added up
@@ -212,8 +238,13 @@ enum Control {
         activity: Activity,
     },
 }
+// Behind the inline workspace, byte tags peak at +0.247% media instructions and word tags at +0.158%.
 #[derive(Debug)]
-#[repr(u32)]
+#[cfg_attr(target_pointer_width = "64", repr(u32))]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one per reader, in the workspace it already owns"
+)]
 enum Activity {
     /// Deciding which metadata the SeekHead points at is still unread.
     Opening(Opening),
@@ -256,24 +287,27 @@ impl Control {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ScanAllowance {
+    left: u64,
+    read: u64,
+}
+
 /// The element reader and everything read from the source: the one transaction in
 /// progress, the track configuration, the segment metadata and where the reader is
 /// in a Cluster. Its steps read elements in source order; a controller decides
 /// where that order starts.
-// Fields in address order: the Cluster time, the bytes every step tests and the
-// element reader first, the transaction workspace last, so that a job that changes
-// size moves no other field (in the compiler's own order the demux and seek steps
-// ran 0.4% more instructions).
+// Automatic field order adds 0.4% demux and seek instructions.
 #[derive(Debug)]
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Stream {
     cluster_time: Option<u64>,
-    state_coverage_contiguous: bool,
-    state_seen: bool,
-    webm_vp9_t35: bool,
+    codec_state_coverage_contiguous: bool,
+    codec_state_seen: bool,
+    doc_type: Option<DocType>,
+    additions: Additions,
     envelope: ElementReader,
     segment_end: Option<u64>,
-    scan_remaining: Option<u64>,
     last_location: Option<ReplayLocation>,
     loaded: CopyVec<(u64, u64)>,
     seek_targets: CopyVec<(u64, u64)>,
@@ -283,45 +317,31 @@ struct Stream {
     cues: Option<BudgetVec<crate::seek::Cue>>,
     pool: Budget,
     limits: Limits,
-    scale: u64,
+    scale: NonZeroU64,
     segment_data: u64,
     revision: u64,
     metadata_used: usize,
-    demux_read_bytes: u64,
+    scan: Option<ScanAllowance>,
     adapter_storage: usize,
     // An allocation-free negative proof: normal sequential parsing has validated
     // every group through this offset. Range jumps never extend this prefix.
-    state_coverage_end: u64,
+    codec_state_coverage_end: u64,
     seek_index: Option<Box<seek_index::ImmutableSeekIndex>>,
     state: State,
+    copies: Copies,
 }
 
 /// An incremental Matroska and WebM reader over windows the caller supplies. Each
 /// [`step`](Self::step) returns an envelope element, a track configuration, a
 /// metadata document, a packet or a seek receipt, or what it waits for. Every lace
 /// and checksum of a block is validated before its first packet is returned.
+// Moving the stream's first niche away from offset zero adds up to 1.562% playback instructions.
 #[derive(Debug)]
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct Reader {
     stream: Stream,
     control: Control,
     gate: Gate,
-}
-
-/// A [`Reader`] that also admits WebM VP9's implicit ITU-T T.35 addition
-/// (BlockAddID 4 on a track that omits MaxBlockAdditionID). The EBML DocType still
-/// decides applicability. Documented on
-/// [`compat::block_additions`](crate::compat::block_additions).
-pub fn new_reader(
-    pool: &Budget,
-    source: SourceId,
-    capabilities: SourceCapabilities,
-    limits: Limits,
-    maximum_window: usize,
-) -> Result<Reader> {
-    let mut reader = Reader::new(pool, source, capabilities, limits, maximum_window)?;
-    reader.stream.webm_vp9_t35 = true;
-    Ok(reader)
 }
 
 /// One step of adding up the storage the reader holds.
@@ -364,11 +384,19 @@ fn step_activity(
         Activity::Blocks => {}
         Activity::Opening(opening) => match opening.step(stream, work, cancel)? {
             Opened::Pending => {}
-            Opened::Blocks => *activity = Activity::Blocks,
+            Opened::Blocks => {
+                if let Some(step) = stream.step_fallbacks::<TypedProjection>(false, work, cancel)? {
+                    return Ok(step);
+                }
+                *activity = Activity::Blocks;
+            }
             Opened::Unread => *activity = Activity::Metadata(Resolver::new(&stream.pool)),
         },
         Activity::Metadata(resolver) => {
             if let Some(step) = resolver.step(stream, work, cancel)? {
+                return Ok(step);
+            }
+            if let Some(step) = stream.step_fallbacks::<TypedProjection>(false, work, cancel)? {
                 return Ok(step);
             }
             begin_blocks(stream, first)?;
@@ -400,12 +428,12 @@ impl Reader {
         Ok(Self {
             stream: Stream {
                 cluster_time: None,
-                state_coverage_contiguous: true,
-                state_seen: false,
-                webm_vp9_t35: false,
+                codec_state_coverage_contiguous: true,
+                codec_state_seen: false,
+                doc_type: None,
+                additions: Additions::DECLARED,
                 envelope: ElementReader::new(pool, source, capabilities, limits, maximum_window)?,
                 segment_end: None,
-                scan_remaining: None,
                 last_location: None,
                 loaded: CopyVec::new(pool),
                 seek_targets: CopyVec::new(pool),
@@ -415,66 +443,53 @@ impl Reader {
                 cues: None,
                 pool: pool.clone(),
                 limits,
-                scale: 1_000_000,
+                scale: DEFAULT_TIMESTAMP_SCALE,
                 segment_data: 0,
                 revision: 0,
                 metadata_used: 0,
-                demux_read_bytes: 0,
+                scan: None,
                 adapter_storage: 0,
-                state_coverage_end: 0,
+                codec_state_coverage_end: 0,
                 seek_index: None,
+                copies: Copies::default(),
                 state: State::Envelope,
             },
             control: Control::Head,
             gate: Gate::Open,
         })
     }
-    /// Select an explicit block-payload ownership contract at construction.
-    /// Default constructors and top-level metadata leaves retain OwnedExact.
-    pub fn new_with_payload_ownership(
-        pool: &Budget,
-        source: SourceId,
-        capabilities: SourceCapabilities,
-        limits: Limits,
-        maximum_window: usize,
-        policy: crate::storage::PayloadOwnership,
-    ) -> Result<Self> {
-        let mut reader = Self::new(pool, source, capabilities, limits, maximum_window)?;
-        reader.stream.envelope.set_payload_ownership(policy);
-        Ok(reader)
-    }
-    /// For a source backed by these exact immutable bytes, remember a bounded
-    /// set of keyframe positions until a complete sequential pass validates it.
-    /// Covered playback seeks emit their receipt without intermediate scan events.
-    /// Supplied windows must be views of this input at their declared offsets.
-    /// Contiguous block payloads may share the charged input allocation.
-    pub fn new_with_immutable_seek_index(
-        pool: &Budget,
-        source: SourceId,
-        bytes: triergon_core::Bytes,
-        limits: Limits,
-        maximum_window: usize,
-    ) -> Result<Self> {
-        if !bytes.belongs_to(pool) {
-            return Err(Error::ForeignPool);
+    /// Open a reader with explicit input options in the caller's pool.
+    /// Immutable input must belong to the same pool.
+    pub fn with_options(pool: &Budget, source: SourceId, options: ReaderOptions) -> Result<Self> {
+        let mut capabilities = options.capabilities;
+        if let Some(bytes) = &options.immutable_source {
+            if !bytes.belongs_to(pool) {
+                return Err(Error::ForeignPool);
+            }
+            capabilities = SourceCapabilities {
+                length: Some(u64::try_from(bytes.len()).map_err(|_| Error::Overflow)?),
+                random_access: true,
+            };
         }
-        let capabilities = SourceCapabilities {
-            length: Some(u64::try_from(bytes.len()).map_err(|_| Error::Overflow)?),
-            random_access: true,
-        };
-        let mut reader = Self::new_with_payload_ownership(
+        let mut reader = Self::new(
             pool,
             source,
             capabilities,
-            limits,
-            maximum_window,
-            crate::storage::PayloadOwnership::SharedBounded,
+            options.limits,
+            options.maximum_window,
         )?;
-        reader.stream.seek_index = Some(seek_index::ImmutableSeekIndex::new(
-            bytes,
-            pool,
-            limits.index_entries,
-        )?);
+        reader
+            .stream
+            .envelope
+            .set_payload_ownership(options.payload_ownership);
+        reader.stream.additions = options.additions;
+        if let Some(bytes) = options.immutable_source {
+            reader.stream.seek_index = Some(seek_index::ImmutableSeekIndex::new(
+                bytes,
+                pool,
+                options.limits.index_entries,
+            )?);
+        }
         Ok(reader)
     }
     /// The block-payload policy chosen at construction.
@@ -516,9 +531,31 @@ impl Reader {
     pub fn configuration(&self) -> Option<&Configuration> {
         self.stream.configuration.as_ref()
     }
-    /// The seek in progress, until its [`Event::Seek`] receipt has been returned.
-    pub fn pending_seek(&self) -> Option<SeekRequest> {
+    fn pending_track_seek(&self) -> Option<SeekRequest> {
         self.control.seek().map(Seek::request)
+    }
+    /// The request in progress, identified by TrackNumber and its nanosecond
+    /// target, until the reader returns its [`Event::Seek`] receipt.
+    pub fn pending_seek(&self) -> Option<triergon_core::container::SeekRequest> {
+        use triergon_core::container::{SeekPolicy, SeekRequest, TrackId};
+        let request = self.pending_track_seek()?;
+        Some(SeekRequest {
+            track: TrackId(self.tracks().get(request.track)?.number),
+            target: triergon_core::Time::from_ticks(
+                i128::from(request.requested_ns),
+                triergon_core::TimeBase::NANOSECONDS,
+            )
+            .ok()?,
+            policy: if request.playback_preroll {
+                SeekPolicy::PlaybackPreroll
+            } else {
+                SeekPolicy::PreviousRandomAccess
+            },
+        })
+    }
+    /// The DocType of the EBML header; `None` until it has been read.
+    pub fn doc_type(&self) -> Option<DocType> {
+        self.stream.doc_type
     }
     /// The tracks of the current configuration; empty until Tracks has been read.
     pub fn tracks(&self) -> &[crate::track::Track] {
@@ -526,7 +563,7 @@ impl Reader {
     }
     /// TimestampScale: nanoseconds per Segment tick; 1000000 until Info sets it.
     pub fn timestamp_scale_ns(&self) -> u64 {
-        self.stream.scale
+        self.stream.scale.get()
     }
     /// The segment-metadata documents read so far, in reading order.
     pub fn catalogue(&self) -> &[SharedDocument] {
@@ -541,8 +578,8 @@ impl Reader {
             .iter()
             .flat_map(SharedDocument::attachments)
     }
-    /// Whether opening is complete: Tracks read, the first Cluster found and every
-    /// metadata element the SeekHead points to resolved.
+    /// Whether Tracks and the first Cluster are known, with no opening or seek
+    /// metadata lookup in progress.
     pub fn is_ready(&self) -> bool {
         !self.tracks().is_empty()
             && match &self.control {
@@ -585,6 +622,7 @@ impl Reader {
     /// Restarts at offset 0 in a new input generation, dropping the configuration,
     /// metadata and seek state, and returns the first request. Packets and documents
     /// the caller holds stay valid and charged.
+    // The options and the adapter's own storage stay as they are.
     pub fn reset(&mut self) -> Result<InputRequest> {
         let stream = &mut self.stream;
         let request = stream.envelope.reset()?;
@@ -594,24 +632,25 @@ impl Reader {
         stream.configuration = None;
         stream.catalogue = Catalogue::new(&stream.pool);
         stream.cues = None;
-        stream.scale = 1_000_000;
+        stream.copies = Copies::default();
+        stream.scale = DEFAULT_TIMESTAMP_SCALE;
         stream.cluster_time = None;
         stream.last_location = None;
         stream.segment_data = 0;
         stream.segment_end = None;
         stream.revision = 0;
-        stream.state_coverage_end = 0;
+        stream.codec_state_coverage_end = 0;
         if let Some(index) = &mut stream.seek_index {
             index.reset(stream.limits.index_entries);
         }
-        stream.state_coverage_contiguous = true;
-        stream.state_seen = false;
+        stream.codec_state_coverage_contiguous = true;
+        stream.codec_state_seen = false;
+        stream.doc_type = None;
         stream.metadata_used = 0;
         stream.loaded = CopyVec::new(&stream.pool);
         stream.seek_targets = CopyVec::new(&stream.pool);
         stream.replay_prefix = None;
-        stream.scan_remaining = None;
-        stream.demux_read_bytes = 0;
+        stream.scan = None;
         Ok(request)
     }
     /// One bounded unit of work. `End` is the end of the Segment at the
@@ -620,11 +659,12 @@ impl Reader {
     pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> ReaderStep<Event> {
         let result = self.step_projected::<TypedProjection>(work, cancel);
         let stream = &mut self.stream;
-        if stream.state_coverage_contiguous
+        if stream.codec_state_coverage_contiguous
             && let Some(index) = &mut stream.seek_index
             && index.is_collecting()
         {
-            if stream.state_seen || stream.cues.as_ref().is_some_and(|cues| !cues.is_empty()) {
+            if stream.codec_state_seen || stream.cues.as_ref().is_some_and(|cues| !cues.is_empty())
+            {
                 index.discard();
             } else {
                 match &result {
@@ -675,11 +715,7 @@ impl Reader {
                 }
                 return result;
             }
-            Gate::Failed => {
-                return Err(Error::Invalid(
-                    "reader requires explicit seek/reset after error",
-                ));
-            }
+            Gate::Failed => return Err(Error::Closed),
         }
         // The step is written into the place it is returned from: its common
         // outcomes, a packet or a yield, are inspected there and not moved.
@@ -797,7 +833,7 @@ impl Reader {
     ) -> Result<Option<crate::element::refill::HeaderRefillRequest>> {
         let stream = &self.stream;
         if !self.control.in_source_order()
-            || stream.scan_remaining.is_some()
+            || stream.scan.is_some()
             || !matches!(&stream.state, State::Envelope)
         {
             return Ok(None);
@@ -805,7 +841,9 @@ impl Reader {
         let Some(exact) = stream.envelope.exact_header_request() else {
             return Ok(None);
         };
-        stream.envelope.bounded_header_refill(&exact, 4096)
+        stream
+            .envelope
+            .bounded_header_refill(&exact, HEADER_READ_AHEAD)
     }
     /// Widens the request a step is about to return to the canonical refill: a
     /// header may be answered with up to 4096 bytes, and over an immutable source a
@@ -816,9 +854,9 @@ impl Reader {
             // These windows are checked against the immutable source. Read
             // ahead within the same scan/parent bounds as the blocking adapter.
             plan = if self.needs_header_input() {
-                self.blocking_seek_header_refill(request)?
+                self.seek_header_refill(request)?
             } else if self.needs_discard_input() {
-                self.blocking_seek_discard_refill(request)?
+                self.seek_discard_refill(request)?
             } else {
                 None
             };
@@ -827,7 +865,7 @@ impl Reader {
             return Ok(());
         };
         if !plan.matches_exact(request) {
-            return Err(Error::Invalid("canonical refill request identity changed"));
+            return Err(Error::Internal("canonical refill request identity changed"));
         }
         request.clone_from(plan.expanded());
         Ok(())
@@ -843,7 +881,7 @@ impl Reader {
             return Ok(None);
         };
         if !plan.matches_expanded(request) {
-            return Err(Error::Invalid("canonical header supply identity changed"));
+            return Err(Error::Internal("canonical header supply identity changed"));
         }
         Ok(Some(plan))
     }
@@ -862,10 +900,8 @@ impl Reader {
                 .map(|left| usize::try_from(left).unwrap_or(usize::MAX)),
         })
     }
-    // The refill a seek's header read may be answered with over an immutable source:
-    // up to 4096 bytes within the seek's read-ahead. Only that source's adapter
-    // answers it; the public request stays the exact one.
-    fn blocking_seek_header_refill(
+    // Immutable seek headers can read ahead within the header and scan limits.
+    fn seek_header_refill(
         &self,
         request: &InputRequest,
     ) -> Result<Option<crate::element::refill::HeaderRefillRequest>> {
@@ -874,11 +910,11 @@ impl Reader {
         };
         self.stream
             .envelope
-            .bounded_header_refill(request, left.min(4096))
+            .bounded_header_refill(request, left.min(HEADER_READ_AHEAD))
     }
     // The same refill for a discarded body, bounded by the active stop, the parent
     // and source ends and the scan allowance.
-    fn blocking_seek_discard_refill(
+    fn seek_discard_refill(
         &self,
         request: &InputRequest,
     ) -> Result<Option<crate::element::refill::HeaderRefillRequest>> {
@@ -933,6 +969,13 @@ impl Stream {
     fn generation(&self) -> u64 {
         self.envelope.generation()
     }
+    /// Puts every track of the configuration back into its initial CodecState.
+    fn initialize_codec_states(&mut self) {
+        let generation = self.generation();
+        if let Some(configuration) = &mut self.configuration {
+            configuration.initialize(generation);
+        }
+    }
     fn position(&self) -> u64 {
         self.envelope.position()
     }
@@ -943,7 +986,9 @@ impl Stream {
     }
     /// The track configuration; the input's error until Tracks is read.
     fn configuration(&self) -> Result<&Configuration> {
-        self.configuration.as_ref().required("missing Tracks")
+        self.configuration
+            .as_ref()
+            .ok_or(Error::Invalid("missing Tracks"))
     }
     /// Where the block of the packet just returned lies.
     fn block_location(&self) -> Result<&ReplayLocation> {
@@ -955,8 +1000,9 @@ impl Stream {
     /// position, after a step that returned an event.
     #[inline(always)]
     fn cover<T>(&mut self, result: &ReaderStep<T>) {
-        if self.state_coverage_contiguous && matches!(result, Ok(Step::Ready(_))) {
-            self.state_coverage_end = self.state_coverage_end.max(self.envelope.position());
+        if self.codec_state_coverage_contiguous && matches!(result, Ok(Step::Ready(_))) {
+            self.codec_state_coverage_end =
+                self.codec_state_coverage_end.max(self.envelope.position());
         }
     }
     /// Drops the keyframe index of an immutable source when storage runs short.
@@ -974,57 +1020,52 @@ impl Stream {
         Ok(match step {
             ParseStep::Yield => Step::Yield,
             ParseStep::NeedInput(request) => Step::NeedInput(request),
-            ParseStep::Backpressure {
-                requested,
-                available,
-            } => Step::Backpressure(Backpressure {
-                requested,
-                available,
-            }),
+            ParseStep::Backpressure(pressure) => Step::Backpressure(pressure),
             ParseStep::Finished => Step::End(self.envelope.location()),
-            ParseStep::Event(_) => return Err(Error::Invalid("unexpected job event")),
+            ParseStep::Event(_) => return Err(Error::Internal("unexpected job event")),
         })
     }
-    fn record_demux_read(&mut self, before: u64) -> Result<()> {
-        Self::record_demux_bytes(
-            &mut self.scan_remaining,
-            &mut self.demux_read_bytes,
-            before,
-            self.envelope.position(),
-        )
+    fn scanned_bytes(&self) -> u64 {
+        self.scan.map_or(0, |allowance| allowance.read)
     }
-    fn record_demux_bytes(
-        remaining: &mut Option<u64>,
-        total: &mut u64,
-        before: u64,
-        after: u64,
-    ) -> Result<()> {
+    fn record_demux_read(&mut self, before: u64) -> Result<()> {
+        Self::record_demux_bytes(&mut self.scan, before, self.envelope.position())
+    }
+    fn record_demux_bytes(scan: &mut Option<ScanAllowance>, before: u64, after: u64) -> Result<()> {
         let bytes = after
             .checked_sub(before)
             .required("range changed during input step")?;
-        if let Some(left) = remaining {
-            *left = left
-                .checked_sub(bytes)
-                .ok_or(Error::Policy("operation read bytes"))?;
-            *total = total.checked_add(bytes).ok_or(Error::Overflow)?;
+        if let Some(allowance) = scan {
+            allowance.left = crate::step::scan_left(allowance.left, bytes)?;
+            allowance.read = allowance.read.checked_add(bytes).ok_or(Error::Overflow)?;
         }
         Ok(())
     }
-    fn commit_metadata(&mut self, header: ElementHeader, structural: usize) -> Result<()> {
+    fn account_metadata(&mut self, header: ElementHeader, structural: usize) -> Result<()> {
+        let credit = self.copies.fallback_credit();
         let total = self
             .metadata_used
-            .checked_add(structural)
+            .checked_sub(credit)
+            .and_then(|used| used.checked_add(structural))
             .ok_or(Error::Overflow)?;
-        if total > self.limits.metadata_bytes {
-            return Err(Error::Policy("metadata"));
+        crate::step::check_byte_limit(total, self.limits.metadata_bytes)?;
+        // Admission reserves a slot unless a deferred copy already owns one.
+        if credit == 0 {
+            self.loaded.push_precharged((header.start, header.id))?;
         }
-        // Admission reserved the slot before reading the source. This final
-        // transaction update cannot conceal another vector growth/allocation.
-        self.loaded.push_precharged((header.start, header.id))?;
         self.metadata_used = total;
         Ok(())
     }
+
+    fn commit_metadata(&mut self, header: ElementHeader, structural: usize) -> Result<()> {
+        self.account_metadata(header, structural)?;
+        if matches!(header.id, TRACKS | INFO | crate::metadata::CHAPTERS | CUES) {
+            self.copies.complete(header.id);
+        }
+        Ok(())
+    }
     fn cancel_transaction(&mut self) -> Result<()> {
+        self.copies.cancel_publication();
         self.loaded.cancel_pending();
         self.seek_targets.cancel_pending();
         if let State::MergeHead { previous_len, .. } = &self.state {
@@ -1036,19 +1077,77 @@ impl Stream {
     fn start_leaf(&mut self, header: ElementHeader, data: SharedBytes) -> Result<()> {
         self.start_leaf_projected::<TypedProjection>(header, data)
     }
+    // Sharing leaf dispatch retains 203 of 215 trained media symbols (205 required).
     #[inline(never)]
     fn start_leaf_projected<D: PacketProjection>(
         &mut self,
         header: ElementHeader,
         data: SharedBytes,
     ) -> Result<()> {
-        let left = self
-            .limits
-            .metadata_bytes
-            .checked_sub(self.metadata_used)
-            .ok_or(Error::Policy("metadata"))?;
-        // Keep each large constructor tied to its selected destination arm,
-        // avoiding a merged maximum-sized enum result in this path.
+        let mut used = self.metadata_used;
+        // Of the collected leaves, only a Cluster's children have one-byte IDs.
+        let segment_metadata = header.id > u64::from(u8::MAX);
+        if segment_metadata {
+            if self.copies.needs_checksum(header.id, &data)
+                && !self
+                    .copies
+                    .uniquely_indexed(header, self.seek_targets.as_slice())
+            {
+                self.state = State::VerifyMetadata(MetadataChecksum::new(header, data));
+                return Ok(());
+            }
+            used = used
+                .checked_sub(self.copies.fallback_credit())
+                .ok_or(Error::Overflow)?;
+        }
+        let left = crate::step::byte_allowance(self.limits.metadata_bytes, used)?;
+        match header.id {
+            TIMESTAMP => {
+                // A repeated Timestamp is passed over (RFC 8794 §12).
+                if self.cluster_time.is_none() {
+                    self.cluster_time = Some(ebml::uint(&data)?);
+                }
+                self.state = State::Envelope;
+            }
+            BLOCK_GROUP | SIMPLE_BLOCK => {
+                let configuration = self
+                    .configuration
+                    .as_ref()
+                    .ok_or(Error::Invalid("missing Tracks"))?;
+                let time = self
+                    .cluster_time
+                    .ok_or(Error::Invalid("Block before Cluster Timestamp"))?;
+                self.envelope.refresh_block_replay_location(
+                    &mut self.last_location,
+                    header,
+                    self.cluster_time,
+                )?;
+                if header.id == SIMPLE_BLOCK {
+                    self.state = State::Simple(D::simple(
+                        data,
+                        time,
+                        self.scale,
+                        configuration,
+                        self.limits,
+                        &self.pool,
+                    )?);
+                } else {
+                    self.start_group_batch(header, data, configuration.clone(), time)?;
+                }
+            }
+            _ => return self.start_metadata_leaf(header, data, left),
+        }
+        Ok(())
+    }
+
+    // Keep catalogue constructors outside the packet leaf dispatch.
+    #[inline(never)]
+    fn start_metadata_leaf(
+        &mut self,
+        header: ElementHeader,
+        data: SharedBytes,
+        left: usize,
+    ) -> Result<()> {
         match header.id {
             EBML => {
                 self.state = State::Ebml {
@@ -1068,7 +1167,7 @@ impl Stream {
                         self.generation(),
                         self.revision.checked_add(1).ok_or(Error::Overflow)?,
                     )?
-                    .with_webm_vp9_t35(self.webm_vp9_t35),
+                    .with_additions(self.additions),
                 };
             }
             INFO
@@ -1088,7 +1187,7 @@ impl Stream {
                 };
             }
             CUES => {
-                if self.cues.as_ref().is_some_and(|cues| !cues.is_empty()) {
+                if self.cues.is_some() {
                     return Err(Error::Invalid("duplicate Cues"));
                 }
                 self.state = State::Cues {
@@ -1096,7 +1195,6 @@ impl Stream {
                     job: CuesJob::new(
                         data,
                         self.segment_data,
-                        self.segment_end,
                         self.limits.index_entries,
                         &self.pool,
                     )?,
@@ -1113,34 +1211,7 @@ impl Stream {
                     ),
                 };
             }
-            TIMESTAMP => {
-                self.cluster_time = Some(ebml::uint(&data)?);
-                self.state = State::Envelope;
-            }
-            BLOCK_GROUP | SIMPLE_BLOCK => {
-                let configuration = self.configuration.as_ref().required("missing Tracks")?;
-                let time = self
-                    .cluster_time
-                    .required("Block before Cluster Timestamp")?;
-                self.envelope.refresh_block_replay_location(
-                    &mut self.last_location,
-                    header,
-                    self.cluster_time,
-                )?;
-                if header.id == SIMPLE_BLOCK {
-                    self.state = State::Simple(D::simple(
-                        data,
-                        time,
-                        self.scale,
-                        configuration,
-                        self.limits,
-                        &self.pool,
-                    )?);
-                } else {
-                    self.start_group_batch(header, data, configuration.clone(), time)?;
-                }
-            }
-            _ => return Err(Error::Invalid("unexpected collected leaf")),
+            _ => return Err(Error::Internal("unexpected collected leaf")),
         }
         Ok(())
     }
@@ -1175,13 +1246,16 @@ impl Stream {
     #[inline(never)]
     fn promote_simple_packet(&mut self) -> Result<()> {
         let State::Simple(job) = &mut self.state else {
-            return Err(Error::Invalid("missing SimpleBlock promotion"));
+            return Err(Error::Internal("missing SimpleBlock promotion"));
         };
         if !job.needs_batch() {
-            return Err(Error::Invalid("missing SimpleBlock promotion"));
+            return Err(Error::Internal("missing SimpleBlock promotion"));
         }
-        job.own_configuration(self.configuration.as_ref())?;
-        let batch = job.take_batch(self.limits);
+        let configuration = self
+            .configuration
+            .as_ref()
+            .required("missing packet configuration")?;
+        let batch = job.take_batch(configuration, self.limits);
         self.state = State::Packet(batch);
         Ok(())
     }
@@ -1224,11 +1298,7 @@ impl Stream {
         // Limits are immutable; the remaining metadata allowance is therefore
         // constant across these pure transitions. Input errors also propagate
         // immediately, with no input-supply callback inside this exclusive call.
-        let left = self
-            .limits
-            .metadata_bytes
-            .checked_sub(self.metadata_used)
-            .ok_or(Error::Policy("metadata"))?;
+        let left = crate::step::byte_allowance(self.limits.metadata_bytes, self.metadata_used)?;
         let mut first = true;
         loop {
             if first {
@@ -1238,119 +1308,8 @@ impl Stream {
             }
             match &mut self.state {
                 State::Envelope => {
-                    if stop.is_some_and(|stop| self.position() >= stop) {
-                        return Ok(Step::End(self.envelope.location()));
-                    }
-                    if let Some(remaining) = self.scan_remaining {
-                        self.envelope.set_scan_remaining(remaining);
-                    }
-                    let before = self.envelope.position();
-                    // A scan with a stop offset needs the header boundary to
-                    // check whether the whole block fits before that offset.
-                    let admit = match (stop, scan_prefix, self.scan_remaining) {
-                        (None, true, _) => Admit::ScanSimpleBlocks,
-                        (None, false, None) => Admit::OrdinaryBlocks,
-                        _ => Admit::Pause,
-                    };
-                    let progress = self
-                        .envelope
-                        .step_typed_compact_after_input_health(admit, work, cancel);
-                    if let Err(error) = self.record_demux_read(before) {
-                        self.envelope.discard_compact_leaf();
-                        return Err(error);
-                    }
-                    let progress = progress?;
-                    if scan_prefix
-                        && matches!(progress, EnvelopeProgress::Step(ParseStep::Yield))
-                        && let Some(header) = self.envelope.scan_prefix_header()
-                    {
-                        let context = ScanContext {
-                            configuration: self.configuration.as_ref(),
-                            pool: &self.pool,
-                            source: self.envelope.request().source,
-                            generation: self.envelope.generation(),
-                            cluster_ticks: self.cluster_time,
-                            scale: self.scale,
-                        };
-                        self.state = State::ScanSimple(ScanSimple::new(header, &context));
-                        continue;
-                    }
-                    match progress {
-                        // Non-metadata leaves have no lookup or reservation:
-                        // the Admit unit and decision apply here directly, and
-                        // only an unpaid unit leaves the Admission state behind.
-                        EnvelopeProgress::Header(header) if !is_segment_metadata(header.id) => {
-                            if !work.try_charge(1) {
-                                self.state = State::Admission(Admission {
-                                    header,
-                                    phase: AdmitPhase::Admit { maximum: None },
-                                    catalogue: CataloguePrepareJob::new(),
-                                });
-                                return Ok(Step::Yield);
-                            }
-                            self.envelope.admit_typed_leaf(header, None, false)?;
-                            if scan_prefix
-                                && header.id == SIMPLE_BLOCK
-                                && stop.is_none_or(|stop| {
-                                    header
-                                        .size
-                                        .and_then(|size| header.data.checked_add(size))
-                                        .is_some_and(|end| end < stop)
-                                })
-                            {
-                                self.envelope.arm_scan_prefix(header)?;
-                            }
-                        }
-                        EnvelopeProgress::Header(header) => {
-                            self.state = State::Admission(Admission {
-                                header,
-                                phase: AdmitPhase::Lookup { at: 0 },
-                                catalogue: CataloguePrepareJob::new(),
-                            });
-                        }
-                        EnvelopeProgress::Step(ParseStep::Event(event)) => match event {
-                            CompactElementEvent::Start(header) => {
-                                if header.id == SEGMENT {
-                                    self.segment_data = header.data;
-                                    self.segment_end = header
-                                        .size
-                                        .map(|size| {
-                                            header.data.checked_add(size).ok_or(Error::Overflow)
-                                        })
-                                        .transpose()?;
-                                }
-                                if header.id == CLUSTER {
-                                    self.cluster_time = None;
-                                }
-                                return Ok(Step::Ready(D::envelope(ElementEvent::Start(header))?));
-                            }
-                            CompactElementEvent::End {
-                                id,
-                                offset,
-                                generation,
-                            } => {
-                                if id == CLUSTER {
-                                    self.cluster_time = None;
-                                }
-                                return Ok(Step::Ready(D::envelope(ElementEvent::End {
-                                    id,
-                                    offset,
-                                    generation,
-                                })?));
-                            }
-                            CompactElementEvent::Skipped(header) => {
-                                return Ok(Step::Ready(D::envelope(ElementEvent::Skipped(
-                                    header,
-                                ))?));
-                            }
-                            CompactElementEvent::Leaf(header) => {
-                                let data = self.envelope.take_compact_leaf(header)?;
-                                self.start_leaf_projected::<D>(header, data)?;
-                            }
-                        },
-                        EnvelopeProgress::Step(other) => {
-                            return self.stalled(other);
-                        }
+                    if let Some(step) = self.step_envelope::<D>(work, cancel, stop, scan_prefix)? {
+                        return Ok(step);
                     }
                 }
                 State::Admission(_) => {
@@ -1369,6 +1328,11 @@ impl Stream {
                 | State::Tracks { .. }
                 | State::Document { .. }
                 | State::Cues { .. } => return self.step_metadata::<D>(work, cancel),
+                State::VerifyMetadata(_) => {
+                    if let Some(step) = self.step_metadata_checksum::<D>(work, cancel)? {
+                        return Ok(step);
+                    }
+                }
                 State::Head { .. } | State::MergeHead { .. } => {
                     if let Some(step) = self.step_seek_head::<D>(work, cancel)? {
                         return Ok(step);
@@ -1377,7 +1341,7 @@ impl Stream {
                 // Dispatching the probe from the seek loop costs up to 0.664% more instructions.
                 State::ScanSimple(job) => {
                     if !scan_prefix {
-                        return Err(Error::Invalid("scan probe outside seek scan"));
+                        return Err(Error::Internal("scan probe outside seek scan"));
                     }
                     let context = ScanContext {
                         configuration: self.configuration.as_ref(),
@@ -1394,10 +1358,10 @@ impl Stream {
                     }
                     if job.draining() {
                         if !job.context_matches(&context) {
-                            return Err(Error::Invalid("scan drain source context changed"));
+                            return Err(Error::Internal("scan drain source context changed"));
                         }
-                        if let Some(remaining) = self.scan_remaining {
-                            self.envelope.set_scan_remaining(remaining);
+                        if let Some(allowance) = self.scan {
+                            self.envelope.set_scan_remaining(allowance.left);
                         }
                         let before = self.envelope.position();
                         let progress = self.envelope.step_typed_compact_after_input_health(
@@ -1406,8 +1370,7 @@ impl Stream {
                             cancel,
                         );
                         if let Err(error) = Self::record_demux_bytes(
-                            &mut self.scan_remaining,
-                            &mut self.demux_read_bytes,
+                            &mut self.scan,
                             before,
                             self.envelope.position(),
                         ) {
@@ -1416,7 +1379,7 @@ impl Stream {
                         }
                         let progress = progress?;
                         if self.envelope.finish_scanned_leaf(job.header())? {
-                            job.finish();
+                            job.finish()?;
                             return Ok(Step::Yield);
                         }
                         match progress {
@@ -1424,7 +1387,7 @@ impl Stream {
                                 return self.stalled(step);
                             }
                             EnvelopeProgress::Header(_) => {
-                                return Err(Error::Invalid(
+                                return Err(Error::Internal(
                                     "new header before scan drain completed",
                                 ));
                             }
@@ -1442,7 +1405,7 @@ impl Stream {
                                 .envelope
                                 .resolve_scan_prefix(header, drain, work, cancel)?
                             {
-                                job.finish();
+                                job.finish()?;
                                 return Ok(Step::Yield);
                             }
                             if !drain {
@@ -1452,8 +1415,8 @@ impl Stream {
                         step => return step.waiting(),
                     }
                 }
-                State::Cue(_) | State::Epoch(_) => {
-                    return Err(Error::Invalid("range validation outside seek controller"));
+                State::Cue { .. } | State::Epoch { .. } => {
+                    return Err(Error::Internal("range validation outside seek controller"));
                 }
                 State::Simple(job) => {
                     let prefix = packet_replay_prefix(
@@ -1461,7 +1424,10 @@ impl Stream {
                         self.last_location.as_ref(),
                         &self.envelope,
                     )?;
-                    let configuration = self.configuration.as_ref();
+                    let configuration = self
+                        .configuration
+                        .as_ref()
+                        .required("missing packet configuration")?;
                     match job.step_compact_borrowing(configuration, prefix, work, cancel)? {
                         SimpleProgress::Promote => {
                             self.promote_simple_packet()?;
@@ -1473,20 +1439,14 @@ impl Stream {
                         }
                         SimpleProgress::Finished => self.state = State::Envelope,
                         SimpleProgress::Yield => return Ok(Step::Yield),
-                        SimpleProgress::Backpressure {
-                            requested,
-                            available,
-                        } => {
-                            return Ok(Step::Backpressure(Backpressure {
-                                requested,
-                                available,
-                            }));
+                        SimpleProgress::Backpressure(pressure) => {
+                            return Ok(Step::Backpressure(pressure));
                         }
                     }
                 }
                 State::Packet(job) => {
                     if let Some(configuration) = job.take_configuration_change() {
-                        self.state_seen |= configuration.has_codec_states();
+                        self.codec_state_seen |= configuration.has_codec_states();
                         self.revision = configuration.revision();
                         self.configuration = Some(configuration.clone());
                         return Ok(Step::Ready(D::configuration(configuration)?));
@@ -1507,6 +1467,127 @@ impl Stream {
                 }
             }
         }
+    }
+
+    #[inline]
+    fn step_envelope<D: PacketProjection>(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        stop: Option<u64>,
+        scan_prefix: bool,
+    ) -> Result<Option<Step<D::Event, Backpressure>>> {
+        if stop.is_some_and(|stop| self.position() >= stop) {
+            return Ok(Some(Step::End(self.envelope.location())));
+        }
+        if let Some(allowance) = self.scan {
+            self.envelope.set_scan_remaining(allowance.left);
+        }
+        let before = self.envelope.position();
+        // A scan with a stop offset needs the header boundary to
+        // check whether the whole block fits before that offset.
+        let admit = match (stop, scan_prefix, self.scan) {
+            (None, true, _) => Admit::ScanSimpleBlocks,
+            (None, false, None) => Admit::OrdinaryBlocks,
+            _ => Admit::Pause,
+        };
+        let progress = self
+            .envelope
+            .step_typed_compact_after_input_health(admit, work, cancel);
+        if let Err(error) = self.record_demux_read(before) {
+            self.envelope.discard_compact_leaf();
+            return Err(error);
+        }
+        let progress = progress?;
+        if scan_prefix
+            && matches!(progress, EnvelopeProgress::Step(ParseStep::Yield))
+            && let Some(header) = self.envelope.scan_prefix_header()
+        {
+            let context = ScanContext {
+                configuration: self.configuration.as_ref(),
+                pool: &self.pool,
+                source: self.envelope.request().source,
+                generation: self.envelope.generation(),
+                cluster_ticks: self.cluster_time,
+                scale: self.scale,
+            };
+            self.state = State::ScanSimple(ScanSimple::new(header, &context));
+            return Ok(None);
+        }
+        match progress {
+            // Non-metadata leaves have no lookup or reservation:
+            // the Admit unit and decision apply here directly, and
+            // only an unpaid unit leaves the Admission state behind.
+            EnvelopeProgress::Header(header) if !is_segment_metadata(header.id) => {
+                if !work.try_charge(1) {
+                    self.state = State::Admission(Admission {
+                        header,
+                        phase: AdmitPhase::Admit { maximum: None },
+                        catalogue: CataloguePrepareJob::new(),
+                    });
+                    return Ok(Some(Step::Yield));
+                }
+                self.envelope.admit_typed_leaf(header, None, false)?;
+                if scan_prefix && scan_prefix_allowed(&header, stop) {
+                    self.envelope.arm_scan_prefix(header)?;
+                }
+            }
+            EnvelopeProgress::Header(header) => {
+                self.state = State::Admission(Admission {
+                    header,
+                    phase: AdmitPhase::Lookup { at: 0 },
+                    catalogue: CataloguePrepareJob::new(),
+                });
+            }
+            EnvelopeProgress::Step(ParseStep::Event(event)) => match event {
+                CompactElementEvent::Start(header) => {
+                    if header.id == SEGMENT {
+                        self.segment_data = header.data;
+                        self.segment_end = header
+                            .size
+                            .map(|size| header.data.checked_add(size).ok_or(Error::Overflow))
+                            .transpose()?;
+                    }
+                    if header.id == CLUSTER {
+                        self.cluster_time = None;
+                    }
+                    return Ok(Some(Step::Ready(D::envelope(ElementEvent::Start(header))?)));
+                }
+                CompactElementEvent::End {
+                    id,
+                    offset,
+                    generation,
+                } => {
+                    if id == CLUSTER {
+                        self.cluster_time = None;
+                    }
+                    return Ok(Some(Step::Ready(D::envelope(ElementEvent::End {
+                        id,
+                        offset,
+                        generation,
+                    })?)));
+                }
+                CompactElementEvent::Skipped(header) => {
+                    return Ok(Some(Step::Ready(D::envelope(ElementEvent::Skipped(
+                        header,
+                    ))?)));
+                }
+                CompactElementEvent::Leaf(header) => {
+                    let data = self.envelope.take_compact_leaf(header)?;
+                    self.start_leaf_projected::<D>(header, data)?;
+                }
+            },
+            EnvelopeProgress::Step(other) => {
+                if matches!(other, ParseStep::Finished)
+                    && stop.is_none()
+                    && let Some(step) = self.step_fallbacks::<D>(true, work, cancel)?
+                {
+                    return Ok(Some(step));
+                }
+                return self.stalled(other).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     // The three metadata seams below are compiled into the demux step. Opening a
@@ -1531,15 +1612,17 @@ impl Stream {
             catalogue,
         }) = &mut self.state
         else {
-            return Err(Error::Invalid("admission outside its state"));
+            return Err(Error::Internal("admission outside its state"));
         };
         match phase {
             // Checking singleton IDs here and during SeekHead lookup costs up to 0.266% more instructions.
             AdmitPhase::Lookup { at } => {
                 if *at == self.loaded.len() {
                     let maximum = leaf_allowance(&self.limits, &self.catalogue, header.id, left)?;
-                    if header.size.is_some_and(|size| size > maximum as u64) {
-                        return Err(Error::Policy("element bytes"));
+                    if let Some(size) = header.size
+                        && size > maximum as u64
+                    {
+                        return Err(crate::step::byte_limit_error(size, maximum));
                     }
                     *phase = AdmitPhase::Reserve;
                     return Ok(None);
@@ -1591,15 +1674,7 @@ impl Stream {
                 self.envelope.admit_typed_leaf(*header, *maximum, false)?;
                 // A block touching a finite scan stop keeps the ordinary
                 // body/stop scheduling, including work-boundary cases.
-                if scan_prefix
-                    && header.id == SIMPLE_BLOCK
-                    && stop.is_none_or(|stop| {
-                        header
-                            .size
-                            .and_then(|size| header.data.checked_add(size))
-                            .is_some_and(|end| end < stop)
-                    })
-                {
+                if scan_prefix && scan_prefix_allowed(header, stop) {
                     self.envelope.arm_scan_prefix(*header)?;
                 }
                 self.state = State::Envelope;
@@ -1619,7 +1694,10 @@ impl Stream {
         match &mut self.state {
             State::Ebml { header, job } => match job.step(work, cancel)? {
                 ParseStep::Event(doctype) => {
-                    self.webm_vp9_t35 &= doctype == BlockAdditionContainer::WebM;
+                    self.doc_type = Some(doctype);
+                    if doctype != DocType::WebM {
+                        self.additions = Additions::DECLARED;
+                    }
                     self.metadata_used = job.source().len();
                     let event = ElementEvent::Leaf {
                         header: *header,
@@ -1635,6 +1713,10 @@ impl Stream {
                     let h = *header;
                     let structural = job.metadata_bytes()?;
                     self.commit_metadata(h, structural)?;
+                    let Some(configuration) = configuration else {
+                        self.state = State::Envelope;
+                        return Ok(Step::Ready(D::envelope(ElementEvent::Skipped(h))?));
+                    };
                     self.revision = configuration.revision();
                     self.configuration = Some(configuration.clone());
                     self.state = State::Envelope;
@@ -1646,13 +1728,9 @@ impl Stream {
                 match job.step(&mut self.catalogue, work, cancel)? {
                     ParseStep::Event(commit) => {
                         let h = *header;
-                        let scale = commit.timestamp_scale.unwrap_or(1_000_000);
-                        if h.id == INFO && scale == 0 {
-                            return Err(Error::Invalid("zero TimestampScale"));
-                        }
                         self.commit_metadata(h, commit.structural_bytes)?;
                         if h.id == INFO {
-                            self.scale = scale;
+                            self.scale = commit.timestamp_scale.unwrap_or(DEFAULT_TIMESTAMP_SCALE);
                         }
                         self.state = State::Envelope;
                         Ok(Step::Ready(D::document(commit.document)?))
@@ -1674,7 +1752,7 @@ impl Stream {
                 }
                 other => other.waiting(),
             },
-            _ => Err(Error::Invalid("metadata step outside a metadata job")),
+            _ => Err(Error::Internal("metadata step outside a metadata job")),
         }
     }
 
@@ -1729,53 +1807,28 @@ impl Stream {
                 self.seek_targets.push_precharged(entries.as_slice()[*at])?;
                 *at += 1;
             }
-            _ => return Err(Error::Invalid("SeekHead step outside a SeekHead job")),
+            _ => return Err(Error::Internal("SeekHead step outside a SeekHead job")),
         }
         Ok(None)
     }
 }
 
 crate::storage::usage::storage!(Admission, |s| [s.catalogue]);
-impl Storage for State {
-    fn storage_slots(&self) -> Result<usize> {
-        use crate::storage::usage::{Storage, slots};
-        match self {
-            Self::Envelope | Self::ScanSimple(_) => Ok(0),
-            Self::Admission(job) => Storage::storage_slots(job),
-            Self::Ebml { job, .. } => Storage::storage_slots(job),
-            Self::Tracks { job, .. } => Storage::storage_slots(job),
-            Self::Document { job, .. } => Storage::storage_slots(job),
-            Self::Cues { job, .. } => Storage::storage_slots(job),
-            Self::Head { job, .. } => Storage::storage_slots(job),
-            Self::MergeHead {
-                source, entries, ..
-            } => slots(&[source, entries]),
-            Self::Simple(job) => Storage::storage_slots(job),
-            Self::Packet(job) => Storage::storage_slots(job),
-            Self::Cue(job) => Storage::storage_slots(job),
-            Self::Epoch(job) => Storage::storage_slots(job),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        use crate::storage::usage::{Storage, owner};
-        match self {
-            Self::Envelope | Self::ScanSimple(_) => Ok(None),
-            Self::Admission(job) => Storage::storage_owner(job, index),
-            Self::Ebml { job, .. } => Storage::storage_owner(job, index),
-            Self::Tracks { job, .. } => Storage::storage_owner(job, index),
-            Self::Document { job, .. } => Storage::storage_owner(job, index),
-            Self::Cues { job, .. } => Storage::storage_owner(job, index),
-            Self::Head { job, .. } => Storage::storage_owner(job, index),
-            Self::MergeHead {
-                source, entries, ..
-            } => owner(&[source, entries], index),
-            Self::Simple(job) => Storage::storage_owner(job, index),
-            Self::Packet(job) => Storage::storage_owner(job, index),
-            Self::Cue(job) => Storage::storage_owner(job, index),
-            Self::Epoch(job) => Storage::storage_owner(job, index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(State {
+    Self::Envelope | Self::ScanSimple(_) => [],
+    Self::Admission(job) => [job],
+    Self::Ebml { job, .. } => [job],
+    Self::Tracks { job, .. } => [job],
+    Self::Document { job, .. } => [job],
+    Self::Cues { job, .. } => [job],
+    Self::Head { job, .. } => [job],
+    Self::MergeHead { source, entries, .. } => [source, entries],
+    Self::Simple(job) => [job],
+    Self::Packet(job) => [job],
+    Self::Cue { job, .. } => [job],
+    Self::Epoch { job, .. } => [job],
+    Self::VerifyMetadata(job) => [job.source()],
+});
 /// The storage the reader holds, in the order the assessment adds it up.
 struct Graph<'a> {
     stream: &'a Stream,
@@ -1785,6 +1838,7 @@ crate::storage::usage::storage!(Graph<'_>, |s| [
     s.stream.envelope,
     s.stream.configuration,
     s.stream.catalogue,
+    s.stream.copies,
     s.stream.cues,
     s.stream.loaded,
     s.stream.seek_targets,

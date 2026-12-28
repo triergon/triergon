@@ -1,7 +1,7 @@
 //! The setup header (Vorbis I section 4.2.4).
 
 use triergon_bitstream::LsbReader;
-use triergon_codec::{Budget, BudgetVec, Charged};
+use triergon_codec::{Budget, BudgetVec};
 
 use crate::codebook::Codebook;
 use crate::floor0::Floor0;
@@ -20,17 +20,19 @@ pub(crate) fn push<T>(list: &mut BudgetVec<T>, value: T) -> Result<(), Error> {
     list.try_push(value).map_err(|refused| refused.error)
 }
 
-#[derive(Debug)]
-pub(crate) enum Floor {
-    Lsp(Floor0),
-    Linear(Charged<Box<Floor1>>),
+/// A validated floor index in the bank for its syntax.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FloorIndex {
+    Lsp(u8),
+    Linear(u8),
 }
 
 /// Everything the setup header configures.
 #[derive(Debug)]
 pub(crate) struct Setup {
     pub(crate) codebooks: BudgetVec<Codebook>,
-    pub(crate) floors: BudgetVec<Floor>,
+    pub(crate) lsp_floors: BudgetVec<Floor0>,
+    pub(crate) linear_floors: BudgetVec<Floor1>,
     pub(crate) residues: BudgetVec<Residue>,
     pub(crate) mappings: BudgetVec<Mapping>,
     pub(crate) modes: BudgetVec<Mode>,
@@ -51,51 +53,42 @@ impl Setup {
             .strip_prefix(b"\x05vorbis")
             .ok_or(DecodeError::Invalid("setup header"))?;
         let r = &mut LsbReader::new(body);
-        let count = r.read(8) as usize + 1;
-        let mut codebooks = list(budget, count)?;
-        for _ in 0..count {
-            push(&mut codebooks, Codebook::read(r, budget)?)?;
-        }
+        let codebooks = read_list(r, budget, 8, |r| Codebook::read(r, budget))?;
         for _ in 0..=r.read(6) {
             if r.read(16) != 0 {
                 return Err(DecodeError::Invalid("time domain transform"));
             }
         }
-        let count = r.read(6) as usize + 1;
-        let mut floors = list(budget, count)?;
-        for _ in 0..count {
-            let floor = match r.read(16) {
-                0 => Floor::Lsp(Floor0::read(r, &codebooks, blocksizes, budget)?),
-                1 => Floor::Linear(Charged::boxed(
-                    budget,
-                    Floor1::read(r, &codebooks, budget)?,
-                )?),
-                _ => return Err(DecodeError::Invalid("floor type")),
-            };
-            push(&mut floors, floor)?;
-        }
-        let count = r.read(6) as usize + 1;
-        let mut residues = list(budget, count)?;
-        for _ in 0..count {
-            push(&mut residues, Residue::read(r, &codebooks, budget)?)?;
-        }
-        let count = r.read(6) as usize + 1;
-        let mut mappings = list(budget, count)?;
-        for _ in 0..count {
-            let mapping = Mapping::read(r, channels, floors.len(), residues.len(), budget)?;
-            push(&mut mappings, mapping)?;
-        }
-        let count = r.read(6) as usize + 1;
-        let mut modes = list(budget, count)?;
-        for _ in 0..count {
-            push(&mut modes, Mode::read(r, mappings.len())?)?;
-        }
+        let mut lsp_floors = BudgetVec::new(budget);
+        let mut linear_floors = BudgetVec::new(budget);
+        let floors = read_list(r, budget, 6, |r| match r.read(16) {
+            0 => {
+                let index = lsp_floors.len() as u8;
+                push(
+                    &mut lsp_floors,
+                    Floor0::read(r, &codebooks, blocksizes, budget)?,
+                )?;
+                Ok(FloorIndex::Lsp(index))
+            }
+            1 => {
+                let index = linear_floors.len() as u8;
+                push(&mut linear_floors, Floor1::read(r, &codebooks, budget)?)?;
+                Ok(FloorIndex::Linear(index))
+            }
+            _ => Err(DecodeError::Invalid("floor type")),
+        })?;
+        let residues = read_list(r, budget, 6, |r| Residue::read(r, &codebooks, budget))?;
+        let mappings = read_list(r, budget, 6, |r| {
+            Mapping::read(r, channels, &floors, residues.len(), budget)
+        })?;
+        let modes = read_list(r, budget, 6, |r| Mode::read(r, mappings.len()))?;
         if !r.bit() || r.overrun() {
             return Err(DecodeError::Invalid("setup header framing"));
         }
         Ok(Setup {
             codebooks,
-            floors,
+            lsp_floors,
+            linear_floors,
             residues,
             mappings,
             modes,
@@ -103,9 +96,18 @@ impl Setup {
     }
 }
 
-/// An empty list with room for `count` configurations, charged first.
-fn list<T>(budget: &Budget, count: usize) -> Result<BudgetVec<T>, DecodeError> {
+/// Reads a setup list after charging for its entries.
+fn read_list<T>(
+    r: &mut LsbReader<'_>,
+    budget: &Budget,
+    count_bits: u32,
+    mut read: impl FnMut(&mut LsbReader<'_>) -> Result<T, DecodeError>,
+) -> Result<BudgetVec<T>, DecodeError> {
+    let count = r.read(count_bits) as usize + 1;
     let mut list = BudgetVec::new(budget);
     list.try_reserve_exact(count)?;
+    for _ in 0..count {
+        push(&mut list, read(r)?)?;
+    }
     Ok(list)
 }

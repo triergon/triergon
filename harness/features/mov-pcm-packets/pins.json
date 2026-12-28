@@ -1,0 +1,28 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "58024fa5584436b11a75be8694c29cbda0bc7ba5bbb32a5e49f9a7399b6f6067",
+  "pins": {
+    "pcm-description-1-2-1-unused3": {"expected": {"packets": 4, "bytes": 64, "digest": 6434039727360913231}},
+    "pcm-long-chunk-2049": {"expected": {"packets": 5, "bytes": 8196, "digest": 11231770754571526406}},
+    "pcm-multi-8k-u8-and-48k-twos": {"expected": {"packets": 7, "bytes": 80, "digest": 16060513093834941062}},
+    "pcm-s16be-mono-end": {"expected": {"packets": 3, "bytes": 32, "digest": 2476209067395708546}},
+    "pcm-s16be-stereo-front": {"expected": {"packets": 4, "bytes": 64, "digest": 4569955914167243328}},
+    "pcm-u8-mono-front": {"expected": {"packets": 4, "bytes": 16, "digest": 6923560654698401686}},
+    "pcm-u8-stereo-end": {"expected": {"packets": 4, "bytes": 32, "digest": 6833276535484255307}},
+    "compression-and-packet-size": {"expected": {"packets": 3, "bytes": 32, "digest": 1275818411856300055}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"QT v0 compressed/nonzero packet layout\")"}]}},
+    "fractional-rate": {"expected": {"packets": 3, "bytes": 32, "digest": 1275818411856300055}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"PCM description revision, vendor or data reference other than 0, 0 and 1\")"}]}},
+    "partial-frame": {"expected": {"packets": 3, "bytes": 32, "digest": 1275818411856299094}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"PCM source samples are not consecutive one-tick sync frames\")"}]}},
+    "raw-16bit-4ch": {"expected": {"packets": 3, "bytes": 128, "digest": 11577572886548034439}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"}]}},
+    "raw-8bit-0ch": {"expected": {"packets": 3, "bytes": 16, "digest": 6064613865566785895}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"}]}},
+    "raw-8bit-3ch": {"expected": {"packets": 3, "bytes": 48, "digest": 11194225250302029311}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"}]}},
+    "sound-v1": {"expected": {"packets": 3, "bytes": 32, "digest": 1275818411856300055}},
+    "sound-v2": {"expected": {"packets": 3, "bytes": 32, "digest": 1275818411856300055}},
+    "sowt-16bit-2ch": {"expected": {"packets": 3, "bytes": 64, "digest": 14426645120806357991}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"QT v0 PCM other than 8-bit raw or 8- or 16-bit twos\")"}]}},
+    "sowt-24bit-7ch": {"expected": {"packets": 3, "bytes": 336, "digest": 14774440645423628367}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"}]}},
+    "sowt-32bit-8ch": {"expected": {"packets": 3, "bytes": 512, "digest": 77686399192426045}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"}]}},
+    "twos-24bit-5ch": {"expected": {"packets": 3, "bytes": 240, "digest": 14222055858528699615}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"}]}},
+    "twos-32bit-6ch": {"expected": {"packets": 3, "bytes": 384, "digest": 4039534005260997127}, "candidate_expected": {"packets": 1, "bytes": 0, "digest": 8, "refusal_diagnostics": [{"class": "unsupported", "detail": "Unsupported(\"QT v0 PCM channel count other than 1 or 2\")"}]}},
+    "twos-8bit-1ch": {"expected": {"packets": 3, "bytes": 16, "digest": 6064613865566785895}, "candidate_expected": {"packets": 2, "bytes": 8, "digest": 14296540195836467372}},
+    "twos-8bit-1ch-adjacent": {"expected": {"packets": 3, "bytes": 16, "digest": 5861353128316580663}}
+  }
+}

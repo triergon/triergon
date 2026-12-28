@@ -6,7 +6,7 @@ use triergon_core::{
 };
 use triergon_mpegts::compat::pes::PacketCompletion;
 use triergon_mpegts::compat::pes::SourceContext;
-use triergon_mpegts::psi::{DescriptorNamespace, DvbNamespaceEvidence, PsiCrc32};
+use triergon_mpegts::psi::{DescriptorNamespace, PsiCrc32};
 use triergon_mpegts::reference_trace::catalogue::{
     Catalogue, CatalogueCodec, PsiCompatibilityPolicies,
 };
@@ -105,8 +105,7 @@ fn catalogue(b: &Budget, format: PacketFormat) -> Catalogue {
     Catalogue::new_selected_carriage(b.clone(), ParseLimits::default(), 1, format).unwrap()
 }
 
-const DVB: DescriptorNamespace =
-    DescriptorNamespace::Dvb(DvbNamespaceEvidence::CallerDeclaredTransportProfile);
+const DVB: DescriptorNamespace = DescriptorNamespace::Dvb;
 
 fn pmt_carrier(version: u8, streams: &[(u8, u16, &[u8])]) -> [u8; 188] {
     let mut section = vec![

@@ -56,7 +56,7 @@ pub(super) fn run(
     no_early_stop: bool,
     selection: Option<&[String]>,
 ) -> R<i32> {
-    fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    crate::files::make_directory(output)?;
     let output = output
         .canonicalize()
         .map_err(|e| format!("{}: {e}", output.display()))?;
@@ -196,7 +196,7 @@ pub(super) fn run(
 /// development build `cargo xtask` runs; the build's log goes to DIR/logs.
 fn release_xtask(root: &Path, output: &Path) -> R<PathBuf> {
     let logs = output.join("logs");
-    fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+    crate::files::make_directory(&logs)?;
     let log = fs::File::create(logs.join("xtask-release.log")).map_err(|e| e.to_string())?;
     let errors = log.try_clone().map_err(|e| e.to_string())?;
     let code = status(
@@ -335,7 +335,7 @@ pub(super) struct Ran {
 /// Runs `command` with its output in `DIR/logs/NAME.log`, noted in the run log.
 fn execute(output: &Path, log: &Path, name: &str, command: &mut Command) -> R<Ran> {
     let logs = output.join("logs");
-    fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+    crate::files::make_directory(&logs)?;
     let file = fs::File::create(logs.join(format!("{name}.log"))).map_err(|e| e.to_string())?;
     let errors = file.try_clone().map_err(|e| e.to_string())?;
     append(log, name)?;
@@ -552,10 +552,7 @@ fn collection_selection(
     {
         return Err("ISO BMFF collection differs from the scheduled measurement selection".into());
     }
-    let ids = contract
-        .get("required_profiles")
-        .and_then(Value::as_array)
-        .ok_or("ISO BMFF contract lacks required profiles")?;
+    let ids = contract.list("required_profiles")?;
     if rows
         .iter()
         .map(|row| row.get("id"))
@@ -605,19 +602,14 @@ pub(super) fn unmeasured_in(
     let unmeasured = contract
         .as_ref()
         .map(|(contract, manifest)| {
-            let target = report
-                .get("target")
-                .and_then(Value::as_str)
-                .ok_or("report needs its target")?;
+            let target = report.text("target")?;
             crate::harness::bounds::Unmeasured::read(contract, manifest, target)
         })
         .transpose()?
         .unwrap_or_default();
     let mut missing = Vec::new();
     for (index, row) in rows.iter().enumerate() {
-        let id = row
-            .get("id")
-            .and_then(Value::as_str)
+        let id = json::string_field(row, "id")
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("missing case id at index {index}"))?;
         let parity = row
@@ -641,7 +633,7 @@ pub(super) fn unmeasured_in(
                 Some(value) => {
                     !skipped
                         && parity == Some("pass")
-                        && value.get("status").and_then(Value::as_str) == Some(measured)
+                        && json::string_field(value, "status") == Some(measured)
                 }
             };
         if !collected {

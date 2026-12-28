@@ -32,6 +32,7 @@ pub use evaluate::{
 pub use karaoke::{KaraokeGlyph, Syllable, Syllables};
 pub use render::{
     CacheLimits, Change, Fonts, Frame, FrameMargins, Image, ImageKind, Renderer, Settings, Size,
+    Timestamp,
 };
 pub use script::{
     Alignment, Bold, BorderStyle, ColourSlot, Colours, EmbeddedFont, Encoding, Event, HAlign, Info,
@@ -78,10 +79,8 @@ impl Limits {
 /// Charges `units` before the work is done; running out is `Error::Policy`.
 #[inline]
 pub(crate) fn charge(work: &mut WorkBudget, units: usize) -> Result<()> {
-    match u64::try_from(units) {
-        Ok(units) if work.try_charge(units) => Ok(()),
-        _ => Err(Error::Policy("ass work")),
-    }
+    let units = u64::try_from(units).map_err(|_| Error::Policy("ass work"))?;
+    work.charge(units, "ass work")
 }
 
 #[cfg(test)]

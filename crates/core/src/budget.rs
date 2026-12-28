@@ -96,9 +96,10 @@ impl Budget {
     pub(crate) fn next_generation(&self) -> Result<u64> {
         u64::try_from(next_serial(&self.0.generation)?).map_err(|_| Error::Overflow)
     }
-    /// Charges `bytes`. Fails with [`Error::Limit`] when they exceed what an
-    /// empty pool could hold, and with [`Error::Backpressure`] when they fit
-    /// only once other charges are released; neither changes the pool.
+    /// Charges `bytes`. [`Error::Limit`] means the request exceeds what an empty
+    /// pool can grant. [`Error::Backpressure`] means too little room is free now.
+    /// The pool tracks charges together, so the request may succeed if enough
+    /// room becomes free. A refused charge leaves the pool unchanged.
     pub fn reserve(&self, bytes: usize) -> Result<Reservation> {
         self.claim(bytes)?;
         Ok(Reservation {
@@ -107,13 +108,6 @@ impl Budget {
         })
     }
     fn claim(&self, bytes: usize) -> Result<()> {
-        let maximum = self.limit() - CONTROL_BYTES;
-        if bytes > maximum {
-            return Err(Error::Limit {
-                requested: bytes,
-                maximum,
-            });
-        }
         if bytes == 0 {
             return Ok(());
         }
@@ -121,6 +115,13 @@ impl Budget {
         loop {
             let available = self.limit() - used;
             if bytes > available {
+                let maximum = self.limit() - CONTROL_BYTES;
+                if bytes > maximum {
+                    return Err(Error::Limit {
+                        requested: bytes,
+                        maximum,
+                    });
+                }
                 return Err(Error::Backpressure(Backpressure {
                     requested: bytes,
                     available,
@@ -200,7 +201,7 @@ impl Reservation {
     /// Grows the charge to `bytes`, which must not be less than it holds.
     pub(crate) fn grow_to(&mut self, bytes: usize) -> Result<()> {
         if bytes < self.bytes {
-            return Err(Error::Invalid("reservation growth shrinks"));
+            return Err(Error::Internal("reservation growth shrinks"));
         }
         if bytes != self.bytes {
             self.budget.claim(bytes - self.bytes)?;
@@ -315,7 +316,7 @@ mod token_tests {
             let mut cursor = cursor(&pool);
             let before = cursor.position();
             assert_eq!(
-                cursor.provide_inline(SourceId(1), token.clone(), 0, &[1]),
+                cursor.provide_inline(SourceId(1), token, 0, &[1]),
                 Err(Error::ForeignPool)
             );
             assert_eq!(cursor.position(), before);

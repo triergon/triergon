@@ -56,8 +56,8 @@ impl Drawing<'_> {
     ///
     /// # Errors
     ///
-    /// `Policy` past the work bound of `limits` (a unit per command and
-    /// point); `Limit` or `Backpressure` when the outline's budget is
+    /// `Policy` past the work bound of `limits` (input bytes, commands
+    /// and points). `Limit` or `Backpressure` when the outline's budget is
     /// exhausted.
     pub fn parse<'o>(
         text: &[u8],
@@ -66,6 +66,7 @@ impl Drawing<'_> {
     ) -> Result<Option<Drawing<'o>>> {
         outline.clear();
         let mut work = limits.work();
+        charge(&mut work, text.len())?;
         let mut builder = Builder {
             outline,
             cbox: Rect::EMPTY,
@@ -334,6 +335,22 @@ mod tests {
             .map(|s| (s.kind, s.closes_contour))
             .collect();
         Some((drawing.outline.points().to_vec(), segments, drawing.cbox))
+    }
+
+    #[test]
+    fn numeric_text_counts_against_the_drawing_work_limit() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut outline = Outline::new(&budget);
+        let limits = Limits {
+            work: 8,
+            ..Limits::default()
+        };
+        let result = Drawing::parse(b"m 0 0 l 0000000000000001 1", &mut outline, &limits);
+        assert!(matches!(
+            result,
+            Err(triergon_core::Error::Policy("ass work"))
+        ));
+        assert!(outline.points().is_empty());
     }
 
     #[test]

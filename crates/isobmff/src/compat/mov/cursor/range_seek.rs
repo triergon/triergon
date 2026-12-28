@@ -2,13 +2,13 @@
 //! cursor keeps a copy of a track's packet state every 8192 packets, and at a few
 //! nearer points for short tracks and fragment starts; `RangeSeekJob` replays from
 //! the nearest one instead of from the first packet.
-use super::{PacketCursor, PacketOccurrence, Phase, Slot, count};
+use super::{PacketCursor, PacketOccurrence, Phase, Slot, Source};
 use crate::{
     BuildStatus, CursorStatus,
     compat::mov::{
         clocks::SchedulingClock,
         encoded_edits::EncodedEditPlan,
-        index::{IndexEntry, SeekLanding, SeekLimits},
+        index::{IndexEntry, MAXIMUM_INDEX_SIZE, SeekLanding, SeekLimits},
     },
     seek::OpusRecoverySeek,
 };
@@ -19,7 +19,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use triergon_core::{Budget, BudgetVec, Error, Reservation, Result, Rounding, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Error, Reservation, Result, WorkBudget};
 
 const CHECKPOINT_INTERVAL: u64 = 8192;
 const SHORT_CHECKPOINT_INTERVAL: u64 = 32;
@@ -42,7 +42,7 @@ pub(super) fn track_checkpoint_bound(slot: &Slot<'_>, last_source_ordinal: u64) 
     // total points per track, and regular short points stop at four.
     let extra = if slot.saw_fragment {
         MAX_FRAGMENT_CHECKPOINTS_PER_TRACK - 1
-    } else if slot.track.edits.is_none() || slot.encoded_edit.is_some() {
+    } else if slot.track.edits.is_none() || slot.encoded_edit().is_some() {
         MAX_SHORT_CHECKPOINTS_PER_TRACK - 1
     } else {
         // An edited regular track can repeat source samples.
@@ -95,7 +95,7 @@ impl<'a> Checkpoints<'a> {
     fn new(budget: &Budget, tracks: &[Slot<'a>]) -> Result<Self> {
         let use_spare_capacity = tracks.iter().all(|slot| {
             slot.track.table.sample_count() <= CHECKPOINT_INTERVAL
-                && (slot.track.edits.is_none() || slot.encoded_edit.is_some())
+                && (slot.track.edits.is_none() || slot.encoded_edit().is_some())
         });
         let charge = budget.reserve(size_of::<Self>() + 2 * size_of::<usize>())?;
         let mut slots = BudgetVec::new(budget);
@@ -126,7 +126,7 @@ impl<'a> Checkpoints<'a> {
         let flags = row.demux.flags;
         let key = flags & 1 != 0;
         let admitted = 5 | if slot
-            .encoded_edit
+            .encoded_edit()
             .is_some_and(EncodedEditPlan::has_dependency_view)
         {
             16
@@ -137,7 +137,7 @@ impl<'a> Checkpoints<'a> {
         // Fragments also permit non-sync starts at their boundaries.
         if !key && (track.entries == 0 || slot.starts_fragment_run) {
             let regular_prefix =
-                track.entries == 0 && row.source.ordinal == 1 && slot.encoded_edit.is_some();
+                track.entries == 0 && row.source.ordinal == 1 && slot.encoded_edit().is_some();
             let fragment_start = row.source.fragment_flags.is_some()
                 && row.source.ordinal == track.entries + 1
                 && (track.entries == 0 || slot.append_run.is_some_and(|(_, run)| run == 0));
@@ -148,7 +148,7 @@ impl<'a> Checkpoints<'a> {
         if track.previous.is_some_and(|before| timestamp <= before)
             || flags & !admitted != 0
             || row.source.range.start > i64::MAX as u64
-            || row.source.range.end.checked_sub(row.source.range.start)? > 0x1fff_ffff
+            || row.source.range.end.checked_sub(row.source.range.start)? > MAXIMUM_INDEX_SIZE
         {
             return None;
         }
@@ -197,6 +197,47 @@ impl<'a> Checkpoints<'a> {
     }
 }
 
+/// The restart points of a packet cursor.
+#[derive(Debug)]
+pub(super) enum SeekCheckpoints<'a> {
+    /// None are kept.
+    None,
+    /// The cursor starts recording once its tracks are set up.
+    Requested,
+    Recording(Arc<Checkpoints<'a>>),
+    /// Every packet was recorded.
+    Recorded(Arc<Checkpoints<'a>>),
+}
+
+impl SeekCheckpoints<'_> {
+    pub(super) fn recording(&self) -> bool {
+        matches!(self, Self::Recording(_))
+    }
+
+    /// The finished restart points, for another cursor over the same tracks.
+    pub(super) fn recorded(&self) -> Self {
+        match self {
+            Self::Recorded(points) => Self::Recorded(Arc::clone(points)),
+            _ => Self::None,
+        }
+    }
+
+    /// Ends the recording of a cursor that has reached its end.
+    pub(super) fn finish(&mut self) {
+        *self = match std::mem::replace(self, Self::None) {
+            Self::Recording(points) | Self::Recorded(points) => Self::Recorded(points),
+            Self::None | Self::Requested => Self::None,
+        };
+    }
+
+    /// Drops the points of an unfinished recording, or the request for one.
+    pub(super) fn stop_recording(&mut self) {
+        if !matches!(self, Self::Recorded(_)) {
+            *self = Self::None;
+        }
+    }
+}
+
 impl<'a> PacketCursor<'a> {
     /// Records restart points for [`prepare_checked_range_seek`](Self::prepare_checked_range_seek)
     /// while the cursor checks its tracks; poll it to its end and rewind it before
@@ -204,48 +245,52 @@ impl<'a> PacketCursor<'a> {
     /// Recording stops and drops every point at a packet a restart cannot cover,
     /// such as a decode time that does not increase, or when storage runs out.
     pub fn enable_range_seek_checkpoints(&mut self) {
-        if matches!(self.phase, Phase::Media) && self.complete_source && !self.front_source {
-            self.recording_seek_checkpoints = true;
+        if matches!(self.phase, Phase::Media) && self.source.is_complete() {
+            self.checkpoints = SeekCheckpoints::Requested;
         }
     }
 
     pub(super) fn initialize_range_seek_checkpoints(&mut self) {
-        self.recording_seek_checkpoints = false;
+        if !matches!(self.checkpoints, SeekCheckpoints::Requested) {
+            return;
+        }
+        self.checkpoints = SeekCheckpoints::None;
         if i32::try_from(self.limits.max_occurrences).is_ok()
             && self.slots.as_slice().iter().all(|slot| {
                 slot.resume_remaining == 0
                     && (slot.track.fragments.is_empty() || slot.track.table.sample_count() == 0)
             })
+            && let Ok(points) = Checkpoints::new(self.slots.budget(), self.slots.as_slice())
         {
-            self.seek_checkpoints = Checkpoints::new(self.slots.budget(), self.slots.as_slice())
-                .ok()
-                .map(Arc::new);
-            self.recording_seek_checkpoints = self.seek_checkpoints.is_some();
+            self.checkpoints = SeekCheckpoints::Recording(Arc::new(points));
         }
     }
 
     /// Releases the restart points without moving the cursor; `true` when there
     /// were any.
     pub fn discard_seek_checkpoints(&mut self) -> bool {
-        self.recording_seek_checkpoints = false;
-        self.seek_checkpoints.take().is_some()
+        matches!(
+            std::mem::replace(&mut self.checkpoints, SeekCheckpoints::None),
+            SeekCheckpoints::Recording(_) | SeekCheckpoints::Recorded(_)
+        )
     }
 
     pub(super) fn record_seek_checkpoint(&mut self, at: usize) {
-        if self
-            .seek_checkpoints
-            .as_mut()
-            .and_then(Arc::get_mut)
-            .and_then(|index| index.record(at, &self.slots.as_slice()[at]))
-            .is_none()
-        {
-            self.seek_checkpoints = None;
-            self.recording_seek_checkpoints = false;
+        let recorded = match &mut self.checkpoints {
+            SeekCheckpoints::Recording(points) => Arc::get_mut(points)
+                .and_then(|points| points.record(at, &self.slots.as_slice()[at])),
+            _ => None,
+        };
+        if recorded.is_none() {
+            self.checkpoints = SeekCheckpoints::None;
         }
     }
 
     /// A seek of track `video` to decode time `timestamp`, in ticks of its demux
-    /// time base, from the recorded restart points. `None` when there are none,
+    /// time base, from the recorded restart points. The same edit offset and
+    /// composition shift apply as in
+    /// [`GlobalSeekJob`](crate::compat::mov::seek::GlobalSeekJob).
+    /// `None` when there are no points,
     /// recording has not finished, a track has none, or this cursor's limits pass
     /// `limits`. `Error::Unsupported` for `i64::MIN`, the demuxer's null value;
     /// `Error::Invalid` when `video` is not one of the tracks.
@@ -255,12 +300,11 @@ impl<'a> PacketCursor<'a> {
         timestamp: i64,
         limits: SeekLimits,
     ) -> Result<Option<RangeSeekJob<'a>>> {
-        let Some(index) = &self.seek_checkpoints else {
+        let SeekCheckpoints::Recorded(index) = &self.checkpoints else {
             return Ok(None);
         };
         let packets = limits.index.packets;
-        if self.recording_seek_checkpoints
-            || self.failed.is_some()
+        if self.failed.is_some()
             || index.total > limits.index.max_entries
             || index.total > packets.max_occurrences
             || self.validated > packets.max_source_samples
@@ -325,7 +369,7 @@ struct TrackSeek<'a> {
 impl<'a> TrackSeek<'a> {
     fn new(points: &[Checkpoint<'a>], target: i64) -> Result<Self> {
         let at = points.partition_point(|point| point.timestamp <= target);
-        let point = &points[at.saturating_sub(1)];
+        let point = points.get(at.saturating_sub(1)).ok_or(NO_POINT)?;
         Ok(Self {
             target,
             next: point.ordinal,
@@ -349,7 +393,7 @@ impl<'a> TrackSeek<'a> {
             // preceding sync may be in an earlier interval; restart there.
             self.restart_at(points, previous_sync)?;
         } else {
-            self.best = Some(points[0].try_clone()?);
+            self.best = Some(first_point(points)?.try_clone()?);
             self.fallback = true;
             self.search = Search::Ready;
         }
@@ -358,7 +402,10 @@ impl<'a> TrackSeek<'a> {
 
     fn restart_at(&mut self, points: &[Checkpoint<'a>], ordinal: u64) -> Result<()> {
         let at = points.partition_point(|point| point.ordinal <= ordinal);
-        let point = &points[at - 1];
+        let point = at
+            .checked_sub(1)
+            .and_then(|at| points.get(at))
+            .ok_or(NO_POINT)?;
         point.slot.try_clone_into(&mut self.cursor)?;
         self.next = point.ordinal;
         self.previous_sync = Some(ordinal);
@@ -378,7 +425,7 @@ impl<'a> TrackSeek<'a> {
                 return Err(Error::Cancelled);
             }
             if self.cursor.head.is_none() {
-                match self.cursor.fill(work, true, false, false, None)? {
+                match self.cursor.fill(work, &Source::Complete, false, None)? {
                     CursorStatus::Yield => return Ok(false),
                     CursorStatus::End if self.search == Search::Forward => {
                         self.finish_forward(points)?;
@@ -485,7 +532,8 @@ enum Roll<'a> {
     },
 }
 
-/// A backward seek over the restart points a [`PacketCursor`] recorded. It lands the
+/// A backward seek that reproduces [`super::super::index::GlobalSeekJob`] over the
+/// restart points a [`PacketCursor`] recorded. It lands the
 /// reference track on its last key packet at or before the target, then each other
 /// track on its last key packet at or before the landing's decode time in that
 /// track's time base, replaying each from its nearest restart point rather than its
@@ -521,12 +569,18 @@ impl<'a> RangeSeekJob<'a> {
             .tracks
             .as_slice()
             .iter()
-            .position(|track| track.points.as_slice()[0].slot.track.track_id == track_id)
+            .position(|track| {
+                track
+                    .points
+                    .as_slice()
+                    .first()
+                    .is_some_and(|point| point.slot.track.track_id == track_id)
+            })
             .filter(|&at| at != self.reference)
             .ok_or(Error::Invalid("missing secondary Opus track"))?;
-        let edit = self.index.tracks.as_slice()[at].points.as_slice()[0]
+        let edit = first_point(self.index.tracks.as_slice()[at].points.as_slice())?
             .slot
-            .encoded_edit
+            .encoded_edit()
             .ok_or(Error::Unsupported("Opus recovery needs an Opus edit"))?;
         edit.opus_roll_scope()?;
         self.opus = Some(OpusTrack { at, edit });
@@ -562,7 +616,7 @@ impl<'a> RangeSeekJob<'a> {
                         }
                         *scan = Some(TrackSeek::new(
                             points,
-                            search_target(points, self.timestamp)?,
+                            search_target(first_point(points)?, self.timestamp),
                         )?);
                         continue;
                     };
@@ -616,39 +670,23 @@ impl<'a> RangeSeekJob<'a> {
                             continue;
                         }
                         let reference_base = self.slots.as_slice()[0].clock()?.demux_base;
-                        let target_base = points[0].slot.clock()?.demux_base;
-                        let (target, roll) = match self.opus {
-                            Some(opus) if opus.at == *at => {
-                                let pts = landing
-                                    .selected
-                                    .occurrence
-                                    .demux
-                                    .pts
-                                    .ok_or(Error::Invalid("missing video landing PTS"))?;
-                                let target = opus.edit.opus_seek_timestamp(
-                                    pts,
-                                    reference_base,
-                                    target_base,
-                                )?;
-                                (target, Roll::Pending(opus.edit))
-                            }
-                            _ => {
-                                let timestamp = reference_base.rescale(
-                                    landing.selected.timestamp,
-                                    target_base,
-                                    Rounding::NearestAway,
-                                )?;
-                                let target = if let Some(edit) = points[0].slot.encoded_edit {
-                                    edit.align_seek_timestamp(timestamp, target_base)?
-                                } else {
-                                    timestamp
-                                };
-                                (target, Roll::Unneeded)
-                            }
-                        };
+                        let first = first_point(points)?;
+                        let opus = self
+                            .opus
+                            .filter(|opus| opus.at == *at)
+                            .map(|opus| opus.edit);
+                        let target = landing.secondary_target(
+                            reference_base,
+                            first.slot.clock()?.demux_base,
+                            first.slot.encoded_edit(),
+                            opus,
+                        )?;
+                        if target == i64::MIN {
+                            return Err(Error::Unsupported("seek timestamp is the null value"));
+                        }
                         *scan = Some(TrackSearch {
-                            seek: TrackSeek::new(points, search_target(points, target)?)?,
-                            roll,
+                            seek: TrackSeek::new(points, search_target(first, target))?,
+                            roll: opus.map_or(Roll::Unneeded, Roll::Pending),
                         });
                         continue;
                     };
@@ -712,7 +750,7 @@ impl<'a> RangeSeekJob<'a> {
 
     /// A packet cursor that continues every track from its landing, and the
     /// reference track's landing. `Error::Invalid` before the seek is ready;
-    /// `Error::Limit` when the packets before the landings pass
+    /// `Error::Policy` when the packets before the landings pass
     /// [`SeekLimits::max_replayed_occurrences`].
     pub fn finish(self) -> Result<(PacketCursor<'a>, SeekLanding)> {
         let landing = match self.stage {
@@ -724,17 +762,21 @@ impl<'a> RangeSeekJob<'a> {
             RangeStage::Failed(error) => return Err(error),
             _ => return Err(Error::Invalid("checked range seek still pending")),
         };
-        count(self.skipped, self.maximum_skipped)?;
+        crate::require_count(
+            self.skipped,
+            self.maximum_skipped,
+            "range seek replay occurrence count",
+        )?;
         // The reference was searched first. Restore catalogue order before merging.
         let mut slots = self.slots;
         slots.as_mut_slice()[..=self.reference].rotate_left(1);
-        let mut cursor = PacketCursor::from_slots(slots, self.media, self.packet_limits);
+        let mut cursor =
+            PacketCursor::from_slots(slots, self.media, self.packet_limits, Source::Complete);
         cursor.source_tracks = self.source_tracks;
-        cursor.complete_source = true;
         cursor.phase = Phase::Fill;
         cursor.validated = self.validated;
         cursor.generated = self.skipped;
-        cursor.seek_checkpoints = Some(self.index);
+        cursor.checkpoints = SeekCheckpoints::Recorded(self.index);
         Ok((cursor, landing))
     }
 }
@@ -759,15 +801,35 @@ fn opus_recovery<'a>(
     if best.ordinal != edit.opus_occurrence(sample.ordinal)? {
         return Err(Error::Invalid("Opus seek occurrence order"));
     }
-    OpusRecoverySeek::new(pool, best.slot.track, edit.opus_roll_scope()?, sample)
+    let track = best.slot.track;
+    OpusRecoverySeek::new(
+        pool,
+        track.track_id,
+        track.table,
+        track.media_base,
+        edit.opus_roll_scope()?,
+        sample,
+    )
 }
 
-/// The decode time a track's search looks for: `target` less the track's seek offset.
+/// A finished recording holds a point at the first packet of every track.
+const NO_POINT: Error = Error::Internal("no restart point before the seek target");
+
+fn first_point<'p, 'a>(points: &'p [Checkpoint<'a>]) -> Result<&'p Checkpoint<'a>> {
+    points.first().ok_or(NO_POINT)
+}
+
+/// The decode time the search of the track with the restart point `first` looks for after applying the edit offset and
+/// composition shift used by the full index search.
 /// A query below the signed index range still lands at its first key; every
 /// checkpoint has a defined decode time above the null value.
-fn search_target(points: &[Checkpoint<'_>], target: i64) -> Result<i64> {
-    if target == i64::MIN {
-        return Err(Error::Unsupported("seek timestamp is the null value"));
-    }
-    Ok(target.saturating_sub(points[0].slot.seek_offset()))
+fn search_target(first: &Checkpoint<'_>, target: i64) -> i64 {
+    let slot = &first.slot;
+    // Binding an edit plan requires a source edit, which excludes the composition shift.
+    let offset = if slot.track.edits.is_some() {
+        slot.seek_offset()
+    } else {
+        slot.composition_shift()
+    };
+    target.saturating_sub(offset)
 }

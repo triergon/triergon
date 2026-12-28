@@ -110,7 +110,7 @@ pub fn all_selected_compression_bytes_match_an_independent_source_oracle(
 ) -> Outcome {
     for case in corpus_cases(cx.root, "matroska-zlib")? {
         let path = case_file(cx.root, "zlib-fixtures", &case)?;
-        let id = case.get("id").and_then(Value::as_str).unwrap_or("");
+        let id = crate::json::string_field(&case, "id").unwrap_or("");
         let trace = output(&argv(&cx.workers.candidate, "trace", &path, &[]))?;
         let projected = projected_content(&trace).unwrap_or(Value::Null);
         let oracle = expected(cx.root, Kind::Content, &path)?;

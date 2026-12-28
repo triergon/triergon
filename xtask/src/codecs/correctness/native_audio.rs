@@ -209,7 +209,7 @@ pub(super) fn grade(
         .transpose()?;
     let same_timeline = timeline
         .as_ref()
-        .is_none_or(|v| v.get("status").and_then(Value::as_str) == Some("pass"));
+        .is_none_or(|v| crate::json::string_field(v, "status") == Some("pass"));
     let decoder = Value::object([
         (
             "status",

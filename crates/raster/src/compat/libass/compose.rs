@@ -4,12 +4,12 @@
 
 use std::ops::Deref;
 
-use triergon_core::{Error, Result, WorkBudget, round_ties_even_i32};
+use triergon_core::{Error, Result, WorkBudget};
 
 use super::glyph::{FrameScale, GlyphBitmaps, PlacedBitmap};
 use crate::bitmap::Bitmap;
 use crate::fp;
-use crate::geometry::{Vector, pixels_26_6};
+use crate::geometry::{Vector, pixels_26_6, round_ties_even_i32};
 use crate::limits::{charge, row_work};
 use crate::raster::Raster;
 use crate::transform::POSITION_PRECISION;
@@ -93,7 +93,7 @@ impl Effects {
     /// does. An opaque box that is not [`shown`](Border::OpaqueBox) is drawn
     /// only then.
     pub(crate) fn casts_shadow(&self) -> bool {
-        FilterFlags::new(self).shadow
+        CastShadow::new(self).is_some()
     }
 }
 
@@ -102,38 +102,55 @@ impl Effects {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct EffectsKey(Filter);
 
-/// How a run's bitmaps are combined, from its effects.
+/// A [`Border`] without its size, which the glyph bitmaps already show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct FilterFlags {
-    /// `\bord` style 3: the border is an opaque box.
-    pub(crate) opaque_box: bool,
-    /// The run has a border bitmap.
-    pub(crate) border: bool,
-    /// The run has a shadow bitmap.
-    pub(crate) shadow: bool,
-    /// The shadow covers the fill's area too.
-    fill_in_shadow: bool,
-    /// The border covers the fill's area too.
-    fill_in_border: bool,
+enum BorderKind {
+    #[default]
+    None,
+    Outline {
+        keeps_fill: bool,
+    },
+    OpaqueBox {
+        shown: bool,
+    },
 }
 
-impl FilterFlags {
-    pub(crate) fn new(effects: &Effects) -> Self {
-        let (opaque_box, border, fill_in_border) = match effects.border {
-            Border::None => (false, false, false),
-            Border::Outline { keeps_fill, .. } => (false, true, keeps_fill),
-            Border::OpaqueBox { shown, .. } => (true, shown, true),
-        };
-        let [x, y] = effects.shadow.offset;
-        let cast = x != 0.0 || y != 0.0;
-        let fill_in_shadow = cast && (effects.shadow.keeps_fill || opaque_box);
-        Self {
-            opaque_box,
-            border,
-            shadow: cast && (border || fill_in_shadow),
-            fill_in_shadow,
-            fill_in_border,
+impl BorderKind {
+    fn of(border: Border) -> Self {
+        match border {
+            Border::None => Self::None,
+            Border::Outline { keeps_fill, .. } => Self::Outline { keeps_fill },
+            Border::OpaqueBox { shown, .. } => Self::OpaqueBox { shown },
         }
+    }
+
+    /// Whether the border covers the fill's area too.
+    fn keeps_fill(self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Outline { keeps_fill } => keeps_fill,
+            Self::OpaqueBox { .. } => true,
+        }
+    }
+}
+
+/// The shadow of a run that casts one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CastShadow<T> {
+    offset: T,
+    /// The shadow covers the fill's area too.
+    keeps_fill: bool,
+}
+
+impl CastShadow<[f64; 2]> {
+    /// The shadow of `effects`, its offset in script pixels; see
+    /// [`Effects::casts_shadow`].
+    fn new(effects: &Effects) -> Option<Self> {
+        let Shadow { offset, keeps_fill } = effects.shadow;
+        let keeps_fill = keeps_fill || matches!(effects.border, Border::OpaqueBox { .. });
+        let shows = keeps_fill || matches!(effects.border, Border::Outline { .. });
+        let moves = offset.iter().any(|&distance| distance != 0.0);
+        (moves && shows).then_some(Self { offset, keeps_fill })
     }
 }
 
@@ -141,12 +158,12 @@ impl FilterFlags {
 /// libass keys its composites by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 struct Filter {
-    flags: FilterFlags,
+    border: BorderKind,
+    /// The shadow, its offset 26.6 and rounded to the blur's resolution.
+    shadow: Option<CastShadow<Vector>>,
     be: u32,
     /// Quantised Gaussian blur (x and y).
     blur: [i32; 2],
-    /// Shadow offset, 26.6, rounded to the blur's resolution.
-    shadow: Vector,
 }
 
 impl Filter {
@@ -157,22 +174,19 @@ impl Filter {
         let radius = effects.blur;
         let (blur_x, mask_x) = quantize_blur(radius * (frame.blur[0] * radius_scale));
         let (blur_y, mask_y) = quantize_blur(radius * (frame.blur[1] * radius_scale));
-        let flags = FilterFlags::new(effects);
-        let shadow = if flags.shadow {
-            let snap = |v: f64, mask: i32| (pixels_26_6(v).wrapping_add(mask >> 1)) & !mask;
-            let [x, y] = effects.shadow.offset;
-            Vector::new(
-                snap(x * frame.border[0], mask_x),
-                snap(y * frame.border[1], mask_y),
-            )
-        } else {
-            Vector::default()
-        };
+        let snap = |v: f64, mask: i32| (pixels_26_6(v).wrapping_add(mask >> 1)) & !mask;
+        let shadow = CastShadow::new(effects).map(|shadow| CastShadow {
+            offset: Vector::new(
+                snap(shadow.offset[0] * frame.border[0], mask_x),
+                snap(shadow.offset[1] * frame.border[1], mask_y),
+            ),
+            keeps_fill: shadow.keeps_fill,
+        });
         Self {
-            flags,
+            border: BorderKind::of(effects.border),
+            shadow,
             be: effects.be,
             blur: [blur_x, blur_y],
-            shadow,
         }
     }
 
@@ -286,9 +300,8 @@ impl Composite {
         };
         let mut fill = combine(raster, placed(GlyphBitmaps::fill), pad, work)?;
         let mut border = combine(raster, placed(GlyphBitmaps::border), pad, work)?;
-        let flags = filter.flags;
         let variance = filter.variances();
-        if (!flags.border || flags.opaque_box)
+        if !matches!(filter.border, BorderKind::Outline { .. })
             && let Some(fill) = &mut fill
         {
             raster
@@ -305,28 +318,33 @@ impl Composite {
                 border.subtract_fill(fill);
             }
         };
-        if !flags.fill_in_border && !flags.fill_in_shadow {
+        let border_keeps_fill = filter.border.keeps_fill();
+        let shadow_keeps_fill = filter.shadow.is_some_and(|shadow| shadow.keeps_fill);
+        // The fill leaves the border before the shadow is copied from it, or
+        // after when the shadow alone keeps the fill.
+        if !border_keeps_fill && !shadow_keeps_fill {
             subtract(&mut border, &fill);
         }
         let mut shadow = None;
-        if flags.shadow {
+        if let Some(CastShadow { offset, .. }) = filter.shadow {
             let clone =
                 |b: &Option<Bitmap>| b.as_ref().map(|b| b.try_clone(&raster.budget)).transpose();
-            if flags.border {
-                shadow = clone(&border)?;
-                if flags.fill_in_border && !flags.fill_in_shadow {
-                    subtract(&mut shadow, &fill);
+            shadow = match filter.border {
+                BorderKind::None => clone(&fill)?,
+                BorderKind::OpaqueBox { shown: false } => border.take(),
+                BorderKind::Outline { .. } | BorderKind::OpaqueBox { shown: true } => {
+                    let mut shadow = clone(&border)?;
+                    if border_keeps_fill && !shadow_keeps_fill {
+                        subtract(&mut shadow, &fill);
+                    }
+                    shadow
                 }
-            } else if flags.opaque_box {
-                shadow = border.take();
-            } else {
-                shadow = clone(&fill)?;
-            }
+            };
             if let Some(shadow) = &mut shadow {
-                shadow.shift_by(filter.shadow);
+                shadow.shift_by(offset);
             }
         }
-        if flags.fill_in_shadow && !flags.fill_in_border {
+        if !border_keeps_fill && shadow_keeps_fill {
             subtract(&mut border, &fill);
         }
         Ok(Composite {
@@ -398,7 +416,9 @@ fn combine<'b>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Composite, Effects, be_padding, quantize_blur, restore_blur, shadow_mask};
+    use super::{
+        Border, Composite, Effects, Shadow, be_padding, quantize_blur, restore_blur, shadow_mask,
+    };
     use crate::compat::libass::{FrameScale, GlyphBitmaps};
     use crate::{Bitmap, Limits, Raster, Vector};
     use triergon_core::{Budget, WorkBudget};
@@ -409,7 +429,7 @@ mod tests {
         let glyph = |at| {
             let mut bitmap = Bitmap::new(&budget, 4, 4, &Limits::default()).unwrap();
             bitmap.position = Vector::new(at, at);
-            GlyphBitmaps::of_fill(bitmap, Vector::default())
+            GlyphBitmaps::of(bitmap, None)
         };
         let frame = FrameScale {
             blur: [1.0, 1.0],
@@ -425,6 +445,63 @@ mod tests {
         )
         .unwrap();
         assert!(composite.fill.is_none());
+    }
+
+    #[test]
+    fn the_fill_leaves_what_does_not_keep_it() {
+        const SIZE: [f64; 2] = [2.0; 2];
+        let outline = |keeps_fill| Border::Outline {
+            size: SIZE,
+            keeps_fill,
+        };
+        let opaque_box = |shown| Border::OpaqueBox { size: SIZE, shown };
+        let budget = Budget::new(1 << 20).unwrap();
+        let pixel = |value| {
+            let mut bitmap = Bitmap::new(&budget, 1, 1, &Limits::default()).unwrap();
+            bitmap.rows_mut().for_each(|row| row.fill(value));
+            bitmap
+        };
+        let frame = FrameScale {
+            blur: [1.0; 2],
+            border: [1.0; 2],
+            pixel_aspect: 1.0,
+        };
+        // Each border, whether the shadow keeps the fill if one is cast, and
+        // the border and shadow of a fill of 100 under a border of 200.
+        for (border, shadow, expected) in [
+            (outline(false), None, [Some(150), None]),
+            (outline(true), None, [Some(200), None]),
+            (outline(false), Some(false), [Some(150), Some(150)]),
+            (outline(false), Some(true), [Some(150), Some(200)]),
+            (outline(true), Some(false), [Some(200), Some(150)]),
+            (outline(true), Some(true), [Some(200), Some(200)]),
+            (opaque_box(true), Some(false), [Some(200), Some(200)]),
+            (opaque_box(false), Some(false), [None, Some(200)]),
+            (Border::None, Some(true), [None, Some(100)]),
+            (Border::None, Some(false), [None, None]),
+        ] {
+            let effects = Effects {
+                border,
+                shadow: Shadow {
+                    offset: [if shadow.is_some() { 2.0 } else { 0.0 }, 0.0],
+                    keeps_fill: shadow.unwrap_or_default(),
+                },
+                ..Effects::default()
+            };
+            assert_eq!(effects.casts_shadow(), expected[1].is_some(), "{effects:?}");
+            let glyph = GlyphBitmaps::of(pixel(100), (border != Border::None).then(|| pixel(200)));
+            let composite = Composite::new(
+                &mut Raster::new(&budget, Limits::default()),
+                &effects,
+                &frame,
+                &[glyph],
+                &mut WorkBudget::new(1 << 20),
+            )
+            .unwrap();
+            let value = |bitmap: &Option<Bitmap>| bitmap.as_ref().map(|b| b.data()[0]);
+            let combined = [&composite.border, &composite.shadow].map(value);
+            assert_eq!(combined, expected, "{effects:?}");
+        }
     }
 
     #[test]

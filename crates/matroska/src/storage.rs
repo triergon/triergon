@@ -1,6 +1,6 @@
-//! Immutable charged compatibility views. Cloning these handles shares storage.
+//! Immutable views of charged storage. Cloning a view shares its allocation.
 use crate::{Error, Result};
-use std::ops::{Deref, DerefMut, Range};
+use std::ops::{Deref, Range};
 use triergon_core::{Budget, BudgetVec, Bytes};
 
 /// Empty values need no allocation. Nonempty spans retain their complete backing
@@ -53,12 +53,12 @@ impl SharedBytes {
             None => Err(Error::Invalid("empty byte span range")),
         }
     }
-    /// Capacity in bytes of the backing allocation this view keeps charged, which
-    /// can exceed its length; 0 for an empty value.
+    /// Capacity of the retained backing allocation, including for a zero-length
+    /// slice of it. A view with no backing allocation has capacity zero.
     pub fn retained_capacity(&self) -> usize {
         self.0.as_ref().map_or(0, Bytes::retained_capacity)
     }
-    /// Whether the storage is charged to `pool`; an empty value belongs to every pool.
+    /// Whether charged to `pool`. A view without backing storage belongs to any pool.
     pub fn belongs_to(&self, pool: &Budget) -> bool {
         self.0.as_ref().is_none_or(|bytes| bytes.belongs_to(pool))
     }
@@ -70,7 +70,7 @@ impl SharedBytes {
         // reservation, Arc counters and handle. Budget counts actual charges.
         size_of::<BudgetVec<u8>>() + 2 * size_of::<usize>() + size_of::<Bytes>()
     }
-    /// Whether both views lie in one backing allocation; two empty values do.
+    /// Whether they share an allocation. Two views without backing storage also match.
     pub fn shares_storage_with(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Some(a), Some(b)) => a.shares_storage_with(b),
@@ -99,16 +99,20 @@ impl Eq for SharedBytes {}
 
 /// Valid UTF-8 backed by a shared charged byte span, or a static default/codec ID.
 #[derive(Clone, Debug)]
-pub struct SharedText {
-    bytes: SharedBytes,
-    constant: Option<&'static str>,
+pub struct SharedText(Text);
+#[derive(Clone, Debug)]
+enum Text {
+    Static(&'static str),
+    /// Valid UTF-8.
+    Shared(SharedBytes),
 }
 impl SharedText {
     pub(crate) fn constant(value: &'static str) -> Self {
-        Self {
-            bytes: SharedBytes::default(),
-            constant: Some(value),
-        }
+        Self(Text::Static(value))
+    }
+    /// The text of `bytes`, which the caller has checked to be UTF-8.
+    pub(crate) fn checked(bytes: SharedBytes) -> Self {
+        Self(Text::Shared(bytes))
     }
     #[expect(
         clippy::expect_used,
@@ -116,8 +120,10 @@ impl SharedText {
     )]
     /// The text, borrowed from the validated source bytes or a static default.
     pub fn as_str(&self) -> &str {
-        self.constant
-            .unwrap_or_else(|| std::str::from_utf8(&self.bytes).expect("validated immutable UTF-8"))
+        match &self.0 {
+            Text::Static(text) => text,
+            Text::Shared(bytes) => std::str::from_utf8(bytes).expect("validated immutable UTF-8"),
+        }
     }
 }
 impl Deref for SharedText {
@@ -138,49 +144,8 @@ impl<T: AsRef<str> + ?Sized> PartialEq<T> for SharedText {
 }
 impl Eq for SharedText {}
 
-/// Internal compatibility wrapper: slices remain convenient while all vector
-/// growth goes through the core's old-plus-replacement reservation protocol.
-#[derive(Debug)]
-pub(crate) struct StorageVec<T>(pub(crate) BudgetVec<T>);
-impl<T> StorageVec<T> {
-    pub(crate) fn new(pool: &Budget) -> Self {
-        Self(BudgetVec::new(pool))
-    }
-    pub(crate) fn capacity(&self) -> usize {
-        self.0.capacity()
-    }
-    pub(crate) fn push(&mut self, value: T) -> Result<()> {
-        self.0.try_push(value).map_err(|e| e.error)
-    }
-}
-impl<T> Deref for StorageVec<T> {
-    type Target = [T];
-    fn deref(&self) -> &[T] {
-        self.0.as_slice()
-    }
-}
-impl<T> DerefMut for StorageVec<T> {
-    fn deref_mut(&mut self) -> &mut [T] {
-        self.0.as_mut_slice()
-    }
-}
-
-impl<'a, T> IntoIterator for &'a StorageVec<T> {
-    type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-impl<'a, T> IntoIterator for &'a mut StorageVec<T> {
-    type Item = &'a mut T;
-    type IntoIter = std::slice::IterMut<'a, T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter_mut()
-    }
-}
-
 pub(crate) mod copy_vec;
+pub(crate) mod heap;
 pub(crate) mod text;
 pub(crate) mod usage;
 
@@ -198,7 +163,10 @@ impl usage::Storage for SharedBytes {
         })
     }
 }
-crate::storage::usage::storage!(SharedText, |s| [s.bytes]);
+crate::storage::usage::storage!(SharedText, |s| [match &s.0 {
+    Text::Static(_) => None,
+    Text::Shared(bytes) => Some(bytes),
+}]);
 
 /// Explicit typed-reader block-payload policy. Top-level metadata leaves remain
 /// OwnedExact; side data inside a borrowed BlockGroup shares its actual parent.

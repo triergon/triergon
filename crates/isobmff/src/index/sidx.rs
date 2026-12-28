@@ -3,8 +3,8 @@
 //! index. The stream access point fields are what the file states, not proof that
 //! decoding can start there.
 //!
-//! Specification: ETSI TS 126 244 V18.0.0 §13.4.
-use crate::{Limits, Next, boxes::BoxView, fields, policy};
+//! Specification: ISO/IEC 14496-12 §8.16.3; ETSI TS 126 244 V18.0.0 §13.4.
+use crate::{Limits, Next, boxes::BoxView, fields, require_count};
 use std::ops::Range;
 use triergon_core::{Error, Result, Time, TimeBase, WorkBudget};
 
@@ -63,7 +63,7 @@ impl SegmentIndex {
     /// Parses a `sidx` box. Fails with `Error::Unsupported` for a version above 1 or
     /// nonzero flags, `Error::Invalid` for another box, a zero `reference_ID` or
     /// timescale, nonzero reserved bits, a size-zero box or references that do not fill
-    /// the box exactly, and `Error::Limit` for more references than
+    /// the box exactly, and `Error::Policy` for more references than
     /// `limits.max_records`.
     pub fn parse(raw: BoxView, limits: Limits) -> Result<Self> {
         if raw.header().kind != *b"sidx" {
@@ -94,7 +94,11 @@ impl SegmentIndex {
         let count = fields::u16_at(b, reserved + 2)?;
         let records = reserved + 4;
         fields::exact_rows(b, records, u32::from(count), 12)?;
-        policy(u32::from(count), limits.max_records)?;
+        require_count(
+            count.into(),
+            limits.max_records.into(),
+            "segment index references",
+        )?;
         let after_box = raw
             .header()
             .end()?

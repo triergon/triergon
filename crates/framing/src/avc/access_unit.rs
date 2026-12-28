@@ -1,13 +1,12 @@
 //! A four-byte-start-code AVC feed, over complete length-prefixed samples.
-use crate::check_limit;
-use crate::nal::annexb::START_CODE;
+use crate::nal::annexb::{START_CODE, SampleScan, add_nal_bytes, sample_nals};
 use crate::{
     BuildStep,
-    avc::{AvcConfigArrayKind, AvcConfigNal, AvcConfiguration, IDR},
-    nal::{Codec, NalHeader, split_length_prefixed},
+    avc::{AvcConfigArrayKind, AvcConfigNal, AvcConfiguration},
+    nal::Codec,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Error, Result, WorkBudget};
+use std::sync::atomic::AtomicBool;
+use triergon_core::{Result, WorkBudget};
 
 /// Holds one bounded record. A random-access feed uses its SPS and PPS arrays.
 #[derive(Debug)]
@@ -19,7 +18,9 @@ pub struct AvcAnnexBConfig {
 impl AvcAnnexBConfig {
     /// Prepares `record` for [`AvcAnnexBJob`]: samples have NAL length fields of the
     /// width it declares, and an IDR access unit starts with its SPS and PPS NAL units.
-    /// Fails when the Annex B size of those parameter sets overflows `usize`.
+    /// A NAL unit of another type in those arrays is kept as it is;
+    /// [`AvcConfigNal::type_matches_array`] tells. Fails when the Annex B size of the
+    /// arrays overflows `usize`.
     pub fn new(record: AvcConfiguration) -> Result<Self> {
         let mut parameter_bytes = 0usize;
         for nal in record.nals().filter(parameter_set) {
@@ -42,13 +43,6 @@ fn parameter_set(nal: &AvcConfigNal<'_>) -> bool {
         nal.array_kind(),
         AvcConfigArrayKind::Sequence | AvcConfigArrayKind::Picture
     )
-}
-
-fn add_nal_bytes(bytes: usize, nal_bytes: usize) -> Result<usize> {
-    bytes
-        .checked_add(START_CODE.len())
-        .and_then(|n| n.checked_add(nal_bytes))
-        .ok_or(Error::Overflow)
 }
 
 /// The bounds of one sample's conversion to an Annex B access unit. Each must be above 0.
@@ -90,13 +84,20 @@ impl AvcAnnexBAccessUnit<'_> {
     /// Iterating rereads only the length fields; it allocates and copies nothing.
     #[inline]
     pub fn segments(&self) -> impl Iterator<Item = &[u8]> {
-        AnnexBSegments {
-            configuration: self.idr.then_some(&self.config.record),
-            parameter_index: 0,
-            sample: self.sample,
-            length_width: usize::from(self.config.record.sample_length_size().bytes()),
-            pending_payload: None,
-        }
+        let parameters = self
+            .idr
+            .then_some(self.config)
+            .into_iter()
+            .flat_map(|config| {
+                config
+                    .record
+                    .nals()
+                    .filter(parameter_set)
+                    .map(|nal| nal.source_bytes())
+            });
+        parameters
+            .chain(self.source_nals())
+            .flat_map(|nal| [START_CODE.as_slice(), nal])
     }
 
     /// The configuration the job was created with.
@@ -106,55 +107,7 @@ impl AvcAnnexBAccessUnit<'_> {
 
     /// The sample's NAL units without their length fields, in sample order.
     pub fn source_nals(&self) -> impl Iterator<Item = &[u8]> {
-        let width = usize::from(self.config.record.sample_length_size().bytes());
-        let mut rest = self.sample;
-        std::iter::from_fn(move || {
-            let (nal, tail) = next_nal(rest, width).ok()?;
-            rest = tail;
-            Some(nal)
-        })
-    }
-}
-
-struct AnnexBSegments<'a> {
-    configuration: Option<&'a AvcConfiguration>,
-    parameter_index: usize,
-    sample: &'a [u8],
-    length_width: usize,
-    pending_payload: Option<&'a [u8]>,
-}
-
-impl<'a> AnnexBSegments<'a> {
-    fn next_parameter_set(&mut self) -> Option<&'a [u8]> {
-        let record = self.configuration?;
-        while let Some(nal) = record.nal(self.parameter_index) {
-            self.parameter_index += 1;
-            if parameter_set(&nal) {
-                return Some(nal.source_bytes());
-            }
-        }
-        self.configuration = None;
-        None
-    }
-}
-
-impl<'a> Iterator for AnnexBSegments<'a> {
-    type Item = &'a [u8];
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        if let Some(payload) = self.pending_payload.take() {
-            return Some(payload);
-        }
-        let payload = if let Some(nal) = self.next_parameter_set() {
-            nal
-        } else {
-            let (nal, tail) = next_nal(self.sample, self.length_width).ok()?;
-            self.sample = tail;
-            nal
-        };
-        self.pending_payload = Some(payload);
-        Some(&START_CODE)
+        sample_nals(self.sample, self.config.record.sample_length_size())
     }
 }
 
@@ -164,12 +117,7 @@ impl<'a> Iterator for AnnexBSegments<'a> {
 pub struct AvcAnnexBJob<'a> {
     config: &'a AvcAnnexBConfig,
     sample: &'a [u8],
-    rest: Option<&'a [u8]>,
-    limits: AvcAnnexBLimits,
-    nals: usize,
-    bytes: usize,
-    idr: bool,
-    failure: Option<Error>,
+    scan: SampleScan<'a>,
 }
 
 impl<'a> AvcAnnexBJob<'a> {
@@ -181,25 +129,10 @@ impl<'a> AvcAnnexBJob<'a> {
         sample: &'a [u8],
         limits: AvcAnnexBLimits,
     ) -> Result<Self> {
-        if limits.maximum_nals == 0
-            || limits.maximum_output_bytes == 0
-            || limits.maximum_packet_bytes == 0
-        {
-            return Err(Error::Invalid("zero AVC feed limit"));
-        }
-        if sample.is_empty() {
-            return Err(Error::Invalid("empty AVC access unit"));
-        }
-        check_limit(sample.len(), limits.maximum_packet_bytes)?;
         Ok(Self {
             config,
             sample,
-            rest: Some(sample),
-            limits,
-            nals: 0,
-            bytes: 0,
-            idr: false,
-            failure: None,
+            scan: SampleScan::new(sample, limits, Codec::Avc)?,
         })
     }
 
@@ -214,65 +147,15 @@ impl<'a> AvcAnnexBJob<'a> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<BuildStep<AvcAnnexBAccessUnit<'a>>> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let result = self.scan(work, cancel);
-        if let Err(error) = result {
-            self.failure = Some(error);
-        }
-        result
-    }
-
-    fn scan(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<BuildStep<AvcAnnexBAccessUnit<'a>>> {
-        let Some(mut rest) = self.rest else {
-            return Ok(BuildStep::Complete);
-        };
         let width = usize::from(self.config.record.sample_length_size().bytes());
-        while !rest.is_empty() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if !work.try_charge(1) {
-                return Ok(BuildStep::Yield);
-            }
-            self.nals = self.nals.checked_add(1).ok_or(Error::Overflow)?;
-            check_limit(self.nals, self.limits.maximum_nals)?;
-            let (nal, tail) = next_nal(rest, width)?;
-            self.idr |= NalHeader::parse(Codec::Avc, nal)?.nal_unit_type() == IDR;
-            self.bytes = add_nal_bytes(self.bytes, nal.len())?;
-            check_limit(self.bytes, self.limits.maximum_output_bytes)?;
-            self.rest = Some(tail);
-            rest = tail;
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        let mut bytes = self.bytes;
-        if self.idr {
-            bytes = bytes
-                .checked_add(self.config.parameter_bytes)
-                .ok_or(Error::Overflow)?;
-            check_limit(bytes, self.limits.maximum_output_bytes)?;
-        }
-        self.rest = None;
-        Ok(BuildStep::Ready(AvcAnnexBAccessUnit {
-            config: self.config,
-            sample: self.sample,
-            idr: self.idr,
-            bytes,
-        }))
+        Ok(self
+            .scan
+            .step(Codec::Avc, width, self.config.parameter_bytes, work, cancel)?
+            .map(|(idr, bytes)| AvcAnnexBAccessUnit {
+                config: self.config,
+                sample: self.sample,
+                idr,
+                bytes,
+            }))
     }
-}
-
-fn next_nal(sample: &[u8], width: usize) -> Result<(&[u8], &[u8])> {
-    let (nal, rest) = split_length_prefixed(sample, width).ok_or(Error::Truncated)?;
-    if nal.is_empty() {
-        return Err(Error::Invalid("empty AVC NAL"));
-    }
-    Ok((nal, rest))
 }

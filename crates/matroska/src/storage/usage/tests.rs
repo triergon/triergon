@@ -26,7 +26,7 @@ fn a_source_only_owner_is_an_unavoidable_limit_not_caller_backpressure() {
     }
     assert!(matches!(
         result,
-        Err(Error::Policy("operation retained storage"))
+        Err(Error::Limit { requested, maximum }) if requested == limit + 1 && maximum == limit
     ));
 }
 
@@ -46,10 +46,10 @@ fn source_and_current_packet_window_are_deduplicated_by_the_real_owner() {
     let result = pressure.step(&graph, &pool, &mut WorkBudget::new(64), &cancel);
     assert!(matches!(
         result,
-        Ok(ParseStep::Backpressure {
+        Ok(ParseStep::Backpressure(triergon_core::Backpressure {
             requested: 1,
             available: 0
-        })
+        }))
     ));
     drop(external);
     assert!(matches!(

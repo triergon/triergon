@@ -2,14 +2,13 @@
 use crate::queue::Queue;
 use crate::{Limits, Packet, Reader, ReaderEvent, Track};
 use std::io::{Read, Seek};
-use std::sync::atomic::AtomicBool;
-use triergon_core::blocking::{Blocking, seekable_capabilities};
+use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::blocking::{Blocking, SINGLE_SOURCE, seekable_capabilities};
 use triergon_core::container::{ContainerReader, Event, SeekReceipt, SeekRequest};
-use triergon_core::{Budget, Error, Result, SourceCapabilities, SourceId};
+use triergon_core::{Budget, Error, Result, SourceCapabilities};
 
 /// Bytes the reader requests per window.
 const WINDOW: usize = 64 * 1024;
-const SOURCE: SourceId = SourceId(1);
 
 /// Drives a [`Reader`] from a [`Read`] source, seeking it when it is also [`Seek`].
 #[derive(Debug)]
@@ -38,7 +37,8 @@ impl<R: Read + Seek> BlockingReader<R> {
         reference_clock: bool,
     ) -> Result<Self> {
         let capabilities = seekable_capabilities(&mut source)?;
-        let reader = Self::make_reader(pool, capabilities, limits, reference_clock)?;
+        let mut reader = Reader::new(pool, SINGLE_SOURCE, capabilities, limits, WINDOW)?;
+        reader.reference_clock = reference_clock;
         Self::start(Blocking::seekable(reader, source, pool), pool, limits)
     }
 }
@@ -65,21 +65,9 @@ impl<R: Read> BlockingReader<R> {
             length: None,
             random_access: false,
         };
-        let reader = Self::make_reader(pool, capabilities, limits, reference_clock)?;
+        let mut reader = Reader::new(pool, SINGLE_SOURCE, capabilities, limits, WINDOW)?;
+        reader.reference_clock = reference_clock;
         Self::start(Blocking::sequential(reader, source, pool), pool, limits)
-    }
-
-    fn make_reader(
-        pool: &Budget,
-        capabilities: SourceCapabilities,
-        limits: Limits,
-        reference_clock: bool,
-    ) -> Result<Reader> {
-        if reference_clock {
-            crate::compat::clock::reader(pool, SOURCE, capabilities, limits, WINDOW)
-        } else {
-            Reader::new(pool, SOURCE, capabilities, limits, WINDOW)
-        }
     }
 
     /// Read through the first packet after the first link's headers, or through the
@@ -143,19 +131,28 @@ impl<R: Read> BlockingReader<R> {
         Ok(None)
     }
 
-    /// Seek and wait for the receipt; the packets after it follow from
-    /// [`BlockingReader::next_packet`].
+    /// Seek and return the receipt; packets from the landing point follow.
+    /// Format events stay available through [`Self::next_event`].
+    /// A sequential source returns [`Error::Unsupported`]; an end before the receipt
+    /// returns [`Error::Truncated`].
     pub fn seek(&mut self, request: SeekRequest, cancel: &AtomicBool) -> Result<SeekReceipt> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         if !self.reader().capabilities().random_access {
             return Err(Error::Unsupported("seeking a sequential source"));
         }
+        self.reader().seek_track_index(request.track)?;
         self.queued.retain(|event| matches!(event, Event::Other(_)));
         self.driver.begin_seek(request)?;
         loop {
             self.queued.reserve(1)?;
             match self.driver.next_event_or_cancel(cancel)? {
                 Some(Event::Seek(receipt)) => return Ok(receipt),
-                Some(other) => self.queued.push(other)?,
+                Some(event @ Event::Other(_)) => self.queued.push(event)?,
+                Some(Event::Packet(_)) => {
+                    return Err(Error::Internal("packet before seek receipt"));
+                }
                 None => return Err(Error::Truncated),
             }
         }

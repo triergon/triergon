@@ -8,7 +8,7 @@ use triergon_isobmff::{
     BuildStatus, CursorStatus, Next,
     compat::mov::{
         clock::ClockOrigin,
-        packets::{DemuxProfile, PacketOccurrence},
+        packets::PacketOccurrence,
         seek::{IndexCursor, IndexEntry, IndexLimits, SeekJob, SeekLimits, SeekPlan},
     },
     interleave::SourceTrack,
@@ -17,14 +17,8 @@ use triergon_isobmff::{
 fn index(pool: &Budget, movie: &support::Movie, quantum: u64) -> Vec<IndexEntry> {
     let sources = movie.demux();
     let baseline = pool.used();
-    let mut cursor = IndexCursor::new_complete_source(
-        pool,
-        sources[0],
-        &movie.media,
-        IndexLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
+    let mut cursor =
+        IndexCursor::new(pool, sources[0], &movie.media, IndexLimits::default(), None).unwrap();
     assert_eq!(
         cursor
             .poll(&mut WorkBudget::new(0), &AtomicBool::new(false))
@@ -63,15 +57,9 @@ fn index(pool: &Budget, movie: &support::Movie, quantum: u64) -> Vec<IndexEntry>
 }
 fn plan<'a>(pool: &Budget, movie: &'a support::Movie, ticks: i64) -> SeekPlan<'a> {
     let tracks = movie.demux();
-    let mut job = SeekJob::new_complete_source(
-        pool,
-        tracks[0],
-        &movie.media,
-        ticks,
-        SeekLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
+    let mut job =
+        SeekJob::new_complete_source(pool, tracks[0], &movie.media, ticks, SeekLimits::default())
+            .unwrap();
     assert_eq!(
         job.poll(&mut WorkBudget::new(0), &AtomicBool::new(false))
             .unwrap(),
@@ -334,14 +322,7 @@ fn demux_index_limit_and_cancellation_failures_are_sticky_without_storage_leak()
         max_entries: 2,
         ..IndexLimits::default()
     };
-    let mut job = IndexCursor::new_complete_source(
-        &pool,
-        tracks[0],
-        &movie.media,
-        limits,
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
+    let mut job = IndexCursor::new(&pool, tracks[0], &movie.media, limits, None).unwrap();
     let mut error = None;
     for _ in 0..4096 {
         match job.poll(&mut WorkBudget::new(1), &AtomicBool::new(false)) {
@@ -357,22 +338,16 @@ fn demux_index_limit_and_cancellation_failures_are_sticky_without_storage_leak()
         }
     }
     let error = error.unwrap();
-    assert!(matches!(error, Error::Limit { .. }));
+    assert_eq!(error, Error::Policy("MOV index entry count"));
     assert_eq!(
         job.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
         Err(error)
     );
     drop(job);
     assert_eq!(pool.used(), baseline);
-    let mut seek = SeekJob::new_complete_source(
-        &pool,
-        tracks[0],
-        &movie.media,
-        1500,
-        SeekLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
+    let mut seek =
+        SeekJob::new_complete_source(&pool, tracks[0], &movie.media, 1500, SeekLimits::default())
+            .unwrap();
     let cancel = AtomicBool::new(true);
     assert_eq!(
         seek.poll(&mut WorkBudget::new(1), &cancel),

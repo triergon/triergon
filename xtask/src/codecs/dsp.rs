@@ -111,13 +111,7 @@ const PINS: [&str; 2] = ["expected_by_target", "candidate_expected_by_target"];
 
 /// The generated rows with the pins the manifest holds for the same ids.
 fn with_pins(generated: &Value, manifest: &Value) -> R<Value> {
-    let rows = |listing: &Value| {
-        listing
-            .get("cases")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .to_vec()
-    };
+    let rows = |listing: &Value| json::items(listing, "cases").to_vec();
     let recorded = rows(manifest);
     let mut cases = rows(generated);
     for case in &mut cases {
@@ -335,7 +329,7 @@ impl TransformComparison<'_> {
                 return Err(format!("candidate refused {} {name}", case.id));
             }
             let actual_samples = floats(&actual, n + n / 2)?;
-            let definition = read(&input.with_extension("f64"))?;
+            let definition = read(input.with_extension("f64"))?;
             if definition.len() != (n + n / 2) * 8 {
                 return Err(format!("incomplete cosine output for {} {name}", case.id));
             }
@@ -468,7 +462,7 @@ pub(super) fn main(root: &Path, output: &Path, record: bool, record_pins: bool) 
                     .and_then(|(_, rows)| match rows {
                         Value::Array(rows) => rows
                             .iter_mut()
-                            .find(|row| row.get("id").and_then(Value::as_str) == Some(&case.id)),
+                            .find(|row| json::string_field(row, "id") == Some(&case.id)),
                         _ => None,
                     }),
                 _ => None,
@@ -481,10 +475,10 @@ pub(super) fn main(root: &Path, output: &Path, record: bool, record_pins: bool) 
                 .and_then(Value::as_array)
                 .and_then(|rows| {
                     rows.iter()
-                        .find(|row| row.get("id").and_then(Value::as_str) == Some(&case.id))
+                        .find(|row| json::string_field(row, "id") == Some(&case.id))
                 });
-            let mut parity = row.get("parity").cloned().unwrap_or(Value::Null);
-            let differs = parity.get("status").and_then(Value::as_str) == Some("mismatch");
+            let mut parity = json::or_null(&row, "parity");
+            let differs = json::string_field(&parity, "status") == Some("mismatch");
             parity = match outputs.pinned(listed, &target) {
                 // Both sides write the bytes the case was listed with.
                 Some(holds) if differs => {

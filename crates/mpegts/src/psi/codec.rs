@@ -27,9 +27,7 @@ impl ElementaryStream {
             stream_type::ATSC_EAC3 if self.namespace == DescriptorNamespace::Atsc => {
                 Some(CodecId::Eac3)
             }
-            stream_type::PES_PRIVATE_DATA
-                if matches!(self.namespace, DescriptorNamespace::Dvb(_)) =>
-            {
+            stream_type::PES_PRIVATE_DATA if matches!(self.namespace, DescriptorNamespace::Dvb) => {
                 self.dvb_descriptor_codec().or_else(|| {
                     let hd = self.dvb_dts_hd().ok().flatten()?;
                     hd.extensions

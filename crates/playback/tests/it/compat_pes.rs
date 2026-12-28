@@ -4,11 +4,12 @@ use triergon_core::{Budget, Bytes, Error as C, InputCursor, SourceCapabilities, 
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
 use triergon_playback::ByteSource;
-use triergon_playback::compat::pes::PrivateAudioSelection;
+use triergon_playback::ProgramOptions;
+use triergon_playback::compat::DemuxEvent;
 use triergon_playback::{SourceOwner, *};
 
 #[test]
-fn full_native_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields() {
+fn full_demux_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields() {
     use triergon_mpegts::compat::pes::{
         DemuxBoundary, DemuxPayloadKind, RegisteredCarriage as Carriage,
     };
@@ -45,14 +46,16 @@ fn full_native_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields()
         .unwrap();
         let engine = compat::pes::open(
             input,
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            SourceTimePolicy::Unanchored,
-            triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: SourceTimePolicy::Unanchored,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
             &[compat::pes::PidSelection::registered(pid, carriage)],
         )
         .unwrap();
-        let mut p = Player::new(
+        let mut p = QueuedPlayer::new_queued(
             engine,
             SourceOwner::new(
                 ByteSource::new(ID, Bytes::copy_from_slice(&b, raw).unwrap(), 1).unwrap(),
@@ -78,7 +81,7 @@ fn full_native_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields()
         let native: Vec<_> = out
             .iter()
             .filter_map(|o| {
-                if let Event::DemuxPes { packet, clock } = o.event() {
+                if let Event::Demux(DemuxEvent::Pes { packet, clock }) = o.event() {
                     assert_eq!(o.delivery(), Delivery::Present);
                     Some((packet, clock))
                 } else {
@@ -112,7 +115,7 @@ fn full_native_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields()
 }
 
 #[test]
-fn native_carriage_refusal_keeps_source_and_is_not_a_native_codec_error() {
+fn demux_carriage_refusal_keeps_source_and_is_not_a_demux_codec_error() {
     use triergon_mpegts::compat::pes::RegisteredCarriage;
     let raw = include_bytes!("../fixtures/ts/ts188-basic.ts");
     let b = pool();
@@ -128,17 +131,19 @@ fn native_carriage_refusal_keeps_source_and_is_not_a_native_codec_error() {
     .unwrap();
     let engine = compat::pes::open(
         input,
-        1,
-        triergon_mpegts::ParseLimits::default(),
-        SourceTimePolicy::RelativeEpochZero,
-        triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        ProgramOptions {
+            program: 1,
+            limits: triergon_mpegts::ParseLimits::default(),
+            clock: SourceTimePolicy::RelativeEpochZero,
+            namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        },
         &[compat::pes::PidSelection::registered(
             256,
             RegisteredCarriage::Hevc,
         )],
     )
     .unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(ByteSource::new(ID, Bytes::copy_from_slice(&b, raw).unwrap(), 7).unwrap()),
         Selection::All,
@@ -149,14 +154,14 @@ fn native_carriage_refusal_keeps_source_and_is_not_a_native_codec_error() {
     assert_eq!(pes(&out).len(), 1);
     assert!(out.iter().any(|o| matches!(
         o.event(),
-        Event::PesRefusal {
+        Event::Demux(DemuxEvent::Refusal {
             error: C::Unsupported(_),
             ..
-        }
+        })
     )));
     assert!(
         out.iter()
-            .all(|o| !matches!(o.event(), Event::DemuxPes { .. }))
+            .all(|o| !matches!(o.event(), Event::Demux(DemuxEvent::Pes { .. })))
     );
 }
 
@@ -173,7 +178,7 @@ fn m2ts_source_pes_needs_no_startup_evidence() {
 }
 
 #[test]
-fn native_ts_projection_only_replaces_source_pes_for_its_selected_pid() {
+fn demux_ts_projection_only_replaces_source_pes_for_its_selected_pid() {
     use triergon_mpegts::compat::pes::RegisteredCarriage;
 
     let video = include_bytes!("../fixtures/ts/ts188-basic.ts");
@@ -213,17 +218,19 @@ fn native_ts_projection_only_replaces_source_pes_for_its_selected_pid() {
     .unwrap();
     let engine = compat::pes::open(
         input,
-        1,
-        triergon_mpegts::ParseLimits::default(),
-        SourceTimePolicy::RelativeEpochZero,
-        triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        ProgramOptions {
+            program: 1,
+            limits: triergon_mpegts::ParseLimits::default(),
+            clock: SourceTimePolicy::RelativeEpochZero,
+            namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        },
         &[compat::pes::PidSelection::registered(
             256,
             RegisteredCarriage::Avc,
         )],
     )
     .unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         SourceOwner::new(
             ByteSource::new(ID, Bytes::copy_from_slice(&b, &raw).unwrap(), 7).unwrap(),
@@ -254,7 +261,7 @@ fn native_ts_projection_only_replaces_source_pes_for_its_selected_pid() {
     );
     assert_eq!(
         out.iter()
-            .filter(|o| matches!(o.event(), Event::DemuxPes { .. }))
+            .filter(|o| matches!(o.event(), Event::Demux(DemuxEvent::Pes { .. })))
             .count(),
         1
     );
@@ -290,7 +297,7 @@ fn private_audio_player(
     carriage: triergon_mpegts::compat::pes::PrivateAudioCarriage,
     selection: Selection,
     quantum: usize,
-) -> (Player<ByteSource>, Budget) {
+) -> (QueuedPlayer<ByteSource>, Budget) {
     let budget = pool();
     let input = InputCursor::new(
         &budget,
@@ -302,18 +309,22 @@ fn private_audio_player(
         64,
     )
     .unwrap();
-    let engine = compat::pes::open_private_audio(
+    let engine = compat::pes::open(
         input,
-        1,
-        triergon_mpegts::ParseLimits::default(),
-        SourceTimePolicy::RelativeEpochZero,
-        PrivateAudioSelection { pid: 257, carriage },
+        ProgramOptions {
+            program: 1,
+            limits: triergon_mpegts::ParseLimits::default(),
+            clock: SourceTimePolicy::RelativeEpochZero,
+            namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+        },
+        &[compat::pes::PidSelection::private_audio(257, carriage)],
     )
     .unwrap();
     let source = SourceOwner::new(
         ByteSource::new(ID, Bytes::copy_from_slice(&budget, raw).unwrap(), quantum).unwrap(),
     );
-    let player = Player::new(engine, source, selection, PlayerPolicy::default()).unwrap();
+    let player =
+        QueuedPlayer::new_queued(engine, source, selection, PlayerPolicy::default()).unwrap();
     (player, budget)
 }
 
@@ -368,10 +379,10 @@ fn private_audio_playback_matches_all_four_archived_packet_controls() {
             assert_source_pes_match(&out, &strict_out);
             assert!(
                 out.iter()
-                    .all(|o| !matches!(o.event(), Event::PesRefusal { .. }))
+                    .all(|o| !matches!(o.event(), Event::Demux(DemuxEvent::Refusal { .. })))
             );
             let mut native = out.iter().filter_map(|o| {
-                if let Event::DemuxPes { packet, clock } = o.event() {
+                if let Event::Demux(DemuxEvent::Pes { packet, clock }) = o.event() {
                     assert_eq!(o.delivery(), Delivery::Present);
                     Some((packet, clock))
                 } else {
@@ -424,20 +435,20 @@ fn private_audio_mismatch_reports_refusal_and_retains_source_packet() {
     assert_source_pes_match(&out, &collect(&mut strict, 1).unwrap());
     assert!(
         out.iter()
-            .all(|o| !matches!(o.event(), Event::DemuxPes { .. }))
+            .all(|o| !matches!(o.event(), Event::Demux(DemuxEvent::Pes { .. })))
     );
     assert_eq!(
         out.iter()
             .filter(|o| matches!(
                 o.event(),
-                Event::PesRefusal {
+                Event::Demux(DemuxEvent::Refusal {
                     track: TrackKey::Ts {
                         program: 1,
                         pid: 257
                     },
                     error: C::Invalid("selected private audio carriage disagrees with the PMT"),
                     ..
-                },
+                }),
             ))
             .count(),
         1
@@ -453,30 +464,29 @@ fn private_audio_policy_and_pid_selection_replay_the_same_packets_after_seek() {
             random_access: true,
         };
         let io = byte_input(&pool(), ID, raw, 188, capabilities, 188).unwrap();
-        let audio = PrivateAudioSelection {
-            pid: 257,
-            carriage: triergon_mpegts::compat::pes::PrivateAudioCarriage::DvbAc3Tag,
-        };
-        let limits = triergon_mpegts::ParseLimits::default();
-        let clock = SourceTimePolicy::RelativeEpochZero;
-        let engine = if general {
-            compat::pes::open(
-                io.input,
-                1,
-                limits,
-                clock,
-                triergon_mpegts::psi::DescriptorNamespace::Unspecified,
-                &[compat::pes::PidSelection {
-                    pid: audio.pid,
-                    carriage: compat::pes::Carriage::PrivateAudio(audio.carriage),
-                }],
-            )
+        let carriage = triergon_mpegts::compat::pes::PrivateAudioCarriage::DvbAc3Tag;
+        let selection = if general {
+            compat::pes::PidSelection {
+                pid: 257,
+                carriage: compat::pes::Carriage::PrivateAudio(carriage),
+            }
         } else {
-            compat::pes::open_private_audio(io.input, 1, limits, clock, audio)
-        }
+            compat::pes::PidSelection::private_audio(257, carriage)
+        };
+        let engine = compat::pes::open(
+            io.input,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: SourceTimePolicy::RelativeEpochZero,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
+            &[selection],
+        )
         .unwrap();
         let mut player =
-            Player::new(engine, io.source, Selection::All, PlayerPolicy::default()).unwrap();
+            QueuedPlayer::new_queued(engine, io.source, Selection::All, PlayerPolicy::default())
+                .unwrap();
         player.set_clock_view(ClockChoice::Demux).unwrap();
         player
     };
@@ -511,7 +521,7 @@ fn private_audio_policy_and_pid_selection_replay_the_same_packets_after_seek() {
         let audio_packets = |out: &[Output]| {
             out.iter()
                 .filter_map(|row| match row.event() {
-                    Event::DemuxPes { packet, clock } => Some((
+                    Event::Demux(DemuxEvent::Pes { packet, clock }) => Some((
                         row.delivery(),
                         packet.pid,
                         clock.pts90,
@@ -529,7 +539,7 @@ fn private_audio_policy_and_pid_selection_replay_the_same_packets_after_seek() {
 }
 
 #[test]
-fn native_pressure_retries_instead_of_disabling_the_observer() {
+fn demux_pressure_retries_instead_of_disabling_the_observer() {
     use triergon_mpegts::compat::pes::PrivateAudioCarriage as Carriage;
     let raw = include_bytes!("../../../mpegts/tests/data/carriage-ac3-dvb.ts");
     let (mut player, budget) = private_audio_player(raw, Carriage::DvbAc3Tag, Selection::All, 7);
@@ -557,14 +567,13 @@ fn native_pressure_retries_instead_of_disabling_the_observer() {
             assert!(blocked, "PES observer pressure must be retryable");
             drop(pressure);
             let out = collect(&mut player, 1).unwrap();
+            assert!(out.iter().any(
+                |o| matches!(o.event(), Event::Demux(DemuxEvent::Pes { packet, .. })
+                    if packet.payload().flatten().copied().eq(raw[537..].iter().copied()))
+            ));
             assert!(
                 out.iter()
-                    .any(|o| matches!(o.event(), Event::DemuxPes { packet, .. }
-                    if packet.payload().flatten().copied().eq(raw[537..].iter().copied())))
-            );
-            assert!(
-                out.iter()
-                    .all(|o| !matches!(o.event(), Event::PesRefusal { .. }))
+                    .all(|o| !matches!(o.event(), Event::Demux(DemuxEvent::Refusal { .. })))
             );
             return;
         }

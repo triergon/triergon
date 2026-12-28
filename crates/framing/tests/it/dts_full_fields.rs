@@ -1,6 +1,5 @@
 //! Original primary-bit-authored controls for the isolated observer projection.
-#[path = "../../examples/support/dts24.rs"]
-mod dts24;
+use crate::support::dts24;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, SourceId, Step, WorkBudget};
 use triergon_framing::dts::{
@@ -109,11 +108,11 @@ fn native_named_source_observation_does_not_convert_rejection_to_acceptance() {
         let source = authored(1, version, rate);
         assert!(dts::probe_core_header(&source).is_err());
         let observation = inspect(&source);
-        assert!(observation.syntax_complete());
+        assert!(observation.header().syntax_complete());
         let view = dts24::from_inspection(&observation).unwrap();
         assert_eq!(view[18], version);
         assert_eq!(view[7], rate);
-        assert!(!observation.issues().is_empty());
+        assert!(!observation.header().issues().is_empty());
     }
 }
 #[test]
@@ -123,7 +122,7 @@ fn hcrc_absence_is_not_a_coded_zero_or_an_extra_native_member() {
     assert_eq!(h.hcrc, None);
     assert_eq!(h.header_bits, 104);
     assert_eq!(
-        inspect(&source).field(DtsCoreField::Hcrc),
+        inspect(&source).header().field(DtsCoreField::Hcrc),
         FieldObservation::NotInSyntax
     );
     assert_eq!(dts24::from_core(&h)[2], 0);
@@ -173,7 +172,7 @@ fn original396_source_inputs_stay_unchanged_and_strict_success_matches_inspectio
                 Some(dts24::from_core(&h))
             );
         }
-        if !observation.syntax_complete() {
+        if !observation.header().syntax_complete() {
             assert!(dts24::from_inspection(&observation).is_none());
         }
         count += 1;

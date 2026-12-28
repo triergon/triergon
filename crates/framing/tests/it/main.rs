@@ -7,6 +7,7 @@ mod aac_adts_stream;
 mod aac_adts_wire;
 mod aac_asc_wire;
 mod ac3;
+mod access_units;
 mod av1;
 mod avc_feed;
 mod avc_wire;

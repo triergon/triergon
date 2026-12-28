@@ -1,23 +1,19 @@
 use super::{
-    AccessUnit, Budget, CodecId, Drive, Error, Event, MediaKind, OFF, PID, PROGRAM, Packet,
-    PacketInfo, ReaderEvent, ReaderLimits, Step, TraceEvent, TrackInfo, Transport, WorkBudget,
-    audio_eof_namespace, timestamp,
+    AccessUnit, Budget, CodecId, Drive, Error, Event, MediaKind, OFF, PID, PROGRAM, PacketInfo,
+    ReaderConfig, ReaderEvent, Step, TrackInfo, Transport, WorkBudget, audio_eof_limits,
 };
+use crate::support::timestamp;
 use std::sync::atomic::AtomicBool;
 use triergon_core::Bytes;
 use triergon_mpegts::pes::Pes;
+use triergon_mpegts::reader::FramedSource;
+use triergon_mpegts::reader::ObservationKind;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::{DvbSubtitleTailPolicy, DvbSubtitleUnit};
 
 const COMPLETE: &[u8] = include_bytes!("../../data/dvb/dvb-default-clut2.pes-data");
 const TRUNCATED: &[u8] = include_bytes!("../../data/dvb/dvb-truncated-segment.pes-data");
 const SERVICES: &[u8] = &[0x59, 8, b'e', b'n', b'g', 0x10, 0, 1, 0, 2];
-
-fn limits() -> ReaderLimits {
-    ReaderLimits {
-        descriptor_namespace: audio_eof_namespace(),
-        ..ReaderLimits::default()
-    }
-}
 
 fn transport() -> Transport {
     let mut ts = Transport::new();
@@ -40,7 +36,7 @@ fn subtitle_pes(ts: &mut Transport, payload: &[u8], pts: Option<u64>, stream_id:
     if let Some(pts) = pts {
         pes[7] = 0x80;
         pes[8] = 5;
-        timestamp(&mut pes, 2, pts);
+        pes.extend_from_slice(&timestamp(2, pts));
     }
     pes.extend_from_slice(payload);
     let length = u16::try_from(pes.len() - 6).unwrap();
@@ -48,18 +44,18 @@ fn subtitle_pes(ts: &mut Transport, payload: &[u8], pts: Option<u64>, stream_id:
     ts.payload(PID, &pes);
 }
 
-fn unit(packet: &Packet) -> &DvbSubtitleUnit {
+fn unit(packet: &FramedSource) -> &DvbSubtitleUnit {
     let AccessUnit::DvbSubtitle(unit) = packet.access_unit() else {
         panic!("expected DVB subtitle segments");
     };
     unit
 }
 
-fn source(packet: &Packet) -> &Pes {
+fn source(packet: &FramedSource) -> &Pes {
     let [source] = packet.sources() else {
         panic!("expected one PES per segment group");
     };
-    let TraceEvent::Pes(pes) = source.pes.event() else {
+    let SourceEventView::Pes(pes) = source.pes.event() else {
         panic!("missing original PES");
     };
     pes
@@ -69,7 +65,7 @@ fn advance_to_pes(drive: &mut Drive<'_>) {
     loop {
         match drive.next().unwrap() {
             Some(Event::Other(ReaderEvent::Source(event)))
-                if matches!(event.event(), TraceEvent::Pes(_)) =>
+                if matches!(event.event(), SourceEventView::Pes(_)) =>
             {
                 return;
             }
@@ -84,7 +80,7 @@ fn advance_to_pes(drive: &mut Drive<'_>) {
 #[test]
 fn complete_dvb_segments_retain_service_and_source_clocks_after_close() {
     let raw = include_bytes!("../../data/dvb/dvb-default-clut2.ts");
-    let mut drive = Drive::new(raw, limits(), 4096, 1);
+    let mut drive = Drive::new(raw, audio_eof_limits(), 4096, 1);
     let mut packets = Vec::new();
     while let Some(event) = drive.next().unwrap() {
         if let Event::Packet(packet) = event {
@@ -139,7 +135,7 @@ fn truncated_dvb_prefix_is_explicit_and_the_next_pes_has_its_own_clock() {
     subtitle_pes(&mut ts, TRUNCATED, Some(90_000), 0xbd, true);
     subtitle_pes(&mut ts, COMPLETE, Some(180_000), 0xbd, true);
 
-    let mut strict = Drive::new(&ts.bytes, limits(), 1, 1);
+    let mut strict = Drive::new(&ts.bytes, audio_eof_limits(), 1, 1);
     loop {
         match strict.next() {
             Err(error) => {
@@ -155,9 +151,9 @@ fn truncated_dvb_prefix_is_explicit_and_the_next_pes_has_its_own_clock() {
 
     let mut drive = Drive::new(
         &ts.bytes,
-        ReaderLimits {
-            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::ReportCompletePrefix,
-            ..limits()
+        ReaderConfig {
+            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
+            ..audio_eof_limits()
         },
         1,
         1,
@@ -166,7 +162,10 @@ fn truncated_dvb_prefix_is_explicit_and_the_next_pes_has_its_own_clock() {
     let mut complete = None;
     while let Some(event) = drive.next().unwrap() {
         match event {
-            Event::Other(ReaderEvent::DvbSubtitlePrefix(packet)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::DvbSubtitlePrefix,
+                source: packet,
+            }) => {
                 assert!(prefix.replace(packet).is_none());
             }
             Event::Packet(packet) => {
@@ -221,7 +220,11 @@ fn prefix_policy_refuses_invalid_headers_and_unproved_segment_boundaries() {
             Error::Invalid("DVB subtitle data field wrapper"),
         ),
         (
-            &[0x20, 0, 0xff],
+            &[0x20, 0, 0x0e],
+            Error::Invalid("DVB subtitle segment or end marker"),
+        ),
+        (
+            &[0x20, 0, 0xff, 0xff],
             Error::Invalid("DVB subtitle segment or end marker"),
         ),
         (&[0x20, 0, 0x0f, 0x80, 0, 1, 0, 1], Error::Truncated),
@@ -238,9 +241,9 @@ fn prefix_policy_refuses_invalid_headers_and_unproved_segment_boundaries() {
 fn assert_refused(raw: &[u8], expected: Error) {
     let mut drive = Drive::new(
         raw,
-        ReaderLimits {
-            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::ReportCompletePrefix,
-            ..limits()
+        ReaderConfig {
+            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
+            ..audio_eof_limits()
         },
         1,
         1,
@@ -268,7 +271,7 @@ fn scattered_segments_retry_freeze_and_keep_exact_opaque_bytes() {
     let mut ts = transport();
     subtitle_pes(&mut ts, &payload, Some(90_000), 0xbd, true);
 
-    let mut drive = Drive::new(&ts.bytes, limits(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 1, 1);
     advance_to_pes(&mut drive);
     let pressure = drive
         .pool
@@ -319,7 +322,7 @@ fn scattered_segments_retry_freeze_and_keep_exact_opaque_bytes() {
 fn cancellation_after_a_dvb_source_event_releases_pending_storage() {
     let mut ts = transport();
     subtitle_pes(&mut ts, COMPLETE, Some(1), 0xbd, true);
-    let mut drive = Drive::new(&ts.bytes, limits(), 1, 1);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 1, 1);
     advance_to_pes(&mut drive);
     assert!(matches!(
         drive.reader.step(&mut WorkBudget::new(3), &OFF),
@@ -335,4 +338,28 @@ fn cancellation_after_a_dvb_source_event_releases_pending_storage() {
     );
     assert_eq!(work.spent(), 0);
     assert_eq!(drive.pool.used(), Budget::control_storage_bytes());
+}
+
+#[test]
+fn a_dvb_pes_with_no_segment_before_its_end_marker_publishes_nothing() {
+    let mut ts = transport();
+    subtitle_pes(&mut ts, &[0x20, 0, 0xff], Some(90_000), 0xbd, true);
+    subtitle_pes(&mut ts, COMPLETE, Some(180_000), 0xbd, true);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 1, 1);
+    let mut packets = Vec::new();
+    while let Some(event) = drive.next().unwrap() {
+        match event {
+            Event::Packet(packet) => packets.push(packet),
+            Event::Other(
+                ReaderEvent::Source(_) | ReaderEvent::Transport(_) | ReaderEvent::Continuity { .. },
+            ) => (),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    let [packet] = packets.as_slice() else {
+        panic!("expected the one PES with segments");
+    };
+    assert_eq!(packet.pts(), Some(180_000));
+    assert_eq!(packet.elementary_range().start, 3 + 2);
+    assert_eq!(packet.payload(), &COMPLETE[2..COMPLETE.len() - 1]);
 }

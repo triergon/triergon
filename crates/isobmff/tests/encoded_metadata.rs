@@ -7,7 +7,7 @@ use triergon_core::{
 use triergon_isobmff::{
     CursorStatus,
     compat::mov::encoded::{
-        EncodedCreationSource, EncodedSelection, EncodedStream, EncodedStreamJob,
+        EncodedCreationSource, EncodedEntryView, EncodedSelection, EncodedStream, EncodedStreamJob,
     },
     config::ConfigurationLimits,
     movie::TrackHeader,
@@ -64,7 +64,7 @@ impl Source {
         .unwrap()
     }
     fn job(&self, input: &InputCursor) -> Result<EncodedStreamJob<'_>, Error> {
-        EncodedStreamJob::new_description_with_metadata(
+        EncodedStreamJob::with_view(
             &self.header,
             &self.table,
             input,
@@ -73,6 +73,7 @@ impl Source {
                 description: 1,
                 limits: ConfigurationLimits::default(),
             },
+            EncodedEntryView::Metadata,
         )
     }
 }
@@ -256,7 +257,7 @@ fn retained_config_keeps_original_source_charge_after_source_drop() {
 fn outer_and_nested_extensions_share_one_total_limit() {
     let s = Source::new(WAVE);
     let mut i = s.input();
-    let mut job = EncodedStreamJob::new_description_with_metadata(
+    let mut job = EncodedStreamJob::with_view(
         &s.header,
         &s.table,
         &i,
@@ -268,14 +269,12 @@ fn outer_and_nested_extensions_share_one_total_limit() {
                 ..ConfigurationLimits::default()
             },
         },
+        EncodedEntryView::Metadata,
     )
     .unwrap();
     assert_eq!(
         finish(&mut job, &mut i, 1).unwrap_err(),
-        Error::Limit {
-            requested: 5,
-            maximum: 4
-        }
+        Error::Policy("configuration child box count")
     );
     assert_eq!(s.table.descriptions()[0].raw().payload()[8..10], [0, 1]);
 }
@@ -285,7 +284,7 @@ fn empty_iso_handler_is_source_owned_but_receiver_tag_is_absent() {
         "fixtures/encoded-metadata/creation-v0-1578905043.mov"
     ));
     let mut i = s.input();
-    let mut j = EncodedStreamJob::new_description_with_metadata(
+    let mut j = EncodedStreamJob::with_view(
         &s.header,
         &s.table,
         &i,
@@ -294,6 +293,7 @@ fn empty_iso_handler_is_source_owned_but_receiver_tag_is_absent() {
             description: 1,
             limits: ConfigurationLimits::default(),
         },
+        EncodedEntryView::Metadata,
     )
     .unwrap();
     let r = finish(&mut j, &mut i, 1).unwrap();

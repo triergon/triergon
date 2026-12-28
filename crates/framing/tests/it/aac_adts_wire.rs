@@ -124,7 +124,7 @@ fn complete_known_frame_and_constructed_header_match_literal_bytes() {
     .unwrap();
     assert_eq!(out.bytes().as_ref(), expected);
     assert_eq!(out.payload_source(), source());
-    assert_eq!(out.payload_bytes().unwrap().as_ref(), [0x21, 0x10]);
+    assert_eq!(out.payload_bytes().as_ref(), [0x21, 0x10]);
     assert_eq!(out.constructed_header(), frame.header());
 }
 
@@ -173,6 +173,34 @@ fn every_boolean_header_field_frequency_channel_and_fullness_is_independent() {
             }
         }
     }
+}
+
+#[test]
+fn aac_lc_parameters_infer_only_one_to_six_channels() {
+    for channels in 1..=6 {
+        let params = AacAdtsParameters::from_lc_channels(3, channels).unwrap();
+        let bytes = params.header_for_payload(10).unwrap();
+        let header = aac::inspect_adts_header(&bytes).unwrap();
+        assert_eq!(header.coded_frequency_hz(), Some(48_000));
+        assert_eq!(header.channel_configuration(), channels);
+        assert_eq!(header.coded_channel_count(), Some(channels));
+        assert_eq!(header.profile_code(), 1);
+        assert_eq!(header.buffer_fullness(), 0x7ff);
+        assert!(header.protection_absent());
+        assert!(!header.mpeg2_id());
+        assert_eq!(bytes[2] & 2, 0);
+        assert_eq!(bytes[3] & 0x3c, 0);
+    }
+    for channels in [0, 7, 8, u8::MAX] {
+        assert_eq!(
+            AacAdtsParameters::from_lc_channels(3, channels),
+            Err(Error::Unsupported("AAC-LC ADTS channel layout"))
+        );
+    }
+    assert_eq!(
+        AacAdtsParameters::from_lc_channels(13, 2),
+        Err(Error::Unsupported("AAC-LC ADTS sampling frequency"))
+    );
 }
 
 #[test]
@@ -239,6 +267,39 @@ fn fixed_source_view_retains_every_unselected_profile_and_block_layout() {
             ));
         }
     }
+}
+
+#[test]
+fn scanner_preserves_profile_and_protected_block_geometry_through_truncation() {
+    let mut frame = literal(true, Some(0x1234), 3, 2, 0, 0, &[0x12; 16]);
+    frame[2] &= 0x3f; // AAC Main.
+    frame[6] |= 3; // Four raw blocks.
+    let header = aac::parse_adts_header(&frame[..7]).unwrap();
+    assert_eq!(header.profile_code(), 0);
+    assert_eq!(header.raw_blocks_minus_one(), 3);
+    assert_eq!(header.header_bytes(), 15);
+    assert_eq!(header.single_block_header_bytes(), None);
+    assert_eq!(
+        aac::find_adts_frame(&frame[..frame.len() - 1], 0),
+        Some((0, header))
+    );
+
+    let mut after_junk = vec![0, 1, 2];
+    after_junk.extend_from_slice(&frame);
+    after_junk.extend_from_slice(b"ID3");
+    assert_eq!(aac::find_adts_frame(&after_junk, 0), Some((3, header)));
+    let tag = after_junk.len() - 3;
+    after_junk[tag..].copy_from_slice(b"xyz");
+    assert_eq!(aac::find_adts_frame(&after_junk, 0), None);
+    assert_eq!(aac::find_adts_frame(&after_junk, 3), Some((3, header)));
+
+    frame[4] = 1;
+    frame[5] = (6 << 5) | (frame[5] & 31); // Declares 14 bytes, one short of the header.
+    assert_eq!(
+        aac::parse_adts_header(&frame),
+        Err(Error::Invalid("ADTS frame length"))
+    );
+    assert_eq!(aac::find_adts_frame(&frame, 0), None);
 }
 
 #[test]
@@ -325,6 +386,31 @@ fn tiny_complete_frames_cannot_retain_a_maximum_sized_output_allocation() {
 }
 
 #[test]
+fn a_borrowed_payload_makes_the_frame_an_owned_one_makes() {
+    let pool = Budget::new(65536).unwrap();
+    let payload = [0x21, 0x10, 0x05];
+    let owned = Bytes::copy_from_slice(&pool, &payload).unwrap();
+    let expected = write(&pool, owned, params(), 1).unwrap();
+    let before = pool.used();
+    let mut w = AacAdtsWriter::from_slice(&pool, source(), &payload, params(), 8191).unwrap();
+    assert_eq!(pool.used(), before);
+    let BuildStep::Ready(output) = w
+        .step(&mut WorkBudget::new(1000), &AtomicBool::new(false))
+        .unwrap()
+    else {
+        panic!("the frame takes twelve units")
+    };
+    assert_eq!(output.bytes().as_ref(), expected.bytes().as_ref());
+    assert!(matches!(
+        AacAdtsWriter::from_slice(&pool, source(), &payload, params(), 9),
+        Err(Error::Limit {
+            requested: 10,
+            maximum: 9
+        })
+    ));
+}
+
+#[test]
 fn reserve_and_freeze_retry_preserve_real_copied_output_and_zero_work() {
     let pool = Budget::new(2000).unwrap();
     let raw = Bytes::copy_from_slice(&pool, &[0xa5; 64]).unwrap();
@@ -355,7 +441,7 @@ fn reserve_and_freeze_retry_preserve_real_copied_output_and_zero_work() {
     else {
         panic!("completed copy must not repeat on freeze retry")
     };
-    assert_eq!(out.payload_bytes().unwrap().as_ref(), [0xa5; 64]);
+    assert_eq!(out.payload_bytes().as_ref(), [0xa5; 64]);
     drop(out);
     assert_eq!(pool.used(), baseline);
     let mut blocker = BudgetVec::<u8>::new(&pool);
@@ -372,7 +458,7 @@ fn reserve_and_freeze_retry_preserve_real_copied_output_and_zero_work() {
     else {
         panic!()
     };
-    assert_eq!(out.payload_bytes().unwrap().as_ref(), raw.as_ref());
+    assert_eq!(out.payload_bytes().as_ref(), raw.as_ref());
 }
 
 #[test]
@@ -544,7 +630,7 @@ fn retained_parser_payload_and_writer_output_drop_their_last_charge_across_threa
         1,
     )
     .unwrap();
-    let payload = output.payload_bytes().unwrap();
+    let payload = output.payload_bytes().clone();
     drop(output);
     assert!(pool.used() > baseline);
     std::thread::spawn(move || drop(payload)).join().unwrap();

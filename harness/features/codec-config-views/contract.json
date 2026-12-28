@@ -27,63 +27,6 @@
     "thumbv7neon-unknown-linux-gnueabihf"
   ],
   "iterations": 1,
-  "open_deviations": [
-    {
-      "reading": "A byte after the zero codecInitializationDataSize is refused here and ignored by the reference",
-      "clause": "VP Codec ISO Media File Format Binding v1.0, VP Codec Configuration Box, Syntax and Semantics (codecInitializationDataSize is zero for VP9); it does not say what a reader does with a byte that follows the zero size",
-      "candidate": "refuses bytes after the zero-length initialization field",
-      "reference": "reports the colour fields the record codes",
-      "cases": [
-        "vpcc-extra-record-tail"
-      ]
-    },
-    {
-      "reading": "The colour fields of a vpcC record lie inside its box",
-      "clause": "VP Codec ISO Media File Format Binding v1.0, VP Codec Configuration Box, Syntax and Semantics (4 FullBox bytes and 8 fixed record bytes)",
-      "candidate": "refuses the record that ends before its matrix coefficients",
-      "reference": "reports a matrix value taken from the byte after the box",
-      "cases": [
-        "vpcc-short-record-5"
-      ]
-    },
-    {
-      "reading": "A vpcC record cut inside codecInitializationDataSize is refused here; the reference reports its complete colour fields",
-      "clause": "VP Codec ISO Media File Format Binding v1.0, VP Codec Configuration Box, Syntax and Semantics (4 FullBox bytes and 8 fixed record bytes); it does not say whether a reader may use the colour fields of a record that ends inside codecInitializationDataSize",
-      "candidate": "refuses the record as incomplete",
-      "reference": "reports the colour fields, all of which lie inside the box",
-      "cases": [
-        "vpcc-short-record-6",
-        "vpcc-short-record-7"
-      ]
-    },
-    {
-      "reading": "The AAC-LC configuration reader does not implement channel configuration 13",
-      "clause": "ISO/IEC 14496-3 clause 1.6.2.1 (AudioSpecificConfig) and 4.4.1 (GASpecificConfig), as documented by AacAscParser (channelConfiguration); ISO/IEC 14496-3:2009/Amd.4 Table 1.19 defines channelConfiguration 13 (22.2), so the input is valid",
-      "candidate": "refuses configuration 13 in both scopes",
-      "reference": "opens configuration 13 and publishes 24 channels",
-      "cases": [
-        "asc-channel-13"
-      ]
-    },
-    {
-      "reading": "DecoderSpecificInfo cannot extend beyond its containing descriptor",
-      "clause": "ISO/IEC 14496-1 DecoderSpecificInfo expandable descriptor extent, as exercised by AacAscScopeParser",
-      "candidate": "refuses a declared extent of eight bytes backed by seven",
-      "reference": "publishes eight bytes of extradata and reads a byte beyond the esds box",
-      "cases": [
-        "asc-mov-longer"
-      ]
-    },
-    {
-      "reading": "An explicit SBR extension that ends before sbrPresentFlag is an incomplete configuration",
-      "clause": "ISO/IEC 14496-3 clause 1.6.2.1 (AudioSpecificConfig syncExtensionType, extensionAudioObjectType and SBR/PS presence flags), as documented by AacAscParser: with 16 bits left the reader takes syncExtensionType 0x2b7 and extension object type 5, and sbrPresentFlag follows",
-      "candidate": "refuses the 32-bit configuration, whose last 16 bits are the extension type and object type",
-      "reference": "opens one channel",
-      "cases": [
-        "asc-sync-extent-32"
-      ]
-    }
-  ],
   "open_unmeasured": [
     {
       "bound": "runtime",
@@ -708,19 +651,81 @@
       "rule": "refuses version 0 and version 2 without deriving colour fields",
       "documented": "crates/framing/README.md#behaviour-and-limits",
       "reference_rule": "opens the entry and reports unknown range and unspecified colour: nothing is read from the box",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: a configuration consumer needs an explicit supported version before assigning meanings to the record's bytes",
       "cases": [
         "vpcc-version-zero-unsupported",
         "vpcc-future-version-unsupported",
         "vpcc-short-fullbox-0"
-      ]
+      ],
+      "states": "only vpcC version 1"
+    },
+    {
+      "policy": "A byte after the zero codecInitializationDataSize is refused here and ignored by the reference",
+      "undecided": "VP Codec ISO Media File Format Binding v1.0, VP Codec Configuration Box, Syntax and Semantics (codecInitializationDataSize is zero for VP9); it does not say what a reader does with a byte that follows the zero size",
+      "rule": "refuses bytes after the zero-length initialization field",
+      "documented": "crates/framing/README.md#behaviour-and-limits",
+      "reference_rule": "reports the colour fields the record codes",
+      "compat": "none: the record parser validates the complete layout before returning the colour fields",
+      "cases": [
+        "vpcc-extra-record-tail"
+      ],
+      "states": "Record parsers take a complete pool-owned record"
+    },
+    {
+      "policy": "The colour fields of a vpcC record lie inside its box",
+      "undecided": "VP Codec ISO Media File Format Binding v1.0, VP Codec Configuration Box, Syntax and Semantics (4 FullBox bytes and 8 fixed record bytes)",
+      "rule": "refuses the record that ends before its matrix coefficients",
+      "documented": "crates/framing/README.md#behaviour-and-limits",
+      "reference_rule": "reports a matrix value taken from the byte after the box",
+      "compat": "none: a field outside the box cannot identify the colour matrix of its sample entry",
+      "cases": [
+        "vpcc-short-record-5"
+      ],
+      "states": "Record parsers take a complete pool-owned record"
+    },
+    {
+      "policy": "A vpcC record cut inside codecInitializationDataSize is refused here; the reference reports its complete colour fields",
+      "undecided": "VP Codec ISO Media File Format Binding v1.0, VP Codec Configuration Box, Syntax and Semantics (4 FullBox bytes and 8 fixed record bytes); it does not say whether a reader may use the colour fields of a record that ends inside codecInitializationDataSize",
+      "rule": "refuses the record as incomplete",
+      "documented": "crates/framing/README.md#behaviour-and-limits",
+      "reference_rule": "reports the colour fields, all of which lie inside the box",
+      "compat": "none: an incomplete fixed record does not establish a valid codec configuration",
+      "cases": [
+        "vpcc-short-record-6",
+        "vpcc-short-record-7"
+      ],
+      "states": "Record parsers take a complete pool-owned record"
+    },
+    {
+      "policy": "DecoderSpecificInfo cannot extend beyond its containing descriptor",
+      "undecided": "ISO/IEC 14496-1 DecoderSpecificInfo expandable descriptor extent, as exercised by AacAscScopeParser",
+      "rule": "refuses a declared extent of eight bytes backed by seven",
+      "documented": "crates/framing/README.md#behaviour-and-limits",
+      "reference_rule": "publishes eight bytes of extradata and reads a byte beyond the esds box",
+      "compat": "none: reading past the descriptor extent would consume bytes from the enclosing sample entry",
+      "cases": [
+        "asc-mov-longer"
+      ],
+      "states": "Record parsers take a complete pool-owned record"
+    },
+    {
+      "policy": "An explicit SBR extension that ends before sbrPresentFlag is an incomplete configuration",
+      "undecided": "ISO/IEC 14496-3 clause 1.6.2.1 (AudioSpecificConfig syncExtensionType, extensionAudioObjectType and SBR/PS presence flags): with 16 bits left the reader takes syncExtensionType 0x2b7 and extension object type 5, and sbrPresentFlag follows",
+      "rule": "refuses the 32-bit configuration, whose last 16 bits are the extension type and object type",
+      "documented": "crates/framing/README.md#behaviour-and-limits",
+      "reference_rule": "opens one channel",
+      "compat": "none: truncated configuration cannot establish whether the SBR extension applies",
+      "cases": [
+        "asc-sync-extent-32"
+      ],
+      "states": "Record parsers take a complete pool-owned record"
     }
   ],
   "open_unimplemented": [
     {
       "feature": "The AAC-LC configuration reader implements no other audio object type",
       "documented": "crates/framing/README.md#behaviour-and-limits",
-      "clause": "ISO/IEC 14496-3 clause 1.6.2.1 (AudioSpecificConfig) and 4.4.1 (GASpecificConfig), as documented by AacAscParser (audioObjectType and the object-specific grammar); audio object types 1 (Main), 3 (SSR), 4 (LTP), 17 (ER LC) and 23 (ER LD) are defined there, so the inputs are valid",
+      "clause": "ISO/IEC 14496-3 clause 1.6.2.1 (AudioSpecificConfig) and 4.4.1 (GASpecificConfig) (audioObjectType and the object-specific grammar); audio object types 1 (Main), 3 (SSR), 4 (LTP), 17 (ER LC) and 23 (ER LD) are defined there, so the inputs are valid",
       "candidate": "refuses the non-LC object type in both scopes",
       "reference": "opens AAC Main, SSR, LTP, ER LC and ER LD and publishes two channels each",
       "cases": [
@@ -729,6 +734,18 @@
         "asc-object-4",
         "asc-object-17",
         "asc-object-23"
+      ],
+      "states": "other object types, unsupported extension modes and frequency indices 13/14 are refused"
+    },
+    {
+      "feature": "AAC AudioSpecificConfig with channel configuration 13",
+      "documented": "crates/framing/README.md#behaviour-and-limits",
+      "states": "It refuses the defined 22.2-channel configuration 13.",
+      "clause": "ISO/IEC 14496-3:2009/Amd.4 Table 1.19 defines channel configuration 13 (22.2).",
+      "candidate": "refuses configuration 13 in both scopes",
+      "reference": "opens configuration 13 and publishes 24 channels",
+      "cases": [
+        "asc-channel-13"
       ]
     }
   ]

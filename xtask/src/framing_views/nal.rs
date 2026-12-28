@@ -6,15 +6,18 @@ use std::fs;
 use std::path::Path;
 
 use crate::corpus::Paths;
+use crate::files::unhex;
+use crate::fixtures::{Rows, Writer, be32};
+use crate::harness::view_corpus;
 use crate::json::{self, Value};
 use crate::sha256;
 
-pub(super) const IDS: [&str; 3] = [
+pub(crate) const IDS: [&str; 3] = [
     "nal-length-prefixed",
     "nal-config-inputs",
     "hevc-record-annexb",
 ];
-const DIRECTORY: &str = ".research/nal-corpus";
+pub(crate) const DIRECTORY: &str = ".research/nal-corpus";
 const RAW: &str = "crates/framing/fixtures/raw-annex-b";
 const SCRIPTS: &str = "harness/features/packet-framing/corpus.json";
 const AVC_CONTROL: &[u8] = &[
@@ -96,55 +99,23 @@ impl Codec {
     }
 }
 
-#[derive(Default)]
-struct Corpus {
-    cases: Vec<Value>,
+struct Corpora {
+    output: Writer,
+    units: Rows,
+    config: Rows,
+    hvcc: Rows,
 }
 
-impl Corpus {
-    fn add(&mut self, file: &str, id: &str, profile: &str, hash: &str, args: &[&str]) {
-        self.cases.push(Value::object([
-            ("id", Value::str(id)),
-            ("profile", Value::str(profile)),
-            ("file", Value::str(file)),
-            ("sha256", Value::str(hash)),
-            ("rights", Value::str("authored-synthetic")),
-            ("required", Value::Bool(true)),
-            ("arguments", Value::strings(args.iter().copied())),
-        ]));
-    }
-
-    fn retain_distinct(&mut self) {
-        let mut seen = BTreeSet::new();
-        self.cases.retain(|case| {
-            // A different protocol argument can change the reading even for
-            // identical bytes. Keep it, and keep each required profile.
-            let key = ["profile", "sha256", "arguments"]
-                .map(|name| json::to_python(case.get(name).unwrap(), None));
-            seen.insert(key)
-        });
-    }
-}
-
-struct Corpora<'a> {
-    output: &'a Path,
-    units: Corpus,
-    config: Corpus,
-    hvcc: Corpus,
-}
-
-impl Corpora<'_> {
+impl Corpora {
     fn units(&mut self, id: &str, profile: &str, codec: Codec, bytes: &[u8]) -> Result<()> {
         let file = format!("{id}.bsf");
-        store(&self.output.join(&file), bytes)?;
-        let hash = sha256::hex(bytes);
+        let input = self.output.write(&file, bytes)?;
         for window in ["1", "7", "4096"] {
-            self.units.add(
-                &file,
+            self.units.case(
+                &input,
                 &format!("{id}-w{window}"),
                 profile,
-                &hash,
-                &[codec.name(), window],
+                [codec.name(), window],
             );
         }
         Ok(())
@@ -152,14 +123,9 @@ impl Corpora<'_> {
 
     fn annexb(&mut self, id: &str, codec: Codec, bytes: &[u8]) -> Result<()> {
         let file = format!("{id}.annexb");
-        store(&self.output.join(&file), bytes)?;
-        self.config.add(
-            &file,
-            id,
-            "annexb",
-            &sha256::hex(bytes),
-            &["annexb", codec.name()],
-        );
+        let input = self.output.write(&file, bytes)?;
+        self.config
+            .case(&input, id, "annexb", ["annexb", codec.name()]);
         let mut sample = Vec::new();
         for unit in annexb_units(bytes) {
             append_length(&mut sample, 4, unit)?;
@@ -184,52 +150,25 @@ impl Corpora<'_> {
             Some((operation, width, layout)) => (operation, width, layout.to_owned()),
             None => ("declared", codec.width(bytes), declarations(codec, bytes)),
         };
-        store(&self.output.join(&file), bytes)?;
-        self.config.add(
-            &file,
+        let input = self.output.write(&file, bytes)?;
+        self.config.case(
+            &input,
             id,
             "declared",
-            &sha256::hex(bytes),
-            &[operation, codec.name(), &width.to_string(), &layout],
+            [operation, codec.name(), &width.to_string(), &layout],
         );
         Ok(())
     }
 
     fn hvcc(&mut self, id: &str, profile: &str, bytes: &[u8]) -> Result<()> {
         let file = format!("{id}.hvcc");
-        store(&self.output.join(&file), bytes)?;
-        let hash = sha256::hex(bytes);
+        let input = self.output.write(&file, bytes)?;
         for mode in ["all", "decoder"] {
             self.hvcc
-                .add(&file, &format!("{id}-{mode}"), profile, &hash, &[mode]);
+                .case(&input, &format!("{id}-{mode}"), profile, [mode]);
         }
         Ok(())
     }
-}
-
-fn store(path: &Path, bytes: &[u8]) -> Result<()> {
-    if fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
-    }
-    fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn load(path: &Path) -> Result<Vec<u8>> {
-    fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn unhex(text: &str) -> Result<Vec<u8>> {
-    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
-    if !rest.is_empty() {
-        return Err("odd fixture hex length".into());
-    }
-    pairs
-        .iter()
-        .map(|pair| {
-            let hex = std::str::from_utf8(pair).map_err(|e| e.to_string())?;
-            u8::from_str_radix(hex, 16).map_err(|e| e.to_string())
-        })
-        .collect()
 }
 
 fn append_length(sample: &mut Vec<u8>, width: usize, unit: &[u8]) -> Result<()> {
@@ -245,12 +184,6 @@ fn append_length(sample: &mut Vec<u8>, width: usize, unit: &[u8]) -> Result<()> 
     sample.extend(&size[4 - width..]);
     sample.extend(unit);
     Ok(())
-}
-
-fn be32(value: usize) -> Result<[u8; 4]> {
-    u32::try_from(value)
-        .map(u32::to_be_bytes)
-        .map_err(|e| e.to_string())
 }
 
 fn script(codec: Codec, width: usize, samples: &[Vec<u8>]) -> Result<Vec<u8>> {
@@ -325,26 +258,17 @@ fn raw_samples(codec: Codec, width: usize, packets: &[&[u8]]) -> Result<Vec<Vec<
         .collect()
 }
 
-fn scripts(paths: &Paths, corpora: &mut Corpora<'_>) -> Result<()> {
+fn scripts(paths: &Paths, corpora: &mut Corpora) -> Result<()> {
     let original = paths.out.join(".research/nal-script-source");
     crate::framing_bench::generate(&original)?;
     let manifest = json::read(&paths.root.join(SCRIPTS))?;
-    let distinct = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("packet framing cases missing")?;
+    let distinct = manifest.list("cases")?;
     let mut hashes = BTreeSet::new();
     for case in distinct {
-        let id = case
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("packet framing id missing")?;
-        let file = case
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("packet framing filename missing")?;
-        let input = load(&original.join(file))?;
-        if Some(sha256::hex(&input).as_str()) != case.get("sha256").and_then(Value::as_str) {
+        let id = case.text("id")?;
+        let file = case.text("file")?;
+        let input = crate::files::read(original.join(file))?;
+        if Some(sha256::hex(&input).as_str()) != json::string_field(case, "sha256") {
             return Err(format!("packet framing script changed: {id}"));
         }
         let codec = match input[8] {
@@ -370,10 +294,10 @@ fn scripts(paths: &Paths, corpora: &mut Corpora<'_>) -> Result<()> {
     Ok(())
 }
 
-fn raw_fixture(paths: &Paths, id: &str, codec: Codec, corpora: &mut Corpora<'_>) -> Result<()> {
+fn raw_fixture(paths: &Paths, id: &str, codec: Codec, corpora: &mut Corpora) -> Result<()> {
     let ext = if codec == Codec::Avc { "h264" } else { "hevc" };
     let root = paths.root.join(RAW);
-    let raw = load(&root.join(format!("{id}.{ext}")))?;
+    let raw = crate::files::read(root.join(format!("{id}.{ext}")))?;
     let geometry =
         fs::read_to_string(root.join(format!("{id}.packets"))).map_err(|e| e.to_string())?;
     let mut packets = Vec::new();
@@ -408,12 +332,7 @@ fn raw_fixture(paths: &Paths, id: &str, codec: Codec, corpora: &mut Corpora<'_>)
     Ok(())
 }
 
-fn raw_controls(
-    id: &str,
-    codec: Codec,
-    packets: &[&[u8]],
-    corpora: &mut Corpora<'_>,
-) -> Result<()> {
+fn raw_controls(id: &str, codec: Codec, packets: &[&[u8]], corpora: &mut Corpora) -> Result<()> {
     for width in 1..=4 {
         let samples = raw_samples(codec, width, packets)?;
         let suffix = if width == 1 && id != "avc-authored" {
@@ -590,7 +509,7 @@ fn append_array(
     *cursor > bytes.len()
 }
 
-fn samples(paths: &Paths, corpora: &mut Corpora<'_>) -> Result<()> {
+fn samples(paths: &Paths, corpora: &mut Corpora) -> Result<()> {
     let vectors = fs::read_to_string(paths.root.join("crates/framing/fixtures/framing-v1.tsv"))
         .map_err(|e| e.to_string())?;
     for line in vectors.lines().skip(1) {
@@ -698,7 +617,7 @@ fn hvcc_record(arrays: &[Vec<u8>]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn hevc_controls(corpora: &mut Corpora<'_>) -> Result<()> {
+fn hevc_controls(corpora: &mut Corpora) -> Result<()> {
     let vps: &[u8] = &[0x40, 1, 0x80];
     let sps: &[u8] = &[0x42, 1, 0x81];
     let pps: &[u8] = &[0x44, 1, 0x82];
@@ -765,14 +684,13 @@ fn hevc_controls(corpora: &mut Corpora<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
-    let output = paths.out.join(DIRECTORY);
-    fs::create_dir_all(&output).map_err(|e| e.to_string())?;
+fn rows(paths: &Paths, output: &Path) -> Result<[Rows; 3]> {
+    fs::create_dir_all(output).map_err(|e| e.to_string())?;
     let mut corpora = Corpora {
-        output: &output,
-        units: Corpus::default(),
-        config: Corpus::default(),
-        hvcc: Corpus::default(),
+        output: Writer::new(output.to_path_buf(), ""),
+        units: Rows::default().required(),
+        config: Rows::default().required(),
+        hvcc: Rows::default().required(),
     };
     scripts(paths, &mut corpora)?;
     for (id, codec) in [
@@ -789,48 +707,30 @@ pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
     hevc_controls(&mut corpora)?;
     corpora.config.retain_distinct();
     corpora.units.retain_distinct();
+    Ok([corpora.units, corpora.config, corpora.hvcc])
+}
+
+pub(crate) fn manifest(paths: &Paths, id: &str) -> Result<Value> {
+    IDS.into_iter()
+        .zip(rows(paths, &paths.out.join(DIRECTORY))?)
+        .find_map(|(name, rows)| (name == id).then(|| rows.manifest(DIRECTORY)))
+        .ok_or_else(|| format!("unknown NAL corpus {id}"))
+}
+
+pub(crate) fn fixtures(paths: &Paths, manifests: bool) -> Result<String> {
+    let output = paths.out.join(DIRECTORY);
     let mut total = 0;
-    for (id, corpus) in IDS
-        .into_iter()
-        .zip([corpora.units, corpora.config, corpora.hvcc])
-    {
-        total += corpus.cases.len();
-        let expected = Value::object([
-            ("schema", Value::int(1)),
-            ("directory", Value::str(DIRECTORY)),
-            ("cases", Value::Array(corpus.cases)),
-        ]);
-        if manifests {
-            json::write(&output.join(format!("{id}-draft.json")), &expected)?;
-        } else {
-            let path = paths
-                .root
-                .join(format!("harness/features/{id}/corpus.json"));
-            verify_membership(&path, &expected)?;
-        }
+    for (id, corpus) in IDS.into_iter().zip(rows(paths, &output)?) {
+        total += corpus.0.len();
+        view_corpus::publish(
+            &paths.root,
+            &output,
+            id,
+            corpus.manifest(DIRECTORY),
+            manifests,
+        )?;
     }
     Ok(format!(
         "generated {total} NAL framing and configuration cases"
     ))
-}
-
-fn verify_membership(path: &Path, expected: &Value) -> Result<()> {
-    let mut pinned = json::read(path)?;
-    if let Value::Object(fields) = &mut pinned
-        && let Some((_, Value::Array(cases))) = fields.iter_mut().find(|(key, _)| key == "cases")
-    {
-        for case in cases {
-            if let Value::Object(fields) = case {
-                // The recorder's pins are not part of the membership.
-                fields.retain(|(key, _)| key != "expected" && key != "candidate_expected");
-            }
-        }
-    }
-    if !crate::harness::diff::equal(&pinned, expected) {
-        return Err(format!(
-            "{}: generated NAL corpus membership changed",
-            path.display()
-        ));
-    }
-    Ok(())
 }

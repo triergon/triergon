@@ -1,6 +1,7 @@
 //! The NAL units of an `hvcC` record that a decoder is configured with, as Annex B.
 //! A record with an array of another type is refused rather than written without
 //! it, and no NAL unit's bytes are changed.
+use super::config::decoder_configuration_type;
 use crate::retryable;
 use crate::{
     BuildStep,
@@ -124,13 +125,7 @@ impl HvcDecoderConfigWriter {
                     if let Ok(BuildStep::Ready(_) | BuildStep::Complete) = result {
                         self.state = State::Source(None);
                     }
-                    return result.map(|step| match step {
-                        BuildStep::Ready(o) => {
-                            BuildStep::Ready(HvcDecoderConfigOutput::Converted(o))
-                        }
-                        BuildStep::Yield => BuildStep::Yield,
-                        BuildStep::Complete => BuildStep::Complete,
-                    });
+                    return result.map(|step| step.map(HvcDecoderConfigOutput::Converted));
                 }
                 State::Source(source) => {
                     let Some(input) = source.as_ref() else {
@@ -143,7 +138,7 @@ impl HvcDecoderConfigWriter {
                         return Ok(BuildStep::Yield);
                     }
                     let declared = input.array(self.array).map(|a| a.declared_nal_type());
-                    if let Some(32 | 33 | 34 | 39 | 40) = declared {
+                    if declared.is_some_and(decoder_configuration_type) {
                         self.array += 1;
                         continue;
                     }

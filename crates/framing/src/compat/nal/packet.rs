@@ -7,7 +7,7 @@ use crate::retryable;
 use phases::AvcBufferingLookahead;
 
 use crate::inline_storage::InlineStorage;
-use crate::nal::annexb::START_CODE;
+use crate::nal::annexb::{COPY_CHUNK, push_start_code};
 use crate::nal::header::NalHeaderError;
 use crate::{
     BuildStep, SlotProgress,
@@ -18,53 +18,6 @@ use crate::{
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceLocation, WorkBudget};
-
-/// The most bytes copied between two work and cancellation checkpoints.
-const COPY_CHUNK: usize = 4096;
-
-/// Resume copying one start code and its payload without crossing a work or
-/// cancellation checkpoint. The cursor is relative to the start code.
-#[inline(never)]
-pub(crate) fn copy_annex_b_segment(
-    prefix: usize,
-    payload: &[u8],
-    output: &mut BudgetVec<u8>,
-    copied: &mut usize,
-    work: &mut WorkBudget,
-    cancel: &AtomicBool,
-) -> Result<bool> {
-    let end = payload.len().checked_add(prefix).ok_or(Error::Overflow)?;
-    // A segment that fits one chunk and the remaining work is copied in one
-    // pass, with the charge and cancellation check of the chunked copy.
-    if *copied == 0 && end != 0 && end <= COPY_CHUNK && end as u64 <= work.remaining() {
-        push_start_code(output, prefix)?;
-        output.try_extend_from_slice(payload)?;
-        work.take(end as u64);
-        *copied = end;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        return Ok(true);
-    }
-    while *copied < end {
-        let remaining = if *copied < prefix {
-            &START_CODE[4 - prefix + *copied..]
-        } else {
-            &payload[*copied - prefix..]
-        };
-        let count = (work.remaining().min(COPY_CHUNK as u64) as usize).min(remaining.len());
-        if count == 0 {
-            return Ok(false);
-        }
-        output.try_extend_from_slice(&remaining[..count])?;
-        work.take(count as u64);
-        *copied += count;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-    }
-    Ok(true)
-}
 
 /// Copy every entry, each a start-code length and a payload, in one pass when
 /// the output fits one chunk and the remaining work. The pass charges what the
@@ -95,18 +48,6 @@ pub(crate) fn copy_annex_b_whole<'a>(
     Ok(true)
 }
 
-/// Append the last `prefix` bytes of the four-byte start code. The three- and
-/// four-byte codes are fixed-size copies, which compile to stores rather than
-/// a call to copy a few bytes.
-#[inline(always)]
-fn push_start_code(output: &mut BudgetVec<u8>, prefix: usize) -> Result<()> {
-    match prefix {
-        4 => output.try_extend_from_slice(&START_CODE),
-        3 => output.try_extend_from_slice(&START_CODE[1..]),
-        _ => output.try_extend_from_slice(&START_CODE[4 - prefix..]),
-    }
-}
-
 /// Start an output of exactly `bytes`, charged together with the header of the
 /// shared owner it is published in.
 #[inline(never)]
@@ -131,14 +72,7 @@ pub(crate) fn freeze_annex_b_output(
     output: &mut Option<BudgetVec<u8>>,
     pool: &Budget,
 ) -> Result<Bytes> {
-    let buffer = output.take().unwrap_or_else(|| BudgetVec::new(pool));
-    match buffer.freeze() {
-        Ok(bytes) => Ok(bytes),
-        Err(error) => {
-            *output = Some(error.value);
-            Err(error.error)
-        }
-    }
+    crate::freeze_started(output, pool)
 }
 
 /// The scalar fields of an FFmpeg `AVPacket`: the default metadata of a
@@ -248,7 +182,7 @@ impl NalPacketConfiguration {
     /// Where the caller says the record came from, and its generation there, as
     /// they were given to the record's parser. `None` for passthrough. It says
     /// nothing about the record's validity.
-    pub fn source_identity(&self) -> Option<(SourceLocation, u64)> {
+    fn source_identity(&self) -> Option<(SourceLocation, u64)> {
         self.record().source_identity()
     }
     /// Element-count lower bound for live descriptor storage.
@@ -316,7 +250,7 @@ impl NalPacketConfiguration {
 }
 
 /// These are the only strict-source configuration refusals carried by the
-/// observed receiver. Raw configuration bytes/identity remain separate owners.
+/// filter. Raw configuration bytes/identity remain separate owners.
 #[derive(Clone, Copy)]
 pub(crate) enum NalConfigurationRefusal {
     None,
@@ -335,17 +269,17 @@ impl NalConfigurationRefusal {
     }
 }
 
-// Packet side data can replace only an AVC record. Keep its source/receiver
-// distinction without reserving space for HEVC or passthrough configurations.
+// Packet side data can replace only an AVC record. Keep its strict and filter-compatible
+// forms without reserving space for HEVC or passthrough configurations.
 enum AvcUpdate {
     Source(AvcConfiguration),
-    Receiver(crate::compat::nal::AvcRecord),
+    Filtered(crate::compat::nal::AvcRecord),
 }
 impl AvcUpdate {
     fn record(&self) -> &AvcConfiguration {
         match self {
             Self::Source(record) => record,
-            Self::Receiver(record) => record.record(),
+            Self::Filtered(record) => record.record(),
         }
     }
     fn bytes(&self) -> &Bytes {
@@ -353,13 +287,13 @@ impl AvcUpdate {
     }
     fn refusal(&self) -> NalConfigurationRefusal {
         match self {
-            Self::Receiver(record) => record.refusal(),
+            Self::Filtered(record) => record.refusal(),
             Self::Source(_) => NalConfigurationRefusal::None,
         }
     }
 }
 
-// The writers read the same records for strict and receiver configurations.
+// The writers read the same records whichever constructor accepted the configuration.
 enum ConfigurationRef<'a> {
     Avc(&'a AvcConfiguration),
     Hevc(&'a HvcConfiguration),
@@ -602,7 +536,7 @@ impl NalPacketSession {
     fn install_avc(&mut self, update: AvcUpdate, length_width: Option<LengthSize>) {
         self.configuration = match update {
             AvcUpdate::Source(record) => NalPacketConfiguration::Avc(record),
-            AvcUpdate::Receiver(record) => NalPacketConfiguration::AvcRecord(record),
+            AvcUpdate::Filtered(record) => NalPacketConfiguration::AvcRecord(record),
         };
         // Only an AVC side-data update can reach this path. Its width was
         // selected from the parsed update when the packet began.
@@ -670,13 +604,13 @@ impl NalPacketSession {
         source: NalPacket<M>,
         update: Option<crate::compat::nal::AvcRecord>,
     ) -> Result<NalPacketJob<'_, M>> {
-        self.begin_packet(source, update.map(AvcUpdate::Receiver), true)
+        self.begin_packet(source, update.map(AvcUpdate::Filtered), true)
     }
     fn begin_packet<M>(
         &mut self,
         source: NalPacket<M>,
         avc_update: Option<AvcUpdate>,
-        observed_packet: bool,
+        filter_acceptance: bool,
     ) -> Result<NalPacketJob<'_, M>> {
         if self.drained {
             return Err(Error::Invalid("packet after drain requires flush"));
@@ -759,7 +693,7 @@ impl NalPacketSession {
                 total: 0,
                 failure: None,
                 rejection_kind: None,
-                observed_packet,
+                filter_acceptance,
                 packet_source_refusal: None,
             },
             phase: PacketPhase::Prepare(PacketPlan::new(phase)),
@@ -903,7 +837,7 @@ impl NalPacketSegment {
         let payload = self
             .backing(packet, configuration)
             .get(self.source_range())
-            .ok_or(Error::Invalid("packet segment range"))?;
+            .ok_or(Error::Internal("packet segment range"))?;
         Ok((usize::from(self.prefix_bytes()), payload))
     }
 }
@@ -921,7 +855,7 @@ fn empty_packet_segments() -> PacketSegmentStorage {
 /// charged for as long as the output lives, also after its job and session are
 /// dropped. Borrowed segment bytes cannot outlive that output:
 /// ```compile_fail
-/// use triergon_framing::nal::NalPacketOutput;
+/// use triergon_framing::compat::nal::NalPacketOutput;
 /// fn invalid(output: NalPacketOutput) -> &'static [u8] {
 ///     output.segment_bytes(0).unwrap()
 /// }
@@ -930,10 +864,7 @@ pub struct NalPacketOutput<M = NalPacketFields> {
     bytes: Bytes,
     source: NalPacket<M>,
     configuration: Bytes,
-    // Unwrapped with a presence flag that packs with the one-byte fields: an
-    // `Option` adds eight bytes per output and measured up to +0.12% on HEVC packets.
-    configuration_identity: (SourceLocation, u64),
-    has_configuration_identity: bool,
+    configuration_identity: Option<(SourceLocation, u64)>,
     configuration_source_refusal: NalConfigurationRefusal,
     packet_source_refusal: Option<NalHeaderError>,
     segments: PacketSegmentStorage,
@@ -1072,8 +1003,7 @@ impl<M> NalPacketOutput<M> {
     /// Where the caller says that configuration's record came from, and its
     /// generation there; `None` for passthrough.
     pub fn configuration_source_identity(&self) -> Option<(SourceLocation, u64)> {
-        self.has_configuration_identity
-            .then_some(self.configuration_identity)
+        self.configuration_identity
     }
     /// The output's NAL units in order, each with the source range it is copied
     /// from.
@@ -1163,11 +1093,12 @@ struct PacketState<'a> {
     total: usize,
     failure: Option<Error>,
     rejection_kind: Option<NalPacketRejectionKind>,
-    observed_packet: bool,
+    filter_acceptance: bool,
     packet_source_refusal: Option<NalHeaderError>,
 }
-// `repr(C)` keeps the declared order, which puts `phase` at byte 82.
-#[repr(C)]
+// Keep `phase` at byte 82 in the 64-bit layout: storing the NAL kind as a byte saved
+// 0.214% of the packet framing instructions with `phase` left there.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct PacketPlan {
     // A hint sizes a later spill without reserving while descriptors fit inline.
     segment_hint: Option<usize>,
@@ -1382,10 +1313,7 @@ impl PacketPlan {
         let parts = state.session.segments.len();
         let maximum_parts = state.session.limits.maximum_segments;
         if parts >= maximum_parts {
-            return Err(Error::Limit {
-                requested: parts.saturating_add(1),
-                maximum: maximum_parts,
-            });
+            return Err(Error::Policy("NAL packet segment count"));
         }
         let count = parts + 1;
         let total = state
@@ -1472,7 +1400,8 @@ impl<M> NalPacketJob<'_, M> {
     /// [`Error::Invalid`] for an empty AVC packet, an HEVC NAL length of zero and
     /// update side data that differs from its parsed record; [`Error::Unsupported`] for
     /// an HEVC record that declares an array of a NAL unit type other than 32 to 34, 39
-    /// and 40; [`Error::Limit`] past a limit of the session or of the pool;
+    /// and 40; [`Error::Limit`] past a byte limit of the session or pool;
+    /// [`Error::Policy`] past the NAL unit or segment count;
     /// [`Error::Cancelled`] when `cancel` is set. A job of [`NalPacketSession::packet`]
     /// also fails with the error of [`NalHeader::parse`](crate::nal::NalHeader::parse)
     /// for a NAL header it refuses, and with [`Error::Truncated`] for an AVC IDR NAL
@@ -1648,70 +1577,52 @@ mod inline_packet_segments {
     }
 
     #[test]
-    fn large_hints_keep_inline_appends_uncharged_then_size_the_spill() {
-        for hint in [INLINE_PACKET_SEGMENTS + 1, 9] {
+    fn inline_segments_and_spills_keep_charges_and_order() {
+        let inline = INLINE_PACKET_SEGMENTS;
+        for (hint, count) in [
+            (None, inline + 2),
+            (Some(inline + 1), inline + 1),
+            (Some(9), 3),
+            (Some(9), inline - 1),
+            (Some(9), inline),
+            (Some(9), inline + 1),
+        ] {
             let pool = Budget::new(4096).unwrap();
             let base = pool.used();
             let mut parts = empty_packet_segments();
-            for index in 0..INLINE_PACKET_SEGMENTS {
+            assert!(parts.as_slice().is_empty());
+            for index in 0..count {
                 parts
-                    .try_push_spilling(|| (&pool, usize::MAX), Some(hint), segment(index))
+                    .try_push_spilling(|| (&pool, usize::MAX), hint, segment(index))
                     .unwrap();
-                assert!(matches!(parts, PacketSegmentStorage::Inline { .. }));
-                assert_eq!(pool.used(), base);
-                assert_eq!(pool.peak(), base);
-            }
-            parts
-                .try_push_spilling(
-                    || (&pool, usize::MAX),
-                    Some(hint),
-                    segment(INLINE_PACKET_SEGMENTS),
-                )
-                .unwrap();
-            let PacketSegmentStorage::Heap(heap) = &parts else {
-                panic!("descriptor did not spill");
-            };
-            assert_eq!(heap.capacity(), hint);
-            assert_eq!(pool.used(), base + hint * size_of::<NalPacketSegment>());
-            for (index, part) in parts.as_slice().iter().enumerate() {
-                assert_eq!(*part, segment(index));
+                assert_eq!(parts.len(), index + 1);
+                if index < inline {
+                    assert!(matches!(parts, PacketSegmentStorage::Inline { .. }));
+                    assert_eq!(pool.used(), base);
+                    assert_eq!(pool.peak(), base);
+                } else {
+                    let PacketSegmentStorage::Heap(heap) = &parts else {
+                        panic!("descriptor did not spill");
+                    };
+                    if let Some(hint) = hint {
+                        assert_eq!(heap.capacity(), hint);
+                    }
+                    assert_eq!(
+                        pool.used(),
+                        base + heap.capacity() * size_of::<NalPacketSegment>()
+                    );
+                }
+                assert!(
+                    parts
+                        .as_slice()
+                        .iter()
+                        .copied()
+                        .eq((0..=index).map(segment))
+                );
             }
             drop(parts);
             assert_eq!(pool.used(), base);
         }
-    }
-
-    #[test]
-    fn initial_descriptors_are_inline_and_spill_keeps_every_entry() {
-        let pool = Budget::new(4096).unwrap();
-        let base = pool.used();
-        let mut parts = empty_packet_segments();
-        assert!(parts.as_slice().is_empty());
-        for index in 0..INLINE_PACKET_SEGMENTS {
-            parts
-                .try_push_spilling(|| (&pool, usize::MAX), None, segment(index))
-                .unwrap();
-            assert_eq!(pool.used(), base);
-            assert_eq!(parts.len(), index + 1);
-        }
-        for index in INLINE_PACKET_SEGMENTS..9 {
-            parts
-                .try_push_spilling(|| (&pool, usize::MAX), None, segment(index))
-                .unwrap();
-            let PacketSegmentStorage::Heap(heap) = &parts else {
-                panic!("descriptor did not spill");
-            };
-            assert_eq!(
-                pool.used(),
-                base + heap.capacity() * size_of::<NalPacketSegment>()
-            );
-            assert_eq!(parts.len(), index + 1);
-            for (index, part) in parts.as_slice().iter().enumerate() {
-                assert_eq!(*part, segment(index));
-            }
-        }
-        drop(parts);
-        assert_eq!(pool.used(), base);
     }
 
     #[test]
@@ -1784,39 +1695,5 @@ mod inline_packet_segments {
             PacketSegmentStorage::required_heap_bytes(usize::MAX),
             Err(Error::Overflow)
         );
-    }
-
-    #[test]
-    fn upper_bounds_preserve_inline_progress_across_the_spill() {
-        for actual in [
-            3,
-            INLINE_PACKET_SEGMENTS - 1,
-            INLINE_PACKET_SEGMENTS,
-            INLINE_PACKET_SEGMENTS + 1,
-        ] {
-            let pool = Budget::new(4096).unwrap();
-            let base = pool.used();
-            let hint = 9;
-            let mut parts = empty_packet_segments();
-            for index in 0..actual {
-                parts
-                    .try_push_spilling(|| (&pool, usize::MAX), Some(hint), segment(index))
-                    .unwrap();
-                assert_eq!(parts.len(), index + 1);
-                assert_eq!(parts.as_slice()[index], segment(index));
-                if index < INLINE_PACKET_SEGMENTS {
-                    assert!(matches!(parts, PacketSegmentStorage::Inline { .. }));
-                    assert_eq!(pool.used(), base);
-                } else {
-                    let PacketSegmentStorage::Heap(heap) = &parts else {
-                        panic!("descriptor did not spill");
-                    };
-                    assert_eq!(heap.capacity(), hint);
-                    assert_eq!(pool.used(), base + hint * size_of::<NalPacketSegment>());
-                }
-            }
-            drop(parts);
-            assert_eq!(pool.used(), base);
-        }
     }
 }

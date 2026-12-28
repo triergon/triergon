@@ -76,7 +76,7 @@ fn roll_prol_versions_signed_extremes_and_variable_entries_preserve_wire_bits() 
                 wire::descriptions(&pool, kind, version, length, 1, &[i16::MIN, -2, 0, 3], 4096);
             let table = RecoveryDescriptions::parse(
                 raw.clone(),
-                Syntax::Mpeg2026Draft,
+                Syntax::Versions0To2,
                 RecoveryLimits::default(),
             )
             .unwrap();
@@ -180,6 +180,29 @@ fn sbgp_versions_keep_parameters_and_compact_uint32_max_sample_runs() {
 }
 
 #[test]
+fn a_zero_count_run_does_not_assign_samples() {
+    let pool = Budget::new(65536).unwrap();
+    let limits = RecoveryLimits::default();
+    let track = RecoveryDescriptions::parse(
+        wire::descriptions(&pool, Kind::Roll, 1, 2, 0, &[-1, -2], 0),
+        Syntax::Versions0And1,
+        limits,
+    )
+    .unwrap();
+    let map = RecoveryMappings::parse(
+        wire::mappings(&pool, Kind::Roll, 0, 0, &[(1, 1), (0, 2), (1, 1)]),
+        limits,
+    )
+    .unwrap();
+    let scope = scope(Kind::Roll, Some(&track), None, Some(&map), None, 1, 2);
+    for ordinal in 1..=2 {
+        let selection = resolve(scope, ordinal, limits, 1).unwrap();
+        assert_eq!(selection.raw_mapping_index, Some(1));
+        assert_eq!(selection.preceding_samples(), Ok(1));
+    }
+}
+
+#[test]
 fn fragment_indexes_select_track_or_current_local_definitions_without_shadowing_or_leakage() {
     let pool = Budget::new(65536).unwrap();
     let track = RecoveryDescriptions::parse(
@@ -231,13 +254,19 @@ fn absent_maps_resolve_explicitly_tagged_track_fragment_and_inherited_defaults()
     let pool = Budget::new(65536).unwrap();
     let track = RecoveryDescriptions::parse(
         wire::descriptions(&pool, Kind::Prol, 2, 2, 1, &[-2], 0),
-        Syntax::Mpeg2026Draft,
+        Syntax::Versions0To2,
         RecoveryLimits::default(),
     )
     .unwrap();
     let local = RecoveryDescriptions::parse(
         wire::descriptions(&pool, Kind::Prol, 2, 2, 0x10001, &[-4], 256),
-        Syntax::Mpeg2026Draft,
+        Syntax::Versions0To2,
+        RecoveryLimits::default(),
+    )
+    .unwrap();
+    let local_without_default = RecoveryDescriptions::parse(
+        wire::descriptions(&pool, Kind::Prol, 1, 2, 0, &[-8], 448),
+        Syntax::Versions0And1,
         RecoveryLimits::default(),
     )
     .unwrap();
@@ -260,6 +289,20 @@ fn absent_maps_resolve_explicitly_tagged_track_fragment_and_inherited_defaults()
             Mapping::InheritedTrackDefault,
             Definition::Track,
         ),
+        (
+            scope(
+                Kind::Prol,
+                Some(&track),
+                Some(&local_without_default),
+                None,
+                Some(3),
+                13,
+                3,
+            ),
+            2,
+            Mapping::InheritedTrackDefault,
+            Definition::Track,
+        ),
     ] {
         let result = resolve(scope, scope.first_ordinal, RecoveryLimits::default(), 1).unwrap();
         assert_eq!(result.raw_mapping_index, None);
@@ -270,7 +313,7 @@ fn absent_maps_resolve_explicitly_tagged_track_fragment_and_inherited_defaults()
     for default in [0, 0x10000] {
         let none = RecoveryDescriptions::parse(
             wire::descriptions(&pool, Kind::Prol, 2, 2, default, &[-4], 256),
-            Syntax::Mpeg2026Draft,
+            Syntax::Versions0To2,
             RecoveryLimits::default(),
         )
         .unwrap();
@@ -337,7 +380,7 @@ fn explicit_zero_empty_and_absent_maps_remain_distinct_without_default_guessing(
     assert_eq!(empty_map.mapping_origin, Mapping::Absent);
     let defaulted = RecoveryDescriptions::parse(
         wire::descriptions(&pool, Kind::Roll, 2, 2, 1, &[-2], 0),
-        Syntax::Mpeg2026Draft,
+        Syntax::Versions0To2,
         RecoveryLimits::default(),
     )
     .unwrap();
@@ -351,17 +394,17 @@ fn explicit_zero_empty_and_absent_maps_remain_distinct_without_default_guessing(
     assert_eq!(defaulted_tail.raw_mapping_index, None);
     assert_eq!(defaulted_tail.mapping_origin, Mapping::TrackDefault);
     assert_eq!(defaulted_tail.description.unwrap().distance, -2);
-    assert!(matches!(
-        resolve(
-            scope(Kind::Roll, Some(&defaulted), None, Some(&zero), None, 1, 1),
-            1,
-            RecoveryLimits::default(),
-            1
-        ),
-        Err(Error::Unsupported(
-            "explicit zero recovery index with default remains unresolved"
-        ))
-    ));
+    let defaulted_zero = resolve(
+        scope(Kind::Roll, Some(&defaulted), None, Some(&zero), None, 1, 2),
+        1,
+        RecoveryLimits::default(),
+        1,
+    )
+    .unwrap();
+    assert_eq!(defaulted_zero.raw_mapping_index, Some(0));
+    assert_eq!(defaulted_zero.mapping_origin, Mapping::Explicit);
+    assert!(defaulted_zero.description.is_none());
+    assert_eq!(defaulted_zero.preceding_samples(), Ok(0));
 }
 
 #[test]
@@ -386,7 +429,7 @@ fn unknown_recovery_syntax_lengths_parameters_and_dangling_indexes_are_not_repai
     assert!(matches!(
         RecoveryDescriptions::parse(
             wire::boxed(&pool, b"sgpd", &unknown, 0),
-            Syntax::Mpeg2026Draft,
+            Syntax::Versions0To2,
             RecoveryLimits::default()
         ),
         Err(Error::Unsupported(_))
@@ -396,7 +439,7 @@ fn unknown_recovery_syntax_lengths_parameters_and_dangling_indexes_are_not_repai
     assert!(matches!(
         RecoveryDescriptions::parse(
             wire::boxed(&pool, b"sgpd", &flags, 0),
-            Syntax::Mpeg2026Draft,
+            Syntax::Versions0To2,
             RecoveryLimits::default()
         ),
         Err(Error::Unsupported(_))
@@ -412,6 +455,21 @@ fn unknown_recovery_syntax_lengths_parameters_and_dangling_indexes_are_not_repai
         Err(Error::Truncated)
     ));
     let variable = wire::descriptions(&pool, Kind::Roll, 1, 0, 0, &[-1], 0);
+    let mut short_entry = variable.payload().to_vec();
+    short_entry[16..20].copy_from_slice(&1u32.to_be_bytes());
+    short_entry.pop();
+    let malformed = RecoveryDescriptions::parse(
+        wire::boxed(&pool, b"sgpd", &short_entry, 0),
+        Syntax::Versions0And1,
+        RecoveryLimits::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        entry(&malformed, 1, 1),
+        Err(Error::Invalid(
+            "recovery description shorter than its distance"
+        ))
+    ));
     let mut extended = variable.payload().to_vec();
     extended[16..20].copy_from_slice(&3u32.to_be_bytes());
     extended.push(0);
@@ -497,9 +555,6 @@ fn recovery_work_yields_cancel_is_sticky_and_run_limit_is_cumulative() {
             },
             1
         ),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("recovery mapping runs"))
     ));
 }

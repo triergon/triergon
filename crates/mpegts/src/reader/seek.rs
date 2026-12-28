@@ -5,9 +5,11 @@ mod physical;
 mod retained;
 
 use super::{AccessUnit, MpegAudioFrame, Packet, PacketTracks, Reader, ReaderEvent, Shared};
+use crate::reader::ObservationKind;
 use crate::stream::TraceEvent;
 use crate::{SourceEpochs, clock::SourceTimePolicy};
 use retained::{Retain, RetainedOutput};
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{
     CodecId, Event, PacketInfo, ReaderStep, SeekMethod, SeekPolicy, SeekReceipt, SeekRequest,
@@ -19,7 +21,7 @@ use triergon_core::{
 };
 use triergon_framing::{
     dts,
-    mpeg_audio::{MpegChannelMode, MpegLayer, MpegVersion},
+    mpeg_audio::{MpegLayer, MpegVersion},
 };
 
 /// A length-known, seekable part of the original contiguous transport stream.
@@ -29,6 +31,20 @@ pub struct SeekEntity {
     pub source: SourceId,
     /// Known byte length of this entity, used to bound reads and the combined scan.
     pub length: u64,
+}
+
+/// Source scope and optional landing index for a seek.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SeekOptions<'a> {
+    /// The clock and configuration epoch of eligible units. Without a pair the scan
+    /// refuses a change of either epoch.
+    pub epochs: Option<SourceEpochs>,
+    /// Consecutive parts of one logical stream, in source order. Without a plan the
+    /// seek stays in the current entity.
+    pub entities: Option<&'a [SeekEntity]>,
+    /// Maximum distinct landing times cached for later seeks of the same track and
+    /// scope. The seek still completes if the optional index cannot be retained.
+    pub index_entries: Option<NonZeroUsize>,
 }
 
 impl SeekEntity {
@@ -50,7 +66,7 @@ impl EntityPlan {
     fn new(
         pool: &Budget,
         entities: &[SeekEntity],
-        maximum_bytes: u64,
+        maximum_bytes: Option<NonZeroU64>,
     ) -> Result<Charged<Box<Self>>> {
         if entities.is_empty() || entities.len() > 4096 {
             return Err(Error::Policy("MPEG-TS seek entity count"));
@@ -62,7 +78,7 @@ impl EntityPlan {
             }
             total = total.checked_add(entity.length).ok_or(Error::Overflow)?;
         }
-        if total > maximum_bytes {
+        if maximum_bytes.is_none_or(|maximum| total > maximum.get()) {
             return Err(Error::Policy("MPEG-TS seek scan bytes"));
         }
         let mut entries = BudgetVec::new(pool);
@@ -117,6 +133,7 @@ struct Scan {
     epochs: Option<SourceEpochs>,
     previous: Option<i128>,
     index: Option<IndexBuilder>,
+    probing: Option<Probing>,
 }
 
 pub(super) struct SeekIndex {
@@ -182,6 +199,7 @@ enum Phase {
         landing: Landing,
         scanned_bytes: Option<u64>,
         skipped: bool,
+        probing: Option<Probing>,
     },
     Deliver(Packet),
     Retained {
@@ -197,7 +215,6 @@ pub(super) struct Seeking {
     retain: Option<Retain>,
     full_scan: bool,
     direct: Option<physical::Direct>,
-    probing: Option<Probing>,
 }
 
 struct Probing {
@@ -206,11 +223,48 @@ struct Probing {
     check: ProbeCheck,
 }
 
+enum ProbePoll {
+    Empty,
+    Yield,
+    Ready(Probing),
+}
+
+fn poll_probe(
+    pending: &mut Option<Probing>,
+    work: &mut WorkBudget,
+    replay: bool,
+) -> Result<ProbePoll> {
+    let Some(probing) = pending.as_mut() else {
+        return Ok(ProbePoll::Empty);
+    };
+    match &mut probing.check {
+        ProbeCheck::Complete => {}
+        ProbeCheck::Latm(probe) => {
+            let AccessUnit::Loas(frame) = probing.packet.access_unit() else {
+                return Err(Error::SourceMismatch);
+            };
+            let Some(valid) = probe.step(frame.multiplex_element(), work) else {
+                return Ok(ProbePoll::Yield);
+            };
+            probing.probe.random_access = valid;
+        }
+        ProbeCheck::Xll(header) => {
+            let checked = header
+                .step(probing.packet.bytes().as_ref(), work)
+                .map_err(|error| if replay { Error::SourceMismatch } else { error })?;
+            if !checked {
+                return Ok(ProbePoll::Yield);
+            }
+        }
+    }
+    Ok(pending.take().map_or(ProbePoll::Empty, ProbePoll::Ready))
+}
+
 /// An entry whose complete envelope still needs validation.
 enum ProbeCheck {
     Complete,
-    Xll(dts_hd::Header),
-    Latm(latm::Probe),
+    Xll(dts_hd::XllEntryProbe),
+    Latm(latm::EntryProbe),
 }
 
 #[derive(Clone, Copy)]
@@ -236,9 +290,6 @@ pub(super) struct SeekProbe {
     pub has_vcl: bool,
 }
 
-/// A picture or access unit observed for the landing after the seek has landed.
-const PROBE_AFTER_LANDING: &str = "MPEG-TS seek probe after landing";
-
 fn seekable_audio(codec: CodecId) -> bool {
     matches!(
         codec,
@@ -259,12 +310,7 @@ fn mpeg_audio_entry(frame: &MpegAudioFrame) -> Result<bool> {
         return Ok(true);
     }
     let mpeg1 = header.version == MpegVersion::Mpeg1;
-    let stereo = header.channel_mode != MpegChannelMode::Mono;
-    let side_bytes = match (mpeg1, stereo) {
-        (true, true) => 32,
-        (true, false) | (false, true) => 17,
-        (false, false) => 9,
-    };
+    let side_bytes = header.side_info_bytes();
     let offset = if header.crc { 6 } else { 4 };
     let side = frame
         .bytes()
@@ -276,7 +322,7 @@ fn mpeg_audio_entry(frame: &MpegAudioFrame) -> Result<bool> {
 
 fn packet_probe(packet: Packet, check_latm: impl FnOnce(Time) -> bool) -> Result<Probing> {
     let clock = packet.clock();
-    let time = clock.and_then(|clock| clock.pts.exact);
+    let time = clock.and_then(|clock| clock.pts.exact());
     let mut check = ProbeCheck::Complete;
     let (offset, random_access) = match packet.access_unit() {
         AccessUnit::Video(unit) => (unit.range.start, unit.random_access),
@@ -285,7 +331,7 @@ fn packet_probe(packet: Packet, check_latm: impl FnOnce(Time) -> bool) -> Result
             // An unindexed scan still observes clocks and delivers the suffix.
             // An envelope after its target cannot supply a landing.
             if time.is_some_and(check_latm)
-                && let Some(probe) = latm::Probe::new(frame.multiplex_element())
+                && let Some(probe) = latm::EntryProbe::new(frame.multiplex_element())
             {
                 check = ProbeCheck::Latm(probe);
             }
@@ -367,13 +413,14 @@ impl Seeking {
         matches!(self.phase, Phase::Scan(_)).then_some(self.request.track)
     }
 
-    pub(super) fn publishes_source(&self, event: &TraceEvent) -> bool {
+    pub(super) fn publishes_source(&self, event: super::SourceEventView<'_>) -> bool {
+        use super::SourceEventView::{Other, Pat, ProgramMap};
         matches!(self.phase, Phase::Replay { .. })
-            && (matches!(event, TraceEvent::Pat(_) | TraceEvent::ProgramMap { .. })
+            && (matches!(event, Pat(_) | ProgramMap { .. })
                 || (self.selected_epochs.is_some()
                     && matches!(
                         event,
-                        TraceEvent::Timeline { .. } | TraceEvent::Discontinuity { .. }
+                        Other(TraceEvent::Timeline { .. } | TraceEvent::Discontinuity { .. })
                     )))
     }
 
@@ -509,13 +556,13 @@ impl Reader {
         if !picture.has_vcl {
             return Ok(());
         }
-        let seek = &mut self.seek.as_mut_slice()[0];
+        let seek = &mut self.run.seek.as_mut_slice()[0];
         match &mut seek.phase {
             Phase::Scan(scan) => scan
                 .observe(
                     picture,
                     seek.request.target,
-                    self.limits.time_policy,
+                    self.session.limits.time_policy,
                     seek.selected_epochs,
                 )
                 .map(|_| ()),
@@ -523,10 +570,7 @@ impl Reader {
                 *skipped = true;
                 Ok(())
             }
-            Phase::Deliver(_) | Phase::Retained { .. } => {
-                // Returning seek refusals inline measured +0.41% with index observation inlined.
-                crate::refuse(Error::Invalid(PROBE_AFTER_LANDING))
-            }
+            Phase::Deliver(_) | Phase::Retained { .. } => Ok(()),
         }
     }
 
@@ -550,197 +594,72 @@ impl Reader {
         self.begin_seek(request, None, None, None)
     }
 
-    /// Seek within the exact source clock and configuration pair reported by
-    /// [Packet::epochs] in this entity. Only access units with this pair compete
-    /// for the landing, even when other epochs have overlapping timestamps;
-    /// [`Self::request_seek`] refuses a scan that crosses epochs.
+    /// Seek within the scope set by `options`.
     ///
-    /// Scans and replays one length-known, seekable entity from its start,
-    /// reconstructing transport state and original provenance. Replay publishes
-    /// program tables, clock transitions and selected-epoch video header groups
-    /// before the landing. The landing and complete following suffix retain
-    /// decode order, source clocks and track configurations. The caller supplies
-    /// any additional decoder configuration needed at the landing.
-    /// Only an index built for the same explicit pair can be reused.
-    /// The source must remain stable between scan and replay.
+    /// The reader requests each length-known entity in source order. Index reuse
+    /// requires the same track, epoch pair, source IDs, lengths and ordering. Buffers
+    /// and source bytes must stay stable across scanning, replay and index reuse.
     ///
-    /// # Errors
-    ///
-    /// Returns the source, track, clock and scan-limit errors of [Self::request_seek].
-    /// A missing pair, no eligible access unit at or before the target in that
-    /// pair, or an ambiguous clock wrap within it is refused during the scan.
-    #[cold]
-    pub fn request_seek_in_epoch(
+    /// Fails as [`Self::request_seek`] does. An empty or repeated adjacent entity,
+    /// an invalid byte extent or an unresolved epoch also fails.
+    #[inline(always)]
+    pub fn request_seek_with_options(
         &mut self,
         request: SeekRequest,
-        epochs: SourceEpochs,
+        options: SeekOptions<'_>,
     ) -> Result<InputRequest> {
-        self.begin_seek(request, None, None, Some(epochs))
+        let plan = if let Some(entities) = options.entities {
+            self.healthy()?;
+            Some(EntityPlan::new(
+                &self.session.pool,
+                entities,
+                self.session.limits.maximum_seek_scan_bytes,
+            )?)
+        } else {
+            None
+        };
+        self.begin_seek(
+            request,
+            options.index_entries.map(NonZeroUsize::get),
+            plan,
+            options.epochs,
+        )
     }
 
-    /// Seek in one explicit epoch and cache at most `maximum_entries` distinct
-    /// landing times. Only requests for this track and epoch pair reuse the index.
-    /// Storage exhaustion or unordered times discard the optional index.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [Self::request_seek_in_epoch], or an invalid limit
-    /// when `maximum_entries` is zero.
-    #[cold]
-    pub fn request_seek_in_epoch_and_index(
-        &mut self,
-        request: SeekRequest,
-        epochs: SourceEpochs,
-        maximum_entries: usize,
-    ) -> Result<InputRequest> {
-        if maximum_entries == 0 {
-            return Err(Error::Invalid("MPEG-TS seek index entry limit"));
-        }
-        self.begin_seek(request, Some(maximum_entries), None, Some(epochs))
-    }
-
-    /// Seek in an explicit clock/configuration pair over ordered contiguous
-    /// entities. Replay preserves original PES coordinates across boundaries.
-    ///
-    /// # Errors
-    ///
-    /// Returns the layout errors of [Self::request_seek_in_entities] and the
-    /// selection errors of [Self::request_seek_in_epoch].
-    #[cold]
-    pub fn request_seek_in_entities_in_epoch(
-        &mut self,
-        request: SeekRequest,
-        entities: &[SeekEntity],
-        epochs: SourceEpochs,
-    ) -> Result<InputRequest> {
-        self.healthy()?;
-        let plan = EntityPlan::new(&self.pool, entities, self.limits.maximum_seek_scan_bytes)?;
-        self.begin_seek(request, None, Some(plan), Some(epochs))
-    }
-
-    /// Cache a bounded explicit-epoch index for this exact ordered entity plan.
-    /// Reuse requires identical source IDs, lengths, order, track and epoch pair.
-    /// Sources must remain stable between requests. Index limits and fallback
-    /// follow [Self::request_seek_in_epoch_and_index].
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [Self::request_seek_in_entities_in_epoch] or an
-    /// invalid limit when `maximum_entries` is zero.
-    #[cold]
-    pub fn request_seek_in_entities_in_epoch_and_index(
-        &mut self,
-        request: SeekRequest,
-        entities: &[SeekEntity],
-        epochs: SourceEpochs,
-        maximum_entries: usize,
-    ) -> Result<InputRequest> {
-        if maximum_entries == 0 {
-            return Err(Error::Invalid("MPEG-TS seek index entry limit"));
-        }
-        self.healthy()?;
-        let plan = EntityPlan::new(&self.pool, entities, self.limits.maximum_seek_scan_bytes)?;
-        self.begin_seek(request, Some(maximum_entries), Some(plan), Some(epochs))
-    }
-
-    /// Seek and retain an index of up to `maximum_entries` distinct landing
-    /// times for later seeks to this track in the same entity. The source must
-    /// remain stable between requests. A reset, close or continuation drops
-    /// the index. If landing times are out of order or the index exceeds its
-    /// entry or storage bound, the current seek still completes normally.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [Self::request_seek], or an invalid-limit
-    /// error if `maximum_entries` is zero.
-    #[cold]
-    pub fn request_seek_and_index(
-        &mut self,
-        request: SeekRequest,
-        maximum_entries: usize,
-    ) -> Result<InputRequest> {
-        if maximum_entries == 0 {
-            return Err(Error::Invalid("MPEG-TS seek index entry limit"));
-        }
-        self.begin_seek(request, Some(maximum_entries), None, None)
-    }
-
-    /// Seek over consecutive parts of one logical transport stream. Supply
-    /// the exact order and lengths of up to 4096 seekable entities. The reader
-    /// requests each part by its source ID, preserving parser state across
-    /// boundaries including a PES or access unit split across parts. Supply
-    /// input by source ID as usual and signal EOF for the final entity.
-    ///
-    /// # Errors
-    ///
-    /// Refuses empty parts, adjacent repeated source IDs, scan limits and
-    /// unresolved clock or configuration epochs.
-    #[cold]
-    pub fn request_seek_in_entities(
-        &mut self,
-        request: SeekRequest,
-        entities: &[SeekEntity],
-    ) -> Result<InputRequest> {
-        self.seek_in_entity_plan(request, entities, None)
-    }
-
-    /// Build a bounded landing index over the declared contiguous entities.
-    /// Later calls to [Self::request_seek_in_entities] can reuse it if the
-    /// track, source IDs, lengths and order match. The sources must remain stable.
-    #[cold]
-    pub fn request_seek_in_entities_and_index(
-        &mut self,
-        request: SeekRequest,
-        entities: &[SeekEntity],
-        maximum_entries: usize,
-    ) -> Result<InputRequest> {
-        if maximum_entries == 0 {
-            return Err(Error::Invalid("MPEG-TS seek index entry limit"));
-        }
-        self.seek_in_entity_plan(request, entities, Some(maximum_entries))
-    }
-
-    fn seek_in_entity_plan(
-        &mut self,
-        request: SeekRequest,
-        entities: &[SeekEntity],
-        maximum_entries: Option<usize>,
-    ) -> Result<InputRequest> {
-        self.healthy()?;
-        let plan = EntityPlan::new(&self.pool, entities, self.limits.maximum_seek_scan_bytes)?;
-        self.begin_seek(request, maximum_entries, Some(plan), None)
-    }
-
-    fn begin_seek(
-        &mut self,
-        request: SeekRequest,
-        index_entries: Option<usize>,
-        entities: Option<Charged<Box<EntityPlan>>>,
+    fn validate_seek(
+        &self,
+        track: TrackId,
+        entities: Option<&EntityPlan>,
         selected_epochs: Option<SourceEpochs>,
-    ) -> Result<InputRequest> {
+    ) -> Result<u64> {
         self.healthy()?;
-        let length = if let Some(plan) = &entities {
+        let length = if let Some(plan) = entities {
             plan.total
         } else {
-            self.caps
+            self.run
+                .caps
                 .length
                 .filter(|_| {
-                    self.caps.random_access
-                        && !self.continued_entity
-                        && self.seek_entities.is_none()
+                    self.run.caps.random_access
+                        && !self.run.continued_entity
+                        && self.run.seek_entities.is_none()
                 })
                 .ok_or(Error::Unsupported(
                     "MPEG-TS seek needs one length-known seekable entity",
                 ))?
         };
-        if length > self.limits.maximum_seek_scan_bytes || self.limits.maximum_seek_scan_bytes == 0
+        if self
+            .session
+            .limits
+            .maximum_seek_scan_bytes
+            .is_none_or(|maximum| length > maximum.get())
         {
             return Err(Error::Policy("MPEG-TS seek scan bytes"));
         }
-        if self.limits.time_policy == SourceTimePolicy::Unanchored {
+        if self.session.limits.time_policy == SourceTimePolicy::Unanchored {
             return Err(Error::Unsupported("MPEG-TS seek needs a resolved clock"));
         }
-        let pid = u16::try_from(request.track.0)
+        let pid = u16::try_from(track.0)
             .ok()
             .filter(|pid| {
                 crate::transport::pid::ELEMENTARY.contains(pid) && self.selected_track(*pid)
@@ -756,16 +675,34 @@ impl Reader {
                 "MPEG-TS seek requires a supported video or audio track",
             ));
         }
-        let mut seek = BudgetVec::new(&self.pool);
+        Ok(length)
+    }
+
+    // Outlining the options wrapper added 12–13 instructions per seek comparison.
+    #[inline(never)]
+    fn begin_seek(
+        &mut self,
+        request: SeekRequest,
+        index_entries: Option<usize>,
+        entities: Option<Charged<Box<EntityPlan>>>,
+        selected_epochs: Option<SourceEpochs>,
+    ) -> Result<InputRequest> {
+        let length = self.validate_seek(
+            request.track,
+            entities.as_deref().map(Box::as_ref),
+            selected_epochs,
+        )?;
+        let mut seek = BudgetVec::new(&self.session.pool);
         seek.try_reserve_exact(1)?;
         let index = self
+            .run
             .seek_index
             .as_ref()
             .filter(|index| {
                 index.epochs == selected_epochs
                     && index_entries.is_none()
                     && index.track == request.track
-                    && match (entities.as_deref(), self.seek_entities.as_deref()) {
+                    && match (entities.as_deref(), self.run.seek_entities.as_deref()) {
                         (None, None) => true,
                         (Some(next), Some(previous)) => next.same_source(previous),
                         _ => false,
@@ -778,28 +715,33 @@ impl Reader {
                     landing: index.previous(request.target)?,
                     scanned_bytes: None,
                     skipped: false,
+                    probing: None,
                 },
                 None,
             )
         } else {
-            let single_track =
-                matches!(&self.packet_tracks, PacketTracks::Selected(pids) if pids.len() == 1);
+            let single_track = matches!(&self.session.packet_tracks, PacketTracks::Selected(pids) if pids.len() == 1);
             // An indexed scan retains landing points. Replay can then stream
             // the suffix without keeping both the index and the output packets.
             let retain = (selected_epochs.is_none()
                 && index_entries.is_none()
                 && length <= 256 * 1024
                 && single_track)
-                .then(|| Retain::new(&self.pool));
+                .then(|| Retain::new(&self.session.pool));
             (
                 Phase::Scan(Scan {
                     index: index_entries.map(|maximum| IndexBuilder {
-                        points: BudgetVec::new(&self.pool),
+                        points: BudgetVec::new(&self.session.pool),
                         maximum,
                         physical: (selected_epochs.is_none() && entities.is_none())
                             .then(|| {
-                                physical::Capture::new(&self.pool, self.source, length, maximum)
-                                    .ok()
+                                physical::Capture::new(
+                                    &self.session.pool,
+                                    self.run.source,
+                                    length,
+                                    maximum,
+                                )
+                                .ok()
                             })
                             .flatten(),
                     }),
@@ -809,9 +751,12 @@ impl Reader {
             )
         };
         let direct = match (&phase, &index) {
-            (Phase::Replay { landing, .. }, Some(index)) => {
-                physical::Direct::new(index.physical.as_ref(), *landing, self.source, self.caps)
-            }
+            (Phase::Replay { landing, .. }, Some(index)) => physical::Direct::new(
+                index.physical.as_ref(),
+                *landing,
+                self.run.source,
+                self.run.caps,
+            ),
             _ => None,
         };
         if direct.is_some()
@@ -828,23 +773,21 @@ impl Reader {
             full_scan: retain.is_some(),
             retain,
             direct,
-            probing: None,
         })
         .map_err(|rejected| rejected.error)?;
         let mut input = if let Some(plan) = &entities {
             let (source, caps) = plan.first();
-            let mut next = Self::new(&self.pool, source, caps, self.limits, self.window)?;
+            let next = self.session.open(source, caps)?;
             let input = next.request()?;
-            std::mem::swap(&mut next.packet_tracks, &mut self.packet_tracks);
-            *self = next;
+            self.run = next;
             input
         } else {
             self.reset()?
         };
-        self.seek_entities = entities;
-        self.seek_index = index;
-        self.seek = seek;
-        if let Some(offset) = self.seek.as_slice()[0]
+        self.run.seek_entities = entities;
+        self.run.seek_index = index;
+        self.run.seek = seek;
+        if let Some(offset) = self.run.seek.as_slice()[0]
             .direct
             .as_ref()
             .map(physical::Direct::offset)
@@ -868,44 +811,17 @@ impl Reader {
             if work.remaining() == 0 {
                 return Ok(Step::Yield);
             }
-            let seek = &mut self.seek.as_mut_slice()[0];
+            let seek = &mut self.run.seek.as_mut_slice()[0];
             let request = seek.request;
-            if let Some(probing) = &mut seek.probing {
-                match &mut probing.check {
-                    ProbeCheck::Complete => {}
-                    ProbeCheck::Latm(probe) => {
-                        let AccessUnit::Loas(frame) = probing.packet.access_unit() else {
-                            return Err(Error::SourceMismatch);
-                        };
-                        let Some(valid) = probe.step(frame.multiplex_element(), work) else {
-                            return Ok(Step::Yield);
-                        };
-                        probing.probe.random_access = valid;
-                    }
-                    ProbeCheck::Xll(header) => {
-                        let checked = header.step(probing.packet.bytes().as_ref(), work).map_err(
-                            |error| {
-                                if matches!(seek.phase, Phase::Replay { .. }) {
-                                    Error::SourceMismatch
-                                } else {
-                                    error
-                                }
-                            },
-                        )?;
-                        if !checked {
-                            return Ok(Step::Yield);
-                        }
-                    }
-                }
-            }
-            // Splitting the seek phases raised previous-audio seek instructions by at least 0.83%.
-            if let Some(Probing { packet, probe, .. }) = seek.probing.take() {
-                match &mut seek.phase {
-                    Phase::Scan(scan) => {
+            match &mut seek.phase {
+                Phase::Scan(scan) => match poll_probe(&mut scan.probing, work, false)? {
+                    ProbePoll::Empty => {}
+                    ProbePoll::Yield => return Ok(Step::Yield),
+                    ProbePoll::Ready(Probing { packet, probe, .. }) => {
                         let better = scan.observe(
                             probe,
                             request.target,
-                            self.limits.time_policy,
+                            self.session.limits.time_policy,
                             seek.selected_epochs,
                         )?;
                         if let Some(retain) = &mut seek.retain
@@ -913,12 +829,18 @@ impl Reader {
                         {
                             seek.retain = None;
                         }
+                        continue;
                     }
-                    Phase::Replay {
-                        landing,
-                        scanned_bytes,
-                        skipped,
-                    } => {
+                },
+                Phase::Replay {
+                    landing,
+                    scanned_bytes,
+                    skipped,
+                    probing,
+                } => match poll_probe(probing, work, true)? {
+                    ProbePoll::Empty => {}
+                    ProbePoll::Yield => return Ok(Step::Yield),
+                    ProbePoll::Ready(Probing { packet, probe, .. }) => {
                         if !probe.random_access || probe.time != Some(landing.time) {
                             return Err(Error::SourceMismatch);
                         }
@@ -927,32 +849,28 @@ impl Reader {
                         seek.direct = None;
                         return Ok(Step::Ready(Event::Seek(result)));
                     }
-                    Phase::Deliver(_) | Phase::Retained { .. } => {
-                        // Inlining the seek refusals measured +0.41% with index observation inlined.
-                        return crate::refuse(Error::Invalid(PROBE_AFTER_LANDING));
-                    }
-                }
-                continue;
+                },
+                Phase::Deliver(_) | Phase::Retained { .. } => {}
             }
             if let Phase::Retained { output, end } = &mut seek.phase {
                 work.try_charge(1);
-                if let Some(event) = output.next(&mut self.tracks) {
+                if let Some(event) = output.next(&mut self.run.tracks) {
                     return Ok(Step::Ready(event));
                 }
                 let end = *end;
-                self.seek = BudgetVec::new(&self.pool);
+                self.run.seek = BudgetVec::new(&self.session.pool);
                 return Ok(Step::End(end));
             }
             if matches!(seek.phase, Phase::Deliver(_)) {
                 work.try_charge(1);
-                let delivered = self.seek.pop();
-                self.seek = BudgetVec::new(&self.pool);
+                let delivered = self.run.seek.pop();
+                self.run.seek = BudgetVec::new(&self.session.pool);
                 let Some(Seeking {
                     phase: Phase::Deliver(packet),
                     ..
                 }) = delivered
                 else {
-                    return Err(Error::Invalid("MPEG-TS seek delivery"));
+                    return Err(Error::Internal("MPEG-TS seek delivery"));
                 };
                 return Ok(Step::Ready(Event::Packet(packet)));
             }
@@ -963,7 +881,7 @@ impl Reader {
             } else {
                 self.advance::<true, true>(work, cancel, |_| ())
             };
-            let seek = &mut self.seek.as_mut_slice()[0];
+            let seek = &mut self.run.seek.as_mut_slice()[0];
             if matches!(
                 step,
                 Ok(Step::Backpressure(_)) | Err(Error::Backpressure { .. })
@@ -971,32 +889,33 @@ impl Reader {
                 if seek.direct.is_some() {
                     // The checkpoint is optional storage. If it prevents the
                     // restart from progressing, release it and replay normally.
-                    let mut seeking = std::mem::replace(&mut self.seek, BudgetVec::new(&self.pool));
+                    let mut seeking =
+                        std::mem::replace(&mut self.run.seek, BudgetVec::new(&self.session.pool));
                     seeking.as_mut_slice()[0].direct = None;
                     if let Phase::Replay { skipped, .. } = &mut seeking.as_mut_slice()[0].phase {
                         *skipped = false;
                     }
                     let input = self.reset()?;
-                    self.seek = seeking;
+                    self.run.seek = seeking;
                     return Ok(Step::NeedInput(input));
                 }
                 let dropped_index = if let Phase::Scan(scan) = &mut seek.phase {
                     scan.index.take().is_some()
                 } else {
-                    self.seek_index.take().is_some()
+                    self.run.seek_index.take().is_some()
                 };
                 if dropped_index || seek.retain.take().is_some() {
-                    self.storage = None;
+                    self.run.storage = None;
                     continue;
                 }
             }
             let mut step = step?;
-            if let Some(mut direct) = self.seek.as_mut_slice()[0].direct.take() {
+            if let Some(mut direct) = self.run.seek.as_mut_slice()[0].direct.take() {
                 let result = direct.observe(self, &mut step);
-                self.seek.as_mut_slice()[0].direct = Some(direct);
+                self.run.seek.as_mut_slice()[0].direct = Some(direct);
                 result?;
             }
-            let seek = &mut self.seek.as_mut_slice()[0];
+            let seek = &mut self.run.seek.as_mut_slice()[0];
             match (&mut seek.phase, step) {
                 (Phase::Scan(scan), Step::Ready(Event::Packet(packet))) => {
                     if packet.track() == request.track
@@ -1007,7 +926,7 @@ impl Reader {
                         if let Some(index) = &mut scan.index {
                             index.packet(&packet);
                         }
-                        seek.probing = Some(packet_probe(packet, |time| {
+                        scan.probing = Some(packet_probe(packet, |time| {
                             scan.index.is_some() || time <= request.target
                         })?);
                     }
@@ -1017,7 +936,7 @@ impl Reader {
                         index.other(&event);
                     }
                     if let Some(retain) = &mut seek.retain
-                        && !retain.other(event, !self.tracks.is_empty())
+                        && !retain.other(event, !self.run.tracks.is_empty())
                     {
                         seek.retain = None;
                     }
@@ -1029,7 +948,7 @@ impl Reader {
                                 "MPEG-TS selected epoch has no eligible access unit at or before the target",
                             );
                         }
-                        let audio = self.tracks.as_slice().iter().any(|track| {
+                        let audio = self.run.tracks.as_slice().iter().any(|track| {
                             track.id() == request.track && seekable_audio(track.codec())
                         });
                         Error::Unsupported(if audio {
@@ -1039,15 +958,21 @@ impl Reader {
                         })
                     })?;
                     if let Some(retain) = seek.retain.take() {
-                        self.seek_index =
-                            scan.finish_index(&self.pool, request.track, seek.selected_epochs);
+                        self.run.seek_index = scan.finish_index(
+                            &self.session.pool,
+                            request.track,
+                            seek.selected_epochs,
+                        );
                         let scanned = self
+                            .run
                             .seek_entities
                             .as_deref()
                             .map_or(end.offset, |plan| plan.total);
                         let result = seek_result(request, landing, Some(scanned), retain.skipped);
-                        let tracks =
-                            std::mem::replace(&mut self.tracks, BudgetVec::new(&self.pool));
+                        let tracks = std::mem::replace(
+                            &mut self.run.tracks,
+                            BudgetVec::new(&self.session.pool),
+                        );
                         seek.phase = Phase::Retained {
                             output: retain.finish(result, tracks),
                             end,
@@ -1055,18 +980,18 @@ impl Reader {
                         continue;
                     }
                     let (source, caps) = self
+                        .run
                         .seek_entities
                         .as_deref()
-                        .map_or((self.source, self.caps), |plan| plan.first());
-                    let mut replay =
-                        match Self::new(&self.pool, source, caps, self.limits, self.window) {
-                            Err(Error::Backpressure { .. }) if scan.index.take().is_some() => {
-                                continue;
-                            }
-                            replay => replay?,
-                        };
+                        .map_or((self.run.source, self.run.caps), |plan| plan.first());
+                    let mut replay = match self.session.open(source, caps) {
+                        Err(Error::Backpressure { .. }) if scan.index.take().is_some() => {
+                            continue;
+                        }
+                        replay => replay?,
+                    };
                     replay.seek_index =
-                        scan.finish_index(&self.pool, request.track, seek.selected_epochs);
+                        scan.finish_index(&self.session.pool, request.track, seek.selected_epochs);
                     let direct = replay.seek_index.as_ref().and_then(|index| {
                         physical::Direct::new(index.physical.as_ref(), landing, source, caps)
                     });
@@ -1075,7 +1000,7 @@ impl Reader {
                     } else {
                         replay.request()?
                     };
-                    let scanned = if let Some(mut plan) = self.seek_entities.take() {
+                    let scanned = if let Some(mut plan) = self.run.seek_entities.take() {
                         plan.next = 1;
                         let total = plan.total;
                         replay.seek_entities = Some(plan);
@@ -1083,20 +1008,23 @@ impl Reader {
                     } else {
                         end.offset
                     };
-                    self.seek.as_mut_slice()[0].phase = Phase::Replay {
+                    self.run.seek.as_mut_slice()[0].phase = Phase::Replay {
                         landing,
                         scanned_bytes: Some(scanned),
                         skipped: direct.is_some() && landing.offset != 0,
+                        probing: None,
                     };
-                    self.seek.as_mut_slice()[0].direct = direct;
-                    std::mem::swap(&mut replay.packet_tracks, &mut self.packet_tracks);
-                    std::mem::swap(&mut replay.seek, &mut self.seek);
-                    *self = replay;
+                    self.run.seek.as_mut_slice()[0].direct = direct;
+                    std::mem::swap(&mut replay.seek, &mut self.run.seek);
+                    self.run = replay;
                     return Ok(Step::NeedInput(input));
                 }
                 (
                     Phase::Replay {
-                        landing, skipped, ..
+                        landing,
+                        skipped,
+                        probing,
+                        ..
                     },
                     Step::Ready(Event::Packet(packet)),
                 ) => {
@@ -1117,13 +1045,13 @@ impl Reader {
                     {
                         return Err(Error::SourceMismatch);
                     }
-                    seek.probing =
+                    *probing =
                         Some(packet_probe(packet, |_| true).map_err(|_| Error::SourceMismatch)?);
                 }
                 (Phase::Replay { .. }, Step::Ready(Event::Other(event))) => {
                     if matches!(&event, ReaderEvent::Source(source)
                         if seek.publishes_source(source.event()))
-                        || matches!(&event, ReaderEvent::VideoHeaders(packet)
+                        || matches!(&event, ReaderEvent::FramedObservation { kind: ObservationKind::VideoHeaders, source: packet }
                             if packet.track() == request.track
                                 && seek.selected_epochs == Some(packet.epochs()))
                     {
@@ -1137,7 +1065,7 @@ impl Reader {
                 // Delivery and retained output return before the reader steps, and the
                 // reader's own steps carry no seek receipt.
                 // Returning seek refusals inline measured +0.41% with index observation inlined.
-                _ => return crate::refuse(Error::Invalid("MPEG-TS reader step during seek")),
+                _ => return crate::refuse(Error::Internal("MPEG-TS reader step during seek")),
             }
         }
     }
@@ -1146,7 +1074,7 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PacketFormat, ReaderLimits};
+    use crate::{PacketFormat, ReaderConfig};
     use triergon_core::{Bytes, InputWindow};
 
     #[test]
@@ -1162,9 +1090,9 @@ mod tests {
             &pool,
             source,
             caps,
-            ReaderLimits {
+            ReaderConfig {
                 format: PacketFormat::Ts188,
-                ..ReaderLimits::default()
+                ..ReaderConfig::default()
             },
             4096,
         )
@@ -1184,7 +1112,7 @@ mod tests {
         let mut points = BudgetVec::new(&pool);
         points.try_reserve_exact(64).unwrap();
         let charge = Shared::<SeekIndex>::reserve(&pool).unwrap();
-        reader.seek_index = Some(Shared::new(
+        reader.run.seek_index = Some(Shared::new(
             SeekIndex {
                 track: TrackId(256),
                 epochs: None,
@@ -1197,7 +1125,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         for _ in 0..32 {
             reader.step(&mut WorkBudget::new(4096), &cancel).unwrap();
-            if reader.seek_index.is_none() {
+            if reader.run.seek_index.is_none() {
                 drop(occupied);
                 assert!(reader.healthy().is_ok());
                 return;

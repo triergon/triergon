@@ -8,7 +8,9 @@
 use std::path::PathBuf;
 use triergon_harness_protocol::test_report::skipped;
 
-use triergon_codec_hevc::{AccessUnitSplitter, DecodeError, Decoder, Row};
+use triergon_codec_hevc::{DecodeError, Decoder, Row};
+use triergon_framing::{compat::nal::AccessUnitSplitter, nal::Codec};
+use triergon_pixel::Plane;
 
 const QUICK: &[&str] = &[
     "AMP_B_Samsung_6.bit",
@@ -66,7 +68,7 @@ fn decode_all(data: &[u8]) -> (Vec<u8>, Vec<DecodeError>) {
             }
         }
     };
-    for au in AccessUnitSplitter::new(data) {
+    for au in AccessUnitSplitter::new(Codec::Hevc, data) {
         if let Err(e) = dec.send(au, None) {
             errs.push(e);
         }
@@ -77,9 +79,6 @@ fn decode_all(data: &[u8]) -> (Vec<u8>, Vec<DecodeError>) {
     (out, errs)
 }
 
-/// Reports a check that did not run on the test run's own standard error, where it shows
-/// although the test passes: the check's input is kept outside the repository. One write,
-/// so the line stays whole beside the test harness's output.
 #[test]
 fn conformance_vectors_match_ffmpeg() {
     let dir = vector_dir();
@@ -126,7 +125,7 @@ fn conformance_vectors_match_ffmpeg() {
             ));
         }
     }
-    eprintln!("ran {ran} vectors");
+    assert!(ran > 0, "no listed vector in {}", dir.display());
     assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
 }
 
@@ -142,18 +141,38 @@ fn plane_raw_matches_rows() {
     };
     let mut dec = Decoder::new();
     let mut checked = 0;
-    for au in AccessUnitSplitter::new(&data) {
+    for au in AccessUnitSplitter::new(Codec::Hevc, &data) {
         dec.send(au, None).unwrap();
         while let Some(p) = dec.receive() {
             for pl in &p.planes {
-                let (all, stride, off) = pl.raw();
+                let all = pl.view();
                 for y in 0..pl.height {
-                    match (pl.row(y), &all) {
-                        (Row::U8(r), Row::U8(a)) => {
-                            assert_eq!(r, &a[off + y * stride..off + y * stride + pl.width]);
+                    match (pl.row(y), all) {
+                        (
+                            Row::U8(r),
+                            Plane::U8 {
+                                data,
+                                stride,
+                                offset,
+                            },
+                        ) => {
+                            assert_eq!(
+                                r,
+                                &data[offset + y * stride..offset + y * stride + pl.width]
+                            );
                         }
-                        (Row::U16(r), Row::U16(a)) => {
-                            assert_eq!(r, &a[off + y * stride..off + y * stride + pl.width]);
+                        (
+                            Row::U16(r),
+                            Plane::U16 {
+                                data,
+                                stride,
+                                offset,
+                            },
+                        ) => {
+                            assert_eq!(
+                                r,
+                                &data[offset + y * stride..offset + y * stride + pl.width]
+                            );
                         }
                         _ => panic!("sample type mismatch"),
                     }

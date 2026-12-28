@@ -15,55 +15,38 @@ use triergon_raster::{
 };
 
 use super::CacheLimits;
-use super::cache::{Cache, CacheKey, Found, Kept, sizes};
+use super::cache::{Cache, CacheKey, Found};
+use super::kept::Kept;
 use super::outlines::{KeptOutline, Outlines};
 use super::placement::{GlyphDrawing, PlacedRun, Placer, Runs};
-use crate::{Karaoke, Rgba, charge};
+use crate::compat::libass::COUNTS;
+use crate::{Colours, Karaoke, charge};
 
-/// The work of a lookup: of a bitmap, and of a composite per glyph of its
-/// key; a hash and a comparison of a few words. A miss charges the drawing
-/// besides.
+/// Work per bitmap lookup or glyph in a composite key, before drawing.
 const LOOKUP_UNITS: usize = 1;
 
-/// A run composited: its fill, border and shadow, placed against the run's
-/// origin. Images show its bitmaps and are told apart by it, as libass's
-/// are by the composite's buffers.
-#[derive(Debug)]
-pub(super) struct Composited {
-    pub(super) fill: Option<Bitmap>,
-    pub(super) border: Option<Bitmap>,
-    pub(super) shadow: Option<Bitmap>,
-}
+/// The cached fill, border and shadow, relative to the current run's origin.
+pub(super) type Composited = [Option<Bitmap>; 3];
 
-/// One run of glyphs composited together, positioned in the frame.
 #[derive(Debug)]
 pub(super) struct Combined {
-    /// The colours, faded.
-    pub(super) colours: [Rgba; 4],
+    pub(super) colours: Colours,
     pub(super) effect: Option<Karaoke>,
-    /// The karaoke timing the run is drawn with
-    /// ([`PlacedRun::effect_timing`]): for `\kf` the frame column the fill
-    /// gives way at, for the other kinds the syllable's boundary.
+    /// The frame split for `\kf`, otherwise the syllable boundary.
     pub(super) effect_timing: i32,
-    /// The frame position the composite's bitmaps'
-    /// [`position`](Bitmap::position)s count from: the least origin of
-    /// the run's glyphs.
+    /// Bitmap positions are relative to the run's least glyph origin.
     pub(super) origin: Vector,
     pub(super) composite: Kept<Composited>,
 }
 
-/// What a bitmap is drawn from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum BitmapSource {
     /// A glyph's or drawing's outline, or the unit square of opaque boxes.
     Outline(KeptOutline),
-    /// The border stroked around a glyph's outline by a stroke: libass's
-    /// border outline, which is one outline for one glyph and stroke.
+    /// The outline and stroke identify a border.
     Border(KeptOutline, BorderStroke),
 }
 
-/// What identifies a bitmap: what it is drawn from and the quantised
-/// transform it is drawn under. Equal keys draw equal bitmaps.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct BitmapKey {
     source: BitmapSource,
@@ -82,17 +65,14 @@ impl CacheKey for BitmapKey {
     }
 }
 
-/// A bitmap kept, empty when it draws nothing, with the stroked border it
-/// was drawn from, which libass's bitmap key holds as long as the bitmap is
-/// kept.
+/// A bitmap keeps its stroked border outline alive.
 #[derive(Debug)]
 struct KeptBitmap {
     bitmap: Bitmap,
     _drawn_from: Option<KeptOutline>,
 }
 
-/// A bitmap the bitmap cache keeps, which stays in the cache, counted, as
-/// long as a run being drawn or a vector clip holds it.
+/// A glyph or clip bitmap that keeps its cache entry alive.
 #[derive(Clone, Debug)]
 pub(super) struct SharedBitmap(Kept<KeptBitmap>);
 
@@ -104,12 +84,8 @@ impl Deref for SharedBitmap {
     }
 }
 
-/// One glyph of a run's composite key: the keys of its fill and border
-/// bitmaps, each `None` when it draws nothing, and their origins in the
-/// run. libass's key holds the bitmaps themselves;
-/// their keys find the same composite, since an equal key draws an equal
-/// bitmap and the key holds the outlines it names, and they let the
-/// bitmaps leave the cache while the composite stays.
+/// Bitmap keys and origins within the composite. The keys keep outlines
+/// alive while allowing the bitmaps to leave their cache.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct GlyphRef {
     fill: Option<BitmapKey>,
@@ -118,16 +94,12 @@ struct GlyphRef {
     border_origin: Vector,
 }
 
-/// A run's composite key: its effects and every glyph's bitmaps and place
-/// in the run.
 #[derive(Debug)]
 struct RunKey {
     effects: EffectsKey,
     glyphs: BudgetVec<GlyphRef>,
 }
 
-/// A run's composite key as it is looked up, its glyphs in the painter's
-/// storage.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct RunView<'a> {
     effects: EffectsKey,
@@ -135,9 +107,7 @@ struct RunView<'a> {
 }
 
 impl RunKey {
-    /// The key of a run with `effects`, its glyphs taken from the storage
-    /// they were made in, which is left empty for the next run, and fitted
-    /// to them: a key keeps no more than it holds, as libass's does.
+    /// Adopts the glyph storage only when its capacity fits the kept key.
     fn taking(effects: EffectsKey, glyphs: &mut BudgetVec<GlyphRef>) -> Result<Self> {
         let budget = glyphs.budget().clone();
         let mut glyphs = std::mem::replace(glyphs, BudgetVec::new(&budget));
@@ -161,15 +131,6 @@ impl CacheKey for RunKey {
     }
 }
 
-#[cfg(test)]
-impl RunKey {
-    fn view_of(effects: EffectsKey, glyphs: &[GlyphRef]) -> RunView<'_> {
-        RunView { effects, glyphs }
-    }
-}
-
-/// A glyph's bitmaps while its run is drawn, held as libass's run holds
-/// them, with their keys.
 #[derive(Debug)]
 struct Drawn {
     bitmaps: GlyphBitmaps<SharedBitmap>,
@@ -177,17 +138,13 @@ struct Drawn {
     border: Option<BitmapKey>,
 }
 
-/// The renderer's drawing state: the rasterising context, the bitmaps and
-/// composites kept between frames, and the run being drawn.
 #[derive(Debug)]
 pub(super) struct Painter {
     raster: Raster,
     bitmaps: Bitmaps,
     composites: Cache<RunKey, Composited>,
-    /// The bitmaps of the run being drawn.
     drawn: BudgetVec<Drawn>,
-    /// Its composite key's glyphs, made in this storage for every run; they
-    /// move into the cache with a new composite.
+    /// Glyph keys move into the cache with a new composite.
     glyphs: BudgetVec<GlyphRef>,
 }
 
@@ -205,26 +162,19 @@ impl Painter {
         }
     }
 
-    /// Cuts the composites and then the bitmaps to their limits, as libass
-    /// does when a frame starts; nothing but the last frame's images may
-    /// hold them then.
+    /// At a frame boundary only the previous images hold cache entries.
     pub(super) fn cut(&mut self, limits: &CacheLimits) {
         self.composites.cut(limits.composite_bytes);
         self.bitmaps.cache.cut(limits.bitmap_bytes);
     }
 
-    /// Cuts both caches to their limits again once an event's images are
-    /// made: its composites and its vector clip are held by what shows them
-    /// or let go (see [`Cache::cut`]).
     pub(super) fn settle(&mut self) {
         self.composites.settle();
         self.bitmaps.cache.settle();
     }
 
-    /// The bitmap of `outline` under a plain matrix, placed on its own: a
-    /// vector clip, which libass draws through its bitmap cache too, and
-    /// holds while it clips. `None` when the matrix cannot be quantised; a
-    /// drawing that draws nothing gives a bitmap without pixels.
+    /// Draws a vector clip through the bitmap cache. Returns an empty bitmap
+    /// for an empty drawing and `None` for an invalid transform.
     pub(super) fn draw_shape(
         &mut self,
         outline: &KeptOutline,
@@ -234,17 +184,12 @@ impl Painter {
         let Some(at) = Quantized::standalone(&outline.shape, matrix) else {
             return Ok(None);
         };
-        let key = BitmapKey {
-            source: BitmapSource::Outline(outline.clone()),
-            transform: at.transform,
-        };
-        let raster = &mut self.raster;
+        let (raster, source) = (&mut self.raster, BitmapSource::Outline(outline.clone()));
         self.bitmaps
-            .get(raster, &key, &outline.shape, None, at, work)
-            .map(Some)
+            .get(raster, source, &outline.shape, None, at, work)
+            .map(|(bitmap, _)| Some(bitmap))
     }
 
-    /// Draws and combines an event's runs, in order, into `out`.
     pub(super) fn draw(
         &mut self,
         runs: &Runs,
@@ -282,19 +227,16 @@ impl Painter {
                 let request = glyph.request(frame);
                 leftmost_x = glyph.leftmost_x(&request, leftmost_x);
                 if let Some(drawn) = self.draw_glyph(&glyph, &request, outlines, &mut run, work)? {
-                    self.drawn.try_push(drawn).map_err(|e| e.error)?;
+                    self.drawn.try_push(drawn)?;
                 }
             }
             self.finish(placed, leftmost_x, frame, out, work)?;
-            // The run's glyph bitmaps are let go once it is composited.
             self.drawn.clear();
             self.bitmaps.cache.settle();
         }
         Ok(())
     }
 
-    /// Places one glyph in `run` and draws its fill and border through the
-    /// bitmap cache; `None` when it draws nothing.
     fn draw_glyph(
         &mut self,
         glyph: &GlyphDrawing<'_>,
@@ -327,7 +269,6 @@ impl Painter {
         }))
     }
 
-    /// Composites the run drawn, from the cache or anew.
     fn finish(
         &mut self,
         placed: &PlacedRun,
@@ -348,14 +289,12 @@ impl Painter {
         // The keys move to the composite's key: the glyphs' bitmaps are let
         // go once the run is composited.
         for glyph in drawn.iter_mut() {
-            glyphs
-                .try_push(GlyphRef {
-                    fill: glyph.fill.take(),
-                    border: glyph.border.take(),
-                    origin: glyph.bitmaps.origin().offset_from(origin),
-                    border_origin: glyph.bitmaps.border_origin().offset_from(origin),
-                })
-                .map_err(|e| e.error)?;
+            glyphs.try_push(GlyphRef {
+                fill: glyph.fill.take(),
+                border: glyph.border.take(),
+                origin: glyph.bitmaps.origin().offset_from(origin),
+                border_origin: glyph.bitmaps.border_origin().offset_from(origin),
+            })?;
         }
         let effects = placed.effects.key(frame);
         let view = RunView {
@@ -366,19 +305,15 @@ impl Painter {
             composite
         } else {
             let bitmaps = drawn.iter().map(|d| &d.bitmaps);
-            let composite =
-                Composite::new(&mut self.raster, &placed.effects, frame, bitmaps, work)?;
-            let parts = [&composite.fill, &composite.border, &composite.shadow];
-            let size = sizes::composite(
-                drawn.len(),
-                parts.iter().copied().flatten().map(pixels).sum(),
-            );
+            let Composite {
+                fill,
+                border,
+                shadow,
+                ..
+            } = Composite::new(&mut self.raster, &placed.effects, frame, bitmaps, work)?;
+            let composite = [fill, border, shadow];
+            let size = COUNTS.composite(drawn.len(), composite.iter().flatten().map(pixels).sum());
             let key = RunKey::taking(effects, &mut self.glyphs)?;
-            let composite = Composited {
-                fill: composite.fill,
-                border: composite.border,
-                shadow: composite.shadow,
-            };
             self.composites.insert(key, composite, size)?
         };
         out.try_push(Combined {
@@ -387,14 +322,11 @@ impl Painter {
             effect_timing,
             origin,
             composite,
-        })
-        .map_err(|e| e.error)?;
+        })?;
         Ok(())
     }
 }
 
-/// A glyph's bitmaps from the bitmap cache, drawn and kept on a miss; the
-/// keys of its fill and border as they are found.
 struct CachedBitmaps<'a> {
     bitmaps: &'a mut Bitmaps,
     outlines: &'a mut Outlines,
@@ -413,13 +345,11 @@ impl GlyphSource for CachedBitmaps<'_> {
         at: Quantized,
         work: &mut WorkBudget,
     ) -> Result<Option<PlacedBitmap<SharedBitmap>>> {
-        let key = BitmapKey {
-            source: BitmapSource::Outline(self.glyph.clone()),
-            transform: at.transform,
-        };
-        let found = self.bitmaps.drawn(raster, &key, shape, None, at, work)?;
-        self.fill = found.is_some().then_some(key);
-        Ok(found)
+        let source = BitmapSource::Outline(self.glyph.clone());
+        let drawn = self.bitmaps.drawn(raster, source, shape, None, at, work)?;
+        let (bitmap, key) = drawn.unzip();
+        self.fill = key;
+        Ok(bitmap)
     }
 
     fn opaque_box(
@@ -433,14 +363,12 @@ impl GlyphSource for CachedBitmaps<'_> {
         let Some(at) = at else {
             return Ok(None);
         };
-        let key = BitmapKey {
-            source: BitmapSource::Outline(unit_box.clone()),
-            transform: at.transform,
-        };
+        let source = BitmapSource::Outline(unit_box.clone());
         let shape = &unit_box.shape;
-        let found = self.bitmaps.drawn(raster, &key, shape, None, at, work)?;
-        self.border = found.is_some().then_some(key);
-        Ok(found)
+        let drawn = self.bitmaps.drawn(raster, source, shape, None, at, work)?;
+        let (bitmap, key) = drawn.unzip();
+        self.border = key;
+        Ok(bitmap)
     }
 
     fn border(
@@ -457,20 +385,17 @@ impl GlyphSource for CachedBitmaps<'_> {
         let Some(at) = placed.place(&border.shape) else {
             return Ok(None);
         };
-        let key = BitmapKey {
-            source: BitmapSource::Border(self.glyph.clone(), stroke),
-            transform: at.transform,
-        };
+        let source = BitmapSource::Border(self.glyph.clone(), stroke);
         let shape = &border.shape;
-        let found = self
+        let drawn = self
             .bitmaps
-            .drawn(raster, &key, shape, Some(&border), at, work)?;
-        self.border = found.is_some().then_some(key);
-        Ok(found)
+            .drawn(raster, source, shape, Some(&border), at, work)?;
+        let (bitmap, key) = drawn.unzip();
+        self.border = key;
+        Ok(bitmap)
     }
 }
 
-/// The glyph and clip bitmaps kept between frames, by their keys.
 #[derive(Debug)]
 struct Bitmaps {
     budget: Budget,
@@ -478,21 +403,23 @@ struct Bitmaps {
 }
 
 impl Bitmaps {
-    /// The bitmap of `shape` under `key`, placed at `at`: from the cache, or
-    /// drawn and kept with `drawn_from` under a copy of `key`. A shape that
-    /// draws nothing gives a bitmap without pixels, which is kept too, as
-    /// libass keeps it.
+    /// The placed bitmap of `source` and its key. Empty rasters have a cache
+    /// entry too.
     fn get(
         &mut self,
         raster: &mut Raster,
-        key: &BitmapKey,
+        source: BitmapSource,
         shape: &Shape,
         drawn_from: Option<&KeptOutline>,
         at: Quantized,
         work: &mut WorkBudget,
-    ) -> Result<PlacedBitmap<SharedBitmap>> {
+    ) -> Result<(PlacedBitmap<SharedBitmap>, BitmapKey)> {
         charge(work, LOOKUP_UNITS)?;
-        let kept = if let Some(Found::Value(kept)) = self.cache.get(key) {
+        let key = BitmapKey {
+            source,
+            transform: at.transform,
+        };
+        let kept = if let Some(Found::Value(kept)) = self.cache.get(&key) {
             kept
         } else {
             let bitmap = match raster.draw(shape, &at.transform, work)? {
@@ -506,36 +433,35 @@ impl Bitmaps {
                 .segments()
                 .len()
                 .saturating_add(second.segments().len());
-            let size = sizes::bitmap(pixels(&bitmap), points, segments);
+            let size = COUNTS.bitmap(pixels(&bitmap), points, segments);
             let kept = KeptBitmap {
                 bitmap,
                 _drawn_from: drawn_from.cloned(),
             };
             self.cache.insert(key.clone(), kept, size)?
         };
-        Ok(PlacedBitmap {
+        let placed = PlacedBitmap {
             bitmap: SharedBitmap(kept),
             origin: at.position,
-        })
+        };
+        Ok((placed, key))
     }
 
-    /// [`Bitmaps::get`] for a glyph, whose bitmaps are never empty: `None`
-    /// when it draws nothing.
+    /// A glyph with no covered pixels contributes no bitmap.
     fn drawn(
         &mut self,
         raster: &mut Raster,
-        key: &BitmapKey,
+        source: BitmapSource,
         shape: &Shape,
         drawn_from: Option<&KeptOutline>,
         at: Quantized,
         work: &mut WorkBudget,
-    ) -> Result<Option<PlacedBitmap<SharedBitmap>>> {
-        let found = self.get(raster, key, shape, drawn_from, at, work)?;
-        Ok((found.bitmap.width() != 0).then_some(found))
+    ) -> Result<Option<(PlacedBitmap<SharedBitmap>, BitmapKey)>> {
+        let found = self.get(raster, source, shape, drawn_from, at, work)?;
+        Ok((found.0.bitmap.width() != 0).then_some(found))
     }
 }
 
-/// The bytes libass counts for a bitmap's pixels: its stride times its height.
 fn pixels(bitmap: &Bitmap) -> usize {
     bitmap.stride().saturating_mul(bitmap.height())
 }
@@ -546,7 +472,7 @@ mod tests {
     use triergon_raster::Vector;
     use triergon_raster::compat::libass::{Border, Effects, FrameScale, Shadow};
 
-    use super::{CacheKey, EffectsKey, GlyphRef, RunKey};
+    use super::{CacheKey, EffectsKey, GlyphRef, RunKey, RunView};
 
     fn glyph(border_origin: i32) -> GlyphRef {
         GlyphRef {
@@ -598,7 +524,10 @@ mod tests {
             },
         ];
         let glyphs = [glyph(0)];
-        let key = |effects: &Effects, glyphs| RunKey::view_of(effects.key(&frame), glyphs);
+        let key = |effects: &Effects, glyphs| RunView {
+            effects: effects.key(&frame),
+            glyphs,
+        };
         for variant in &variants {
             assert!(!RunKey::same(&key(&plain, &glyphs), &key(variant, &glyphs)));
         }

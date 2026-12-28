@@ -1,4 +1,5 @@
 //! Identifies canonical DTS core frames in a descriptor-free private PES.
+use super::SpanCursor;
 use super::Track;
 use crate::pes::{Pes, stream_id};
 use crate::psi::stream_type;
@@ -70,16 +71,14 @@ impl Phase {
 /// One initial PES only: at most two 16 KiB frames, with no sync search or allocation.
 /// The caller retains the PES across yields.
 pub(super) struct Probe {
-    span: usize,
-    offset: usize,
+    cursor: SpanCursor,
     phase: Phase,
 }
 
 impl Default for Probe {
     fn default() -> Self {
         Self {
-            span: 0,
-            offset: 0,
+            cursor: SpanCursor::default(),
             phase: Phase::header(None),
         }
     }
@@ -94,32 +93,27 @@ impl Probe {
             return self.finish(Verdict::Refused);
         }
         loop {
-            let Some(span) = pes.spans().get(self.span) else {
+            let Some(span) = pes.spans().get(self.cursor.span) else {
                 return if work.try_charge(1) {
                     self.finish(Verdict::Refused)
                 } else {
                     None
                 };
             };
-            let payload = &span.as_ref()[self.offset..];
-            if payload.is_empty() {
+            let payload = span.as_ref();
+            if self.cursor.offset == payload.len() {
                 if !work.try_charge(1) {
                     return None;
                 }
-                self.span += 1;
-                self.offset = 0;
+                self.cursor.next_span();
                 continue;
             }
             match &mut self.phase {
                 Phase::Header { bytes, used, first } => {
-                    let count =
-                        work.take((HEADER_BYTES - *used).min(payload.len()) as u64) as usize;
-                    if count == 0 {
-                        return None;
-                    }
-                    bytes[*used..*used + count].copy_from_slice(&payload[..count]);
-                    self.offset += count;
-                    *used += count;
+                    let part = self.cursor.take(payload, HEADER_BYTES - *used, work)?;
+                    bytes[*used..*used + part.len()].copy_from_slice(part);
+                    self.cursor.offset += part.len();
+                    *used += part.len();
                     if *used != HEADER_BYTES {
                         continue;
                     }
@@ -146,12 +140,9 @@ impl Probe {
                 }
                 Phase::Body { remaining, next } => {
                     // Charge the validated span without reading the opaque frame body.
-                    let count = work.take((*remaining).min(payload.len()) as u64) as usize;
-                    if count == 0 {
-                        return None;
-                    }
-                    self.offset += count;
-                    *remaining -= count;
+                    let part = self.cursor.take(payload, *remaining, work)?;
+                    self.cursor.offset += part.len();
+                    *remaining -= part.len();
                     if *remaining != 0 {
                         continue;
                     }

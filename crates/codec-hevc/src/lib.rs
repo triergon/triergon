@@ -35,8 +35,7 @@ mod tables;
 mod transform;
 
 pub use decoder::{Decoder, Limits};
-pub use nal::AccessUnitSplitter;
-pub use output::{ColourDescription, Picture, Plane, Row};
 pub use triergon_codec::{Budget, DecodeError, Error};
+pub use triergon_pixel::{ColourDescription, Picture, PlaneRef, Row};
 
 pub(crate) type Result<T> = core::result::Result<T, DecodeError>;

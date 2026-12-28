@@ -3,7 +3,7 @@ use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom};
 use std::mem::discriminant;
 use triergon::{
     AnyReader, Budget, ContainerReader, Error, Probed, SourceCapabilities, SourceFormat, SourceId,
-    open_blocking, open_sequential, probe, probe_whole,
+    open, open_seekable, probe, probe_whole,
 };
 
 /// Short reads with an interruption before each one. At the end the source
@@ -104,14 +104,14 @@ fn check_openers(
             let mut source = Fragmented::new(bytes, chunk, end_error);
             let opened = if seekable {
                 source.data.set_position(2);
-                open_blocking(&mut source, &pool).map(|r| {
+                open_seekable(&mut source, &pool).map(|r| {
                     assert_eq!(r.reader().capabilities(), caps);
                     let kind = discriminant(r.reader());
                     assert_eq!(r.into_inner().data.position(), 0);
                     kind
                 })
             } else {
-                open_sequential(&mut source, &pool).map(|r| {
+                open(&mut source, &pool).map(|r| {
                     assert_eq!(r.reader().capabilities(), caps);
                     let kind = discriminant(r.reader());
                     let mut replay = r.into_inner();
@@ -203,6 +203,26 @@ fn a_transport_stream_that_ends_before_its_third_sync_is_selected_by_two() {
 }
 
 #[test]
+#[cfg(feature = "mpegts")]
+fn displaced_transport_opens_and_replays_with_either_adapter() {
+    let mut capture = [0x21; 580];
+    for at in [128, 316, 504] {
+        capture[at] = 0x47;
+    }
+    assert_eq!(probe(&capture), Probed::Format(SourceFormat::Ts));
+    check_openers(&capture[..377], Some(SourceFormat::Ts), 377, None);
+    assert_eq!(probe_whole(&capture[..316]), None);
+    for len in [580, 377] {
+        let pool = Budget::new(1 << 20).unwrap();
+        let mut seq = Fragmented::new(&capture[..len], 7, None);
+        let mut replay = open(&mut seq, &pool).unwrap().into_inner();
+        let mut bytes = Vec::new();
+        replay.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, capture[..len]);
+    }
+}
+
+#[test]
 fn short_eof_and_transport_errors_remain_distinct() {
     let pool = Budget::new(1 << 20).unwrap();
     for bytes in [&b""[..], b"\x1a\x45\xdf", b"OggS", b"ID3"] {
@@ -212,8 +232,8 @@ fn short_eof_and_transport_errors_remain_distinct() {
             (ErrorKind::UnexpectedEof, Error::Truncated),
         ] {
             let mut source = Fragmented::new(bytes, 1, Some(kind));
-            assert_eq!(open_sequential(&mut source, &pool).err(), Some(error));
-            assert_eq!(open_blocking(&mut source, &pool).err(), Some(error));
+            assert_eq!(open(&mut source, &pool).err(), Some(error));
+            assert_eq!(open_seekable(&mut source, &pool).err(), Some(error));
         }
     }
 }
@@ -225,7 +245,7 @@ fn disabled_transport_reader_is_refused_at_the_signature_without_replay_storage(
     let bytes = [0x47; 377];
     let source = Fragmented::new(&bytes, 1, Some(ErrorKind::WouldBlock));
     assert_eq!(
-        open_sequential(source, &pool).err(),
+        open(source, &pool).err(),
         Some(Error::Unsupported("reader feature not enabled"))
     );
 }
@@ -279,7 +299,7 @@ fn last_probe_byte_confirms_late_mpeg_audio_and_replay_releases_its_charge() {
     );
     let pool = Budget::new(1 << 20).unwrap();
     let mut input = Fragmented::new(&bytes, 1, Some(ErrorKind::WouldBlock));
-    let mut replay = open_sequential(&mut input, &pool).unwrap().into_inner();
+    let mut replay = open(&mut input, &pool).unwrap().into_inner();
     let base = Budget::control_storage_bytes();
     assert_eq!(pool.used() - base, LIMIT);
     let mut copy = vec![0; bytes.len()];
@@ -292,7 +312,7 @@ fn last_probe_byte_confirms_late_mpeg_audio_and_replay_releases_its_charge() {
     drop(replay);
     let mut seekable = Fragmented::new(&bytes, 7, Some(ErrorKind::WouldBlock));
     assert!(matches!(
-        open_blocking(&mut seekable, &pool).unwrap().reader(),
+        open_seekable(&mut seekable, &pool).unwrap().reader(),
         AnyReader::MpegAudio(_)
     ));
     assert_eq!(seekable.read_bytes, LIMIT);
@@ -301,12 +321,12 @@ fn last_probe_byte_confirms_late_mpeg_audio_and_replay_releases_its_charge() {
     // Moving the third header one byte outside the bound must prevent selection.
     bytes.insert(0, 0);
     assert_eq!(
-        open_sequential(bytes.as_slice(), &pool).err(),
+        open(bytes.as_slice(), &pool).err(),
         Some(Error::Unsupported("source format not recognised"))
     );
     let small = Budget::new(base + 512).unwrap();
     assert!(matches!(
-        open_blocking(Cursor::new(bytes), &small),
+        open_seekable(Cursor::new(bytes), &small),
         Err(Error::Limit { .. })
     ));
     assert_eq!(small.used(), base);
@@ -328,13 +348,13 @@ fn sequential_budget_pressure_leaves_the_pipe_at_the_signature() {
         for available in [0, 32768] {
             let held = pool.reserve(pool.available() - available).unwrap();
             assert!(matches!(
-                open_sequential(&mut pipe, &pool),
+                open(&mut pipe, &pool),
                 Err(Error::Backpressure { .. })
             ));
             assert_eq!(pipe.len(), input.len());
             drop(held);
         }
-        let opened = open_sequential(&mut pipe, &pool).unwrap();
+        let opened = open(&mut pipe, &pool).unwrap();
         assert!(matches!(
             (opened.reader(), expected),
             (AnyReader::Flac(_), SourceFormat::Flac)
@@ -358,7 +378,7 @@ fn seekable_elementary_probe_fits_a_single_window_in_the_pool() {
     }
     let mut file = Cursor::new(bytes);
     for _ in 0..2 {
-        let opened = open_blocking(&mut file, &pool).unwrap();
+        let opened = open_seekable(&mut file, &pool).unwrap();
         assert!(matches!(opened.reader(), AnyReader::MpegAudio(_)));
         assert_eq!(opened.into_inner().position(), 0);
         assert_eq!(pool.used(), base);
@@ -378,7 +398,7 @@ fn seekable_probe_uses_reported_length_only_to_size_the_read() {
     for (length, request) in [(0, 4096), (4097, 1), (9000, 4904), (u64::MAX, 61440)] {
         let mut file = Fragmented::new(&bytes, 113, None);
         file.reported_length = Some(length);
-        let opened = open_blocking(&mut file, &pool).unwrap();
+        let opened = open_seekable(&mut file, &pool).unwrap();
         assert!(matches!(opened.reader(), AnyReader::MpegAudio(_)));
         let file = opened.into_inner();
         assert_eq!(file.data.position(), 0);
@@ -395,13 +415,13 @@ fn seekable_probe_uses_reported_length_only_to_size_the_read() {
     let mut short = Fragmented::new(&bytes[..7837], 113, None);
     short.reported_length = Some(9000);
     assert_eq!(
-        open_blocking(&mut short, &pool).err(),
+        open_seekable(&mut short, &pool).err(),
         Some(Error::Unsupported("source format not recognised"))
     );
     assert_eq!(short.data.position(), 0);
 
     let mut pipe = Fragmented::new(&bytes, 113, None);
-    let opened = open_sequential(&mut pipe, &pool).unwrap();
+    let opened = open(&mut pipe, &pool).unwrap();
     assert!(matches!(opened.reader(), AnyReader::MpegAudio(_)));
     drop(opened);
     assert_eq!(pipe.request_at_4k, Some(4096));

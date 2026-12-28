@@ -9,9 +9,11 @@
 //!
 //! Nothing is kept for the length of the source: a `moof` and its indexes are released
 //! once their samples have been delivered.
-use super::{Output, Read, Reader, ReaderEvent, ReaderLimits, Reading, Track, take_earliest};
+use super::{
+    Output, Read, Reader, ReaderEvent, ReaderLimits, Reading, Track, fill_heads, take_earliest,
+};
 use crate::boxes::{BoxEvent, BoxHeader, BoxReader};
-use crate::fragment::Trex;
+use crate::fragment::{SampleSizePolicy, Trex};
 use crate::open::{MoofWalk, fragment_defaults};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::Event as Neutral;
@@ -47,7 +49,7 @@ enum At {
         reader: BoxReader,
         root: Root,
     },
-    /// The source has ended; a sample still indexed has no media.
+    /// The source has ended; check whether any samples still need media.
     Ending,
     End,
 }
@@ -70,13 +72,28 @@ fn passed(header: BoxHeader) -> Output {
     Step::Ready(Neutral::Other(ReaderEvent::Box(header)))
 }
 
-/// Whether `sample` lies after the media box `media`, in a box still to come. A sample
-/// without bytes at the box's last offset belongs to the box.
+/// Whether the sample has bytes in a later box. Empty samples need no media bytes.
 fn follows(media: &BoxHeader, sample: &crate::Sample) -> Result<bool> {
     let range = &sample.range;
     Ok(media
         .end()?
-        .is_some_and(|end| range.start > end || (range.start == end && range.end != end)))
+        .is_some_and(|end| !range.is_empty() && range.start >= end))
+}
+
+#[inline(always)]
+fn discard_finite(
+    input: &mut InputCursor,
+    bytes: u64,
+    work: &mut WorkBudget,
+    cancel: &AtomicBool,
+) -> Result<Option<Output>> {
+    let most = usize::try_from(bytes).unwrap_or(usize::MAX);
+    match input.read_discard(most, work, cancel)? {
+        Step::Ready(_) => Ok(None),
+        Step::Yield => Ok(Some(Step::Yield)),
+        Step::NeedInput(request) => Ok(Some(Step::NeedInput(request))),
+        Step::End(_) => Err(Error::Truncated),
+    }
 }
 
 impl Forward {
@@ -91,8 +108,7 @@ impl Forward {
 
     /// One bounded step: a packet, a root box that was passed, a request or the end;
     /// `None` to step again.
-    // Out of line, so that the reader's step keeps the code it has for a source with
-    // random access.
+    // Inlining forward delivery with shared payload calls adds 1.425% on an MP4 subtitle read.
     #[inline(never)]
     pub(super) fn poll(
         &mut self,
@@ -109,10 +125,8 @@ impl Forward {
                 let mut current = if let Some(current) = reading.take() {
                     current
                 } else {
-                    for track in tracks.iter_mut() {
-                        if !track.fill(work)? {
-                            return Ok(Some(Step::Yield));
-                        }
+                    if !fill_heads(tracks, work)? {
+                        return Ok(Some(Step::Yield));
                     }
                     let Some((track, sample)) = take_earliest(tracks) else {
                         self.at = At::Rest(media);
@@ -145,29 +159,9 @@ impl Forward {
                 let step = if gap == 0 {
                     Reader::read_payload(input, &mut current, work, cancel)
                 } else {
-                    let most = usize::try_from(gap).unwrap_or(usize::MAX);
-                    input.read_discard(most, work, cancel).and_then(|step| {
-                        Ok(Read::Pending(match step {
-                            Step::Ready(_) => None,
-                            Step::Yield => Some(Step::Yield),
-                            Step::NeedInput(request) => Some(Step::NeedInput(request)),
-                            Step::End(_) => return Err(Error::Truncated),
-                        }))
-                    })
+                    discard_finite(input, gap, work, cancel).map(Read::Pending)
                 };
-                match step {
-                    Ok(Read::Payload(payload)) => {
-                        Reader::finish_packet(tracks, current, payload).map(Some)
-                    }
-                    Ok(Read::Pending(output)) => {
-                        *reading = Some(current);
-                        Ok(output)
-                    }
-                    Err(error) => {
-                        *reading = Some(current);
-                        Err(error)
-                    }
-                }
+                Reader::complete_read(reading, tracks, current, step)
             }
             At::Rest(media) => {
                 let mut media = *media;
@@ -187,13 +181,7 @@ impl Forward {
                 };
                 let left = end.saturating_sub(input.position());
                 if left != 0 {
-                    let most = usize::try_from(left).unwrap_or(usize::MAX);
-                    return Ok(match input.read_discard(most, work, cancel)? {
-                        Step::Ready(_) => None,
-                        Step::Yield => Some(Step::Yield),
-                        Step::NeedInput(request) => Some(Step::NeedInput(request)),
-                        Step::End(_) => return Err(Error::Truncated),
-                    });
+                    return discard_finite(input, left, work, cancel);
                 }
                 if !work.try_charge(1) {
                     return Ok(Some(Step::Yield));
@@ -216,7 +204,7 @@ impl Forward {
                     }
                     Step::Ready(BoxEvent::Header(header)) => {
                         *root = Root::Announced(header);
-                        Step::Yield
+                        return Ok(None);
                     }
                     Step::Ready(BoxEvent::Metadata(moof)) => {
                         for track in tracks.iter_mut() {
@@ -242,31 +230,54 @@ impl Forward {
                         _ => reader.skip(input)?,
                     }
                     *root = Root::Next;
-                    Ok(Some(Step::Yield))
+                    Ok(None)
                 }
                 Root::Moof(walk) => {
+                    if let Some(at) = walk.publishing_track() {
+                        let track = &tracks[at];
+                        if track.source.fragments.len() - track.fragment >= limits.open.fragments {
+                            return Err(Error::Policy("undelivered fragments per track"));
+                        }
+                    }
                     let trex = self.trex.as_slice();
                     if walk.poll(
                         tracks,
                         |id| fragment_defaults(trex, id),
                         input.budget(),
                         limits.open.format,
-                        false,
+                        SampleSizePolicy::AllowEmpty,
                         work,
                     )? {
                         *root = Root::Next;
                     }
-                    Ok(Some(Step::Yield))
+                    Ok((work.remaining() == 0).then_some(Step::Yield))
                 }
             },
             At::Ending => {
-                for track in tracks.iter_mut() {
-                    if !track.fill(work)? {
+                if !fill_heads(tracks, work)? {
+                    return Ok(Some(Step::Yield));
+                }
+                if let Some((track, sample)) = take_earliest(tracks) {
+                    if !sample.range.is_empty() {
+                        return Err(self.at_source_end(&sample, input.position()));
+                    }
+                    if !work.try_charge(1) {
+                        tracks[track].head = Some(sample);
                         return Ok(Some(Step::Yield));
                     }
-                }
-                if let Some((_, sample)) = take_earliest(tracks) {
-                    return Err(self.unreached(&sample));
+                    let payload = match triergon_core::Bytes::copy_from_slice(input.budget(), &[]) {
+                        Ok(payload) => payload,
+                        Err(error) => {
+                            tracks[track].head = Some(sample);
+                            return Err(error);
+                        }
+                    };
+                    let reading = Reading {
+                        track,
+                        sample,
+                        buffer: None,
+                    };
+                    return Reader::finish_packet(tracks, reading, payload).map(Some);
                 }
                 self.at = At::End;
                 Ok(None)
@@ -288,8 +299,17 @@ impl Forward {
         }
     }
 
-    /// Checks that `sample` lies in the media box `media` and that its bytes are still to
-    /// come at `position`.
+    #[cold]
+    #[inline(never)]
+    fn at_source_end(&self, sample: &crate::Sample, position: u64) -> Error {
+        if sample.range.start >= position {
+            Error::Truncated
+        } else {
+            self.unreached(sample)
+        }
+    }
+
+    /// Checks that a nonempty sample lies in the media box and its bytes are still to come.
     fn reachable(
         &self,
         media: &BoxHeader,
@@ -297,6 +317,9 @@ impl Forward {
         position: u64,
         limits: &ReaderLimits,
     ) -> Result<()> {
+        if sample.range.is_empty() {
+            return Ok(());
+        }
         let start = media
             .start
             .checked_add(u64::from(media.header_size))
@@ -305,7 +328,8 @@ impl Forward {
             return Err(self.unreached(sample));
         }
         sample.require_within(start..media.end()?.unwrap_or(u64::MAX))?;
-        if limits.payload_length(sample)? != 0 && sample.range.start < position {
+        limits.payload_length(sample)?;
+        if sample.range.start < position {
             return Err(BEHIND);
         }
         Ok(())

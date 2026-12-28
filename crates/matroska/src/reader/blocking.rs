@@ -2,15 +2,45 @@ use super::*;
 use crate::reader::input_feeder::{FeedStep, InputFeeder};
 use crate::storage::PayloadOwnership;
 use std::io::{Cursor, Read, Seek};
-use triergon_core::{InputCursor, OwnedInputBytes};
+use triergon_core::OwnedInputBytes;
+use triergon_core::container::{
+    SeekReceipt as ContainerSeekReceipt, SeekRequest as ContainerSeekRequest,
+};
 
 type Reposition<R> = fn(&mut R, u64) -> std::io::Result<u64>;
-type Position<R> =
-    fn(&mut InputFeeder<R>, &mut InputCursor, &InputRequest, &AtomicBool) -> Result<()>;
-/// How a seekable source repositions and resynchronizes its cursor.
-type Seeking<R> = (Reposition<R>, Position<R>);
 
-type OpenOwned<R> = fn(R, Limits, &Budget, PayloadOwnership) -> Result<BlockingReader<R>>;
+#[derive(Debug)]
+struct Seeking<R> {
+    reposition: Reposition<R>,
+    events: Option<Box<SeekEvents>>,
+}
+
+#[derive(Debug)]
+struct SeekEvents {
+    slots: BudgetVec<Option<crate::ReaderEvent>>,
+    head: usize,
+    _charge: triergon_core::Reservation,
+}
+
+impl SeekEvents {
+    fn reserve_next(&mut self) -> Result<()> {
+        if self.slots.len() == self.slots.capacity() && self.head != 0 {
+            self.slots.as_mut_slice().rotate_left(self.head);
+            self.slots.truncate(self.slots.len() - self.head);
+            self.head = 0;
+        }
+        self.slots.try_reserve(1)
+    }
+}
+
+type OpenOwned<R> = fn(BlockingSource<R>, Limits, Option<&Budget>) -> Result<BlockingReader<R>>;
+
+#[derive(Clone, Copy, Debug)]
+enum Access<R: Read> {
+    Sequential,
+    Seekable(Reposition<R>),
+    Owned(OpenOwned<R>),
+}
 
 /// Source access and payload ownership for a [BlockingReader].
 ///
@@ -19,9 +49,9 @@ type OpenOwned<R> = fn(R, Limits, &Budget, PayloadOwnership) -> Result<BlockingR
 #[derive(Debug)]
 pub struct BlockingSource<R: Read> {
     source: R,
-    seek: Option<Seeking<R>>,
-    owned: Option<OpenOwned<R>>,
+    access: Access<R>,
     payload: PayloadOwnership,
+    additions: Additions,
 }
 
 impl<R: Read> BlockingSource<R> {
@@ -29,9 +59,9 @@ impl<R: Read> BlockingSource<R> {
     pub fn stream(source: R) -> Self {
         Self {
             source,
-            seek: None,
-            owned: None,
+            access: Access::Sequential,
             payload: PayloadOwnership::OwnedExact,
+            additions: Additions::DECLARED,
         }
     }
 
@@ -42,26 +72,35 @@ impl<R: Read> BlockingSource<R> {
         self.payload = payload;
         self
     }
+
+    pub(crate) fn with_additions(mut self, additions: Additions) -> Self {
+        self.additions = additions;
+        self
+    }
+
+    fn options(&self, random_access: bool, limits: Limits) -> ReaderOptions {
+        ReaderOptions::new(capabilities(random_access), limits, WINDOW)
+            .with_payload_ownership(self.payload)
+            .with_additions(self.additions)
+    }
 }
 
 impl<R: Read + Seek> From<R> for BlockingSource<R> {
     fn from(source: R) -> Self {
         Self {
-            seek: Some(BlockingReader::<R>::SEEK),
+            access: Access::Seekable(BlockingReader::<R>::SEEK),
             ..Self::stream(source)
         }
     }
 }
 
 impl BlockingSource<Cursor<OwnedInputBytes>> {
-    /// Read charged, immutable input without copying its windows. Opening
-    /// returns [Error::ForeignPool] if the input uses another pool.
+    /// Read charged, immutable input without copying its windows. An explicitly
+    /// supplied pool must match the input's pool.
     pub fn owned(source: OwnedInputBytes) -> Self {
         Self {
-            owned: Some(|source, limits, pool, payload| {
-                BlockingReader::open_owned(source, limits, pool, payload, false)
-            }),
-            ..Self::from(Cursor::new(source))
+            access: Access::Owned(BlockingReader::open_owned),
+            ..Self::stream(Cursor::new(source))
         }
     }
 }
@@ -71,8 +110,8 @@ const SOURCE: SourceId = SourceId(1);
 /// Input window and per-step work of a blocking reader.
 const WINDOW: usize = 8192;
 const WORK: u64 = 8192;
-/// Blocking adapter over the same retained typed jobs. It adds only std I/O
-/// supply; it does not own a second input cursor, parser, clock or pool.
+/// Read Matroska packets from a blocking I/O source using the push reader's
+/// parser, clock and storage pool.
 #[derive(Debug)]
 pub struct BlockingReader<R: Read> {
     reader: Reader,
@@ -80,91 +119,36 @@ pub struct BlockingReader<R: Read> {
     seek: Option<Seeking<R>>,
 }
 
-/// Seek for playback with audio selected by whole block in the prefix
-/// recovered for subtitles. Packet timing and the video landing stay in the
-/// normal reader's source clock.
-pub fn at_block_start<R: Read>(
-    reader: &mut BlockingReader<R>,
-    track: usize,
-    requested_ns: i64,
-    cancel: &AtomicBool,
-) -> Result<SeekReceipt> {
-    reader.seek(
-        SeekRequest {
-            track,
-            requested_ns,
-            playback_preroll: true,
-        },
-        RecoveryAudio::BlockStart,
-        cancel,
-    )
-}
-
-/// Whether the seek trace includes initial padding after reopening at the start.
-#[cfg(feature = "reference-trace")]
-pub fn seek_initial_trim<R: Read>(
-    reader: &BlockingReader<R>,
-    track: usize,
-    landing: &SeekReceipt,
-) -> Result<bool> {
-    if !landing.replays_from_start {
-        return Ok(false);
-    }
-    let tracks = reader.tracks();
-    let video = tracks
-        .get(track)
-        .ok_or(Error::Unsupported("seek requires video track"))?;
-    let time = i128::from(landing.actual_ns) + i128::from(video.codec_delay_ns);
-    let scale = reader.timestamp_scale_ns();
-    let mut delay = 0;
-    for audio in tracks
-        .iter()
-        .filter(|track| track.kind == crate::track::Track::AUDIO)
-    {
-        delay = delay.max(RecoveryAudio::BlockStart.delay_ns(audio, scale)?);
-    }
-    Ok(delay != 0 && time < i128::from(delay))
-}
-
 impl<R: Read> BlockingReader<R> {
-    /// Open a sequential source in a new pool bounded by [Limits::live_storage_bytes].
-    /// Fails on I/O errors or refused metadata.
-    pub fn open(source: R, limits: Limits) -> Result<Self> {
+    /// Open a source with explicit access and payload ownership options.
+    /// Owned input supplies its pool. Other sources use a new pool bounded by
+    /// [Limits::live_storage_bytes].
+    pub fn open(source: BlockingSource<R>, limits: Limits) -> Result<Self> {
+        if let Access::Owned(open) = source.access {
+            return open(source, limits, None);
+        }
         let pool = Budget::new(limits.live_storage_bytes)?;
         Self::open_in(source, limits, &pool)
     }
 
-    /// Open a sequential source and charge its storage to the caller's pool.
-    pub fn open_in(source: R, limits: Limits, pool: &Budget) -> Result<Self> {
-        Self::open_source_in(BlockingSource::stream(source), limits, pool)
-    }
-
-    /// Open a source with explicit access and payload ownership options.
-    /// The new pool is bounded by [Limits::live_storage_bytes].
-    pub fn open_source(source: BlockingSource<R>, limits: Limits) -> Result<Self> {
-        let pool = Budget::new(limits.live_storage_bytes)?;
-        Self::open_source_in(source, limits, &pool)
-    }
-
-    /// Open a source with explicit options, charging the caller's pool.
+    /// Open a source with explicit options, charging the caller's pool. Returns
+    /// [Error::ForeignPool] if owned input is charged to a different pool.
     #[inline(always)]
-    pub fn open_source_in(
-        source: BlockingSource<R>,
-        limits: Limits,
-        pool: &Budget,
-    ) -> Result<Self> {
-        if let Some(open) = source.owned {
-            return open(source.source, limits, pool, source.payload);
-        }
-        let reader = Reader::new(
-            pool,
-            SOURCE,
-            capabilities(source.seek.is_some()),
-            limits,
-            WINDOW,
-        )?;
+    pub fn open_in(source: BlockingSource<R>, limits: Limits, pool: &Budget) -> Result<Self> {
+        let reposition = match source.access {
+            Access::Sequential => None,
+            Access::Seekable(seek) => Some(seek),
+            Access::Owned(open) => return open(source, limits, Some(pool)),
+        };
+        let options = source.options(reposition.is_some(), limits);
+        let reader = Reader::with_options(pool, SOURCE, options)?;
         let input = InputFeeder::new(source.source, WINDOW)?;
-        Self::construct(reader, input, source.seek, source.payload)
+        Self::construct(reader, input, reposition)
+    }
+
+    #[cfg(feature = "reference-trace")]
+    pub(crate) fn scale(&self) -> NonZeroU64 {
+        self.reader.stream.scale
     }
 
     /// The block-payload policy this reader was opened with.
@@ -172,19 +156,20 @@ impl<R: Read> BlockingReader<R> {
         self.reader.payload_ownership()
     }
     fn reposition(&self) -> Option<Reposition<R>> {
-        self.seek.map(|(reposition, _)| reposition)
+        self.seek.as_ref().map(|seek| seek.reposition)
     }
     fn construct(
-        mut reader: Reader,
+        reader: Reader,
         input: InputFeeder<R>,
-        seek: Option<Seeking<R>>,
-        policy: PayloadOwnership,
+        reposition: Option<Reposition<R>>,
     ) -> Result<Self> {
-        reader.stream.envelope.set_payload_ownership(policy);
         Self::initialize(Self {
             reader,
             input,
-            seek,
+            seek: reposition.map(|reposition| Seeking {
+                reposition,
+                events: None,
+            }),
         })
     }
     fn initialize(mut result: Self) -> Result<Self> {
@@ -192,8 +177,9 @@ impl<R: Read> BlockingReader<R> {
         while !result.reader.is_ready() {
             match result.poll(&cancel)? {
                 Step::Ready(Event::Packet(_)) => {
-                    return Err(Error::Invalid("packet before stream initialization"));
+                    return Err(Error::Internal("packet before stream initialization"));
                 }
+                Step::End(_) if !result.tracks().is_empty() => return Ok(result),
                 Step::End(_) => return Err(Error::Truncated),
                 _ => (),
             }
@@ -232,39 +218,38 @@ impl<R: Read> BlockingReader<R> {
                 // Ordinary canonical refill as the reader asks. The seek engine
                 // can separately certify a whole core-owned input response,
                 // bounded by its active stop, parent/source and scan allowance.
-                // Existing pre-read exact-prefix pressure fallback is retained.
                 let discard = !header && self.reader.needs_discard_input();
                 let refill = match self.reader.header_refill_for_request(&request)? {
                     Some(plan) => Some(plan),
                     None if discard && self.input.owned_source().is_some() => {
-                        self.reader.blocking_seek_discard_refill(&request)?
+                        self.reader.seek_discard_refill(&request)?
                     }
-                    None => self.reader.blocking_seek_header_refill(&request)?,
+                    None => self.reader.seek_header_refill(&request)?,
                 };
                 let reposition = self.reposition();
                 let result = if let Some(plan) = refill.as_ref().filter(|_| discard) {
-                    self.input.feed_typed_discard_refill(
+                    self.input.feed_discard_refill(
                         self.reader.stream.envelope.range_input(),
                         plan,
                         cancel,
                         reposition,
                     )
                 } else if let Some(plan) = refill {
-                    self.input.feed_typed_header_refill(
+                    self.input.feed_header_refill(
                         self.reader.stream.envelope.range_input(),
                         &plan,
                         cancel,
                         reposition,
                     )
                 } else if discard {
-                    self.input.feed_typed_discard_request(
+                    self.input.feed_discard_request(
                         self.reader.stream.envelope.range_input(),
                         &request,
                         cancel,
                         reposition,
                     )
                 } else {
-                    self.input.feed_typed_request(
+                    self.input.feed_request(
                         self.reader.stream.envelope.range_input(),
                         &request,
                         header,
@@ -293,13 +278,13 @@ impl<R: Read> BlockingReader<R> {
         }
     }
     fn synchronize(&mut self, cancel: &AtomicBool) -> Result<()> {
-        if let Some((_, position)) = self.seek {
+        if let Some(reposition) = self.reposition() {
             let request = self.reader.request();
-            if let Err(error) = position(
-                &mut self.input,
+            if let Err(error) = self.input.synchronize_position(
                 self.reader.stream.envelope.range_input(),
                 &request,
                 cancel,
+                reposition,
             ) {
                 self.reader.latch_failure();
                 return Err(error);
@@ -316,9 +301,23 @@ impl<R: Read> BlockingReader<R> {
         drop(reader);
         input.into_inner()
     }
+
+    /// Start again from a fresh source at its beginning, preserving the limits
+    /// and pool. Caller-retained packets keep their charges. Opening can fail
+    /// as [`Self::open_in`] does.
+    pub fn restart_with(self, source: BlockingSource<R>) -> Result<Self> {
+        let limits = self.reader.stream.limits;
+        let pool = self.budget().clone();
+        drop(self);
+        Self::open_in(source, limits, &pool)
+    }
     /// The pool all reader storage is charged to.
     pub fn budget(&self) -> &Budget {
         self.reader.budget()
+    }
+    /// The DocType of the EBML header; `None` until it has been read.
+    pub fn doc_type(&self) -> Option<DocType> {
+        self.reader.doc_type()
     }
     /// The tracks of the current configuration, in TrackEntry order.
     pub fn tracks(&self) -> &[crate::track::Track] {
@@ -343,14 +342,56 @@ impl<R: Read> BlockingReader<R> {
             .iter()
             .map(|document| (document.kind(), document.raw()))
     }
+    /// The next event, including configuration, structure and documents read during
+    /// a seek. Returns `None` at the end of the Segment. If a seek is pending,
+    /// delivers any queued events before asking the caller to finish the seek.
+    pub fn next_event(&mut self, cancel: &AtomicBool) -> Result<Option<Event>> {
+        if let Some(seek) = &mut self.seek
+            && let Some(events) = &mut seek.events
+            && let Some(event) = events.slots.get_mut(events.head).and_then(Option::take)
+        {
+            events.head += 1;
+            if events.head == events.slots.len() {
+                seek.events = None;
+            }
+            return Ok(Some(match event {
+                crate::ReaderEvent::Configuration(configuration) => {
+                    Event::Configuration(configuration)
+                }
+                crate::ReaderEvent::Document(document) => Event::Document(document),
+                crate::ReaderEvent::Envelope(element) => Event::Envelope(element),
+            }));
+        }
+        if self.reader.pending_track_seek().is_some() {
+            return Err(Error::Invalid("pending seek must be completed"));
+        }
+        loop {
+            match self.poll(cancel)? {
+                Step::Ready(event) => return Ok(Some(event)),
+                Step::End(_) => return Ok(None),
+                _ => (),
+            }
+        }
+    }
+
+    fn skip_seek_events(&mut self) {
+        if let Some(Seeking {
+            events: events @ Some(_),
+            ..
+        }) = &mut self.seek
+        {
+            *events = None;
+        }
+    }
     /// The next packet with its configuration and BlockGroup side data; `None` at the
     /// end of the Segment. Fails with [`Error::Invalid`] while a failed seek is
     /// pending, with retryable [`Error::Backpressure`] when the pool is full of
     /// packets the caller holds, and with the error of malformed or refused input.
     pub fn next_typed_packet(&mut self, cancel: &AtomicBool) -> Result<Option<TypedPacket>> {
-        if self.reader.pending_seek().is_some() {
+        if self.reader.pending_track_seek().is_some() {
             return Err(Error::Invalid("pending seek must be completed"));
         }
+        self.skip_seek_events();
         loop {
             match self.poll(cancel)? {
                 Step::Ready(Event::Packet(packet)) => return Ok(Some(packet)),
@@ -361,29 +402,30 @@ impl<R: Read> BlockingReader<R> {
     }
     /// The next packet's frame alone, as [`next_typed_packet`](Self::next_typed_packet)
     /// reads it. Fails with [`Error::Unsupported`] for a packet whose BlockGroup
-    /// carries block additions or CodecState.
+    /// carries block additions or CodecState. The refused packet is consumed and
+    /// the reader can continue with the following packet.
     pub fn next_packet(&mut self, cancel: &AtomicBool) -> Result<Option<crate::packet::Packet>> {
-        if self.reader.pending_seek().is_some() {
+        if self.reader.pending_track_seek().is_some() {
             return Err(Error::Invalid("pending seek must be completed"));
         }
+        self.skip_seek_events();
         loop {
-            match self.poll_projected::<LegacyProjection>(cancel, false)? {
-                Step::Ready(LegacyEvent::Packet(packet)) => return Ok(Some(packet)),
-                Step::Ready(LegacyEvent::FullPacket(packet)) => {
+            match self.poll_projected::<FrameProjection>(cancel, false)? {
+                Step::Ready(FrameEvent::Packet(packet)) => return Ok(Some(packet)),
+                Step::Ready(FrameEvent::FullPacket(packet)) => {
                     if packet.group.as_ref().is_some_and(|group| {
                         group.additions().len() != 0 || group.codec_state().is_some()
                     }) {
-                        self.reader.latch_failure();
                         return Err(Error::Unsupported(
                             "Block additions/CodecState require next_typed_packet",
                         ));
                     }
                     return Ok(Some(packet.packet));
                 }
-                Step::Ready(LegacyEvent::Envelope(event)) => drop(event),
-                Step::Ready(LegacyEvent::Configuration(configuration)) => drop(configuration),
-                Step::Ready(LegacyEvent::Document(document)) => drop(document),
-                Step::Ready(LegacyEvent::Seek(receipt)) => {
+                Step::Ready(FrameEvent::Envelope(event)) => drop(event),
+                Step::Ready(FrameEvent::Configuration(configuration)) => drop(configuration),
+                Step::Ready(FrameEvent::Document(document)) => drop(document),
+                Step::Ready(FrameEvent::Seek(receipt)) => {
                     let _ = receipt;
                 }
                 Step::End(_) => return Ok(None),
@@ -391,7 +433,7 @@ impl<R: Read> BlockingReader<R> {
             }
         }
     }
-    /// Seeks video track index `track` to its latest keyframe at or before
+    /// Seeks track index `track` to its latest keyframe Block at or before
     /// `requested_ns` nanoseconds; packets continue from the landing. Fails as
     /// [`Reader::seek_previous`] does; a call that failed with
     /// [`Error::Backpressure`] can be repeated, and after any other failure the next
@@ -402,7 +444,7 @@ impl<R: Read> BlockingReader<R> {
         requested_ns: i64,
         cancel: &AtomicBool,
     ) -> Result<SeekReceipt> {
-        self.seek(
+        self.seek_request(
             SeekRequest {
                 track,
                 requested_ns,
@@ -421,7 +463,7 @@ impl<R: Read> BlockingReader<R> {
         requested_ns: i64,
         cancel: &AtomicBool,
     ) -> Result<SeekReceipt> {
-        self.seek(
+        self.seek_request(
             SeekRequest {
                 track,
                 requested_ns,
@@ -431,12 +473,31 @@ impl<R: Read> BlockingReader<R> {
             cancel,
         )
     }
-    fn seek(
+    /// Seek by TrackNumber, rounding the target down to nanoseconds. Format events
+    /// remain available through [`Self::next_event`]. An end before the receipt is
+    /// [`Error::Truncated`]. A pool refusal can be retried with the same request.
+    pub fn seek(
+        &mut self,
+        request: ContainerSeekRequest,
+        cancel: &AtomicBool,
+    ) -> Result<ContainerSeekReceipt> {
+        self.seek_request(
+            SeekRequest::from_neutral(self.tracks(), request)?,
+            RecoveryAudio::Overlap,
+            cancel,
+        )?
+        .neutral()
+    }
+
+    pub(crate) fn seek_request(
         &mut self,
         request: SeekRequest,
         audio: RecoveryAudio,
         cancel: &AtomicBool,
     ) -> Result<SeekReceipt> {
+        if self.seek.is_none() {
+            return Err(Error::Unsupported("seeking a sequential source"));
+        }
         if self.reader.failed()
             || self
                 .reader
@@ -446,39 +507,65 @@ impl<R: Read> BlockingReader<R> {
         {
             self.reader.begin_seek(request, audio)?;
         }
+        let mut events = self.take_seek_events()?;
+        let result = self.complete_seek(&mut events, cancel);
+        if events.head < events.slots.len()
+            && let Some(seek) = &mut self.seek
+        {
+            seek.events = Some(events);
+        }
+        result
+    }
+
+    fn complete_seek(
+        &mut self,
+        events: &mut SeekEvents,
+        cancel: &AtomicBool,
+    ) -> Result<SeekReceipt> {
         loop {
-            match self.poll_projected::<TypedProjection>(cancel, true)? {
+            events.reserve_next()?;
+            let event = match self.poll_projected::<TypedProjection>(cancel, true)? {
                 Step::Ready(Event::Seek(receipt)) => {
                     self.synchronize(cancel)?;
                     return Ok(receipt);
                 }
                 Step::Ready(Event::Packet(_)) => {
-                    return Err(Error::Invalid("packet before seek receipt"));
+                    return Err(Error::Internal("packet before seek receipt"));
                 }
-                Step::End(_) => {
-                    return Err(Error::Invalid("seek completed without receipt"));
+                Step::Ready(Event::Configuration(configuration)) => {
+                    crate::ReaderEvent::Configuration(configuration)
                 }
-                _ => (),
-            }
+                Step::Ready(Event::Document(document)) => crate::ReaderEvent::Document(document),
+                Step::Ready(Event::Envelope(element)) => crate::ReaderEvent::Envelope(element),
+                Step::End(_) => return Err(Error::Truncated),
+                _ => continue,
+            };
+            events
+                .slots
+                .try_push(Some(event))
+                .map_err(|refused| refused.error)?;
         }
+    }
+
+    fn take_seek_events(&mut self) -> Result<Box<SeekEvents>> {
+        let seek = self
+            .seek
+            .as_mut()
+            .ok_or(Error::Invalid("seeking a sequential source"))?;
+        if let Some(events) = seek.events.take() {
+            return Ok(events);
+        }
+        let pool = self.reader.budget();
+        Ok(Box::new(SeekEvents {
+            slots: BudgetVec::new(pool),
+            head: 0,
+            _charge: pool.reserve(size_of::<SeekEvents>())?,
+        }))
     }
 }
 impl<R: Read + Seek> BlockingReader<R> {
-    /// Open a seekable source in a new pool bounded by [Limits::live_storage_bytes].
-    /// The reader can follow SeekHead links and seek to packets.
-    pub fn open_seekable(source: R, limits: Limits) -> Result<Self> {
-        Self::open_source(source.into(), limits)
-    }
-
-    /// Open a seekable source and charge its storage to the caller's pool.
-    pub fn open_seekable_in(source: R, limits: Limits, pool: &Budget) -> Result<Self> {
-        Self::open_source_in(source.into(), limits, pool)
-    }
-
-    const SEEK: Seeking<R> = (
-        |reader, offset| Seek::seek(reader, std::io::SeekFrom::Start(offset)),
-        |feed, cursor, request, cancel| feed.synchronize_seekable_position(cursor, request, cancel),
-    );
+    const SEEK: Reposition<R> =
+        |reader, offset| Seek::seek(reader, std::io::SeekFrom::Start(offset));
 }
 
 fn capabilities(random_access: bool) -> SourceCapabilities {
@@ -490,33 +577,18 @@ fn capabilities(random_access: bool) -> SourceCapabilities {
 
 impl BlockingReader<Cursor<OwnedInputBytes>> {
     fn open_owned(
-        source: Cursor<OwnedInputBytes>,
+        source: BlockingSource<Cursor<OwnedInputBytes>>,
         limits: Limits,
-        pool: &Budget,
-        policy: PayloadOwnership,
-        webm_vp9_t35: bool,
+        pool: Option<&Budget>,
     ) -> Result<Self> {
-        if !source.get_ref().as_bytes().belongs_to(pool) {
+        let input_pool = source.source.get_ref().as_bytes().budget();
+        let pool = pool.unwrap_or(input_pool);
+        if !input_pool.same_pool(pool) {
             return Err(Error::ForeignPool);
         }
-        let reader = if webm_vp9_t35 {
-            new_reader(pool, SOURCE, capabilities(true), limits, WINDOW)?
-        } else {
-            Reader::new(pool, SOURCE, capabilities(true), limits, WINDOW)?
-        };
-        let input = InputFeeder::from_owned(source, WINDOW)?;
-        Self::construct(reader, input, Some(Self::SEEK), policy)
-    }
-}
-
-/// Configure immutable input to admit WebM VP9's implicit ITU-T T.35 addition.
-/// Pass the source to [BlockingReader::open_source_in] with the input's budget.
-pub fn owned_source(source: OwnedInputBytes) -> BlockingSource<Cursor<OwnedInputBytes>> {
-    BlockingSource {
-        owned: Some(|source, limits, pool, payload| {
-            BlockingReader::open_owned(source, limits, pool, payload, true)
-        }),
-        ..BlockingSource::from(Cursor::new(source))
+        let reader = Reader::with_options(pool, SOURCE, source.options(true, limits))?;
+        let input = InputFeeder::from_owned(source.source, WINDOW)?;
+        Self::construct(reader, input, Some(Self::SEEK))
     }
 }
 

@@ -53,7 +53,7 @@ pub struct BoxReader {
     prefix: [u8; 16],
     filled: usize,
     needed: usize,
-    // Putting the header and buffer in the phase adds up to 0.230% open instructions.
+    // Holding the header and buffer in the phase adds 0.079% on subtitle input.
     header: Option<BoxHeader>,
     phase: Phase,
     metadata_limit: usize,
@@ -140,18 +140,17 @@ impl BoxReader {
         if header.kind == *b"mdat" {
             return Err(Error::Unsupported("mdat is not retained metadata"));
         }
-        let length = usize::try_from(
-            header
-                .size
-                .ok_or(Error::Unsupported("metadata final bound unknown"))?,
-        )
-        .map_err(|_| Error::Overflow)?;
-        if length > self.metadata_limit {
-            return Err(Error::Limit {
-                requested: length,
+        let declared = header
+            .size
+            .ok_or(Error::Unsupported("metadata final bound unknown"))?;
+        // A size past the address space is past the limit on every target.
+        let length = usize::try_from(declared)
+            .ok()
+            .filter(|&length| length <= self.metadata_limit)
+            .ok_or(Error::Limit {
+                requested: usize::try_from(declared).unwrap_or(usize::MAX),
                 maximum: self.metadata_limit,
-            });
-        }
+            })?;
         let mut buffer = BudgetVec::new(input.budget());
         buffer.try_reserve_exact(length)?;
         buffer.try_extend_from_slice(&self.prefix[..self.filled])?;
@@ -185,7 +184,7 @@ impl BoxReader {
         Ok(())
     }
     /// Supplies input from `feed` until a box event, or returns `None` at source end.
-    /// Each poll gets `work` units.
+    /// Each poll gets `work` units. `Error::Invalid` if that grant is zero.
     // A one-byte window needs a poll per byte. This loop stays out of line.
     #[inline(never)]
     pub fn next_event<S: Read + Seek>(
@@ -199,6 +198,9 @@ impl BoxReader {
         // position, and a failed poll returns at once, so the checks that
         // open every poll hold for each one after the first.
         self.check(input)?;
+        if work == 0 {
+            return Err(Error::Invalid("zero blocking work grant"));
+        }
         loop {
             let step = self.poll_inner(input, &mut WorkBudget::new(work), cancel);
             match self.record(step)? {

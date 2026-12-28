@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::diff::differences;
+use super::fold_refusal::{DIAGNOSTICS, diagnostics, result_diagnostic};
 use super::oracle::{self, Kind};
 use super::worker::{self, arg, data, ok, status};
 use crate::json::{self, Value};
@@ -44,8 +45,8 @@ impl Run<'_> {
         self.exec(self.candidate, op, extra)
     }
 
-    /// The candidate's trace output for `op`, when the run finished with status 0.
-    fn trace(&self, op: &str, extra: &[OsString]) -> Option<String> {
+    /// The candidate's trace and diagnostics for a completed operation.
+    fn trace(&self, op: &str, extra: &[OsString]) -> Option<(String, String)> {
         let mut argv = vec![
             self.candidate.as_os_str().to_owned(),
             op.into(),
@@ -53,7 +54,12 @@ impl Run<'_> {
         ];
         argv.extend_from_slice(extra);
         let finished = worker::run(&argv, &[], self.timeout).ok()??;
-        (finished.code == 0).then(|| String::from_utf8_lossy(&finished.stdout).into_owned())
+        (finished.code == 0).then(|| {
+            (
+                String::from_utf8_lossy(&finished.stdout).into_owned(),
+                String::from_utf8_lossy(&finished.stderr).into_owned(),
+            )
+        })
     }
 
     fn write(&self, name: &str, value: &Value) -> Result<(), String> {
@@ -756,7 +762,7 @@ pub(super) fn feed_parity(
     let named = listing
         .as_ref()
         .and_then(|listing| listing.case.named.as_ref());
-    let left = match named {
+    let mut left = match named {
         Some(named) if !named.trace => {
             let mut arguments = arguments.to_vec();
             arguments.push(super::fold_refusal::REQUEST.into());
@@ -764,34 +770,64 @@ pub(super) fn feed_parity(
         }
         _ => run.candidate(&mode, arguments),
     };
-    let trace = match named {
-        Some(named) if named.trace => run.trace(&format!("{prefix}trace"), arguments),
-        _ => None,
-    };
+    let pinned_diagnostics = listing
+        .as_ref()
+        .and_then(|listing| listing.candidate)
+        .is_some_and(|pin| pin.get(DIAGNOSTICS).is_some());
+    let trace = (pinned_diagnostics || named.is_some_and(|named| named.trace))
+        .then(|| run.trace(&format!("{prefix}trace"), arguments))
+        .flatten();
+    if pinned_diagnostics
+        && let Value::Object(fields) = &mut left
+        && let Some((_, data)) = fields.iter_mut().find(|(key, _)| key == "data")
+        && let Some(observed) = trace
+            .as_ref()
+            .and_then(|(stdout, stderr)| diagnostics(stdout, stderr))
+            .or_else(|| result_diagnostic(data))
+    {
+        set(data, DIAGNOSTICS, observed);
+    }
+    let trace = trace.as_ref().map(|(stdout, _)| stdout.as_str());
     if let Some(listing) = listing
         .as_ref()
         .filter(|listing| listing.case.candidate_only)
     {
-        let result = candidate_only(listing, &left, trace.as_deref(), work_fields);
+        let result = candidate_only(listing, &left, trace, work_fields);
         run.write(&mode, &Value::object([("candidate", left)]))?;
         return Ok(result);
     }
     let right = run.exec(run.reference, &format!("{reference_prefix}fold"), arguments);
     let mut result = feed_result(&left, &right, expected, work_fields, per_target);
     if let Some(listing) = &listing {
-        judge_listed(
-            &mut result,
-            (&left, &right),
-            expected,
-            listing,
-            trace.as_deref(),
-        );
+        judge_listed(&mut result, (&left, &right), expected, listing, trace);
+    }
+    if status(&result) == "mismatch" {
+        let errors = run
+            .trace(&format!("{prefix}trace"), arguments)
+            .and_then(|(stdout, stderr)| diagnostics(&stdout, &stderr));
+        let reason = mismatch_reason(&result, errors.as_ref());
+        set(&mut result, "reason", Value::str(reason));
     }
     run.write(
         &mode,
         &Value::object([("candidate", left), ("reference", right)]),
     )?;
     Ok(result)
+}
+
+/// What a mismatching row's two workers gave against its pin, and the errors the
+/// candidate's trace names.
+fn mismatch_reason(result: &Value, errors: Option<&Value>) -> String {
+    let fold = |side: &str| json::canonical(result.get(side).unwrap_or(&Value::Null));
+    let named = errors.map_or_else(String::new, |errors| {
+        format!(", naming {}", json::canonical(errors))
+    });
+    format!(
+        "expected {}, the candidate gave {}{named}, the reference {}",
+        fold("expected"),
+        fold("candidate"),
+        fold("reference"),
+    )
 }
 
 /// A case the registry lists, with the candidate's pinned fold when it is recorded.
@@ -909,12 +945,12 @@ fn judge_listed(
              only between two complete runs",
         )
     } else if let Some(pin) = listing.candidate {
-        if !super::diff::equal(&side("candidate"), pin)
+        if !super::fold_refusal::matches(&side("candidate"), data(left), pin)
             || !super::diff::equal(&side("reference"), &pinned)
         {
             (
                 LISTED_CHANGED,
-                "the candidate's or the reference's fold differs from its pin",
+                "a worker's fold or the candidate's error diagnostics differ from their pins",
             )
         } else if !named {
             (
@@ -1134,6 +1170,18 @@ mod feed_tests {
             Some(&Value::strings(["open_policies"]))
         );
         result.get("status").cloned().unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn a_mismatch_states_both_folds_and_the_errors_the_candidate_names() {
+        let result =
+            json::parse(r#"{"expected":{"packets":8},"candidate":{"packets":1}}"#).unwrap();
+        let errors = diagnostics("", "invalid data: SPS\n");
+        assert_eq!(
+            mismatch_reason(&result, errors.as_ref()),
+            r#"expected {"packets":8}, the candidate gave {"packets":1}, naming [{"class":"invalid","detail":"invalid data: SPS"}], the reference null"#
+        );
+        assert!(!mismatch_reason(&result, None).contains("naming"));
     }
 
     #[test]

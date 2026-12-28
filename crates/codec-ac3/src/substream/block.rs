@@ -1,45 +1,47 @@
 //! One audio block (5.3.3, Annex E 2.3.3): block switch and dither flags, dynamic
 //! range, rematrixing and the sequence of side-information sections up to the mantissas.
 
-use super::{E, NoiseMode, Substream};
+use super::Substream;
+use crate::DecoderOptions;
 use crate::bitalloc::BaRerun;
+use crate::error::DecodeError;
+use crate::header::AudioCodingMode;
 use crate::noise::Rng;
-use crate::quant::GroupTables;
 use crate::trace::Trace;
 use triergon_bitstream::BitReader;
 
 impl Substream {
     /// Side-information sections in bitstream order, bit allocation, then mantissas.
+    // Splitting the parsers with inline stages added at most 0.019622% instructions.
     pub(super) fn parse_block(
         &mut self,
         br: &mut BitReader<'_>,
         blk: usize,
         rng: &mut Rng,
-        noise: NoiseMode,
-        groups: &GroupTables,
+        options: DecoderOptions,
         trace: &mut Trace,
-    ) -> Result<(), E> {
+    ) -> Result<(), DecodeError> {
         self.parse_block_switch_and_dither(br, trace);
         self.parse_dynrng(br);
 
         // Spectral extension strategy and coordinates (E-AC-3).
-        if self.eac3 {
+        if self.is_eac3() {
             let spxstre = blk == 0 || br.bit();
             if spxstre {
                 self.parse_spx_strategy(br)?;
             }
-            if self.spxinu {
-                self.parse_spx_coords(br, rng.compatible());
+            if let Some(range) = self.spectral.range {
+                self.parse_spx_coords(br, range, rng.compatible());
             }
         }
 
         let new_cpl_strategy = self.parse_cpl_use(br, blk, trace)?;
-        let cplinu = self.cplinu;
+        let cplinu = self.coupling.active;
         self.features.coupling |= cplinu;
         if cplinu {
             self.parse_cpl_coords(br, blk, new_cpl_strategy, trace);
         }
-        if self.acmod == 2 {
+        if self.audio_coding_mode == AudioCodingMode::Stereo {
             self.parse_rematrix(br, blk);
         }
         self.parse_exp_strategies(br, blk, cplinu)?;
@@ -50,7 +52,7 @@ impl Substream {
         }
 
         // Skip field.
-        if (!self.eac3 || self.skipflde) && br.bit() {
+        if self.frame_fields().skip_fields && br.bit() {
             let skipl = br.read(9) as usize;
             br.skip(skipl * 8);
             self.features.skip_fields = true;
@@ -61,79 +63,88 @@ impl Substream {
         }
         self.run_bit_allocation(cplinu)?;
 
-        self.unpack_mantissas(br, blk, rng, noise, groups)
+        self.unpack_mantissas(br, blk, rng, options);
+        Ok(())
     }
 
     /// Block switch and dither flags.
     #[inline(always)]
     fn parse_block_switch_and_dither(&mut self, br: &mut BitReader<'_>, trace: &mut Trace) {
         let nfch = self.nfchans;
-        let eac3 = self.eac3;
-        if !eac3 || self.blkswe {
+        let fields = self.frame_fields();
+        if fields.block_switches {
             for ch in 0..nfch {
-                self.blksw[ch] = br.bit();
+                self.block_switch[ch] = br.bit();
             }
         } else {
-            self.blksw = [false; 5];
+            self.block_switch = [false; 5];
         }
         if let Some(t) = trace.cur() {
             t.dithflag_insert_bits.push(br.position());
         }
-        if !eac3 || self.dithflage {
+        if fields.dither_flags {
             for ch in 0..nfch {
                 if let Some(t) = trace.cur() {
                     t.dithflag_bits.push(br.position());
                 }
-                self.dithflag[ch] = br.bit();
+                self.dither_flags[ch] = br.bit();
             }
         } else {
-            self.dithflag = [true; 5];
+            self.dither_flags = [true; 5];
         }
-        self.features.block_switch |= self.blksw[..nfch].iter().any(|&b| b);
-        self.features.dither |= self.dithflag[..nfch].iter().any(|&b| b);
+        self.features.block_switch |= self.block_switch[..nfch].iter().any(|&b| b);
+        self.features.dither |= self.dither_flags[..nfch].iter().any(|&b| b);
     }
 
     /// Dynamic range gain words.
     #[inline(always)]
     fn parse_dynrng(&mut self, br: &mut BitReader<'_>) {
         if br.bit() {
-            self.dynrng[0] = dynrng_gain(br.read(8));
+            self.dynamic_range[0] = dynrng_gain(br.read(8));
             self.features.dynrng = true;
         }
-        if self.acmod == 0 && br.bit() {
-            self.dynrng[1] = dynrng_gain(br.read(8));
+        if self.audio_coding_mode == AudioCodingMode::DualMono && br.bit() {
+            self.dynamic_range[1] = dynrng_gain(br.read(8));
         }
     }
 
     /// Rematrixing strategy and flags (2/0 mode only).
     #[inline(always)]
     fn parse_rematrix(&mut self, br: &mut BitReader<'_>, blk: usize) {
-        let eac3 = self.eac3;
+        let eac3 = self.is_eac3();
         let rematstr = if eac3 { blk == 0 || br.bit() } else { br.bit() };
         if rematstr {
-            self.nrematbd = self.rematrix_bands();
-            for b in 0..self.nrematbd {
-                self.rematflg[b] = br.bit();
+            self.rematrix.bands = self.rematrix_bands();
+            for b in 0..self.rematrix.bands {
+                self.rematrix.flags[b] = br.bit();
             }
         } else if !eac3 && blk == 0 {
-            self.nrematbd = 0;
+            self.rematrix.bands = 0;
         }
-        if self.rematflg[..self.nrematbd].iter().any(|&f| f) {
+        if self.rematrix.flags[..self.rematrix.bands]
+            .iter()
+            .any(|&f| f)
+        {
             self.features.rematrix = true;
         }
     }
 
     fn rematrix_bands(&self) -> usize {
-        if self.cplinu {
-            if self.cplbegf == 0 {
+        if self.coupling.active {
+            if self.coupling.begin_code == 0 {
                 2
-            } else if self.cplbegf < 3 {
+            } else if self.coupling.begin_code < 3 {
                 3
             } else {
                 4
             }
-        } else if self.eac3 && self.spxinu {
-            if self.spxbegf < 2 { 3 } else { 4 }
+        } else if self.is_eac3()
+            && self
+                .spectral
+                .range
+                .is_some_and(|range| range.start.get() < 4)
+        {
+            3
         } else {
             4
         }

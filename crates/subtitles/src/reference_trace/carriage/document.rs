@@ -16,7 +16,7 @@ use super::{Discovery, FormatFacts, Limits, Packet, Progress, ProgressKind, Side
 use crate::compat::document::{
     Cue, Limits as ReaderLimits, Reader, Status, Syntax, TimestampFieldWidth,
 };
-use crate::text::demuxer::subrip_timing;
+use crate::text::demuxer::{BYTE_ORDER_MARK, is_break, subrip_timing};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
@@ -60,9 +60,9 @@ impl Document {
     ) -> Result<Self> {
         let syntax = syntax(file_name, payload.as_ref());
         let limits = ReaderLimits {
-            document_bytes: limits.total_packet_bytes,
-            cues: limits.packets,
-            text_bytes: limits.total_packet_bytes,
+            max_document_bytes: limits.max_total_packet_bytes,
+            max_cues: limits.max_packets,
+            max_text_bytes: limits.max_total_packet_bytes,
         };
         Ok(Self {
             pool: pool.clone(),
@@ -102,12 +102,10 @@ impl Document {
         let mut side_data = BudgetVec::new(&self.pool);
         for (side_data_type, bytes) in [(16, &cue.identifier), (17, &cue.settings)] {
             if let Some(bytes) = bytes {
-                side_data
-                    .try_push(SideData {
-                        side_data_type,
-                        bytes: bytes.clone(),
-                    })
-                    .map_err(|error| error.error)?;
+                side_data.try_push(SideData {
+                    side_data_type,
+                    bytes: bytes.clone(),
+                })?;
             }
         }
         let position = match self.syntax {
@@ -128,7 +126,7 @@ impl Document {
             stream_time_base: [1, 1000],
             side_data,
         };
-        self.packets.try_push(packet).map_err(|error| error.error)
+        Ok(self.packets.try_push(packet)?)
     }
 
     /// The position of a SubRip cue whose timing line starts at `offset` in
@@ -149,13 +147,11 @@ impl Document {
         let mut progress = BudgetVec::new(&self.pool);
         let opens = self.syntax == Syntax::WebVtt || subrip_opens(self.reader.source().as_ref());
         if !opens {
-            progress
-                .try_push(Progress {
-                    kind: ProgressKind::FormatOpen,
-                    ordinal: None,
-                    returned: Some(INVALID_DATA),
-                })
-                .map_err(|error| error.error)?;
+            progress.try_push(Progress {
+                kind: ProgressKind::FormatOpen,
+                ordinal: None,
+                returned: Some(INVALID_DATA),
+            })?;
             return Ok(Parts {
                 format: None,
                 stream: None,
@@ -181,13 +177,11 @@ impl Document {
                 .map(u32::try_from)
                 .transpose()
                 .map_err(|_| Error::Overflow)?;
-            progress
-                .try_push(Progress {
-                    kind,
-                    ordinal,
-                    returned,
-                })
-                .map_err(|error| error.error)?;
+            progress.try_push(Progress {
+                kind,
+                ordinal,
+                returned,
+            })?;
         }
         let (name, codec_id, codec_name) = match self.syntax {
             Syntax::SubRip => ("srt", 94225, "subrip"),
@@ -199,20 +193,13 @@ impl Document {
                 probe_size: 5_000_000,
                 max_analyze_duration: 0,
             }),
-            stream: Some(Stream {
-                index: 0,
-                codec_type: 3,
+            stream: Some(Stream::new(
+                &self.pool,
                 codec_id,
                 codec_name,
-                codec_tag: 0,
-                time_base: [1, 1000],
-                start_raw: i64::MIN,
-                duration_raw: i64::MIN,
-                disposition: 0,
-                extradata: None,
-                coded_side_data: BudgetVec::new(&self.pool),
-                metadata: BudgetVec::new(&self.pool),
-            }),
+                [1, 1000],
+                None,
+            )),
             packets: std::mem::replace(&mut self.packets, BudgetVec::new(&self.pool)),
             progress,
             error_code: None,
@@ -220,15 +207,13 @@ impl Document {
     }
 }
 
-const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
-
 /// The syntax FFmpeg's probing selects for a document.
 fn syntax(file_name: &[u8], document: &[u8]) -> Syntax {
     let named = file_name
         .len()
         .checked_sub(4)
         .is_some_and(|at| file_name[at..].eq_ignore_ascii_case(b".vtt"));
-    let text = document.strip_prefix(UTF8_MARK).unwrap_or(document);
+    let text = document.strip_prefix(BYTE_ORDER_MARK).unwrap_or(document);
     if named || text.starts_with(b"WEBVTT") {
         Syntax::WebVtt
     } else {
@@ -238,7 +223,7 @@ fn syntax(file_name: &[u8], document: &[u8]) -> Syntax {
 
 /// Whether a SubRip document opens; `text` is what the reader read.
 fn subrip_opens(text: &[u8]) -> bool {
-    let text = text.strip_prefix(UTF8_MARK).unwrap_or(text);
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
     // A last LF ends the last line; no empty line follows it.
     let text = text.strip_suffix(b"\n").unwrap_or(text);
     let mut lines = text
@@ -255,11 +240,12 @@ fn subrip_opens(text: &[u8]) -> bool {
 }
 
 /// The position of a WebVTT cue whose block ends at `end`: after the second
-/// LF of the line breaks there, or where they end.
+/// LF of the line breaks there, or where they end. The reader's offsets are
+/// the document's, as only SubRip is converted from UTF-16.
 fn webvtt_position(document: &[u8], end: usize) -> usize {
     let breaks = document[end..]
         .iter()
-        .position(|&byte| byte != b'\r' && byte != b'\n')
+        .position(|&byte| !is_break(byte))
         .map_or(document.len(), |length| end + length);
     (end..breaks)
         .filter(|&at| document[at] == b'\n')

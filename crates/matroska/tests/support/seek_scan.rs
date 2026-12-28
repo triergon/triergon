@@ -8,7 +8,7 @@ use crate::ebml_kit::{cluster, crc32, element as e, mkv, uint as u};
 use crate::timing::BlockTiming;
 use crate::{
     Event, InitializationOrigin, Limits, MatroskaSeekReceipt, PayloadOwnership, Reader,
-    SourcePosition, TypedPacket,
+    ReaderOptions, SourcePosition, TypedPacket,
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
@@ -326,9 +326,8 @@ pub(crate) fn group(corrupt: bool) -> Vec<u8> {
 pub(crate) fn immutable_fixture(raw: &[u8], limits: Limits) -> (Reader, Feed<'_>) {
     let pool = Budget::new(4 * 1024 * 1024).unwrap();
     let root = Bytes::copy_from_slice(&pool, raw).unwrap();
-    let reader =
-        Reader::new_with_immutable_seek_index(&pool, SourceId(28001), root.clone(), limits, 8192)
-            .unwrap();
+    let options = ReaderOptions::for_immutable(root.clone(), limits, 8192);
+    let reader = Reader::with_options(&pool, SourceId(28001), options).unwrap();
     let mut feed = Feed::new(raw, 7);
     feed.immutable = Some(root);
     (reader, feed)

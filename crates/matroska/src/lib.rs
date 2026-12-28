@@ -17,6 +17,7 @@ mod content_encoding;
 mod ebml;
 mod element;
 mod hdr10_plus;
+pub mod ids;
 pub mod metadata;
 mod packet;
 mod reader;
@@ -41,18 +42,19 @@ pub use packet::block_group::{
     StateView,
 };
 pub use packet::{Packet, PacketData, TypedPacket};
-pub use reader::{BlockingReader, BlockingSource, Event, Reader};
-pub use seek::{SeekReceipt as MatroskaSeekReceipt, SeekRequest as MatroskaSeekRequest};
+pub use reader::{BlockingReader, BlockingSource, DocType, Event, Reader, ReaderOptions};
+pub use seek::SeekReceipt as MatroskaSeekReceipt;
 pub use storage::{PayloadOwnership, SharedBytes, SharedText};
 pub use track::extensions::{MappingExtension, MappingView, TrackExtensions, TrackExtensionsJob};
 pub use track::{LegacyAacProfile, Track};
 pub use triergon_core::{Error, Result};
 
-/// Explicit per-reader limits. Input and packets are streamed, never buffered as a file.
+/// Explicit per-reader limits. SeekHead resolution visits at most 256 metadata
+/// targets. Coalesced element-header reads request at most 4096 bytes.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Cumulative live library-owned capacity, including caller-retained aliases.
-    /// Explicit `*_in` constructors can share a caller-provided core pool instead.
+    /// Maximum live capacity in a pool created by a blocking opener, including
+    /// caller-retained aliases. An explicit pool or owned input supplies its own limit.
     pub live_storage_bytes: usize,
     /// Bytes of all structural metadata held since the reader started or was reset:
     /// the EBML header and level-one metadata elements, attachment payloads excepted.
@@ -74,8 +76,10 @@ pub struct Limits {
     /// Element headers read between resets and seeks.
     pub elements: u64,
     /// Maximum bytes consumed in one bounded input/seek scan phase.
+    /// State reconstruction can skip finite Void padding by range.
     pub scan_bytes: u64,
-    /// CueTrackPositions entries kept from Cues.
+    /// CueTrackPositions entries kept from Cues. An index built from immutable
+    /// input also uses this limit, capped at 4096 entries.
     pub index_entries: usize,
     /// Most decoded bytes per compressed byte of one zlib-encoded value.
     pub decompression_ratio: usize,

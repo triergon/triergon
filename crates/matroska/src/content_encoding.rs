@@ -1,6 +1,8 @@
 //! Ordered header-removal and bounded zlib content encoding, RFC 9559 §5.1.4.1.31.
 use crate::{Error, Result, storage::SharedBytes};
 
+pub(crate) const MAX_CONTENT_ENCODINGS: usize = 8;
+
 #[derive(Debug, Clone)]
 pub(crate) enum DecodeStep {
     Header(SharedBytes),
@@ -10,9 +12,9 @@ pub(crate) enum DecodeStep {
 /// uncharged recursive Vec clones in retained tracks.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Decoder {
-    pub(crate) steps: [Option<DecodeStep>; 8],
+    steps: [Option<DecodeStep>; MAX_CONTENT_ENCODINGS],
     // Scanning for the first empty step with an explicit presence tag costs up to 0.638% more instructions.
-    pub(crate) count: usize,
+    count: usize,
 }
 impl Decoder {
     pub(crate) fn single(step: DecodeStep) -> Self {
@@ -22,13 +24,11 @@ impl Decoder {
         decoder
     }
 
-    pub(crate) fn contains_zlib(&self) -> bool {
-        self.steps[..self.count]
-            .iter()
-            .any(|s| matches!(s, Some(DecodeStep::Zlib)))
-    }
     pub(crate) fn is_zlib_only(&self) -> bool {
         self.count == 1 && matches!(self.steps[0], Some(DecodeStep::Zlib))
+    }
+    pub(crate) fn step(&self, index: usize) -> Option<&DecodeStep> {
+        self.steps.get(index).and_then(Option::as_ref)
     }
     fn append(slot: &mut Option<Self>, step: DecodeStep) -> Result<()> {
         let decoder = slot.get_or_insert_with(Self::default);
@@ -51,7 +51,7 @@ pub(crate) mod parse;
 
 impl crate::storage::usage::Storage for Decoder {
     fn storage_slots(&self) -> Result<usize> {
-        Ok(8)
+        Ok(MAX_CONTENT_ENCODINGS)
     }
     fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
         match self.steps.get(index).and_then(Option::as_ref) {

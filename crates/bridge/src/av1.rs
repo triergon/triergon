@@ -1,4 +1,6 @@
-//! Typed AV1 packet delivery with an explicit container configuration binding.
+//! AV1 packet framing bound to a container track and configuration.
+
+use crate::matroska::Association;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
@@ -24,10 +26,7 @@ pub enum Av1Input<'a> {
 
 #[derive(Debug)]
 enum Binding {
-    Matroska {
-        configuration: Configuration,
-        track: usize,
-    },
+    Matroska(Association),
     Mp4 {
         source: SourceId,
         track: u32,
@@ -41,12 +40,30 @@ enum Binding {
 pub struct Av1BridgeSetup {
     pool: Budget,
     binding: Option<Binding>,
-    entry: Option<BoxChildren>,
-    record: Option<Bytes>,
-    parser: Option<Av1ConfigParser>,
+    phase: Phase,
     source: SourceId,
     config_limits: Av1ConfigLimits,
     packet_limits: Av1TemporalUnitLimits,
+}
+
+/// How far an [`Av1BridgeSetup`] has read.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one setup per track, stepped in place; a box would be an allocation the pool does not charge"
+)]
+#[derive(Debug)]
+enum Phase {
+    /// The MP4 sample entry's boxes, and its `av1C` record once seen.
+    Entry {
+        children: BoxChildren,
+        record: Option<Bytes>,
+    },
+    /// The configuration record, not yet parsed.
+    Record(Bytes),
+    /// The configuration record being parsed.
+    Parse(Av1ConfigParser),
+    /// A Matroska track without CodecPrivate: no record to read.
+    Unconfigured,
 }
 
 /// Frames the packets of one bound AV1 track as temporal units.
@@ -90,7 +107,8 @@ impl Av1BridgeSetup {
         }
     }
 
-    /// Bind the selected track before the first packet of a Matroska generation.
+    /// Setup for the selected track in this Matroska configuration. With an empty
+    /// effective CodecPrivate, access units use their in-band AV1 configuration.
     pub fn for_matroska(
         pool: &Budget,
         source: SourceId,
@@ -116,13 +134,13 @@ impl Av1BridgeSetup {
         }
         Ok(Self {
             pool: pool.clone(),
-            binding: Some(Binding::Matroska {
+            binding: Some(Binding::Matroska(Association {
                 configuration: configuration.clone(),
                 track,
-            }),
-            entry: None,
-            record: configuration.initialization_bytes(track),
-            parser: None,
+            })),
+            phase: configuration
+                .initialization_bytes(track)
+                .map_or(Phase::Unconfigured, Phase::Record),
             source,
             config_limits,
             packet_limits,
@@ -155,9 +173,10 @@ impl Av1BridgeSetup {
                 revision: configuration.revision,
                 entry: entry.clone(),
             }),
-            entry: Some(children),
-            record: None,
-            parser: None,
+            phase: Phase::Entry {
+                children,
+                record: None,
+            },
             source,
             config_limits,
             packet_limits,
@@ -176,9 +195,7 @@ impl Av1BridgeSetup {
             && !matches!(error, Error::Backpressure { .. } | Error::Allocation)
         {
             self.binding = None;
-            self.entry = None;
-            self.record = None;
-            self.parser = None;
+            self.phase = Phase::Unconfigured;
         }
         result
     }
@@ -194,62 +211,64 @@ impl Av1BridgeSetup {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if let Some(entry) = &mut self.entry {
-            match entry.poll(work)? {
-                Next::Yield => return Ok(BuildStep::Yield),
-                Next::End => {
-                    self.entry = None;
-                    if self.record.is_none() {
-                        return Err(Error::Invalid("AV1 sample entry has no av1C"));
+        loop {
+            let configuration = match &mut self.phase {
+                Phase::Entry { children, record } => match children.poll(work)? {
+                    Next::Yield => return Ok(BuildStep::Yield),
+                    Next::End => {
+                        let Some(record) = record.take() else {
+                            return Err(Error::Invalid("AV1 sample entry has no av1C"));
+                        };
+                        self.phase = Phase::Record(record);
+                        continue;
                     }
-                }
-                Next::Item(boxed) => {
-                    if boxed.header().kind == *b"av1C" {
-                        if self.record.is_some() {
-                            return Err(Error::Invalid("duplicate av1C"));
+                    Next::Item(boxed) => {
+                        if boxed.header().kind == *b"av1C" {
+                            if record.is_some() {
+                                return Err(Error::Invalid("duplicate av1C"));
+                            }
+                            let bytes = boxed.bytes();
+                            *record = Some(
+                                bytes
+                                    .slice(usize::from(boxed.header().header_size)..bytes.len())?,
+                            );
                         }
-                        let bytes = boxed.bytes();
-                        self.record = Some(
-                            bytes.slice(usize::from(boxed.header().header_size)..bytes.len())?,
-                        );
+                        continue;
                     }
-                    return Ok(BuildStep::Yield);
+                },
+                Phase::Record(record) => {
+                    let parser = Av1ConfigParser::new(
+                        &self.pool,
+                        self.source,
+                        record.clone(),
+                        self.config_limits,
+                    )?;
+                    self.phase = Phase::Parse(parser);
+                    continue;
                 }
-            }
+                Phase::Parse(parser) => match parser.step(work, cancel)? {
+                    BuildStep::Yield => return Ok(BuildStep::Yield),
+                    BuildStep::Ready(config) => {
+                        Av1TemporalUnitConfig::new(&config)?;
+                        Some(config)
+                    }
+                    BuildStep::Complete => {
+                        // A configuration parser produces Ready before Complete.
+                        return Err(Error::Internal("AV1 configuration already consumed"));
+                    }
+                },
+                Phase::Unconfigured => None,
+            };
+            self.phase = Phase::Unconfigured;
+            return Ok(match self.binding.take() {
+                Some(binding) => BuildStep::Ready(Av1Bridge {
+                    binding,
+                    configuration,
+                    limits: self.packet_limits,
+                }),
+                None => BuildStep::Complete,
+            });
         }
-        if let Some(record) = &self.record {
-            self.parser = Some(Av1ConfigParser::new(
-                &self.pool,
-                self.source,
-                record.clone(),
-                self.config_limits,
-            )?);
-            self.record = None;
-        }
-        let configuration = match &mut self.parser {
-            Some(parser) => match parser.step(work, cancel)? {
-                BuildStep::Yield => return Ok(BuildStep::Yield),
-                BuildStep::Ready(config) => {
-                    Av1TemporalUnitConfig::new(&config)?;
-                    Some(config)
-                }
-                BuildStep::Complete => {
-                    // A total match over the job phase raises access-unit instruction counts by 0.30–0.31%.
-                    return Err(Error::Invalid("AV1 configuration already consumed"));
-                }
-            },
-            None => None,
-        };
-        self.parser = None;
-        Ok(BuildStep::Ready(Av1Bridge {
-            binding: self
-                .binding
-                .take()
-                // A total match over the job phase raises access-unit instruction counts by 0.30–0.31%.
-                .ok_or(Error::Invalid("AV1 bridge already delivered"))?,
-            configuration,
-            limits: self.packet_limits,
-        }))
     }
 }
 
@@ -258,17 +277,7 @@ impl Av1Bridge {
     /// configuration or source.
     pub fn packet<'a>(&'a self, packet: Av1Input<'a>) -> Result<Av1TemporalUnitJob<'a>> {
         let (bytes, random_access) = match (&self.binding, packet) {
-            (
-                Binding::Matroska {
-                    configuration,
-                    track,
-                },
-                Av1Input::Matroska(packet),
-            ) if packet.packet.track == *track
-                && packet.configuration.revision() == configuration.revision()
-                && packet.configuration.generation() == configuration.generation()
-                && std::ptr::eq(packet.configuration.tracks(), configuration.tracks()) =>
-            {
+            (Binding::Matroska(binding), Av1Input::Matroska(packet)) if binding.matches(packet) => {
                 (packet.packet.data.as_ref(), packet.packet.keyframe)
             }
             (

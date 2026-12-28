@@ -12,7 +12,9 @@ use triergon_matroska::BlockingSource;
 mod reader_kit;
 use triergon_core::Step;
 use triergon_core::{Budget, Bytes, InputWindow, SourceFailure, WorkBudget};
-use triergon_matroska::{BlockingReader, Error, Event, Limits, PayloadOwnership, Reader};
+use triergon_matroska::{
+    BlockingReader, Error, Event, Limits, PayloadOwnership, Reader, ReaderOptions,
+};
 
 fn raw(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -45,7 +47,7 @@ impl Seek for Chunks {
     }
 }
 fn blocking(name: &str, policy: PayloadOwnership, maximum: usize) -> BlockingReader<Chunks> {
-    BlockingReader::open_source(
+    BlockingReader::open(
         BlockingSource::from(Chunks {
             input: Cursor::new(raw(name)),
             maximum,
@@ -107,7 +109,7 @@ fn consistent_relative_and_number_resolve_the_actual_group() {
     check_plain("group-both-rap3", 4);
 }
 #[test]
-fn first_reference_controls_keep_the_existing_source_policy() {
+fn relative_and_number_references_can_select_the_first_random_access_block() {
     for name in [
         "simple-relative-rap1",
         "simple-number-rap1",
@@ -149,33 +151,42 @@ fn codec_state_in_the_validated_prefix_is_kept_for_a_later_rap() {
         p.configuration.tracks()[0].codec_private.as_ref()
     );
 }
-#[test]
-fn contradictory_reference_fields_remain_a_strict_error() {
+/// Seeks past a Cue whose reference fields the source refutes: the landing is the
+/// keyframe a scan finds, never a block the Cue made up.
+fn check_refuted<R: Read + Seek>(name: &str, r: &mut BlockingReader<R>) {
     let cancel = AtomicBool::new(false);
+    let mut sequential = Vec::new();
+    while let Some(p) = r.next_typed_packet(&cancel).unwrap() {
+        sequential.push(p.packet.pts_ns);
+    }
+    let receipt = r.seek_previous(0, 1_000_000_000, &cancel).unwrap();
+    assert!(!receipt.used_index, "{name}");
+    assert_eq!(receipt.actual_ns, 1_000_000_000, "{name}");
+    let mut replayed = Vec::new();
+    while let Some(p) = r.next_typed_packet(&cancel).unwrap() {
+        assert_eq!(p.packet.data.as_ref(), video());
+        replayed.push(p.packet.pts_ns);
+    }
+    let landing = sequential
+        .iter()
+        .position(|pts| *pts == Some(1_000_000_000))
+        .unwrap();
+    assert_eq!(replayed, sequential[landing..], "{name}");
+}
+#[test]
+fn contradictory_reference_fields_fall_back_to_a_scan() {
     let mut r = blocking("strict-contradictory", PayloadOwnership::OwnedExact, 4096);
-    while r.next_typed_packet(&cancel).unwrap().is_some() {}
-    assert!(matches!(
-        r.seek_previous(0, 1_000_000_000, &cancel),
-        Err(Error::Invalid(_))
-    ));
+    check_refuted("strict-contradictory", &mut r);
 }
 #[test]
 fn non_boundary_and_outside_references_cannot_fabricate_a_landing() {
-    let cancel = AtomicBool::new(false);
     for name in [
         "strict-inside-header",
         "strict-outside-cluster",
         "strict-number-outside",
     ] {
         let mut r = blocking(name, PayloadOwnership::SharedBounded, 17);
-        while r.next_typed_packet(&cancel).unwrap().is_some() {}
-        assert!(
-            matches!(
-                r.seek_previous(0, 1_000_000_000, &cancel),
-                Err(Error::Invalid(_))
-            ),
-            "{name}"
-        );
+        check_refuted(name, &mut r);
     }
 }
 
@@ -259,6 +270,44 @@ fn work_zero_then_work_one_has_the_same_literal_landing_and_packets() {
     }
 }
 #[test]
+fn a_refuted_cue_resumes_as_a_scan_at_any_work_and_window_size() {
+    let mut bytes = raw("simple-both-rap3");
+    let second_cue = bytes
+        .windows(10)
+        .position(|b| b == [0xb3, 0x88, 0, 0, 0, 0, 0, 0, 3, 0xe8])
+        .unwrap();
+    let at = second_cue + bytes[second_cue..].iter().position(|b| *b == 0xf1).unwrap() + 2;
+    // Inside the Cluster's first Block, where no element header is found.
+    bytes[at + 7] += 40;
+    for (cap, quantum) in [(1, 1), (17, 7), (4096, 8192)] {
+        let pool = Budget::new(8 * 1024 * 1024).unwrap();
+        let mut r = reader_kit::source_reader(
+            &pool,
+            Some(bytes.len() as u64),
+            Limits::default(),
+            4096,
+            PayloadOwnership::SharedBounded,
+        );
+        let mut events = Vec::new();
+        drive(&mut r, &bytes, cap, quantum, &mut events).unwrap();
+        events.clear();
+        r.seek_previous(0, 1_000_000_000).unwrap();
+        drive(&mut r, &bytes, cap, quantum, &mut events).unwrap();
+        let receipt = events.iter().find_map(|e| match e {
+            Event::Seek(receipt) => Some(*receipt),
+            _ => None,
+        });
+        let receipt = receipt.unwrap();
+        assert!(!receipt.used_index);
+        assert_eq!(receipt.actual_ns, 1_000_000_000);
+        let first = events.iter().find_map(|e| match e {
+            Event::Packet(packet) => Some(packet.packet.pts_ns),
+            _ => None,
+        });
+        assert_eq!(first, Some(Some(1_000_000_000)));
+    }
+}
+#[test]
 fn an_earlier_invalid_lace_is_still_validated_before_the_referenced_rap() {
     let bytes = raw("strict-earlier-malformed-lace");
     let pool = Budget::new(8 * 1024 * 1024).unwrap();
@@ -295,7 +344,7 @@ fn an_earlier_invalid_lace_is_still_validated_before_the_referenced_rap() {
     assert!(!events.iter().any(|e| matches!(e, Event::Seek(_))));
 }
 #[test]
-fn caller_retention_cancel_transport_and_reset_keep_the_existing_lifecycle() {
+fn cue_validation_keeps_held_packets_through_cancel_transport_and_reset() {
     let bytes = raw("simple-both-rap3");
     let pool = Budget::new(8 * 1024 * 1024).unwrap();
     let baseline = pool.used();
@@ -372,13 +421,13 @@ fn default_or_owned(name: &str, explicit: bool, maximum: usize) -> BlockingReade
         maximum,
     };
     let r = if explicit {
-        BlockingReader::open_source(
+        BlockingReader::open(
             BlockingSource::from(source).with_payload_ownership(PayloadOwnership::OwnedExact),
             Limits::default(),
         )
         .unwrap()
     } else {
-        BlockingReader::open_seekable(source, Limits::default()).unwrap()
+        BlockingReader::open(source.into(), Limits::default()).unwrap()
     };
     assert_eq!(r.payload_ownership(), PayloadOwnership::OwnedExact);
     r
@@ -443,7 +492,7 @@ fn integration_explicit_shared_reader_does_not_change_another_readers_default_po
     assert_eq!(held.packet.data.as_ref(), video());
 }
 #[test]
-fn integration_default_keeps_strict_reference_and_lacing_refusals() {
+fn integration_default_scans_past_refuted_references_and_refuses_bad_lacing() {
     let cancel = AtomicBool::new(false);
     for name in [
         "strict-contradictory",
@@ -451,12 +500,7 @@ fn integration_default_keeps_strict_reference_and_lacing_refusals() {
         "strict-outside-cluster",
         "strict-number-outside",
     ] {
-        let mut r = default_or_owned(name, false, 17);
-        while r.next_typed_packet(&cancel).unwrap().is_some() {}
-        assert!(matches!(
-            r.seek_previous(0, 1_000_000_000, &cancel),
-            Err(Error::Invalid(_))
-        ));
+        check_refuted(name, &mut default_or_owned(name, false, 17));
     }
     for name in [
         "simple-final-rap-laced",

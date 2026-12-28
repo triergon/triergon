@@ -1,12 +1,12 @@
 //! The stages of the carrier in hand.
 use super::event::{FaultKind, TraceEvent, TraceFault};
+use super::propagate_source_error;
 use super::tables::{PsiTable, PsiWork};
 use super::{Route, TransportStream};
 use crate::AssemblyStep;
 use crate::pes::{Pes, PesAssembler};
 use crate::psi::POINTER_FIELD;
 use crate::psi::Section;
-use crate::retryable;
 use crate::transport::{ContinuityOutcome, TransportPacket};
 use crate::transport::{SCRAMBLED_PAYLOAD, TRANSPORT_ERROR_INDICATOR};
 use std::sync::atomic::AtomicBool;
@@ -58,7 +58,7 @@ impl TransportStream {
             return Ok(Counted::Yield);
         }
         let Some(held) = self.held.as_mut() else {
-            return Err(Error::Invalid("TS packet missing"));
+            return Err(Error::Internal("TS packet missing"));
         };
         let packet = &held.packet;
         let outcome = match self.route {
@@ -66,21 +66,19 @@ impl TransportStream {
             Route::Pmt => Some(
                 self.pmt
                     .as_mut()
-                    .ok_or(Error::Invalid("PMT route missing"))?
+                    .ok_or(Error::Internal("PMT route missing"))?
                     .continuity
                     .observe(packet)?,
             ),
             Route::Pes(index) => Some(
                 self.routes.as_mut_slice()[index]
                     .continuity
-                    .as_mut()
-                    .ok_or(Error::Invalid("PES continuity missing"))?
                     .observe(packet)?,
             ),
             Route::Clock => Some(
                 self.clock_continuity
                     .as_mut()
-                    .ok_or(Error::Invalid("PCR continuity missing"))?
+                    .ok_or(Error::Internal("PCR continuity missing"))?
                     .observe(packet)?,
             ),
             Route::Ignore => None,
@@ -94,24 +92,26 @@ impl TransportStream {
         {
             held.stage = Stage::Clock;
         } else {
-            self.observe_exception(outcome)?;
+            let (pid, start) = (packet.pid, packet.payload_unit_start);
+            let (transport_error, scrambling) = (packet.transport_error, packet.scrambling);
+            self.observe_exception(pid, start, transport_error, scrambling, outcome);
         }
         Ok(Counted::Done(outcome))
     }
 
     /// The continuity stage of a damaged, scrambled, duplicate or discontinuous carrier.
     #[cold]
-    fn observe_exception(&mut self, outcome: Option<ContinuityOutcome>) -> Result<()> {
-        let packet = &self
-            .held
-            .as_ref()
-            .ok_or(Error::Invalid("TS packet missing"))?
-            .packet;
-        let pid = packet.pid;
-        let start = packet.payload_unit_start;
-        let bad = if packet.transport_error {
+    fn observe_exception(
+        &mut self,
+        pid: u16,
+        start: bool,
+        transport_error: bool,
+        scrambling: u8,
+        outcome: Option<ContinuityOutcome>,
+    ) {
+        let bad = if transport_error {
             Some(Error::Invalid(TRANSPORT_ERROR_INDICATOR))
-        } else if packet.scrambling != 0 {
+        } else if scrambling != 0 {
             Some(Error::Unsupported(SCRAMBLED_PAYLOAD))
         } else if matches!(outcome, Some(ContinuityOutcome::Lost { .. })) {
             Some(Error::Invalid("TS continuity loss"))
@@ -158,56 +158,54 @@ impl TransportStream {
         } else {
             self.set_stage(Stage::Clock);
         }
-        Ok(())
     }
 
     pub(super) fn feed<const FEED: bool>(&mut self, work: &mut WorkBudget) -> Result<()> {
         let Some(held) = self.held.as_mut() else {
-            return Err(Error::Invalid("TS packet missing"));
+            return Err(Error::Internal("TS packet missing"));
         };
         let packet = &mut held.packet;
-        if packet.payload.is_none() {
-            held.stage = Stage::Release;
-            return Ok(());
-        }
-        let entity = packet.source_id.ok_or(Error::SourceMismatch)?;
         let pusi = packet.payload_unit_start;
         let offset = packet.payload_source_offset;
-        let index = match self.route {
-            Route::Pes(index) => index,
-            Route::Pat | Route::Pmt => {
-                return self.feed_section::<FEED>(entity, pusi, offset, work);
-            }
-            Route::Clock | Route::Ignore => {
+        let Route::Pes(index) = self.route else {
+            if packet.payload.is_none() {
                 held.stage = Stage::Release;
                 return Ok(());
             }
+            let entity = packet.source_id.ok_or(Error::SourceMismatch)?;
+            if matches!(self.route, Route::Pat | Route::Pmt) {
+                return self.feed_section::<FEED>(entity, pusi, offset, work);
+            }
+            held.stage = Stage::Release;
+            return Ok(());
         };
         let payload = &mut packet.payload;
-        let assembler = self.routes.as_mut_slice()[index]
-            .assembler
-            .as_mut()
-            .ok_or(Error::Invalid("PES route missing"))?;
-        if !pusi
-            && self.feed_omissions.is_none()
-            && assembler.retain_body_carrier(
-                payload,
+        let Some(bytes) = payload.take() else {
+            held.stage = Stage::Release;
+            return Ok(());
+        };
+        let Some(entity) = packet.source_id else {
+            *payload = Some(bytes);
+            return Err(Error::SourceMismatch);
+        };
+        let assembler = &mut self.routes.as_mut_slice()[index].assembler;
+        let bytes = if !pusi && self.feed_omissions.is_none() {
+            let Some(bytes) = assembler.retain_body_carrier(
+                bytes,
                 SourceLocation {
                     source: entity,
                     offset,
                 },
                 work,
-            )
-        {
-            held.stage = Stage::Release;
-            return Ok(());
-        }
-        let pushed = assembler.push(
-            payload.take().ok_or(Error::Invalid("TS payload missing"))?,
-            pusi,
-            entity,
-            offset,
-        );
+            ) else {
+                held.stage = Stage::Release;
+                return Ok(());
+            };
+            bytes
+        } else {
+            bytes
+        };
+        let pushed = assembler.push(bytes, pusi, entity, offset);
         match pushed {
             Ok(()) => held.stage = Stage::Assemble,
             Err(rejected) => {
@@ -228,15 +226,15 @@ impl TransportStream {
         offset: u64,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        let packet = &self
+        let held = self
             .held
-            .as_ref()
-            .ok_or(Error::Invalid("TS packet missing"))?
-            .packet;
+            .as_mut()
+            .ok_or(Error::Internal("TS packet missing"))?;
+        let packet = &mut held.packet;
         let payload = packet
             .payload
             .as_ref()
-            .ok_or(Error::Invalid("TS payload missing"))?;
+            .ok_or(Error::Internal("TS payload missing"))?;
         let pid = packet.pid;
         let table = if self.route == Route::Pat {
             PsiTable::Pat
@@ -251,7 +249,10 @@ impl TransportStream {
                 Route::Pmt => self.pmt.as_ref().is_some_and(|pmt| pmt.assembler.idle()),
                 _ => false,
             }
-            && let Some(accepted) = self.accepted_table_source(table)
+            && let Some(accepted) = (match table {
+                PsiTable::Pat => self.collector.active_single_section(),
+                PsiTable::Pmt => self.pmt_source.as_ref(),
+            })
             && let Some(stuffing) = section_and_stuffing.strip_prefix(accepted.as_ref())
             && stuffing.iter().all(|&byte| byte == 0xff)
         {
@@ -271,9 +272,6 @@ impl TransportStream {
             self.set_stage(Stage::Release);
             return Ok(());
         }
-        let Some(held) = self.held.as_mut() else {
-            return Err(Error::Invalid("TS packet missing"));
-        };
         let payload = &mut held.packet.payload;
         let assembler = if self.route == Route::Pat {
             &mut self.pat.assembler
@@ -281,11 +279,13 @@ impl TransportStream {
             &mut self
                 .pmt
                 .as_mut()
-                .ok_or(Error::Invalid("PMT route missing"))?
+                .ok_or(Error::Internal("PMT route missing"))?
                 .assembler
         };
         let pushed = assembler.push(
-            payload.take().ok_or(Error::Invalid("TS payload missing"))?,
+            payload
+                .take()
+                .ok_or(Error::Internal("TS payload missing"))?,
             pusi,
             entity,
             offset,
@@ -335,9 +335,11 @@ impl TransportStream {
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<Option<Pes>>> {
         if retain {
-            assembler.poll_source::<true>(work, cancel)
+            assembler.poll(work, cancel).map(|step| step.map(Some))
         } else {
-            assembler.poll_source::<false>(work, cancel)
+            assembler
+                .poll_source::<()>(work, cancel)
+                .map(|step| step.map(|()| None))
         }
     }
 
@@ -349,10 +351,7 @@ impl TransportStream {
         let result = match self.route {
             Route::Pat | Route::Pmt => return self.drain_section(work, cancel),
             Route::Pes(index) => {
-                let assembler = self.routes.as_mut_slice()[index]
-                    .assembler
-                    .as_mut()
-                    .ok_or(Error::Invalid("PES route missing"))?;
+                let assembler = &mut self.routes.as_mut_slice()[index].assembler;
                 let step = Self::poll_pes(
                     assembler,
                     !FEED || self.feed_omissions.is_none(),
@@ -374,15 +373,7 @@ impl TransportStream {
             }
             Route::Clock | Route::Ignore => Ok(true),
         };
-        match result {
-            Ok(true) => {
-                self.set_stage(Stage::Release);
-                Ok(None)
-            }
-            Ok(false) => Ok(None),
-            Err(error) if retryable(error) => Err(error),
-            Err(error) => Ok(Some(self.discard_faulted_route(error))),
-        }
+        self.finish_drain(result)
     }
 
     /// The assemble stage on the PAT or PMT route.
@@ -398,7 +389,7 @@ impl TransportStream {
             let pmt = self
                 .pmt
                 .as_mut()
-                .ok_or(Error::Invalid("PMT route missing"))?;
+                .ok_or(Error::Internal("PMT route missing"))?;
             (&mut pmt.assembler, PsiTable::Pmt)
         };
         let result = assembler.poll(work, cancel).map(|step| match step {
@@ -409,13 +400,17 @@ impl TransportStream {
             AssemblyStep::Yield => false,
             _ => true,
         });
+        self.finish_drain(result)
+    }
+    #[inline]
+    fn finish_drain(&mut self, result: Result<bool>) -> Result<Option<TraceEvent>> {
         match result {
             Ok(true) => {
                 self.set_stage(Stage::Release);
                 Ok(None)
             }
             Ok(false) => Ok(None),
-            Err(error) if retryable(error) => Err(error),
+            Err(error) if propagate_source_error(error) => Err(error),
             Err(error) => Ok(Some(self.discard_faulted_route(error))),
         }
     }

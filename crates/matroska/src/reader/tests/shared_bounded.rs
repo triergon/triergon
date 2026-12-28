@@ -3,22 +3,25 @@
 use crate::BlockingSource;
 use crate::reader::*;
 use crate::storage::PayloadOwnership;
+use crate::test_kit::window;
 use std::io::Cursor;
 use triergon_core::Bytes;
 
 const BLOCK: [u8; 7] = [0x81, 0, 0, 0x80, b'a', b'b', b'c'];
 
 fn pending(pool: &Budget, policy: PayloadOwnership, block: bool) -> Reader {
-    let mut reader = Reader::new_with_payload_ownership(
+    let mut reader = Reader::with_options(
         pool,
         SourceId(2201),
-        SourceCapabilities {
-            length: None,
-            random_access: false,
-        },
-        Limits::default(),
-        256,
-        policy,
+        ReaderOptions::new(
+            SourceCapabilities {
+                length: None,
+                random_access: false,
+            },
+            Limits::default(),
+            256,
+        )
+        .with_payload_ownership(policy),
     )
     .unwrap();
     let mut prefix = vec![0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xff];
@@ -29,15 +32,10 @@ fn pending(pool: &Budget, policy: PayloadOwnership, block: bool) -> Reader {
     }
     let request = reader.request();
     reader
-        .provide(
-            &InputWindow::new(
-                request.source,
-                request.token,
-                0,
-                Bytes::copy_from_slice(pool, &prefix).unwrap(),
-            )
-            .unwrap(),
-        )
+        .provide(&window(
+            request,
+            Bytes::copy_from_slice(pool, &prefix).unwrap(),
+        ))
         .unwrap();
     for _ in 0..10 {
         match reader
@@ -69,15 +67,7 @@ fn parent(pool: &Budget, payload: &[u8]) -> Bytes {
 fn supply(reader: &mut Reader, root: &Bytes, length: usize) {
     let request = reader.request();
     reader
-        .provide(
-            &InputWindow::new(
-                request.source,
-                request.token,
-                request.offset,
-                root.slice(3..3 + length).unwrap(),
-            )
-            .unwrap(),
-        )
+        .provide(&window(request, root.slice(3..3 + length).unwrap()))
         .unwrap();
 }
 
@@ -102,7 +92,7 @@ fn leaf(reader: &mut Reader, quantum: u64) -> (SharedBytes, u64) {
 }
 
 #[test]
-fn owned_exact_default_and_explicit_policy_keep_the_legacy_hidden_parent_rule() {
+fn owned_exact_allocates_a_span_when_the_input_retains_hidden_capacity() {
     let pool = Budget::new(4096).unwrap();
     let plain = Reader::new(
         &pool,
@@ -128,22 +118,6 @@ fn owned_exact_default_and_explicit_policy_keep_the_legacy_hidden_parent_rule() 
 }
 
 #[test]
-fn shared_bounded_complete_block_borrows_the_actual_input_parent() {
-    let pool = Budget::new(4096).unwrap();
-    let mut reader = pending(&pool, PayloadOwnership::SharedBounded, true);
-    let root = parent(&pool, &BLOCK);
-    supply(&mut reader, &root, 7);
-    let (output, total) = leaf(&mut reader, 8192);
-    assert_eq!(total, 15);
-    assert_eq!(output.as_ref(), BLOCK);
-    assert!(
-        output.shares_storage_with(&SharedBytes::from_core(root.clone())),
-        "explicit SharedBounded must share the source parent"
-    );
-    assert_eq!(output.retained_capacity(), root.retained_capacity());
-}
-
-#[test]
 fn shared_bounded_last_alias_keeps_full_parent_charge_after_reader_drop() {
     let pool = Budget::new(4096).unwrap();
     let baseline = pool.used();
@@ -152,12 +126,10 @@ fn shared_bounded_last_alias_keeps_full_parent_charge_after_reader_drop() {
     let charge = root.retained_storage_bytes();
     let capacity = root.retained_capacity();
     supply(&mut reader, &root, 7);
-    let (output, _) = leaf(&mut reader, 8192);
-    assert_eq!(
-        output.retained_capacity(),
-        capacity,
-        "never report leafN for a larger shared parent"
-    );
+    let (output, total) = leaf(&mut reader, 8192);
+    assert_eq!(total, 15);
+    assert!(output.shares_storage_with(&SharedBytes::from_core(root.clone())));
+    assert_eq!(output.retained_capacity(), capacity);
     let alias = output.clone();
     drop((root, reader, output));
     assert_eq!(pool.used(), baseline + charge);
@@ -264,7 +236,7 @@ fn both_policies_keep_zero_work_and_literal_byte_work_under_one_seven_large_sche
 }
 
 #[test]
-fn policy_persists_across_logical_reset_without_retaining_old_payload() {
+fn reset_preserves_the_policy_and_keeps_held_payload_readable() {
     let pool = Budget::new(4096).unwrap();
     let baseline = pool.used();
     let mut reader = pending(&pool, PayloadOwnership::SharedBounded, true);
@@ -274,7 +246,9 @@ fn policy_persists_across_logical_reset_without_retaining_old_payload() {
     reader.stream.envelope.reset().unwrap();
     assert_eq!(reader.payload_ownership(), PayloadOwnership::SharedBounded);
     assert_eq!(output.as_ref(), BLOCK);
-    drop((reader, output, root));
+    drop((output, root));
+    assert_eq!(pool.used(), baseline);
+    drop(reader);
     assert_eq!(pool.used(), baseline);
 }
 
@@ -341,15 +315,7 @@ fn packet(reader: &mut Reader, root: &Bytes) -> TypedPacket {
                     assert!(at < RAW.len() && request.maximum != 0);
                     let end = at.saturating_add(request.maximum).min(RAW.len());
                     reader
-                        .provide(
-                            &InputWindow::new(
-                                request.source,
-                                request.token,
-                                request.offset,
-                                root.slice(at..end).unwrap(),
-                            )
-                            .unwrap(),
-                        )
+                        .provide(&window(request, root.slice(at..end).unwrap()))
                         .unwrap();
                 }
             }
@@ -361,13 +327,15 @@ fn packet(reader: &mut Reader, root: &Bytes) -> TypedPacket {
     panic!("bounded first packet did not finish");
 }
 
-// Pinned source facts: first block at3178 has two spans915+967 and
-// capacity1882. The next block at5063 has one complete1141-byte span.
-fn complete_packet(reader: &mut Reader, root: &Bytes) -> TypedPacket {
+fn fragmented_packet(reader: &mut Reader, root: &Bytes) -> TypedPacket {
     let first = packet(reader, root);
     assert_eq!(reader.position(), 5063);
     assert_eq!(first.packet.data.retained_capacity(), 1882);
-    drop(first);
+    first
+}
+
+fn complete_packet(reader: &mut Reader, root: &Bytes) -> TypedPacket {
+    drop(fragmented_packet(reader, root));
     let complete = packet(reader, root);
     assert_eq!(reader.position(), 6207);
     assert_eq!(reader.payload_ownership(), PayloadOwnership::SharedBounded);
@@ -379,9 +347,7 @@ fn shared_bounded_real_first_fragmented_packet_keeps_exact_capacity() {
     let pool = Budget::new(4 * 1024 * 1024).unwrap();
     let root = Bytes::copy_from_slice(&pool, RAW).unwrap();
     let mut reader = reader(&pool);
-    let first = packet(&mut reader, &root);
-    assert_eq!(reader.position(), 5063);
-    assert_eq!(first.packet.data.retained_capacity(), 1882);
+    let first = fragmented_packet(&mut reader, &root);
     assert!(!data_owner(&first.packet).shares_storage_with(&root));
 }
 
@@ -428,7 +394,9 @@ fn shared_bounded_real_typed_owner_graph_deduplicates_input_and_packet_parent() 
                     done = true;
                     break;
                 }
-                Err(Error::Policy("operation retained storage")) => {
+                Err(Error::Limit { requested, maximum })
+                    if maximum == pool.limit() && requested > maximum =>
+                {
                     assert_eq!(extra, 1, "double-counted shared parent");
                     done = true;
                     break;
@@ -453,7 +421,7 @@ fn shared_bounded_real_reset_changes_generation_preserves_policy_and_old_data() 
     let old = reader.request();
     let stale = InputWindow::new(
         old.source,
-        old.token.clone(),
+        old.token,
         old.offset,
         root.slice(old.offset as usize..old.offset as usize + 1)
             .unwrap(),
@@ -476,60 +444,9 @@ fn shared_bounded_real_reset_changes_generation_preserves_policy_and_old_data() 
 }
 
 fn pending_commit(pool: &Budget) -> (Reader, Bytes) {
-    let mut reader = Reader::new_with_payload_ownership(
-        pool,
-        SourceId(2302),
-        SourceCapabilities {
-            length: None,
-            random_access: false,
-        },
-        Limits::default(),
-        256,
-        PayloadOwnership::SharedBounded,
-    )
-    .unwrap();
-    let prefix = [
-        0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xff, 0x1f, 0x43, 0xb6, 0x75, 0xff,
-        0xa3, 0x87,
-    ];
-    let request = reader.request();
-    reader
-        .provide(
-            &InputWindow::new(
-                request.source,
-                request.token,
-                0,
-                Bytes::copy_from_slice(pool, &prefix).unwrap(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    let mut waiting = false;
-    for _ in 0..10 {
-        if let ParseStep::NeedInput(_) = reader
-            .stream
-            .envelope
-            .step(&mut WorkBudget::new(64), &AtomicBool::new(false))
-            .unwrap()
-        {
-            waiting = true;
-            break;
-        }
-    }
-    assert!(waiting, "bounded prefix did not reach its body");
+    let mut reader = pending(pool, PayloadOwnership::SharedBounded, true);
     let root = Bytes::copy_from_slice(pool, b"pre\x81\0\0\x80abctail").unwrap();
-    let request = reader.request();
-    reader
-        .provide(
-            &InputWindow::new(
-                request.source,
-                request.token,
-                request.offset,
-                root.slice(3..10).unwrap(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+    supply(&mut reader, &root, BLOCK.len());
     let mut work = WorkBudget::new(8);
     assert!(matches!(
         reader
@@ -587,7 +504,7 @@ fn shared_bounded_partial_commit_transport_stays_before_cancel_and_final_unit() 
 struct Fact(usize, Option<i64>, Option<u64>, bool, i64, Vec<u8>);
 
 fn facts(policy: PayloadOwnership) -> Vec<Fact> {
-    let mut reader = BlockingReader::open_source(
+    let mut reader = BlockingReader::open(
         BlockingSource::from(Cursor::new(RAW)).with_payload_ownership(policy),
         Limits::default(),
     )

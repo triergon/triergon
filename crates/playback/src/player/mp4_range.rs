@@ -3,7 +3,7 @@
 
 use super::{
     ClockChoice, Mp4DemuxSeekRequest, Output, Player, PlayerPolicy, Progress, Selection, TrackKey,
-    mp4_demux_seek::demux_global_seek,
+    mp4_demux_seek::{demux_global_seek, demux_seek_base},
 };
 use crate::{
     Engine, Result, Source, SourceOwner,
@@ -16,7 +16,6 @@ use triergon_core::{Budget, Error, InputCursor, Time, WorkBudget};
 use triergon_isobmff::{
     BuildStatus, CursorStatus,
     compat::mov::{
-        clock::MediaClock,
         edits::EncodedEditPlan,
         packets::PacketCursor,
         seek::{GlobalSeekJob, RangeSeekJob, SeekLanding},
@@ -85,15 +84,12 @@ impl<'a> Mp4RangeOpen<'a> {
             return Err(Error::Unsupported("MP4 range playback needs random access"));
         }
         let (plan, mut cursor, duration_us) = self.index.finish_demux_range()?;
-        // Leave space for packet/input staging and selection validation.
-        // The fact vector grows over at most `MAXIMUM_TRACKS` tracks, including its
-        // old allocation during a growth step.
-        let fact_bytes = 2 * crate::MAXIMUM_TRACKS * size_of::<crate::engine::TrackFact>();
-        if input.budget().available() < maximum_packet.saturating_mul(2).max(fact_bytes) {
+        // Leave space for packet and input staging.
+        if input.budget().available() < maximum_packet.saturating_mul(2) {
             cursor.discard_seek_checkpoints();
         }
         let engine = Engine::mp4(input, plan, maximum_packet)?;
-        let mut player = Player::new_direct(engine, source, selection, policy)?;
+        let mut player = Player::new(engine, source, selection, policy)?;
         player.set_clock_view(ClockChoice::Demux)?;
         Ok(Mp4RangePlayer {
             movie: self.movie,
@@ -189,30 +185,21 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
         request: Mp4DemuxSeekRequest,
         opus_audio: Option<u32>,
     ) -> Result<Mp4RangeSeekJob<'a>> {
-        let Some(Engine::Mp4(engine)) = self.player.engine.as_ref() else {
+        let Some(Engine::Mp4(engine)) = self.player.engine() else {
             return Err(Error::Closed);
         };
-        let selected = engine.plan.track(request.video)?;
-        if selected.snapshot.handler != *b"vide"
-            || !selected.snapshot.enabled
-            || !self.player.selection.includes(TrackKey::Mp4(request.video))
-        {
-            return Err(Error::Invalid(
-                "demux seek requires a selected MP4 video track",
-            ));
-        }
-        let base = MediaClock::from_source(selected.snapshot.base.require()?)?.demux_base;
+        let base = demux_seek_base(&engine.plan, self.player.selection, request.video)?;
         let checked = self.cursor.prepare_checked_range_seek(
             request.video,
             request.timestamp,
             request.limits,
         )?;
-        let (checked, global, replay_seed) = if let Some(checked) = checked {
+        let plan = if let Some(checked) = checked {
             let checked = match opus_audio {
                 Some(audio) => checked.with_opus_recovery(audio)?,
                 None => checked,
             };
-            (Some(checked), None, None)
+            SeekPlan::Checked(checked)
         } else {
             let global =
                 demux_global_seek(self.movie, self.edits, request, self.media_tracks_only)?;
@@ -220,7 +207,11 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
                 Some(audio) => global.with_opus_recovery(audio)?,
                 None => global,
             };
-            (None, Some(global), Some(self.cursor.fork_checked_replay()?))
+            SeekPlan::Global {
+                job: global,
+                seed: self.cursor.fork_checked_replay()?,
+                maximum_skipped: request.limits.max_replayed_occurrences,
+            }
         };
         Ok(Mp4RangeSeekJob {
             scope: SeekScope {
@@ -230,23 +221,22 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
                 video: request.video,
                 target: Time::from_ticks(i128::from(request.timestamp), base)?,
             },
-            checked,
-            global,
-            replay: None,
-            replay_seed,
-            maximum_skipped: request.limits.max_replayed_occurrences,
-            failure: None,
+            plan,
         })
     }
 
-    /// Apply once. A zero-work yield keeps both the active source and command.
+    /// Applies and takes a planned seek. A zero-work yield or a refusal leaves
+    /// the command in the slot. An empty slot returns `Invalid`.
     pub fn apply_seek(
         &mut self,
-        command: &mut Mp4RangeSeek<'a>,
+        command: &mut Option<Mp4RangeSeek<'a>>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        let scope = &command.scope;
+        let seek = command
+            .as_ref()
+            .ok_or(Error::Invalid("MP4 range seek command missing"))?;
+        let scope = &seek.scope;
         if !self.player.pool.same_pool(&scope.pool) {
             return Err(Error::ForeignPool);
         }
@@ -259,40 +249,22 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
                 received: scope.generation,
             });
         }
-        let replacement = command
-            .cursor
-            .as_mut()
-            .ok_or(Error::Invalid("MP4 range seek command already applied"))?;
-        let mut apply = |work: &mut WorkBudget| {
-            self.player.apply_seek(
-                TrackKey::Mp4(scope.video),
-                scope.target,
-                self.player.selection,
-                Some(Mp4RangeLanding::DemuxCursor(command.offset)),
-                work,
-                cancel,
-            )
-        };
-        let applied = match apply(work) {
-            Err(Error::Backpressure { .. })
-                if {
-                    // Only the selection/fact allocation can return backpressure,
-                    // before the engine starts the seek transaction.
-                    let current = self.cursor.discard_seek_checkpoints();
-                    replacement.discard_seek_checkpoints() || current
-                } =>
-            {
-                apply(work)?
-            }
-            result => result?,
-        };
-        if applied {
-            self.cursor = command
-                .cursor
-                .take()
-                .ok_or(Error::Invalid("checked range seek cursor"))?;
+        let applied = self.player.apply_seek(
+            TrackKey::Mp4(scope.video),
+            scope.target,
+            self.player.selection,
+            Some(Mp4RangeLanding::DemuxCursor(seek.offset)),
+            work,
+            cancel,
+        )?;
+        if applied.is_none() {
+            return Ok(false);
         }
-        Ok(applied)
+        let seek = command
+            .take()
+            .ok_or(Error::Internal("validated MP4 range seek command missing"))?;
+        self.cursor = seek.cursor;
+        Ok(true)
     }
 }
 
@@ -305,90 +277,98 @@ struct SeekScope {
     target: Time,
 }
 
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the active seek is stepped inline"
+)]
+enum SeekPlan<'a> {
+    Checked(RangeSeekJob<'a>),
+    Global {
+        job: GlobalSeekJob<'a>,
+        seed: PacketCursor<'a>,
+        maximum_skipped: u64,
+    },
+    Replay {
+        cursor: PacketCursor<'a>,
+        landing: SeekLanding,
+    },
+    Failed(Error),
+}
+
 /// Plans a range seek from the checked tables, within work budgets.
 #[derive(Debug)]
 pub struct Mp4RangeSeekJob<'a> {
     scope: SeekScope,
-    checked: Option<RangeSeekJob<'a>>,
-    global: Option<GlobalSeekJob<'a>>,
-    replay: Option<(PacketCursor<'a>, SeekLanding)>,
-    replay_seed: Option<PacketCursor<'a>>,
-    maximum_skipped: u64,
-    failure: Option<Error>,
+    plan: SeekPlan<'a>,
 }
 
 impl<'a> Mp4RangeSeekJob<'a> {
     /// Plans within `work`, and returns whether the plan is complete. A failure is
-    /// final; it is `Limit` when the seek would replay more samples than its limits
+    /// final; it is `Policy` when the seek would replay more samples than its limits
     /// allow.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
         let result = self.poll_inner(work, cancel);
         if let Err(error) = result {
-            self.failure = Some(error);
+            self.plan = SeekPlan::Failed(error);
         }
         result
     }
 
     fn poll_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
-        if let Some(checked) = &mut self.checked {
-            if checked.poll(work, cancel)? == BuildStatus::Yield || !work.try_charge(1) {
+        loop {
+            let progress = match &mut self.plan {
+                SeekPlan::Checked(job) => job.poll(work, cancel)?,
+                SeekPlan::Global { job, .. } => job.poll(work, cancel)?,
+                SeekPlan::Replay { cursor, .. } => {
+                    return match cursor.poll(work, cancel)? {
+                        CursorStatus::Ready => Ok(true),
+                        CursorStatus::Yield => Ok(false),
+                        CursorStatus::End => Err(Error::Invalid("MP4 range seek landed at end")),
+                    };
+                }
+                SeekPlan::Failed(error) => return Err(*error),
+            };
+            if progress == BuildStatus::Yield || !work.try_charge(1) {
                 return Ok(false);
             }
-            self.replay = Some(
-                self.checked
-                    .take()
-                    .ok_or(Error::Invalid("polled checked seek"))?
-                    .finish()?,
-            );
-        }
-        if let Some(global) = &mut self.global {
-            if global.poll(work, cancel)? == BuildStatus::Yield || !work.try_charge(1) {
-                return Ok(false);
-            }
-            let plan = self
-                .global
-                .take()
-                .ok_or(Error::Invalid("polled global seek"))?
-                .finish()?;
-            let skipped = plan.anchors().iter().try_fold(0u64, |count, anchor| {
-                count.checked_add(anchor.occurrence).ok_or(Error::Overflow)
-            })?;
-            if skipped > self.maximum_skipped {
-                return Err(Error::Limit {
-                    requested: usize::try_from(skipped).map_err(|_| Error::Overflow)?,
-                    maximum: usize::try_from(self.maximum_skipped).map_err(|_| Error::Overflow)?,
-                });
-            }
-            let cursor = self
-                .replay_seed
-                .take()
-                .ok_or(Error::Invalid("MP4 range replay seed missing"))?
-                .resume_checked_replay(plan.anchors())?;
-            self.replay = Some((cursor, plan.landing().clone()));
-        }
-        let (cursor, _) = self
-            .replay
-            .as_mut()
-            .ok_or(Error::Invalid("MP4 range replay missing"))?;
-        match cursor.poll(work, cancel)? {
-            CursorStatus::Ready => Ok(true),
-            CursorStatus::Yield => Ok(false),
-            CursorStatus::End => Err(Error::Invalid("MP4 range seek landed at end")),
+            let (cursor, landing) =
+                match std::mem::replace(&mut self.plan, SeekPlan::Failed(Error::Closed)) {
+                    SeekPlan::Checked(job) => job.finish()?,
+                    SeekPlan::Global {
+                        job,
+                        seed,
+                        maximum_skipped,
+                    } => {
+                        let plan = job.finish()?;
+                        let skipped = plan.anchors().iter().try_fold(0u64, |count, anchor| {
+                            count.checked_add(anchor.occurrence).ok_or(Error::Overflow)
+                        })?;
+                        if skipped > maximum_skipped {
+                            return Err(Error::Policy("MP4 seek replay occurrence count"));
+                        }
+                        (
+                            seed.resume_checked_replay(plan.anchors())?,
+                            plan.landing().clone(),
+                        )
+                    }
+                    plan => {
+                        self.plan = plan;
+                        continue;
+                    }
+                };
+            self.plan = SeekPlan::Replay { cursor, landing };
         }
     }
 
     /// The planned seek. Fails with the job's failure, or with `Invalid` before the plan
     /// is complete.
     pub fn finish(self) -> Result<Mp4RangeSeek<'a>> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let (cursor, landing) = self
-            .replay
-            .ok_or(Error::Invalid("MP4 range seek still pending"))?;
+        let (cursor, landing) = match self.plan {
+            SeekPlan::Replay { cursor, landing } => (cursor, landing),
+            SeekPlan::Failed(error) => return Err(error),
+            _ => return Err(Error::Invalid("MP4 range seek still pending")),
+        };
         let offset = cursor
             .occurrence()
             .ok_or(Error::Invalid("MP4 range seek still pending"))?
@@ -397,7 +377,7 @@ impl<'a> Mp4RangeSeekJob<'a> {
             .start;
         Ok(Mp4RangeSeek {
             scope: self.scope,
-            cursor: Some(cursor),
+            cursor,
             landing,
             offset,
         })
@@ -408,19 +388,14 @@ impl<'a> Mp4RangeSeekJob<'a> {
 #[derive(Debug)]
 pub struct Mp4RangeSeek<'a> {
     scope: SeekScope,
-    cursor: Option<PacketCursor<'a>>,
+    cursor: PacketCursor<'a>,
     landing: SeekLanding,
     offset: u64,
 }
 
 impl Mp4RangeSeek<'_> {
-    /// The index entry the seek lands on; the same as `landing`.
-    pub fn receipt(&self) -> &SeekLanding {
-        self.landing()
-    }
-
     /// The index entry the seek lands on.
-    pub fn landing(&self) -> &SeekLanding {
+    pub fn receipt(&self) -> &SeekLanding {
         &self.landing
     }
 

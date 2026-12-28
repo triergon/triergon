@@ -23,19 +23,16 @@ use triergon_mpegts::pes::Pes;
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::transport::TransportPacket;
 use triergon_playback::{Event, Output, TsEvent};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::teletext::{Decoded, Decoder, Options, Refusal};
 
 /// Drain calls after the last packet, as the reference makes at most.
-const MAX_DRAIN: usize = 64;
+const MAX_DRAIN: u8 = 64;
 /// Unit starts remembered until their PES arrives.
 const UNIT_STARTS: usize = 4;
 
 /// What a poll did.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the cue moves its charged owners inline, as the text bridge's steps do"
-)]
 pub enum TeletextStep {
     /// Push the next PES.
     NeedPacket,
@@ -67,8 +64,14 @@ pub struct TeletextTsBridge {
     header: Bytes,
     pending: Option<Pending>,
     sequence: u64,
-    eof: bool,
-    drains: usize,
+    end: End,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Open,
+    Draining(u8),
+    Finished,
 }
 
 impl TeletextTsBridge {
@@ -95,8 +98,7 @@ impl TeletextTsBridge {
             header,
             pending: None,
             sequence: 0,
-            eof: false,
-            drains: 0,
+            end: End::Open,
         })
     }
 
@@ -130,53 +132,45 @@ impl TeletextTsBridge {
 
     /// Moves the next PES of this stream out of `mailbox`, or the fault the
     /// player reported for the PID in place of one, which the next poll returns
-    /// as [`TeletextStep::Discarded`]. A busy bridge returns `false`; a refused
-    /// output stays in the mailbox.
-    pub fn push(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
-        if mailbox.is_some() && self.eof {
+    /// as [`TeletextStep::Discarded`]. A busy bridge returns `false`.
+    /// A refused output or one whose time overflows stays in the mailbox.
+    pub fn provide(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
+        if mailbox.is_some() && !matches!(self.end, End::Open) {
             return Err(Error::Invalid("teletext bridge input after EOF"));
         }
         if self.pending.is_some() {
             return Ok(false);
         }
-        let (pes, pts) = match self.binding.take(mailbox)? {
+        let packet = self
+            .binding
+            .take(mailbox, |pes, pts, _| self.clock.presentation(pes, pts))?;
+        let (pes, pts) = match packet {
             None => return Ok(false),
             Some(Taken::Discarded(error)) => {
                 self.pending = Some(Pending::Discarded(error));
                 return Ok(true);
             }
-            Some(Taken::Pes(TakenPes { pes, pts, .. })) => (pes, pts),
+            Some(Taken::Pes(TakenPes { pes, timing })) => (pes, timing),
         };
-        let pts = self
-            .clock
-            .bounded(&pes, pts)
-            .map(|ticks| {
-                let ticks = i64::try_from(ticks).map_err(|_| Error::Overflow)?;
-                TimeBase::HZ_90000.rescale(
-                    ticks,
-                    TimeBase::new(1, 1_000_000)?,
-                    Rounding::NearestAway,
-                )
-            })
-            .transpose()?;
         self.pending = Some(Pending::Pes(PesData::new(pes, self.binding.pool()), pts));
         Ok(true)
     }
 
     /// Marks the end of the PID's PES.
-    pub fn finish_input(&mut self) {
-        self.eof = true;
+    pub fn finish(&mut self) {
+        if matches!(self.end, End::Open) {
+            self.end = End::Draining(0);
+        }
     }
 
     /// Gather and decode the pushed PES. A decode needs
-    /// [`Decoder::MAX_PACKET_WORK`] of `work`: a partly spent budget yields,
-    /// a smaller fresh one is refused with [`Error::Backpressure`], and the
-    /// packet is kept.
-    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<TeletextStep> {
+    /// [`Decoder::MAX_PACKET_WORK`] of `work`. With less, the bridge yields
+    /// and keeps any pending packet. Cancellation drops the pending packet
+    /// and ends the bridge.
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<TeletextStep> {
         if cancel.load(Ordering::Relaxed) {
             self.pending = None;
-            self.eof = true;
-            self.drains = MAX_DRAIN;
+            self.end = End::Finished;
             return Err(Error::Cancelled);
         }
         let decoded = if let Some(Pending::Discarded(error)) = self.pending {
@@ -186,33 +180,41 @@ impl TeletextTsBridge {
             let Some(raw) = data.poll(self.binding.pool(), work)? else {
                 return Ok(TeletextStep::Yield);
             };
-            // Decode with a whole packet's work; a fresh budget below it is refused.
-            if work.remaining() < Decoder::MAX_PACKET_WORK && work.spent() > 0 {
+            let decoded = self
+                .decoder
+                .decode(raw, PacketClock::from_microseconds(*pts), work)?;
+            if matches!(decoded, Decoded::Yield) {
                 return Ok(TeletextStep::Yield);
             }
-            let decoded = self.decoder.decode(raw, *pts, work)?;
             self.pending = None;
             decoded
-        } else if !self.eof {
-            return Ok(TeletextStep::NeedPacket);
-        } else if self.drains < MAX_DRAIN {
-            let decoded = self.decoder.decode(&[], None, work)?;
-            self.drains = match decoded {
-                Decoded::Nothing => MAX_DRAIN,
-                _ => self.drains + 1,
-            };
-            decoded
         } else {
-            return Ok(TeletextStep::Finished);
+            match self.end {
+                End::Open => return Ok(TeletextStep::NeedPacket),
+                End::Finished => return Ok(TeletextStep::Finished),
+                End::Draining(drains) => {
+                    let decoded =
+                        self.decoder
+                            .decode(&[], PacketClock::from_microseconds(None), work)?;
+                    if matches!(decoded, Decoded::Yield) {
+                        return Ok(TeletextStep::Yield);
+                    }
+                    self.end = if matches!(decoded, Decoded::Nothing) || drains + 1 == MAX_DRAIN {
+                        End::Finished
+                    } else {
+                        End::Draining(drains + 1)
+                    };
+                    decoded
+                }
+            }
         };
         let subtitle = match decoded {
+            Decoded::Yield => return Ok(TeletextStep::Yield),
             Decoded::Nothing => {
-                return Ok(if self.drains == MAX_DRAIN {
-                    TeletextStep::Finished
-                } else if self.eof {
-                    TeletextStep::Yield
-                } else {
-                    TeletextStep::NeedPacket
+                return Ok(match self.end {
+                    End::Open => TeletextStep::NeedPacket,
+                    End::Draining(_) => TeletextStep::Yield,
+                    End::Finished => TeletextStep::Finished,
                 });
             }
             Decoded::Refused(refusal) => return Ok(TeletextStep::Refused(refusal)),
@@ -244,10 +246,6 @@ impl TeletextTsBridge {
 }
 
 /// What a pushed output left for the next poll.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one pending PES per bridge, stepped in place; a box would be an allocation the pool does not charge"
-)]
 #[derive(Debug)]
 enum Pending {
     /// A PES being gathered, and its time in microseconds.
@@ -281,19 +279,75 @@ impl ProgramClock {
         }
     }
 
-    /// The PES time on the player's timeline, in 90 kHz ticks, bounded by
-    /// the PCR before its unit start; `None` without one.
-    fn bounded(&mut self, pes: &Pes, pts: Option<SourceTimestamp>) -> Option<i128> {
-        let start = pes.header_source_ranges.as_slice().first()?.offset;
-        let pcr = self
+    /// The PES time bounded by the PCR before its unit start. A failed projection
+    /// leaves the remembered start available to the caller's next attempt.
+    fn presentation(&mut self, pes: &Pes, pts: Option<SourceTimestamp>) -> Result<Option<i64>> {
+        let Some(start) = pes.header_source_ranges.as_slice().first() else {
+            return Ok(None);
+        };
+        let Some(entry) = self
             .starts
             .iter_mut()
-            .find(|entry| entry.is_some_and(|(offset, _)| offset == start))?
-            .take()?
-            .1;
-        let pts = pts?;
-        let raw = pts.raw33?;
-        let bounded = pcr_bounded_pts(Some(raw), pcr)?;
-        Some(pts.ticks90? + i128::from(bounded) - i128::from(raw))
+            .find(|entry| entry.is_some_and(|(offset, _)| offset == start.offset))
+        else {
+            return Ok(None);
+        };
+        let pcr = entry.and_then(|(_, pcr)| pcr);
+        let time = bounded_ticks(pts, pcr)?
+            .map(|ticks| {
+                let ticks = i64::try_from(ticks).map_err(|_| Error::Overflow)?;
+                TimeBase::HZ_90000.rescale(ticks, TimeBase::MICROSECONDS, Rounding::NearestAway)
+            })
+            .transpose()?;
+        *entry = None;
+        Ok(time)
+    }
+}
+
+fn bounded_ticks(pts: Option<SourceTimestamp>, pcr: Option<u64>) -> Result<Option<i128>> {
+    let Some(pts) = pts else {
+        return Ok(None);
+    };
+    let (Some(raw), Some(ticks)) = (pts.raw33, pts.ticks90) else {
+        return Ok(None);
+    };
+    let Some(bounded) = pcr_bounded_pts(Some(raw), pcr) else {
+        return Ok(None);
+    };
+    let delta = i128::from(bounded) - i128::from(raw);
+    ticks.checked_add(delta).map(Some).ok_or(Error::Overflow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bounded_ticks;
+    use triergon_mpegts::clock::{
+        ClockKey, SourceClockAnchor, SourceClockSample, SourceTimePolicy, source_timestamp,
+    };
+
+    #[test]
+    fn pcr_projection_applies_the_difference_before_adding_to_source_ticks() {
+        let key = ClockKey {
+            tsid: 1,
+            program: 1,
+            pcr_pid: 256,
+            epoch: 0,
+        };
+        let raw = (1 << 33) - 1;
+        let pts = source_timestamp(
+            Some(raw),
+            key,
+            SourceTimePolicy::Bounded(SourceClockAnchor {
+                key,
+                sample: SourceClockSample::Pts90(i128::MAX),
+                maximum_distance27: 0,
+            }),
+        )
+        .unwrap();
+        assert_eq!(bounded_ticks(Some(pts), Some(raw)), Ok(Some(i128::MAX)));
+        assert_eq!(
+            bounded_ticks(Some(pts), Some(raw + 1)),
+            Err(triergon_core::Error::Overflow)
+        );
     }
 }

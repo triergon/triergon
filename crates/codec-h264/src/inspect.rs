@@ -3,12 +3,12 @@
 
 use crate::nal::{parse_header, unescape};
 use crate::ps::{Pps, Sps, parse_pps, parse_sps};
-use crate::slice::{Prefix, SliceType, parse_slice_header};
+use crate::slice::{Prefix, RefPicMarking, SliceType, parse_slice_header};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use triergon_bitstream::BitReader;
 use triergon_codec::{Budget, BudgetVec};
-use triergon_framing::nal::AnnexBUnits;
+use triergon_framing::{avc, nal::AnnexBUnits};
 
 /// The coding features a stream's parameter sets and slice headers use.
 #[derive(Debug, Default, Clone)]
@@ -100,7 +100,7 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
         };
         let mut r = BitReader::with_end(&buf, len * 8);
         match h.nal_unit_type {
-            7 => match parse_sps(&mut r) {
+            avc::SPS => match parse_sps(&mut r) {
                 Ok(s) => {
                     f.profiles.insert(s.profile_idc);
                     f.constraint_flags.insert(s.constraint_flags);
@@ -114,7 +114,8 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
                     f.scaling_matrices |= s.seq_scaling_matrix_present;
                     f.gaps_allowed |= s.gaps_in_frame_num_allowed;
                     f.lossless |= s.qpprime_y_zero_transform_bypass;
-                    f.crop |= s.crop != [0; 4];
+                    f.crop |= s.crop.width != s.pic_width_in_mbs * 16
+                        || s.crop.height != s.frame_height_in_mbs() * 16;
                     if let Some(r) = s.vui.and_then(|v| v.restriction) {
                         f.bitstream_restriction =
                             Some((r.max_num_reorder_frames, r.max_dec_frame_buffering));
@@ -124,20 +125,20 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
                 }
                 Err(e) => f.errors.push(format!("sps: {e:?}")),
             },
-            8 => match parse_pps(&mut r, &spss) {
+            avc::PPS => match parse_pps(&mut r, &spss) {
                 Ok(p) => {
                     f.cabac.insert(p.entropy_coding_mode);
                     f.fmo |= p.num_slice_groups > 1;
                     f.redundant_pic_cnt_present |= p.redundant_pic_cnt_present;
                     f.transform_8x8 |= p.transform_8x8_mode;
-                    f.scaling_matrices |= p.pic_scaling_matrix_present;
+                    f.scaling_matrices |= p.scaling.is_some();
                     f.constrained_intra_pred |= p.constrained_intra_pred;
                     let id = p.id as usize;
                     ppss[id] = Some(Arc::new(p));
                 }
                 Err(e) => f.errors.push(format!("pps: {e:?}")),
             },
-            1 | 5 => {
+            avc::SLICE | avc::IDR => {
                 let Ok(prefix) = Prefix::read(&mut r) else {
                     continue;
                 };
@@ -165,7 +166,7 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
                             SliceType::SP => "SP",
                             SliceType::SI => "SI",
                         });
-                        f.field_pics |= sh.field_pic;
+                        f.field_pics |= sh.structure.is_field();
                         f.mbaff_pics |= sh.mbaff;
                         f.redundant_slices |= sh.redundant_pic_cnt > 0;
                         if sh.slice_type == SliceType::B {
@@ -182,10 +183,13 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
                             f.weighted_explicit = true;
                         }
                         f.ref_list_mods |= !sh.ref_mods[0].is_empty() || !sh.ref_mods[1].is_empty();
-                        for m in &sh.mmcos {
-                            f.mmco_ops.insert(m.op());
+                        match &sh.ref_marking {
+                            RefPicMarking::Idr { long_term, .. } => f.long_term_idr |= *long_term,
+                            RefPicMarking::Adaptive(operations) => {
+                                f.mmco_ops.extend(operations.iter().map(|m| m.op()));
+                            }
+                            _ => {}
                         }
-                        f.long_term_idr |= sh.long_term_reference_flag;
                     }
                     Err(e) => f.errors.push(format!("slice: {e:?}")),
                 }

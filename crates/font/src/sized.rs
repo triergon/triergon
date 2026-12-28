@@ -6,14 +6,14 @@
 //! The load-flag handling is translated from FreeType 2.15.0 (see
 //! `docs/provenance.md`).
 
-use crate::autofit::Autofit;
 use crate::bytecode::{Bytecode, GlyphPoints, Hinter, Phantoms, Programs, Tables};
 use crate::fixed::{Scale, div_fix, mul_div, mul_fix, pix_ceil, pix_floor, pix_round, wrap32};
 use crate::glyf::{self, Glyf};
-use crate::name::NameRecord;
+use crate::hinting::{TrueTypeHinting, keeps_compatibility};
+use crate::load::Advances;
 use crate::outline::{Outline, Point};
-use crate::{Advances, Font, GlyphId, GlyphMetrics, Outlines, VerticalMetrics};
-use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
+use crate::{Font, GlyphId, GlyphMetrics, Outlines, VerticalMetrics};
+use triergon_core::{BudgetVec, Error, Result, WorkBudget};
 
 /// The metrics of a size: the scales from font units to 26.6 pixels, the
 /// pixels per em, and the vertical metrics the size was requested with and
@@ -51,24 +51,6 @@ pub enum Load {
     Default,
 }
 
-/// How the default (hinted) load hints a TrueType face, with what that
-/// hinting keeps between loads. CFF faces need nothing: their hinter keeps
-/// no state, and their advances are the unhinted ones.
-#[derive(Debug)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "one per face, read in place by every load"
-)]
-pub(crate) enum TrueTypeHinting {
-    /// Programs that keep the interpreter in backward compatibility mode,
-    /// which leaves the advances unhinted: the interpreter.
-    Instructed(Bytecode),
-    /// No bytecode: the auto-hinter, which gives the advances too.
-    Auto(Autofit),
-    /// Advances that depend on what this crate does not run.
-    Unsupported(&'static str),
-}
-
 /// A face at a size: [`Font::at_height`].
 #[derive(Clone, Copy, Debug)]
 pub struct SizedFont<'f> {
@@ -86,8 +68,8 @@ pub struct SizedFont<'f> {
 /// A linear advance in font units as 16.16 pixels at the 16.16 `scale`:
 /// `units × scale / 64`, rounded, in 32 bits. Every load at a size reports
 /// it so, whatever scale the glyph itself loads at.
-pub(crate) fn linear_advance(units: i64, scale: i64) -> i64 {
-    wrap32::mul_div(units, scale, 64)
+pub(crate) fn linear_advance(units: i32, scale: i64) -> i32 {
+    wrap32::to_i32(wrap32::mul_div(i64::from(units), scale, 64))
 }
 
 impl Font {
@@ -101,20 +83,13 @@ impl Font {
     /// A size of zero pixels per em, such as height 0, keeps its scales and
     /// metrics, but glyphs then load unscaled, in font units, and unhinted,
     /// by the default load as by the unhinted one, with the linear vertical
-    /// advance scaled by the size's scale. Observed: FreeType's request of
-    /// such a size fails for a TrueType face and succeeds for a CFF one, and
-    /// glyphs load so either way (probes `zero-ppem`,
-    /// `zero-ppem-control-program`, `zero-ppem-uninstructed`).
+    /// advance scaled by the size's scale.
     ///
-    /// Each call is a new request of the size: the face's next hinted load
-    /// runs its TrueType control value program again from freshly scaled
-    /// control values, cleared storage and a fresh twilight zone, at the size
-    /// the face is already at too (probe `sizes-same-size-request`). That
-    /// load so does the work of scaling the `cvt ` table, clearing `maxp`'s
-    /// storage area and twilight points and running the control value
-    /// program, in the storage the face kept from its previous size, and pays
-    /// for it from its own `WorkBudget`; a call itself does no work, so
-    /// request a size once for the glyphs loaded at it.
+    /// Each call is a new request of the size, even of the one the face is
+    /// at: the face's next hinted load runs its TrueType control value program
+    /// again from its start state, and pays for that from its own
+    /// `WorkBudget`. The call itself does no work, so request a size once for
+    /// the glyphs loaded at it.
     ///
     /// # Errors
     ///
@@ -149,138 +124,23 @@ impl Font {
         if let Outlines::Glyf(_, TrueTypeHinting::Instructed(bytecode)) = &self.outlines {
             bytecode.request();
         }
-        if ppem == 0 {
-            return Ok(SizedFont {
-                font: self,
-                metrics,
-                scale: Scale::UNITS,
-                hinted_scale: Scale::UNITS,
-            });
-        }
-        let integer_ppem = matches!(self.outlines, Outlines::Glyf(..)) && self.head.flags & 8 != 0;
-        let hinted_scale = if integer_ppem {
-            div_fix(i64::from(ppem) << 6, upem)
-        } else {
-            scale
+        let both = |scale| Scale { x: scale, y: scale };
+        let integer_ppem = matches!(self.outlines, Outlines::Glyf(..)) && self.head.integer_ppem();
+        let (scale, hinted_scale) = match ppem {
+            // Observed: FreeType's request fails for a TrueType face and succeeds
+            // for a CFF one, and glyphs load so either way (`zero-ppem`,
+            // `zero-ppem-control-program`, `zero-ppem-uninstructed`).
+            0 => (Scale::UNITS, Scale::UNITS),
+            _ if integer_ppem => (both(scale), both(div_fix(i64::from(ppem) << 6, upem))),
+            _ => (both(scale), both(scale)),
         };
         Ok(SizedFont {
             font: self,
             metrics,
-            scale: Scale { x: scale, y: scale },
-            hinted_scale: Scale {
-                x: hinted_scale,
-                y: hinted_scale,
-            },
+            scale,
+            hinted_scale,
         })
     }
-}
-
-impl TrueTypeHinting {
-    /// How the default load hints a TrueType face whose font and control
-    /// value programs are `fpgm` and `prep` and whose family name is
-    /// `family`, decided once when the face is opened by reading every
-    /// instruction of the two programs. The hinter's storage is charged to
-    /// `budget`.
-    pub(crate) fn new(
-        fpgm: Option<&[u8]>,
-        prep: Option<&[u8]>,
-        family: Option<NameRecord<'_>>,
-        budget: &Budget,
-    ) -> Self {
-        if family.is_some_and(is_tricky) {
-            return Self::Unsupported("hinted advances of a tricky TrueType font");
-        }
-        // A TrueType face without bytecode is auto-hinted.
-        if fpgm.is_none_or(<[u8]>::is_empty) && prep.is_none_or(|p| p.len() <= 7) {
-            return Self::Auto(Autofit::new(budget.clone()));
-        }
-        if [fpgm, prep].into_iter().flatten().all(keeps_compatibility) {
-            Self::Instructed(Bytecode::new(budget.clone()))
-        } else {
-            Self::Unsupported("hinted advances under a TrueType instruction control")
-        }
-    }
-}
-
-/// Whether a family name is one of the fonts FreeType knows to need their
-/// bytecode to render at all.
-fn is_tricky(name: NameRecord<'_>) -> bool {
-    const NAMES: [&str; 20] = [
-        "cpop",
-        "DFGirl-W6-WIN-BF",
-        "DFGothic-EB",
-        "DFGyoSho-Lt",
-        "DFHei",
-        "DFHSGothic-W5",
-        "DFHSMincho-W3",
-        "DFHSMincho-W7",
-        "DFKaiSho-SB",
-        "DFKaiShu",
-        "DFKai-SB",
-        "DFMing",
-        "DLC",
-        "HuaTianKaiTi?",
-        "HuaTianSongTi?",
-        "Ming(for ISO10646)",
-        "MingLiU",
-        "MingMedium",
-        "PMingLiU",
-        "MingLi43",
-    ];
-    // The first 128 characters of the name's ASCII form are enough.
-    let mut ascii = [0_u8; 128];
-    let mut len = 0;
-    for c in name.ascii().take(ascii.len()) {
-        ascii[len] = c as u8;
-        len += 1;
-    }
-    let mut family = &ascii[..len];
-    // A PDF subset tag ("ABCDEF+") precedes the name in subsetted fonts.
-    if family.len() > 7 && family[..6].iter().all(u8::is_ascii_uppercase) && family[6] == b'+' {
-        family = &family[7..];
-    }
-    NAMES
-        .iter()
-        .any(|n| family.windows(n.len()).any(|w| w == n.as_bytes()))
-}
-
-/// Whether a TrueType program can only issue `INSTCTRL` with a constant
-/// selector 1 or 2: then the interpreter stays in backward compatibility
-/// mode, where hinting never changes an advance.
-fn keeps_compatibility(program: &[u8]) -> bool {
-    let mut i = 0;
-    let mut last: Option<i32> = None;
-    while let Some(&op) = program.get(i) {
-        let pushed = |count: usize, words: bool, at: usize| {
-            let size = if words { 2 } else { 1 };
-            let end = at + count * size;
-            let bytes = program.get(at..end)?;
-            let top = bytes.len().checked_sub(size).map(|t| {
-                if words {
-                    i32::from(i16::from_be_bytes([bytes[t], bytes[t + 1]]))
-                } else {
-                    i32::from(bytes[t])
-                }
-            });
-            Some((end, top))
-        };
-        let step = match op {
-            0x40 | 0x41 => program
-                .get(i + 1)
-                .and_then(|&n| pushed(usize::from(n), op == 0x41, i + 2)),
-            0xB0..=0xB7 => pushed(usize::from(op - 0xAF), false, i + 1),
-            0xB8..=0xBF => pushed(usize::from(op - 0xB7), true, i + 1),
-            0x8E if !matches!(last, Some(1 | 2)) => return false,
-            _ => Some((i + 1, None)),
-        };
-        let Some((next, top)) = step else {
-            // A push running off the end: the program stops there.
-            return true;
-        };
-        last = top;
-        i = next;
-    }
-    true
 }
 
 impl<'f> SizedFont<'f> {
@@ -327,7 +187,8 @@ impl<'f> SizedFont<'f> {
     ///   loaded in font units, given a style by the characters the face's
     ///   Unicode charmap maps to it, hinted by the style's latin writing
     ///   system (stems and blue zones, both dimensions, but not horizontally
-    ///   in an italic face) or left unhinted by the dummy one, and moved by
+    ///   in an italic face) or the CJK writing system, or left unhinted by
+    ///   the dummy one, and moved by
     ///   its hinted left side bearing; its advance runs between its hinted
     ///   phantom points (the scaled advance in a fixed-pitch face and for
     ///   digits of one width), its vertical advance is scaled by the style's
@@ -341,8 +202,8 @@ impl<'f> SizedFont<'f> {
     ///
     /// # Errors
     ///
-    /// For [`Load::Default`], `Unsupported` for glyphs of the auto-hinter's
-    /// CJK and Indic styles and where [`Self::default_advance`] is;
+    /// For [`Load::Default`], `Unsupported` for glyphs with points of an
+    /// Indic style and where [`Self::default_advance`] is;
     /// `Invalid` for a face whose font or control value program stops on an
     /// error; `Policy` when `work` runs out; otherwise those of
     /// [`Self::outline_into`].
@@ -479,8 +340,8 @@ impl<'f> SizedFont<'f> {
     /// The advance of the default load, as [`Self::load`] with
     /// [`Load::Default`] gives it: the unhinted advance rounded to a whole
     /// pixel, or for an auto-hinted face, the auto-hinter's; at zero pixels
-    /// per em, the unscaled advance. Glyphs of the auto-hinter's CJK
-    /// and Indic styles have their advances, though not their outlines.
+    /// per em, the unscaled advance. The auto-hinter supplies advances
+    /// for Indic glyphs as well.
     ///
     /// It loads within the face's [`Limits`](crate::Limits), and reads no
     /// points where the advance does not depend on them.
@@ -548,11 +409,11 @@ impl<'f> SizedFont<'f> {
 
     /// The auto-hinter's scaler for the size: its scales and pixels per em.
     const fn scaler(&self) -> crate::autofit::Scaler {
-        crate::autofit::Scaler {
-            x_scale: self.metrics.x_scale,
-            y_scale: self.metrics.y_scale,
-            ppem: self.metrics.x_ppem,
-        }
+        crate::autofit::Scaler::new(
+            self.metrics.x_scale,
+            self.metrics.y_scale,
+            self.metrics.x_ppem,
+        )
     }
 
     /// The `glyf` metrics of a glyph that hinted loading runs the programs of,
@@ -577,7 +438,8 @@ impl<'f> SizedFont<'f> {
 
     /// The `kern` value for the pair in 26.6 pixels, as FreeType's default
     /// kerning mode gives it: scaled, reduced in proportion below 25 pixels
-    /// per em, and rounded to a whole pixel.
+    /// per em, rounded to a whole pixel, and narrowed to a signed 32-bit
+    /// glyph position.
     pub fn kerning(&self, left: GlyphId, right: GlyphId) -> i32 {
         let mut x = mul_fix(
             i64::from(self.font.kerning(left, right)),
@@ -677,7 +539,7 @@ impl glyf::Hint for GlyfHinting<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{keeps_compatibility, linear_advance, scaled_phantom_points};
+    use super::{linear_advance, scaled_phantom_points};
     use crate::outline::Point;
     use triergon_core::Error;
 
@@ -709,18 +571,5 @@ mod tests {
         assert_eq!(linear_advance(65535, 1 << 22), -0x1_0000);
         // A y scale of 2^31 is the smallest value 32 bits hold.
         assert_eq!(linear_advance(1, 1 << 31), -(1 << 25));
-    }
-
-    #[test]
-    fn instruction_control_needs_a_constant_harmless_selector() {
-        // PUSHB_2 1 1; INSTCTRL
-        assert!(keeps_compatibility(&[0xB1, 1, 1, 0x8E]));
-        // PUSHW_1 3; INSTCTRL
-        assert!(!keeps_compatibility(&[0xB8, 0, 3, 0x8E]));
-        // NPUSHB 2 4 3; INSTCTRL
-        assert!(!keeps_compatibility(&[0x40, 2, 4, 3, 0x8E]));
-        // A computed selector.
-        assert!(!keeps_compatibility(&[0xB0, 1, 0x60, 0x8E]));
-        assert!(keeps_compatibility(&[0x40, 200]));
     }
 }

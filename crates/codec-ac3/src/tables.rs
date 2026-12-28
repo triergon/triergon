@@ -116,9 +116,22 @@ pub(crate) fn frac16(v: u16) -> f32 {
 
 /// Annex E Table E3.14 spxattentab[code][bin], regenerated from its closed form
 /// 2^(-(code+1)(bin+1)/15) (verified against the printed table in a unit test).
-pub(crate) fn spx_atten(code: usize, bin: usize) -> f32 {
-    2f64.powf(-(((code + 1) * (bin + 1)) as f64) / 15.0) as f32
-}
+pub(crate) const SPX_ATTENUATION: [[f32; 3]; 32] = {
+    const ROOT: f64 = 0.954_841_603_910_416_5; // 2^(-1/15)
+    let mut table = [[0.0; 3]; 32];
+    let mut code = 0;
+    let mut gain = ROOT;
+    while code < table.len() {
+        table[code] = [
+            gain as f32,
+            (gain * gain) as f32,
+            (gain * gain * gain) as f32,
+        ];
+        gain *= ROOT;
+        code += 1;
+    }
+    table
+};
 
 /// First half (256 values) of the 512-point transform window of A/52:2018 Table 7.33,
 /// a Kaiser-Bessel-derived window with alpha = 5 regenerated at full precision
@@ -170,7 +183,13 @@ mod tests {
         ];
         for (code, row) in printed {
             for (bin, v) in row.iter().enumerate() {
-                assert!((spx_atten(code, bin) as f64 - v).abs() < 1e-7);
+                assert!((f64::from(SPX_ATTENUATION[code][bin]) - v).abs() < 1e-7);
+            }
+        }
+        for (code, row) in SPX_ATTENUATION.iter().enumerate() {
+            for (bin, &gain) in row.iter().enumerate() {
+                let analytic = 2f64.powf(-(((code + 1) * (bin + 1)) as f64) / 15.0);
+                assert_eq!(gain, analytic as f32);
             }
         }
     }

@@ -175,10 +175,7 @@ fn progressive_root_limit_is_explicit_and_source_owners_release() {
     let mut limit = false;
     for _ in 0..100_000 {
         match p.advance(&mut WorkBudget::new(1), &off()) {
-            Err(C::Limit {
-                requested: 2,
-                maximum: 1,
-            }) => {
+            Err(C::Policy("progressive MP4 root count")) => {
                 limit = true;
                 break;
             }
@@ -188,6 +185,7 @@ fn progressive_root_limit_is_explicit_and_source_owners_release() {
         while p.pop().is_some() {}
     }
     assert!(limit);
+    assert_eq!(p.state(), State::Failed);
     drop(p);
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
@@ -249,4 +247,20 @@ fn progressive_pressure_at_each_poll_retries_without_losing_fragment_samples() {
     drop(out);
     drop(p);
     assert_eq!(b.used(), Budget::control_storage_bytes());
+}
+
+#[test]
+fn later_fragment_refuses_a_zero_track_id_before_selecting_defaults() {
+    let mut bytes = include_bytes!("../fixtures/mp4/f-explicit.mp4").to_vec();
+    let header = bytes
+        .windows(4)
+        .rposition(|field| field == b"tfhd")
+        .unwrap();
+    bytes[header + 8..header + 12].fill(0);
+    let (mut player, _, _, _) = player(&bytes, true, ProgressiveLimits::default());
+    assert!(matches!(
+        collect(&mut player, 1),
+        Err(C::Invalid("zero tfhd track ID"))
+    ));
+    assert_eq!(player.state(), State::Failed);
 }

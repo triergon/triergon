@@ -1,6 +1,7 @@
 //! Ogg pages (RFC 3533 section 6): the page header, its lacing and CRC, the capture of
-//! whole pages from incremental input, and a page writer for tests and fixture tools.
-use std::sync::atomic::AtomicBool;
+//! whole pages from incremental input, and page writing.
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_bitstream::crc::Crc32Mpeg;
 use triergon_core::{BudgetVec, Bytes, Error, InputCursor, Result, Step, WorkBudget};
 
@@ -154,7 +155,6 @@ impl PageHeader {
         })
     }
 
-    /// Number of packets that end on `page`.
     pub(crate) fn completed_packets(&self, page: &[u8]) -> usize {
         self.lacing(page)
             .iter()
@@ -231,6 +231,7 @@ pub(crate) struct PageReader {
 
 /// The capture-pattern scanner reached its byte bound without finding a page.
 pub(crate) const CAPTURE_SCAN_LIMIT: Error = Error::Policy("Ogg capture pattern scan");
+pub(crate) const SEEK_PROBE_LIMIT: Error = Error::Policy("Ogg seek probe bytes");
 
 impl PageReader {
     pub(crate) fn new(input: &InputCursor, max_skip: u64) -> PageReader {
@@ -279,15 +280,33 @@ impl PageReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<Page>> {
+        self.read::<false>(input, work, cancel, 0)
+    }
+
+    pub(crate) fn probe(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        end: u64,
+    ) -> Result<Step<Page>> {
+        self.read::<true>(input, work, cancel, end)
+    }
+
+    fn read<const BOUNDED: bool>(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        end: u64,
+    ) -> Result<Step<Page>> {
         loop {
-            if !self.buffer.is_empty() {
+            let need = if !self.buffer.is_empty() {
                 match examine(&self.buffer) {
                     Examined::Garbage(count) => {
                         self.skip(count)?;
-                        let rest = self.buffer.len() - count;
-                        self.buffer.copy_within(count.., 0);
-                        self.buffer.truncate(rest);
-                        self.buffer_offset += count as u64;
+                        self.drop_front(count);
+                        continue;
                     }
                     Examined::Page(header) => {
                         let offset = self.buffer_offset;
@@ -297,10 +316,7 @@ impl PageReader {
                             // start behind this one.
                             let bytes =
                                 Bytes::copy_from_slice(input.budget(), &self.buffer[..length])?;
-                            let rest = self.buffer.len() - length;
-                            self.buffer.copy_within(length.., 0);
-                            self.buffer.truncate(rest);
-                            self.buffer_offset += length as u64;
+                            self.drop_front(length);
                             bytes
                         } else {
                             let buffer =
@@ -315,64 +331,81 @@ impl PageReader {
                         };
                         return Ok(Step::Ready(self.page(header, bytes, offset)));
                     }
-                    Examined::Need(needed) => {
-                        let missing = needed - self.buffer.len();
-                        match input.read_append(&mut self.buffer, missing, work, cancel)? {
-                            Step::Ready(_) => {}
+                    Examined::Need(needed) => needed - self.buffer.len(),
+                }
+            } else {
+                let offset = input.position();
+                let available = input.buffered();
+                let available = if BOUNDED {
+                    let limit = bounded_read::<true>(usize::MAX, offset, end)?;
+                    &available[..available.len().min(limit)]
+                } else {
+                    available
+                };
+                if available.is_empty() {
+                    if let Some(request) = input.pending_request(cancel)? {
+                        return Ok(Step::NeedInput(request));
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(Error::Cancelled);
+                    }
+                    return input
+                        .end_location()
+                        .map(Step::End)
+                        .ok_or(Error::Internal("empty Ogg input window"));
+                }
+                let need = match examine(available) {
+                    Examined::Garbage(count) => {
+                        match input.read_discard(count, work, cancel)? {
+                            Step::Ready(discarded) => self.skip(discarded)?,
                             Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                             Step::Yield => return Ok(Step::Yield),
-                            Step::Backpressure(never) => match never {},
-                            Step::End(location) => {
-                                let partial = self.buffer.len();
-                                self.buffer.clear();
-                                self.skipped += partial as u64;
-                                return Ok(Step::End(location));
-                            }
+                            Step::End(location) => return Ok(Step::End(location)),
                         }
-                    }
-                }
-                continue;
-            }
-            let offset = input.position();
-            if input.buffered().is_empty() {
-                match input.read_discard(1, work, cancel)? {
-                    Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
-                    Step::End(location) => return Ok(Step::End(location)),
-                    _ => return Err(Error::Invalid("empty Ogg input window")),
-                }
-            }
-            let step = match examine(input.buffered()) {
-                Examined::Garbage(count) => match input.read_discard(count, work, cancel)? {
-                    Step::Ready(discarded) => {
-                        self.skip(discarded)?;
                         continue;
                     }
-                    step => step,
-                },
-                Examined::Page(header) if work.remaining() >= header.page_len() as u64 => {
-                    return match input.read_span(header.page_len(), work, cancel)? {
-                        Step::Ready(bytes) => Ok(Step::Ready(self.page(header, bytes, offset))),
-                        // The page is buffered and the work suffices.
-                        _ => Err(Error::Invalid("buffered Ogg page")),
-                    };
-                }
-                Examined::Page(header) => {
-                    self.buffer_offset = offset;
-                    input.read_append(&mut self.buffer, header.page_len(), work, cancel)?
-                }
-                Examined::Need(needed) => {
-                    self.buffer_offset = offset;
-                    input.read_append(&mut self.buffer, needed, work, cancel)?
-                }
+                    Examined::Page(header) => {
+                        let length = header.page_len();
+                        if work.remaining() >= length as u64
+                            && let Some(length) = NonZeroUsize::new(length)
+                            && let Some(bytes) = input.take_buffered(length, work, cancel)?
+                        {
+                            return Ok(Step::Ready(self.page(header, bytes, offset)));
+                        }
+                        length
+                    }
+                    Examined::Need(needed) => needed,
+                };
+                self.buffer_offset = offset;
+                need
             };
-            match step {
+            let need = bounded_read::<BOUNDED>(need, input.position(), end)?;
+            match input.read_append(&mut self.buffer, need, work, cancel)? {
                 Step::Ready(_) => {}
                 Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                 Step::Yield => return Ok(Step::Yield),
                 Step::Backpressure(never) => match never {},
-                Step::End(location) => return Ok(Step::End(location)),
+                Step::End(location) => {
+                    // What starts here runs past the end, so it is no page; one may still
+                    // follow its capture pattern.
+                    let rest = self.buffer.get(1..).unwrap_or(&[]);
+                    let next = rest.windows(4).position(|window| window == CAPTURE);
+                    let count = next.map_or(self.buffer.len(), |at| at + 1);
+                    self.skipped += count as u64;
+                    self.drop_front(count);
+                    if self.buffer.is_empty() {
+                        return Ok(Step::End(location));
+                    }
+                }
             }
         }
+    }
+
+    fn drop_front(&mut self, count: usize) {
+        let rest = self.buffer.len() - count;
+        self.buffer.copy_within(count.., 0);
+        self.buffer.truncate(rest);
+        self.buffer_offset += count as u64;
     }
 
     fn page(&mut self, header: PageHeader, bytes: Bytes, offset: u64) -> Page {
@@ -383,6 +416,18 @@ impl PageReader {
             skipped: std::mem::take(&mut self.skipped),
         }
     }
+}
+
+#[inline]
+fn bounded_read<const BOUNDED: bool>(len: usize, start: u64, end: u64) -> Result<usize> {
+    if BOUNDED {
+        let remaining = end.saturating_sub(start);
+        if remaining == 0 {
+            return Err(SEEK_PROBE_LIMIT);
+        }
+        return Ok(len.min(usize::try_from(remaining).unwrap_or(usize::MAX)));
+    }
+    Ok(len)
 }
 
 /// Append one version-zero page and compute its CRC. Supply at most 255 lacing values

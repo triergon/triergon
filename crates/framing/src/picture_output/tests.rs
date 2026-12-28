@@ -9,6 +9,16 @@ fn pool() -> Budget {
     Budget::new(1 << 20).expect("pool")
 }
 
+fn frame(poc: i32, marking: Marking, output: bool) -> NewPicture {
+    NewPicture {
+        poc,
+        marking,
+        output,
+        field: None,
+        hold: false,
+    }
+}
+
 /// The pictures output (by payload) and those removed without output.
 #[derive(Default, Debug)]
 struct Seen {
@@ -128,6 +138,28 @@ fn hevc_latency_count_bumps_a_picture_waiting_too_long() {
 }
 
 #[test]
+fn a_refused_hevc_store_does_not_age_the_pictures_waiting_for_output() {
+    let pool = pool();
+    let mut dpb = DecodedPictures::new(&pool);
+    let limits = HevcLimits::from_sps(5, 2, 1);
+    let mut seen = Seen::default();
+    dpb.stored.try_reserve_exact(1).unwrap();
+    dpb.hevc_store(6, true, 6, limits, seen.leave()).unwrap();
+
+    let blocker = pool.reserve(pool.available()).unwrap();
+    let refused = dpb
+        .hevc_store(4, true, 4, limits, seen.leave())
+        .unwrap_err();
+    assert_eq!(refused.value, 4);
+    drop(blocker);
+
+    dpb.hevc_store(4, true, 4, limits, seen.leave()).unwrap();
+    assert!(seen.output.is_empty());
+    dpb.hevc_store(3, true, 3, limits, seen.leave()).unwrap();
+    assert_eq!(seen.output, [3, 4, 6]);
+}
+
+#[test]
 fn observed_hevc_room_is_made_before_the_reference_picture_set_applies() {
     // Case hevc-dpb-ts (sps_max_dec_pic_buffering_minus1 2): before B5 is
     // decoded the buffer holds 0, 3, 6 and 4; holding 4 = 2 + 2 outputs 4 and
@@ -205,17 +237,6 @@ fn avc_bumps_when_the_buffer_is_full_and_outputs_a_leading_non_reference_picture
     // C.4.5.1/C.4.5.2 with two frame buffers: I0 P6 B2 B4 P12.
     let mut dpb = DecodedPictures::new(&pool());
     let mut seen = Seen::default();
-    let store = |poc, reference: bool| NewPicture {
-        poc,
-        marking: if reference {
-            Marking::ShortTerm
-        } else {
-            Marking::Unused
-        },
-        output: true,
-        field: None,
-        hold: false,
-    };
     for (n, &(poc, reference)) in [(0, true), (6, true), (2, false), (4, false), (12, true)]
         .iter()
         .enumerate()
@@ -233,7 +254,12 @@ fn avc_bumps_when_the_buffer_is_full_and_outputs_a_leading_non_reference_picture
             ..AvcPicture::default()
         };
         dpb.avc_remove(current, seen.leave());
-        dpb.avc_store(store(poc, reference), n as u32, 2, seen.leave())
+        let marking = if reference {
+            Marking::ShortTerm
+        } else {
+            Marking::Unused
+        };
+        dpb.avc_store(frame(poc, marking, true), n as u32, 2, seen.leave())
             .expect("store");
     }
     // B2 makes room by bumping I0, then comes before every picture waiting
@@ -250,15 +276,13 @@ fn avc_idr_picture_discards_or_outputs_the_prior_pictures() {
         let mut dpb = DecodedPictures::new(&pool());
         let mut seen = Seen::default();
         for (n, poc) in [0, 2].into_iter().enumerate() {
-            let store = NewPicture {
-                poc,
-                marking: Marking::ShortTerm,
-                output: true,
-                field: None,
-                hold: false,
-            };
-            dpb.avc_store(store, n as u32, 4, seen.leave())
-                .expect("store");
+            dpb.avc_store(
+                frame(poc, Marking::ShortTerm, true),
+                n as u32,
+                4,
+                seen.leave(),
+            )
+            .expect("store");
         }
         let idr = AvcPicture {
             idr: true,
@@ -496,8 +520,8 @@ fn avc_second_field_joins_its_own_first_field() {
     let entry = dpb.entry(first).expect("first");
     assert_eq!(entry.picture(), &vec![1, 3]);
     assert_eq!(entry.marking(Parity::Bottom), Marking::ShortTerm);
-    assert!(entry.is_waiting() && !entry.is_held());
-    assert!(dpb.entry(other).expect("other").is_held());
+    assert!(entry.0.waiting && !entry.0.held);
+    assert!(dpb.entry(other).expect("other").0.held);
     assert!(dpb.bump(|l| {
         if let Leave::Output { picture, .. } = l {
             output.push(picture.clone());
@@ -513,7 +537,7 @@ fn avc_second_field_joins_its_own_first_field() {
     }));
     assert_eq!(output, [vec![1, 3], vec![2]]);
     // A second field for no stored first field is given back.
-    let missing = PictureId(99);
+    let missing = PictureId(NonZeroU64::new(99).unwrap());
     assert_eq!(
         dpb.avc_store_second_field(
             missing,
@@ -549,19 +573,13 @@ fn avc_second_field_of_a_frame_already_output_is_output_on_its_own() {
     .expect("joined");
     assert_eq!(output, [(5, vec![2])]);
     let entry = dpb.entry(first).expect("first");
-    assert!(!entry.is_waiting() && entry.was_output());
+    assert!(!entry.0.waiting && entry.0.output);
 }
 
 #[test]
 fn avc_store_reports_a_buffer_full_of_references() {
     let mut dpb = DecodedPictures::new(&pool());
-    let reference = |poc| NewPicture {
-        poc,
-        marking: Marking::ShortTerm,
-        output: false,
-        field: None,
-        hold: false,
-    };
+    let reference = |poc| frame(poc, Marking::ShortTerm, false);
     for n in 0..2 {
         dpb.avc_store(reference(n), n as u32, 2, |_| {})
             .expect("store");
@@ -583,35 +601,23 @@ fn avc_store_reports_a_buffer_full_of_references() {
     dpb.remove_unused(|_| {});
     let id = dpb.avc_store_gap_frame(3, 3, 2, |_| {}).expect("gap frame");
     let entry = dpb.entry(id).expect("stored");
-    assert!(entry.is_reference() && !entry.is_waiting());
+    assert!(entry.0.reference() && !entry.0.waiting);
 }
 
 #[test]
 fn a_store_the_pool_refuses_gives_the_picture_back() {
     let pool = Budget::new(64).expect("pool");
     let mut dpb = DecodedPictures::new(&pool);
-    let new = NewPicture {
-        poc: 0,
-        output: true,
-        marking: Marking::Unused,
-        field: None,
-        hold: false,
-    };
+    let new = frame(0, Marking::Unused, true);
     let refused = dpb.store(new, [7u8; 256]).expect_err("refused");
-    assert_eq!(refused.picture, [7u8; 256]);
+    assert_eq!(refused.value, [7u8; 256]);
 }
 
 #[test]
 fn pictures_stored_in_room_reserved_take_no_more_memory() {
     let pool = pool();
     let mut dpb = DecodedPictures::new(&pool);
-    let new = |poc| NewPicture {
-        poc,
-        output: true,
-        marking: Marking::Unused,
-        field: None,
-        hold: false,
-    };
+    let new = |poc| frame(poc, Marking::Unused, true);
     dpb.try_reserve(2).expect("room");
     let used = pool.used();
     for poc in [0, 2] {
@@ -622,15 +628,30 @@ fn pictures_stored_in_room_reserved_take_no_more_memory() {
 }
 
 #[test]
+fn a_stored_picture_keeps_its_identity_across_the_32_bit_boundary() {
+    let mut dpb = DecodedPictures::new(&pool());
+    let new = frame(0, Marking::ShortTerm, false);
+    let first = dpb.store(new, 1).unwrap();
+    dpb.next_id = std::num::NonZeroU32::MAX.into();
+    let before_wrap = dpb.store(new, 2).unwrap();
+    let after_wrap = dpb.store(new, 3).unwrap();
+
+    assert_ne!(first, after_wrap);
+    assert_eq!(dpb.take(after_wrap), Some(3));
+    assert_eq!(dpb.take(first), Some(1));
+    assert_eq!(dpb.take(before_wrap), Some(2));
+
+    dpb.next_id = NonZeroU64::MAX;
+    assert_eq!(dpb.try_reserve(1), Err(Error::Overflow));
+    let refused = dpb.store(new, 4).unwrap_err();
+    assert_eq!((refused.error, refused.value), (Error::Overflow, 4));
+    assert!(dpb.is_empty());
+}
+
+#[test]
 fn take_removes_a_picture_without_output() {
     let mut dpb = DecodedPictures::new(&pool());
-    let new = |poc| NewPicture {
-        poc,
-        output: true,
-        marking: Marking::Unused,
-        field: None,
-        hold: false,
-    };
+    let new = |poc| frame(poc, Marking::Unused, true);
     let first = dpb.store(new(0), 'a').unwrap();
     dpb.store(new(2), 'b').unwrap();
     assert_eq!(dpb.take(first), Some('a'));
@@ -647,19 +668,10 @@ fn take_removes_a_picture_without_output() {
 #[test]
 fn stored_pictures_read_in_storage_order_and_bumping_skips_a_held_field() {
     let mut dpb = DecodedPictures::new(&pool());
-    let frame = NewPicture {
-        poc: 4,
-        output: true,
-        marking: Marking::ShortTerm,
-        field: None,
-        hold: false,
-    };
-    let gap = NewPicture {
-        poc: 0,
-        output: false,
-        ..frame
-    };
-    let a = dpb.store(frame, 1).expect("stored");
+    let gap = frame(0, Marking::ShortTerm, false);
+    let a = dpb
+        .store(frame(4, Marking::ShortTerm, true), 1)
+        .expect("stored");
     let b = dpb
         .store(field_store(2, Parity::Top, true), 2)
         .expect("stored");
@@ -672,7 +684,7 @@ fn stored_pictures_read_in_storage_order_and_bumping_skips_a_held_field() {
     let field = dpb.entries().nth(1).expect("field");
     assert_eq!(field.marking(Parity::Top), Marking::ShortTerm);
     assert_eq!(field.marking(Parity::Bottom), Marking::Unused);
-    assert!(field.is_reference());
+    assert!(field.0.reference());
     // Two pictures wait for output; bumping may output only the frame.
     assert_eq!((dpb.waiting(), dpb.bumpable()), (2, 1));
     *dpb.picture_mut(c).expect("stored") = 30;
@@ -694,7 +706,7 @@ fn a_second_field_pairs_with_the_first_whose_payload_the_caller_joins() {
     assert!(!entry.pair(field_store(5, Parity::Bottom, false)));
     assert_eq!(entry.poc(), 5);
     assert_eq!(entry.marking(Parity::Bottom), Marking::ShortTerm);
-    assert!(entry.is_waiting() && !entry.is_held());
+    assert!(entry.0.waiting && !entry.0.held);
     // A field whose first field has been output is for the caller to output on its own.
     let lone = dpb
         .store(field_store(8, Parity::Top, false), 'l')
@@ -708,7 +720,7 @@ fn a_second_field_pairs_with_the_first_whose_payload_the_caller_joins() {
     assert_eq!(seen_poc, [5, 8]);
     let mut entry = dpb.entry(lone).expect("lone");
     assert!(entry.pair(field_store(9, Parity::Bottom, false)));
-    assert!(!entry.is_waiting());
+    assert!(!entry.0.waiting);
     assert_eq!(entry.poc(), 8);
     // A second field with OutputFlag 0 leaves the pair's output as it was.
     let quiet = dpb
@@ -718,6 +730,6 @@ fn a_second_field_pairs_with_the_first_whose_payload_the_caller_joins() {
     let mut second = field_store(11, Parity::Bottom, false);
     second.output = false;
     assert!(!entry.pair(second));
-    assert!(entry.is_waiting() && !entry.is_held());
+    assert!(entry.0.waiting && !entry.0.held);
     assert_eq!(entry.poc(), 10);
 }

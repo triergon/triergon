@@ -5,13 +5,15 @@ use triergon_framing::aac::indexed_frequency;
 // ISO/IEC 14496-3 §1.7.3, Tables 1.20–1.23 (2001/Cor.2:2004):
 // AudioMuxElement repeats PayloadLengthInfo then PayloadMux for each subframe.
 // Keep the envelope intact so the original payload and clock survive seeking.
-pub(super) struct Probe {
+#[derive(Debug)]
+pub(super) struct EntryProbe {
     position: usize,
     remaining: u8,
     payload: usize,
 }
 
-impl Probe {
+impl EntryProbe {
+    /// Check for a bounded, independently configured LATM multiplex element.
     pub(super) fn new(multiplex: &[u8]) -> Option<Self> {
         let &[mux, layout, asc_hi, asc_lo, length_type, flags] = multiplex.first_chunk::<6>()?;
         // In-band StreamMuxConfig, version zero, common time framing, one
@@ -42,6 +44,8 @@ impl Probe {
     // whole octets, so each next length is always bits 3–10 of two bytes.
     // Charge one unit per length octet and its payload skip, preserving the
     // cursor only when the caller must replenish its work budget.
+    /// Validate the subframes, returning `None` when more work is needed.
+    /// Keep passing the same multiplex element bytes until the check finishes.
     pub(super) fn step(&mut self, multiplex: &[u8], work: &mut WorkBudget) -> Option<bool> {
         let Some(mut tail) = multiplex.get(self.position..) else {
             return Some(false);

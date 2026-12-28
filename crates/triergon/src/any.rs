@@ -6,7 +6,7 @@
 //! and no dynamic dispatch on the packet path.
 mod open;
 
-pub use open::{Replayed, open_blocking, open_sequential};
+pub use open::{Replayed, open, open_seekable};
 
 use crate::probe::{Probed, SourceFormat, probe, probe_whole};
 use std::sync::atomic::AtomicBool;
@@ -14,6 +14,7 @@ use triergon_core::container::{
     ContainerReader, Event, PacketInfo, RandomAccess, ReaderStep, SeekRequest, TrackId, TrackInfo,
     Trim,
 };
+use triergon_core::source::InputReceiver;
 use triergon_core::{
     Budget, Error, InputRequest, InputToken, InputWindow, Result, SourceCapabilities,
     SourceFailure, SourceId, Step, TimeBase, WorkBudget,
@@ -32,7 +33,7 @@ pub enum AnyReader {
     /// Matroska or WebM with track configuration and block side data.
     #[cfg(feature = "matroska")]
     Matroska(triergon_matroska::Reader),
-    /// ISO BMFF samples from a seekable source.
+    /// ISO BMFF samples from a seekable or sequential source.
     #[cfg(feature = "isobmff")]
     Isobmff(triergon_isobmff::Reader),
     /// Access units and transport events from TS188 or M2TS192.
@@ -104,24 +105,36 @@ pub enum AnyOther {
 }
 
 macro_rules! each {
-    ($value:expr, $inner:ident => $body:expr) => {
+    (@wrap $variant:ident, step $step:expr) => {
+        match $step {
+            Step::Ready(Event::Packet(p)) => Step::Ready(Event::Packet(AnyPacket::$variant(p))),
+            Step::Ready(Event::Seek(receipt)) => Step::Ready(Event::Seek(receipt)),
+            Step::Ready(Event::Other(o)) => Step::Ready(Event::Other(AnyOther::$variant(o))),
+            Step::NeedInput(request) => Step::NeedInput(request),
+            Step::Yield => Step::Yield,
+            Step::Backpressure(pressure) => Step::Backpressure(pressure),
+            Step::End(location) => Step::End(location),
+        }
+    };
+    (@wrap $variant:ident, $body:expr) => { $body };
+    ($value:expr, $inner:ident => $($body:tt)+) => {
         match $value {
             #[cfg(feature = "matroska")]
-            Self::Matroska($inner) => $body,
+            Self::Matroska($inner) => each!(@wrap Matroska, $($body)+),
             #[cfg(feature = "isobmff")]
-            Self::Isobmff($inner) => $body,
+            Self::Isobmff($inner) => each!(@wrap Isobmff, $($body)+),
             #[cfg(feature = "mpegts")]
-            Self::MpegTs($inner) => $body,
+            Self::MpegTs($inner) => each!(@wrap MpegTs, $($body)+),
             #[cfg(feature = "ogg")]
-            Self::Ogg($inner) => $body,
+            Self::Ogg($inner) => each!(@wrap Ogg, $($body)+),
             #[cfg(feature = "elementary")]
-            Self::Flac($inner) => $body,
+            Self::Flac($inner) => each!(@wrap Elementary, $($body)+),
             #[cfg(feature = "elementary")]
-            Self::MpegAudio($inner) => $body,
+            Self::MpegAudio($inner) => each!(@wrap Elementary, $($body)+),
             #[cfg(feature = "elementary")]
-            Self::Adts($inner) => $body,
+            Self::Adts($inner) => each!(@wrap Elementary, $($body)+),
             #[cfg(feature = "elementary")]
-            Self::Ac3($inner) => $body,
+            Self::Ac3($inner) => each!(@wrap Elementary, $($body)+),
         }
     };
 }
@@ -139,21 +152,6 @@ macro_rules! each_packet {
             Self::Ogg($inner) => $body,
             #[cfg(feature = "elementary")]
             Self::Elementary($inner) => $body,
-        }
-    };
-}
-
-/// Wrap one reader's step in the closed enums.
-macro_rules! neutral_step {
-    ($step:expr, $variant:ident) => {
-        match $step {
-            Step::Ready(Event::Packet(p)) => Step::Ready(Event::Packet(AnyPacket::$variant(p))),
-            Step::Ready(Event::Seek(receipt)) => Step::Ready(Event::Seek(receipt)),
-            Step::Ready(Event::Other(o)) => Step::Ready(Event::Other(AnyOther::$variant(o))),
-            Step::NeedInput(request) => Step::NeedInput(request),
-            Step::Yield => Step::Yield,
-            Step::Backpressure(pressure) => Step::Backpressure(pressure),
-            Step::End(location) => Step::End(location),
         }
     };
 }
@@ -266,13 +264,13 @@ impl AnyReader {
             kind @ (SourceFormat::Ts | SourceFormat::M2ts) => reader!(
                 MpegTs,
                 triergon_mpegts::Reader,
-                triergon_mpegts::ReaderLimits {
+                triergon_mpegts::ReaderConfig {
                     format: if kind == SourceFormat::Ts {
                         triergon_mpegts::PacketFormat::Ts188
                     } else {
                         triergon_mpegts::PacketFormat::M2ts192
                     },
-                    ..triergon_mpegts::ReaderLimits::default()
+                    ..triergon_mpegts::ReaderConfig::default()
                 }
             ),
             #[allow(
@@ -319,11 +317,7 @@ impl PacketInfo for AnyPacket {
     }
 }
 
-impl ContainerReader for AnyReader {
-    type Packet = AnyPacket;
-    type Track = dyn TrackInfo;
-    type Other = AnyOther;
-
+impl InputReceiver for AnyReader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         each!(self, r => r.provide(window))
     }
@@ -333,43 +327,19 @@ impl ContainerReader for AnyReader {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         each!(self, r => r.fail(source, token, failure))
     }
+}
+
+impl ContainerReader for AnyReader {
+    type Packet = AnyPacket;
+    type Track = dyn TrackInfo;
+    type Other = AnyOther;
+
     fn reset(&mut self) -> Result<InputRequest> {
         each!(self, r => r.reset())
     }
     #[inline]
     fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ReaderStep<Self>> {
-        Ok(match self {
-            #[cfg(feature = "matroska")]
-            Self::Matroska(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Matroska)
-            }
-            #[cfg(feature = "isobmff")]
-            Self::Isobmff(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Isobmff)
-            }
-            #[cfg(feature = "mpegts")]
-            Self::MpegTs(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, MpegTs)
-            }
-            #[cfg(feature = "ogg")]
-            Self::Ogg(reader) => neutral_step!(ContainerReader::step(reader, work, cancel)?, Ogg),
-            #[cfg(feature = "elementary")]
-            Self::Flac(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Elementary)
-            }
-            #[cfg(feature = "elementary")]
-            Self::MpegAudio(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Elementary)
-            }
-            #[cfg(feature = "elementary")]
-            Self::Adts(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Elementary)
-            }
-            #[cfg(feature = "elementary")]
-            Self::Ac3(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Elementary)
-            }
-        })
+        Ok(each!(self, reader => step ContainerReader::step(reader, work, cancel)?))
     }
     fn request_seek(&mut self, request: SeekRequest) -> Result<InputRequest> {
         each!(self, r => r.request_seek(request))

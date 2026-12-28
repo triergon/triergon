@@ -20,6 +20,7 @@ fn bessel_i0(x: f64) -> f64 {
 /// 14496-3 4.6.11.3.2 with alpha 4 and 6).
 pub fn kbd_window(alpha: f64, out: &mut [f32]) {
     let half = out.len();
+    // The scratch holds one value beyond the output length (at most 1025 in the decoders).
     let kernel: Vec<f64> = (0..=half)
         .map(|j| {
             let r = 2.0 * j as f64 / half as f64 - 1.0;

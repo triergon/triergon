@@ -1,6 +1,7 @@
 //! The demuxer's PES packets for any stream type ([`PesCutter`]), its clock
 //! ([`DemuxClock::place`]) and packet format detection.
-use triergon_core::{Budget, Bytes};
+use super::support::timestamp;
+use triergon_core::{Budget, Bytes, Error};
 use triergon_mpegts::compat::pes::{CutPes, DemuxBoundary, DemuxClock, PesCutter};
 use triergon_mpegts::transport::{TransportPacket, parse_transport};
 use triergon_mpegts::{PacketFormat, ParseLimits};
@@ -48,16 +49,6 @@ fn packet(pid: u16, start: bool, payload: &[u8], pcr: Option<u64>) -> Vec<u8> {
     out
 }
 
-fn timestamp(prefix: u8, value: u64) -> [u8; 5] {
-    [
-        prefix << 4 | ((value >> 29) & 0x0e) as u8 | 1,
-        (value >> 22) as u8,
-        ((value >> 14) & 0xfe) as u8 | 1,
-        (value >> 7) as u8,
-        ((value << 1) & 0xfe) as u8 | 1,
-    ]
-}
-
 /// A PES packet with stream ID 0xbd; `declared` false leaves its length 0.
 fn pes(pts: Option<u64>, dts: Option<u64>, data: &[u8], declared: bool) -> Vec<u8> {
     let mut header = vec![0x80, 0, 0];
@@ -89,6 +80,15 @@ fn carried(pes: &[u8], size: usize) -> Vec<Vec<u8>> {
         .collect()
 }
 
+fn decode(pool: &Budget, raw: &[u8], offset: u64) -> TransportPacket {
+    parse_transport(
+        Bytes::copy_from_slice(pool, raw).unwrap(),
+        PacketFormat::Ts188,
+        offset,
+    )
+    .unwrap()
+}
+
 /// Every packet the cutter emits for the transport packets `ts`.
 fn cut(ts: &[Vec<u8>]) -> Vec<CutPes> {
     let pool = Budget::new(1 << 24).unwrap();
@@ -96,12 +96,7 @@ fn cut(ts: &[Vec<u8>]) -> Vec<CutPes> {
     cutter.set_pcr_pid(Some(PCR_PID));
     let mut out = Vec::new();
     for (index, raw) in ts.iter().enumerate() {
-        let packet: TransportPacket = parse_transport(
-            Bytes::copy_from_slice(&pool, raw).unwrap(),
-            PacketFormat::Ts188,
-            188 * index as u64,
-        )
-        .unwrap();
+        let packet = decode(&pool, raw, 188 * index as u64);
         cutter.push(&packet).unwrap();
         out.extend(std::iter::from_fn(|| cutter.pop()));
     }
@@ -282,4 +277,121 @@ fn formats_are_detected_by_repeated_sync_bytes() {
     assert_eq!(PacketFormat::detect(&[0x47]), Some(PacketFormat::Ts188));
     assert_eq!(PacketFormat::detect(b"PG\0\0"), None);
     assert_eq!(PacketFormat::detect(&[]), None);
+}
+
+#[test]
+fn teletext_upper_tick_cannot_overflow() {
+    let pcr = Some(u64::MAX - 1);
+    assert_eq!(
+        triergon_mpegts::compat::pes::pcr_bounded_pts(Some(u64::MAX), pcr),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        triergon_mpegts::compat::pes::pcr_bounded_pts(Some(0), pcr),
+        pcr
+    );
+}
+
+#[test]
+fn can_finish_pending_pes_after_a_refused_freeze() {
+    let pool = Budget::new(4096).unwrap();
+    let mut cutter = PesCutter::new(PID, pool.clone(), ParseLimits::default()).unwrap();
+    let raw = packet(PID, true, &pes(None, None, b"open", false), None);
+    let carrier = decode(&pool, &raw, 0);
+    cutter.push(&carrier).unwrap();
+    let pressure = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(cutter.finish(), Err(Error::Backpressure { .. })));
+    assert!(cutter.pop().is_none());
+    drop(pressure);
+    cutter.finish().unwrap();
+    let packet = cutter.pop().unwrap();
+    assert_eq!(packet.boundary, DemuxBoundary::LogicalEof);
+    assert_eq!(packet.data.as_ref(), b"open");
+    assert!(cutter.pop().is_none());
+}
+
+fn decoded_carriers(pool: &Budget, raw: &[Vec<u8>]) -> Vec<TransportPacket> {
+    raw.iter()
+        .enumerate()
+        .map(|(at, raw)| decode(pool, raw, 188 * at as u64))
+        .collect()
+}
+
+#[test]
+fn retrying_a_split_header_carrier_does_not_copy_header_bytes_into_the_body() {
+    let pool = Budget::new(4096).unwrap();
+    let mut cutter = PesCutter::new(PID, pool.clone(), ParseLimits::default()).unwrap();
+    let raw = carried(&pes(None, None, b"abc", true), 8);
+    let carriers = decoded_carriers(&pool, &raw);
+    let [first, last] = carriers.as_slice() else {
+        panic!("expected two carriers");
+    };
+    cutter.push(first).unwrap();
+    let pressure = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(cutter.push(last), Err(Error::Backpressure { .. })));
+    assert!(cutter.pop().is_none());
+    drop(pressure);
+    cutter.push(last).unwrap();
+    let packet = cutter.pop().unwrap();
+    assert_eq!(packet.boundary, DemuxBoundary::FiniteLength);
+    assert_eq!(packet.data.as_ref(), b"abc");
+    assert!(cutter.pop().is_none());
+}
+
+#[test]
+fn finite_pes_uses_its_prepaid_owner_under_final_carrier_pressure() {
+    let pool = Budget::new(4096).unwrap();
+    let mut cutter = PesCutter::new(PID, pool.clone(), ParseLimits::default()).unwrap();
+    let body = b"two-carrier PES body";
+    let raw = carried(&pes(None, None, body, true), 16);
+    let carriers = decoded_carriers(&pool, &raw);
+    let [first, last] = carriers.as_slice() else {
+        panic!("expected two carriers");
+    };
+    let pressure = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        cutter.push(first),
+        Err(Error::Backpressure { .. })
+    ));
+    assert!(cutter.pop().is_none());
+    drop(pressure);
+    cutter.push(first).unwrap();
+
+    let pressure = pool.reserve(pool.available()).unwrap();
+    cutter.push(last).unwrap();
+    assert_eq!(pool.available(), 0);
+    let packet = cutter.pop().unwrap();
+    assert_eq!(packet.boundary, DemuxBoundary::FiniteLength);
+    assert_eq!(packet.data.as_ref(), body);
+    assert!(cutter.pop().is_none());
+    drop(pressure);
+}
+
+#[test]
+fn a_refused_next_start_preserves_the_preceding_unbounded_pes() {
+    let budget = Budget::new(4096).unwrap();
+    let mut cutter = PesCutter::new(PID, budget.clone(), ParseLimits::default()).unwrap();
+    let transport = |body: &[u8], bounded, offset| {
+        let wire = packet(PID, true, &pes(None, None, body, bounded), None);
+        decode(&budget, &wire, offset)
+    };
+    let first = transport(b"open", false, 0);
+    let next = transport(b"finite", true, 188);
+    cutter.push(&first).unwrap();
+
+    let pressure = budget.reserve(budget.available()).unwrap();
+    assert!(matches!(
+        cutter.push(&next),
+        Err(Error::Backpressure { .. })
+    ));
+    assert!(cutter.pop().is_none());
+    drop(pressure);
+    cutter.push(&next).unwrap();
+    let previous = cutter.pop().unwrap();
+    assert_eq!(previous.data.as_ref(), b"open");
+    assert_eq!(previous.boundary, DemuxBoundary::NextPesStart);
+    let current = cutter.pop().unwrap();
+    assert_eq!(current.data.as_ref(), b"finite");
+    assert_eq!(current.boundary, DemuxBoundary::FiniteLength);
+    assert!(cutter.pop().is_none());
 }

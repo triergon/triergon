@@ -1,0 +1,27 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "24279a017480e7ed7ab28f4481baca63eef38015ffad1f7479077fce66547fe9",
+  "pins": {
+    "pcm-description-1-2-1-unused3": {"expected": {"trace_sha256": "0aedfa8132fee5b8d5aaccbcc85f5a3bbd20974ac5fd3648afe8e3bfafe234c4"}},
+    "pcm-long-chunk-2049": {"expected": {"trace_sha256": "7abb468de7b82315e82f4c0d8f2d8d080d3b8b6fd8dc9f2b8267af60d14e90fc"}},
+    "pcm-multi-8k-u8-and-48k-twos": {"expected": {"trace_sha256": "25eafce87be24ffba41ba0002729b79c978096ac20cf1e8897434b1bd6500cfe"}},
+    "pcm-s16be-mono-end": {"expected": {"trace_sha256": "d857043a933793fb1fda07eca1ec9759eca88ba746eb0983b7e5e395596a892f"}},
+    "pcm-s16be-stereo-front": {"expected": {"trace_sha256": "7abb468de7b82315e82f4c0d8f2d8d080d3b8b6fd8dc9f2b8267af60d14e90fc"}},
+    "pcm-u8-mono-front": {"expected": {"trace_sha256": "ae09a327c7ba2f1355d13422b99904fcfcf6f0c017a64aebdf007658db604791"}},
+    "pcm-u8-stereo-end": {"expected": {"trace_sha256": "6f9065502b15ab79feb5bb7012d637a99f0b559149db1594b5b521aa0358193f"}},
+    "compression-and-packet-size": {"expected": {"trace_sha256": "4b486dc0c5e8805091e8d278918a132edaa8bc3a58c8809754f34cff4acfcd21"}},
+    "fractional-rate": {"expected": {"trace_sha256": "b6b349b87fbaa7f0b1d78d332d0860f06fa4c03f32838784f8a2b1ed18f0d4f7"}},
+    "partial-frame": {"expected": {"trace_sha256": "48c112b7e3bc0463842188216d6eb5e0f845eaa416116aa1693c90812a1d0d95"}},
+    "raw-16bit-4ch": {"expected": {"trace_sha256": "231b491913712550e816ca7d86a1dc26dd7ce993f78111f97ec8f528b5c4b0a8"}},
+    "raw-8bit-0ch": {"expected": {"trace_sha256": "0e91dacc7f5571ebc8703b31824b38a29d465f047b01368c82b01d023c3836c2"}},
+    "raw-8bit-3ch": {"expected": {"trace_sha256": "d84bdfeed4ad7be17d1f42642cfd00e5fa8423036a7f02797f952dcd7f72d57b"}},
+    "sound-v1": {"expected": {"trace_sha256": "7cc9d90634fa8c2dd2e00ce11fb932e2d3073cf9efb4c955c2dffd29de9ac012"}},
+    "sound-v2": {"expected": {"trace_sha256": "7cc9d90634fa8c2dd2e00ce11fb932e2d3073cf9efb4c955c2dffd29de9ac012"}},
+    "sowt-16bit-2ch": {"expected": {"trace_sha256": "b7acaa215d118c91f0d976cac0f1b44570ba64abc97752c68e422f35c7512832"}},
+    "sowt-24bit-7ch": {"expected": {"trace_sha256": "b7a0df2f513c1e5d67907b5ab4e747b0f150e4f6124924be808c9f17430ef718"}},
+    "sowt-32bit-8ch": {"expected": {"trace_sha256": "5e754a76ec976804102a1026450ba069d221ee52928e10dcf3d911a1a067cc44"}},
+    "twos-24bit-5ch": {"expected": {"trace_sha256": "57dc7e3d3e3aa9bfbc631765e65d1b4205feadde39462ca896cf5192af8e8d85"}},
+    "twos-32bit-6ch": {"expected": {"trace_sha256": "086d2b25df7df90fda3d6e53a24a9a165ac5b4c8540d3c24b8ad9c3d8ad8ccd1"}},
+    "twos-8bit-1ch": {"expected": {"trace_sha256": "ddb5e8a0443d7532dfae7bc74b00cf97e4a741efe7d79d4dbdb211e92a746f00"}}
+  }
+}

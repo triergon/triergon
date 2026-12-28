@@ -1,13 +1,14 @@
 use super::{
-    AccessUnit, Drive, Error, Event, PID, PacketInfo, ReaderEvent, ReaderLimits, Transport, adts,
+    AccessUnit, Drive, Error, Event, PID, PacketInfo, ReaderConfig, ReaderEvent, Transport, adts,
 };
 use triergon_framing::aac::AacAdtsCarrierBoundary;
 use triergon_mpegts::compat::adts::PacketPolicy;
+use triergon_mpegts::reader::ObservationKind;
 
-fn fragment_policy() -> ReaderLimits {
-    ReaderLimits {
+fn fragment_policy() -> ReaderConfig {
+    ReaderConfig {
         adts_packet_policy: PacketPolicy::ReportFragments,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     }
 }
 
@@ -27,7 +28,7 @@ fn fragments_keep_source_ranges_and_each_pes_clock_is_used_once() {
     );
     ts.pes(PID, 0xc0, suffix, Some(180_000), None);
 
-    let mut strict = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+    let mut strict = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
     loop {
         match strict.next() {
             Err(error) => {
@@ -43,7 +44,10 @@ fn fragments_keep_source_ranges_and_each_pes_clock_is_used_once() {
     let mut found = Vec::new();
     while let Some(event) = reader.next().unwrap() {
         match event {
-            Event::Other(ReaderEvent::AdtsFragment(packet)) => {
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::AdtsFragment,
+                source: packet,
+            }) => {
                 let AccessUnit::AdtsFragment(fragment) = packet.access_unit() else {
                     panic!("fragment event lost its carrier");
                 };
@@ -53,7 +57,7 @@ fn fragments_keep_source_ranges_and_each_pes_clock_is_used_once() {
             }
             Event::Packet(packet) => {
                 assert!(matches!(packet.access_unit(), AccessUnit::Adts(_)));
-                found.push((packet, false));
+                found.push((packet.into_framed_source(), false));
             }
             _ => (),
         }
@@ -113,7 +117,10 @@ fn discontinuity_does_not_publish_a_compatibility_eof_tail() {
                 found_frame = true;
             }
             Event::Other(ReaderEvent::Interrupted { .. }) => found_interruption = true,
-            Event::Other(ReaderEvent::AdtsFragment(_)) => panic!("interruption became EOF"),
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::AdtsFragment,
+                source: _,
+            }) => panic!("interruption became EOF"),
             _ => (),
         }
     }
@@ -132,7 +139,7 @@ fn multiple_raw_blocks_are_refused_before_inventing_a_single_block_entry() {
             let mut ts = Transport::new();
             ts.tables(&[(0x0f, PID, &[])], 0);
             ts.pes(PID, 0xc0, &frame, Some(90_000), None);
-            let mut drive = Drive::new(&ts.bytes, ReaderLimits::default(), 1, 1);
+            let mut drive = Drive::new(&ts.bytes, ReaderConfig::default(), 1, 1);
             loop {
                 match drive.next() {
                     Err(error) => {

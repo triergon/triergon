@@ -32,21 +32,6 @@ impl Spectra {
         &mut self.data[channel * self.stride..][..self.len]
     }
 
-    /// Two different channels at once.
-    pub(crate) fn pair_mut(&mut self, a: usize, b: usize) -> (&mut [f32], &mut [f32]) {
-        debug_assert_ne!(a, b);
-        let (stride, len) = (self.stride, self.len);
-        let (low, high) = (a.min(b), a.max(b));
-        let (head, tail) = self.data.split_at_mut(high * stride);
-        let low_slice = &mut head[low * stride..][..len];
-        let high_slice = &mut tail[..len];
-        if a < b {
-            (low_slice, high_slice)
-        } else {
-            (high_slice, low_slice)
-        }
-    }
-
     /// The vectors of `C` different channels at once; `None` if a channel repeats.
     pub(crate) fn disjoint_mut<const C: usize>(
         &mut self,

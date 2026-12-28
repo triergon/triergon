@@ -1,4 +1,4 @@
-//! The script model and libass's line-oriented reader for it.
+//! The script model and what a player does with it.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 mod event;
@@ -6,6 +6,7 @@ mod fonts;
 mod info;
 mod overrides;
 mod read_order;
+mod reader;
 mod style;
 
 pub use event::Event;
@@ -16,42 +17,21 @@ pub use style::{
     Rgba, Style, VAlign,
 };
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Bytes, Charged, Error, Result, WorkBudget};
 
 use crate::number::header_int;
-use crate::scan::{next_token, starts_with_ignore_case, trim_start, until_nul};
+use crate::scan::{next_token, skip_while, until_nul};
 use crate::{Limits, charge};
 use fonts::PendingFont;
-use info::{Header, Headers};
+use info::Headers;
 use read_order::ReadOrder;
-use style::Field;
+use reader::{Section, work_prefix};
 
-/// Identities of scripts, which a renderer registers each one's embedded
-/// fonts by.
+/// Script identities also key embedded font registration.
 static SCRIPTS: AtomicU64 = AtomicU64::new(1);
-
-const ASS_STYLE_FORMAT: &[u8] = b"Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, \
-OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, \
-BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding";
-const ASS_EVENT_FORMAT: &[u8] =
-    b"Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
-const SSA_STYLE_FORMAT: &[u8] = b"Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, \
-TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, \
-MarginR, MarginV, AlphaLevel, Encoding";
-const SSA_EVENT_FORMAT: &[u8] =
-    b"Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
-
-/// The section a line belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Section {
-    None,
-    Info,
-    Styles,
-    Events,
-    Fonts,
-}
 
 /// How a script is read.
 #[derive(Clone, Copy, Debug, Default)]
@@ -70,6 +50,8 @@ pub struct Options<'a> {
 #[derive(Debug)]
 pub struct Script {
     id: u64,
+    alive: Arc<Charged<AtomicBool>>,
+    next_event: u64,
     budget: Budget,
     limits: Limits,
     extract_fonts: bool,
@@ -86,12 +68,21 @@ pub struct Script {
     pending_font: Option<PendingFont>,
     read_order: ReadOrder,
     check_read_order: bool,
-    /// No event held ends before this: [`Script::prune_events`] has nothing
-    /// to remove for an earlier deadline.
+    /// The earliest retained event end, or `i64::MAX`.
     earliest_end: i64,
 }
 
+impl Drop for Script {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Relaxed);
+    }
+}
+
 impl Script {
+    /// The error of [`Script::parse`] for a script that declares no script
+    /// type, for which libass returns no track.
+    pub const NO_SCRIPT_TYPE: Error = Error::Invalid("no script type");
+
     /// An empty script for a stream (`ass_new_track`): libass's default style
     /// and nothing else. Feed it with [`Script::process_codec_private`] and
     /// [`Script::process_chunk`].
@@ -99,14 +90,18 @@ impl Script {
         let mut overrides = BudgetVec::new(budget);
         for &item in options.style_overrides {
             let item = Bytes::copy_from_slice(budget, until_nul(item))?;
-            overrides.try_push(item).map_err(|e| e.error)?;
+            overrides.try_push(item)?;
         }
         let mut styles = BudgetVec::new(budget);
-        styles
-            .try_push(Style::libass_default(budget)?)
-            .map_err(|e| e.error)?;
+        styles.try_push(Style::libass_default(budget)?)?;
         Ok(Self {
             id: SCRIPTS.fetch_add(1, Ordering::Relaxed),
+            alive: Arc::new(Charged::try_new(
+                budget,
+                size_of::<Charged<AtomicBool>>() + 2 * size_of::<usize>(),
+                || AtomicBool::new(true),
+            )?),
+            next_event: 0,
             budget: budget.clone(),
             limits: options.limits,
             extract_fonts: options.extract_fonts,
@@ -132,32 +127,32 @@ impl Script {
     ///
     /// # Errors
     ///
-    /// `Invalid` for a script that declares no script type, for which libass
-    /// returns no track; `Policy` past a [`Limits`] bound; `Limit` or
+    /// [`Script::NO_SCRIPT_TYPE`] for a script that declares none; `Policy` past a [`Limits`] bound; `Limit` or
     /// `Backpressure` when the budget is exhausted.
     pub fn parse(budget: &Budget, data: &[u8], options: &Options<'_>) -> Result<Self> {
         let mut script = Self::new(budget, options)?;
         let mut work = options.limits.work();
-        script.process_text(until_nul(data), &mut work)?;
+        script.process_text(data, &mut work)?;
         for (i, event) in script.events.as_mut_slice().iter_mut().enumerate() {
-            event.read_order = i as i32;
+            event.read_order = i32::try_from(i).unwrap_or(i32::MAX);
         }
         if script.info.script_type == ScriptType::Unknown {
-            return Err(Error::Invalid("no script type"));
+            return Err(Self::NO_SCRIPT_TYPE);
         }
         script.apply_overrides(&mut work)?;
         Ok(script)
     }
 
     /// More script text (`ass_process_data`): header, style and event lines
-    /// in the current section.
+    /// in the current section. An embedded font the budget has no room to
+    /// decode stays pending, and the next text read, even if empty, decodes it.
     ///
     /// # Errors
     ///
     /// As [`Script::parse`], except that no script type is required.
     pub fn process_data(&mut self, data: &[u8]) -> Result<()> {
         let mut work = self.limits.work();
-        self.process_text(until_nul(data), &mut work)
+        self.process_text(data, &mut work)
     }
 
     /// A Matroska codec private (`ass_process_codec_private`): the header and
@@ -168,7 +163,7 @@ impl Script {
     /// As [`Script::process_data`].
     pub fn process_codec_private(&mut self, data: &[u8]) -> Result<()> {
         let mut work = self.limits.work();
-        self.process_text(until_nul(data), &mut work)?;
+        self.process_text(data, &mut work)?;
         if self.event_format.is_none() {
             self.event_format_fallback()?;
         }
@@ -184,7 +179,7 @@ impl Script {
     pub fn process_styles(&mut self, data: &[u8]) -> Result<()> {
         let mut work = self.limits.work();
         let section = std::mem::replace(&mut self.section, Section::Styles);
-        let result = self.process_text(until_nul(data), &mut work);
+        let result = self.process_text(data, &mut work);
         self.section = section;
         result
     }
@@ -193,7 +188,7 @@ impl Script {
     /// event format after its first three fields, timed by the container in
     /// milliseconds. A packet whose ReadOrder was seen is dropped while the
     /// check is on, as is one that ends before its text or arrives before an
-    /// event format.
+    /// event format. A returned error leaves the packet eligible for retry.
     ///
     /// # Errors
     ///
@@ -212,7 +207,7 @@ impl Script {
         if self.event_format.is_none() {
             return Ok(());
         }
-        let data = until_nul(data);
+        let data = until_nul(work_prefix(data, &work));
         charge(&mut work, data.len())?;
         let mut rest = data;
         let Some(token) = next_token(&mut rest, false) else {
@@ -225,15 +220,20 @@ impl Script {
         let Some(token) = next_token(&mut rest, false) else {
             return Ok(());
         };
-        let layer = header_int(token);
-        if let Some(mut event) = self.event_tail(rest, 3, &mut work)? {
+        let event = self.event_tail(rest, 3, &mut work).and_then(|event| {
+            let Some(mut event) = event else {
+                return Ok(());
+            };
             event.read_order = read_order;
-            event.layer = layer;
+            event.layer = header_int(token);
             event.start = start;
             event.duration = duration;
-            self.push_event(event)?;
+            self.push_event(event)
+        });
+        if check && event.is_err() {
+            self.read_order.clear(read_order);
         }
-        Ok(())
+        event
     }
 
     /// Whether [`Script::process_chunk`] drops packets whose ReadOrder was
@@ -244,7 +244,8 @@ impl Script {
 
     /// Removes every event (`ass_flush_events`), as after a seek.
     pub fn flush_events(&mut self) {
-        while self.events.pop().is_some() {}
+        self.events.clear();
+        self.earliest_end = i64::MAX;
         self.read_order.drop_bitmap();
     }
 
@@ -254,7 +255,7 @@ impl Script {
     /// player can prune at every frame; a scan is bounded by
     /// [`Limits::events`].
     pub fn prune_events(&mut self, deadline: i64) {
-        if deadline < self.earliest_end {
+        if deadline <= self.earliest_end {
             return;
         }
         self.earliest_end = i64::MAX;
@@ -272,9 +273,7 @@ impl Script {
                 kept += 1;
             }
         }
-        while self.events.len() > kept {
-            self.events.pop();
-        }
+        self.events.truncate(kept);
     }
 
     /// The `[Script Info]` values.
@@ -292,9 +291,12 @@ impl Script {
         self.events.as_slice()
     }
 
-    /// The events, for the renderer's records.
-    pub(crate) fn events_mut(&mut self) -> &mut [Event] {
-        self.events.as_mut_slice()
+    pub(crate) fn lifetime(&self) -> &Arc<Charged<AtomicBool>> {
+        &self.alive
+    }
+
+    pub(crate) fn event_revision(&self) -> (u64, usize) {
+        (self.next_event, self.events.len())
     }
 
     /// The index into [`Script::styles`] of the style named `Default` last,
@@ -328,12 +330,12 @@ impl Script {
         &self.limits
     }
 
-    /// The index into [`Script::styles`] of the style an event or `\r` names:
-    /// leading `*` removed, `Default` in any case, the last style with exactly
-    /// that name, else the default style.
-    pub fn lookup_style(&self, name: &[u8]) -> usize {
-        let start = name.iter().position(|&c| c != b'*').unwrap_or(name.len());
-        let name = &name[start..];
+    /// The index into [`Script::styles`] of the style an event names: leading
+    /// `*` removed, `Default` in any case, the last style with exactly that
+    /// name, else the default style. (`\r` takes only an exact name, and
+    /// otherwise returns to the event's style.)
+    pub(crate) fn lookup_style(&self, name: &[u8]) -> usize {
+        let name = skip_while(name, |c| c == b'*');
         let name: &[u8] = if name.eq_ignore_ascii_case(b"Default") {
             b"Default"
         } else {
@@ -354,218 +356,17 @@ impl Script {
         Ok(())
     }
 
-    /// Lines split at CR and LF, with byte order marks skipped at line
-    /// starts, then any pending embedded font decoded.
-    fn process_text(&mut self, text: &[u8], work: &mut WorkBudget) -> Result<()> {
-        let mut rest = text;
-        loop {
-            loop {
-                if let [b'\r' | b'\n', tail @ ..] = rest {
-                    rest = tail;
-                } else if let [0xef, 0xbb, 0xbf, tail @ ..] = rest {
-                    rest = tail;
-                } else {
-                    break;
-                }
-            }
-            if rest.is_empty() {
-                break;
-            }
-            let end = rest
-                .iter()
-                .position(|&c| c == b'\r' || c == b'\n')
-                .unwrap_or(rest.len());
-            charge(work, end + 1)?;
-            self.process_line(&rest[..end], work)?;
-            rest = &rest[end..];
-        }
-        if self.pending_font.is_some() {
-            self.decode_font()?;
-        }
-        Ok(())
-    }
-
-    fn process_line(&mut self, line: &[u8], work: &mut WorkBudget) -> Result<()> {
-        let line = trim_start(line);
-        let header = |name: &[u8]| starts_with_ignore_case(line, name);
-        if header(b"[Script Info]") {
-            self.section = Section::Info;
-        } else if header(b"[V4 Styles]") {
-            self.section = Section::Styles;
-            self.info.script_type = ScriptType::Ssa;
-        } else if header(b"[V4+ Styles]") {
-            self.section = Section::Styles;
-            self.info.script_type = ScriptType::Ass;
-        } else if header(b"[Events]") {
-            self.section = Section::Events;
-        } else if header(b"[Fonts]") {
-            self.section = Section::Fonts;
-        } else {
-            match self.section {
-                Section::Info => self.info_line(line),
-                Section::Styles => self.styles_line(line, work)?,
-                Section::Events => self.events_line(line, work)?,
-                Section::Fonts => self.fonts_line(line)?,
-                Section::None => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn info_line(&mut self, line: &[u8]) {
-        if line.starts_with(b"; Script generated by FFmpeg/Lavc") {
-            self.headers.insert(Header::Ffmpeg);
-        } else if let Some(header) = self.info.read_line(line) {
-            self.headers.insert(header);
-        }
-    }
-
-    fn styles_line(&mut self, line: &[u8], work: &mut WorkBudget) -> Result<()> {
-        if let Some(format) = line.strip_prefix(b"Format:") {
-            let format = trim_start(format);
-            self.style_format = Some(Bytes::copy_from_slice(&self.budget, format)?);
-            let standard = match self.info.script_type {
-                ScriptType::Ass => ASS_STYLE_FORMAT,
-                _ => SSA_STYLE_FORMAT,
-            };
-            self.custom_format_compatibility(format, standard);
-        } else if let Some(style) = line.strip_prefix(b"Style:") {
-            self.style_line(trim_start(style), work)?;
-        }
-        Ok(())
-    }
-
-    /// A `Style:` line: the fields in format order, normalised.
-    fn style_line(&mut self, line: &[u8], work: &mut WorkBudget) -> Result<()> {
-        if self.styles.len() >= self.limits.styles {
-            return Err(Error::Policy("ass styles"));
-        }
-        // Without a format line, an ancient script: the dialect's standard one.
-        let format = if let Some(format) = &self.style_format {
-            format.clone()
-        } else {
-            let format = match self.info.script_type {
-                ScriptType::Ssa => SSA_STYLE_FORMAT,
-                _ => ASS_STYLE_FORMAT,
-            };
-            let format = Bytes::copy_from_slice(&self.budget, format)?;
-            self.style_format = Some(format.clone());
-            format
-        };
-        let ssa = self.info.script_type == ScriptType::Ssa;
-        let ass = self.info.script_type == ScriptType::Ass;
-        let mut style = Style::empty(&self.budget, b"", b"")?;
-        style.scale_x = 100.0;
-        style.scale_y = 100.0;
-        let (mut name, mut font_name) = (None, None);
-        let mut ssa_alpha = 0;
-        let (mut names, mut values) = (&format[..], line);
-        while let Some(field) = next_token(&mut names, true) {
-            let Some(token) = next_token(&mut values, false) else {
-                break;
-            };
-            charge(work, 1)?;
-            match Field::named(field) {
-                Some(Field::Name) => {
-                    let start = token.iter().position(|&c| c != b'*').unwrap_or(token.len());
-                    name = Some(&token[start..]);
-                }
-                Some(Field::FontName) => font_name = Some(token),
-                Some(Field::AlphaLevel) => ssa_alpha = header_int(token),
-                Some(Field::Colour(ColourSlot::Back)) => {
-                    style.assign(Field::Colour(ColourSlot::Back), token);
-                    // SSA's back colour is its outline colour too.
-                    if ssa {
-                        style.colours.outline = style.colours.back;
-                    }
-                }
-                Some(Field::Alignment) => {
-                    let value = header_int(token);
-                    style.alignment = if ass {
-                        Alignment::from_numpad(value)
-                    } else {
-                        // VSFilter reads SSA's 8 and 4 as 3 and 11.
-                        Alignment::from_bits(match value {
-                            8 => 3,
-                            4 => 11,
-                            value => value,
-                        })
-                    };
-                }
-                Some(Field::Blur | Field::Justify) | None => {}
-                Some(field) => style.assign(field, token),
-            }
-        }
-        if ssa {
-            style.set_alpha(ssa_alpha, 0x80);
-        }
-        style.finish_line();
-        let name = match name {
-            Some(name) if !name.is_empty() => name,
-            _ => b"Default",
-        };
-        style.set_names(&self.budget, name, font_name.unwrap_or(b"Arial"))?;
-        if style.name() == b"Default" {
-            self.default_style = self.styles.len();
-        }
-        self.styles.try_push(style).map_err(|e| e.error)
-    }
-
-    /// A format line other than the standard one makes
-    /// `ScaledBorderAndShadow` default to yes.
-    fn custom_format_compatibility(&mut self, format: &[u8], standard: &[u8]) {
-        if !self.headers.contains(Header::ScaledBorderAndShadow) && !same_format(format, standard) {
-            self.info.scaled_border_and_shadow = true;
-        }
-    }
-
-    fn events_line(&mut self, line: &[u8], work: &mut WorkBudget) -> Result<()> {
-        if let Some(format) = line.strip_prefix(b"Format:") {
-            let format = trim_start(format);
-            self.event_format = Some(Bytes::copy_from_slice(&self.budget, format)?);
-            let standard = match self.info.script_type {
-                ScriptType::Ass => ASS_EVENT_FORMAT,
-                _ => SSA_EVENT_FORMAT,
-            };
-            self.custom_format_compatibility(format, standard);
-            if self.is_legacy_ffmpeg() {
-                self.info.scaled_border_and_shadow = true;
-            }
-        } else if let Some(dialogue) = line.strip_prefix(b"Dialogue:") {
-            if self.event_format.is_none() {
-                self.event_format_fallback()?;
-            }
-            if let Some(event) = self.event_tail(trim_start(dialogue), 0, work)? {
-                self.push_event(event)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Subtitles FFmpeg converted before it wrote `ScaledBorderAndShadow`,
-    /// which expect it to be yes.
-    fn is_legacy_ffmpeg(&self) -> bool {
-        self.headers.is_legacy_ffmpeg()
-            && self.styles.len() == 2
-            && self.styles.as_slice()[1].name().starts_with(b"Default")
-    }
-
-    fn event_format_fallback(&mut self) -> Result<()> {
-        self.section = Section::Events;
-        let format = match self.info.script_type {
-            ScriptType::Ssa => SSA_EVENT_FORMAT,
-            _ => ASS_EVENT_FORMAT,
-        };
-        self.event_format = Some(Bytes::copy_from_slice(&self.budget, format)?);
-        Ok(())
-    }
-
-    fn push_event(&mut self, event: Event) -> Result<()> {
+    fn push_event(&mut self, mut event: Event) -> Result<()> {
         if self.events.len() >= self.limits.events {
             return Err(Error::Policy("ass events"));
         }
-        self.earliest_end = self.earliest_end.min(event.end());
-        self.events.try_push(event).map_err(|e| e.error)
+        let next = self.next_event.checked_add(1).ok_or(Error::Overflow)?;
+        event.ordinal = self.next_event;
+        let earliest_end = self.earliest_end.min(event.end());
+        self.events.try_push(event)?;
+        self.earliest_end = earliest_end;
+        self.next_event = next;
+        Ok(())
     }
 
     /// Whether `read_order` was seen: by the bitmap while it is active, else
@@ -579,41 +380,75 @@ impl Script {
     }
 }
 
-/// Whether two format lines name the same fields, ignoring ASCII case and
-/// blanks around them, with `Actor` read as `Name`.
-fn same_format(mut a: &[u8], mut b: &[u8]) -> bool {
-    loop {
-        match (format_field(&mut a), format_field(&mut b)) {
-            (Some(x), Some(y)) if x.eq_ignore_ascii_case(y) => {}
-            (None, None) => return true,
-            _ => return false,
-        }
-    }
-}
-
-/// The next field name of a format line, with `Actor` read as `Name`.
-fn format_field<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let token = next_token(rest, true)?;
-    Some(if token == b"Actor" { b"Name" } else { token })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Options, Script, same_format};
+    use super::{Options, Script};
     use triergon_core::Budget;
 
+    fn script_with(set_limits: impl FnOnce(&mut crate::Limits)) -> (Budget, Script) {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut options = Options::default();
+        set_limits(&mut options.limits);
+        let script = Script::new(&budget, &options).unwrap();
+        (budget, script)
+    }
+
     #[test]
-    fn format_lines_compare_by_field() {
-        assert!(same_format(b"Layer,  start ,End", b"Layer, Start, End"));
-        assert!(same_format(b"Actor, Text,", b"Name, Text"));
-        assert!(!same_format(b"actor, Text", b"Name, Text"));
-        assert!(!same_format(b"Layer, Start", b"Layer, Start, End"));
+    fn refusing_a_new_default_style_keeps_the_existing_default() {
+        use triergon_core::Bytes;
+
+        let (budget, mut script) = script_with(|_| {});
+        script
+            .process_data(b"[V4+ Styles]\nFormat: Name, Fontname")
+            .unwrap();
+        let existing = script.styles()[0].clone();
+        while script.styles.len() < script.styles.capacity() {
+            script.styles.try_push(existing.clone()).unwrap();
+        }
+        let names = 2 * Bytes::owner_overhead_bytes() + b"DefaultArial".len();
+        let blocker = budget.reserve(budget.available() - names).unwrap();
+        assert!(script.process_data(b"Style: Default, Arial").is_err());
+        assert_eq!(script.default_style(), 0);
+        assert!(script.default_style() < script.styles().len());
+
+        drop(blocker);
+        script.process_data(b"Style: Default, Arial").unwrap();
+        assert_eq!(script.default_style(), script.styles().len() - 1);
+    }
+
+    #[test]
+    fn skipped_line_and_byte_order_mark_bytes_count_against_the_work_limit() {
+        let (_, mut script) = script_with(|limits| limits.work = 5);
+        assert_eq!(
+            script.process_data(b"\r\n\xef\xbb\xbf\r\n"),
+            Err(triergon_core::Error::Policy("ass work")),
+        );
+        assert_eq!(script.process_data(b"\r\n\xef\xbb\xbf\0skip"), Ok(()));
+    }
+
+    #[test]
+    fn a_refused_packet_can_be_retried_with_the_same_read_order() {
+        let (_, mut script) = script_with(|limits| limits.events = 1);
+        script
+            .process_codec_private(b"[V4+ Styles]\n[Events]")
+            .unwrap();
+        script
+            .process_chunk(b"1,0,Default,,0,0,0,,one", 0, 1)
+            .unwrap();
+        let packet = b"2,0,Default,,0,0,0,,two";
+        assert_eq!(
+            script.process_chunk(packet, 2, 1),
+            Err(triergon_core::Error::Policy("ass events"))
+        );
+        script.prune_events(2);
+        script.process_chunk(packet, 2, 1).unwrap();
+        assert_eq!(script.events().len(), 1);
+        assert_eq!(script.events()[0].text(), b"two");
     }
 
     #[test]
     fn pruning_keeps_what_ends_at_the_deadline() {
-        let budget = Budget::new(1 << 20).unwrap();
-        let mut script = Script::new(&budget, &Options::default()).unwrap();
+        let (_, mut script) = script_with(|_| {});
         script
             .process_codec_private(b"[Script Info]\nScriptType: v4.00+\n")
             .unwrap();
@@ -623,8 +458,10 @@ mod tests {
         script
             .process_chunk(b"2,0,Default,,0,0,0,,b", 50, 100)
             .unwrap();
-        script.prune_events(99);
-        assert_eq!(script.events().len(), 2);
+        for deadline in [99, 100] {
+            script.prune_events(deadline);
+            assert_eq!(script.events().len(), 2);
+        }
         script.prune_events(101);
         assert_eq!(script.events().len(), 1);
         // The pruned ReadOrder is free again; the held one is not.

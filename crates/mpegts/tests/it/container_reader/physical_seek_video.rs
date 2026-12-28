@@ -1,4 +1,6 @@
 use super::*;
+use crate::support::seek_options;
+use std::num::NonZeroUsize;
 use triergon_framing::nal::{AnnexBUnits, Codec, NalHeader};
 
 // Real coded first pictures, with SEI omitted explicitly. The direct profile
@@ -91,9 +93,9 @@ fn independent_video_reads_no_prefix_and_preserves_the_complete_suffix() {
                         *offset = *offset / 188 * 192;
                     }
                 }
-                let limits = ReaderLimits {
+                let limits = ReaderConfig {
                     format,
-                    ..ReaderLimits::default()
+                    ..ReaderConfig::default()
                 };
                 let mut sequential = Source::new(&ts.bytes, chunk, grant, limits);
                 let (_, expected) = sequential.suffix().unwrap();
@@ -101,7 +103,10 @@ fn independent_video_reads_no_prefix_and_preserves_the_complete_suffix() {
                 let mut source = Source::new(&ts.bytes, chunk, grant, limits);
                 source
                     .reader
-                    .request_seek_and_index(request(3), FRAMES)
+                    .request_seek_with_options(
+                        request(3),
+                        seek_options(None, None, NonZeroUsize::new(FRAMES)),
+                    )
                     .unwrap();
                 assert_eq!(source.suffix().unwrap().1, expected[3..]);
                 for index in [7, 1, 4, 4, 9] {
@@ -134,10 +139,13 @@ fn every_video_checkpoint_carrier_is_verified_before_any_landing() {
         let (ts, offsets) = input_video(kind, true, |_| picture(kind, false));
         let carriers = (offsets[8] - offsets[7]) as usize / 188;
         for index in 0..carriers {
-            let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
+            let mut source = Source::new(&ts.bytes, 127, 43, ReaderConfig::default());
             source
                 .reader
-                .request_seek_and_index(request(3), FRAMES)
+                .request_seek_with_options(
+                    request(3),
+                    seek_options(None, None, NonZeroUsize::new(FRAMES)),
+                )
                 .unwrap();
             source.suffix().unwrap();
             let start = source.reader.request_seek(request(7)).unwrap();
@@ -162,10 +170,13 @@ fn every_video_checkpoint_carrier_is_verified_before_any_landing() {
 }
 
 fn replay_only(ts: &Transport) {
-    let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
+    let mut source = Source::new(&ts.bytes, 127, 43, ReaderConfig::default());
     source
         .reader
-        .request_seek_and_index(request(3), FRAMES)
+        .request_seek_with_options(
+            request(3),
+            seek_options(None, None, NonZeroUsize::new(FRAMES)),
+        )
         .unwrap();
     let expected = source.suffix().unwrap().1;
     assert_eq!(source.reader.request_seek(request(3)).unwrap().offset, 0);
@@ -254,8 +265,8 @@ fn video_with_extra_state_or_unproved_extents_keeps_replay() {
 fn direct_video_preserves_bounded_anchored_clocks_and_output_limits() {
     for kind in [0x1b, 0x24] {
         let (ts, offsets) = input_video(kind, true, |_| picture(kind, true));
-        let limits = ReaderLimits {
-            maximum_access_units: FRAMES,
+        let limits = ReaderConfig {
+            maximum_access_units: std::num::NonZeroUsize::new(FRAMES),
             video: triergon_framing::nal::RawAnnexBLimits {
                 nal: triergon_framing::nal::ReaderLimits {
                     maximum_nal_units: FRAMES * 5,
@@ -273,14 +284,17 @@ fn direct_video_preserves_bounded_anchored_clocks_and_output_limits() {
                 sample: SourceClockSample::Pts90((1_i128 << 33) + 90_000),
                 maximum_distance27: 20_000_000,
             }),
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         };
         let mut sequential = Source::new(&ts.bytes, 4096, 8192, limits);
         let expected = sequential.suffix().unwrap().1;
         let mut source = Source::new(&ts.bytes, 7, 1, limits);
         let mut seek = request(5);
         seek.target = Time::new((1_i128 << 33) + 90_001 + 5 * 2160, 90_000).unwrap();
-        source.reader.request_seek_and_index(seek, FRAMES).unwrap();
+        source
+            .reader
+            .request_seek_with_options(seek, seek_options(None, None, NonZeroUsize::new(FRAMES)))
+            .unwrap();
         source.suffix().unwrap();
         assert_eq!(source.reader.request_seek(seek).unwrap().offset, offsets[5]);
         source.floor = offsets[5];
@@ -292,10 +306,13 @@ fn direct_video_preserves_bounded_anchored_clocks_and_output_limits() {
 fn video_checkpoint_pressure_restarts_safe_replay_with_original_facts() {
     for kind in [0x1b, 0x24] {
         let (ts, offsets) = input_video(kind, true, |_| picture(kind, false));
-        let mut source = Source::new(&ts.bytes, 127, 43, ReaderLimits::default());
+        let mut source = Source::new(&ts.bytes, 127, 43, ReaderConfig::default());
         source
             .reader
-            .request_seek_and_index(request(6), FRAMES)
+            .request_seek_with_options(
+                request(6),
+                seek_options(None, None, NonZeroUsize::new(FRAMES)),
+            )
             .unwrap();
         let expected = source.suffix().unwrap().1;
         let start = source.reader.request_seek(request(6)).unwrap();
@@ -306,7 +323,7 @@ fn video_checkpoint_pressure_restarts_safe_replay_with_original_facts() {
             .provide(
                 &InputWindow::new(
                     ID,
-                    start.token.clone(),
+                    start.token,
                     start.offset,
                     Bytes::copy_from_slice(&source.pool, &ts.bytes[start.offset as usize..end])
                         .unwrap(),

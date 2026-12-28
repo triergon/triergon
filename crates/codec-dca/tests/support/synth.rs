@@ -9,40 +9,18 @@
 
 use crate::tables::{self, HuffBook};
 use std::collections::HashMap;
+use triergon_harness_test_support::bits;
 
-pub struct BitWriter {
-    pub bytes: Vec<u8>,
-    acc: u64,
-    n: u32,
-}
-
-impl Default for BitWriter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+#[derive(Default)]
+pub struct BitWriter(bits::BitWriter);
 
 impl BitWriter {
     pub fn new() -> Self {
-        Self {
-            bytes: Vec::new(),
-            acc: 0,
-            n: 0,
-        }
+        Self::default()
     }
     pub fn put(&mut self, v: u32, n: u32) {
         assert!(n <= 32);
-        if n == 0 {
-            return;
-        }
-        let v = u64::from(v) & ((1u64 << n) - 1);
-        self.acc = (self.acc << n) | v;
-        self.n += n;
-        while self.n >= 8 {
-            self.n -= 8;
-            self.bytes.push((self.acc >> self.n) as u8);
-        }
-        self.acc &= (1u64 << self.n) - 1;
+        self.0.put(u64::from(v), n);
     }
     pub fn put_signed(&mut self, v: i32, n: u32) {
         assert!(
@@ -52,16 +30,15 @@ impl BitWriter {
         self.put(v as u32, n);
     }
     pub fn bits(&self) -> usize {
-        self.bytes.len() * 8 + self.n as usize
+        self.0.bit_len()
     }
     pub fn align(&mut self, n: usize) {
         while !self.bits().is_multiple_of(n) {
             self.put(0, 1);
         }
     }
-    pub fn finish(mut self) -> Vec<u8> {
-        self.align(8);
-        self.bytes
+    pub fn finish(self) -> Vec<u8> {
+        self.0.into_bytes()
     }
 }
 

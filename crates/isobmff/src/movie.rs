@@ -7,9 +7,9 @@
 use crate::{
     Limits,
     boxes::{BoxChildren, BoxView},
-    fields, policy,
+    fields, require_count,
 };
-use triergon_core::{Error, Result, Time, TimeBase};
+use triergon_core::{Bytes, Error, Result, Time, TimeBase};
 
 /// The movie header `mvhd`: the movie clock and duration.
 #[derive(Debug)]
@@ -74,6 +74,41 @@ fn raw_clock_fields(b: &[u8]) -> Result<(u32, u64)> {
     Ok((scale, duration))
 }
 
+/// The time base a track's `mdhd` timescale declares, or none for a zero timescale.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct SourceTimeBase(Option<TimeBase>);
+
+impl SourceTimeBase {
+    /// No usable time base: the declared timescale is zero.
+    pub const UNAVAILABLE: Self = Self(None);
+
+    /// The declared time base, `None` for a zero timescale.
+    pub const fn get(self) -> Option<TimeBase> {
+        self.0
+    }
+
+    /// The declared time base; `Error::Invalid` for a zero timescale.
+    pub fn require(self) -> Result<TimeBase> {
+        self.0.ok_or(Error::Invalid("zero media/movie timescale"))
+    }
+}
+
+impl From<TimeBase> for SourceTimeBase {
+    fn from(base: TimeBase) -> Self {
+        Self(Some(base))
+    }
+}
+
+impl std::fmt::Debug for SourceTimeBase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(base) => base.fmt(f),
+            None => f.write_str("Unavailable"),
+        }
+    }
+}
+
 /// A track's identity, media clock and handler, from its `tkhd`, `mdhd` and `hdlr` boxes,
 /// which are kept as read.
 #[derive(Debug)]
@@ -103,6 +138,82 @@ impl TrackHeader {
     pub fn time_base(&self) -> Result<TimeBase> {
         TimeBase::new(1, u64::from(self.timescale))
     }
+    /// Refuses projected header fields that differ from their source boxes.
+    pub(crate) fn require_source_fields(&self, reason: &'static str) -> Result<()> {
+        let parsed = Self::parse(&self.raw_tkhd, &self.raw_mdhd, &self.raw_hdlr)?;
+        if parsed.track_id != self.track_id
+            || parsed.timescale != self.timescale
+            || parsed.duration != self.duration
+            || parsed.handler != self.handler
+            || parsed.enabled != self.enabled
+        {
+            return Err(Error::Invalid(reason));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn language_word(&self, version_error: &'static str) -> Result<u16> {
+        let mdhd = self.raw_mdhd.payload();
+        let at = match fields::full(mdhd)?.0 {
+            0 => 20,
+            1 => 32,
+            _ => return Err(Error::Unsupported(version_error)),
+        };
+        fields::u16_at(mdhd, at)
+    }
+    pub(crate) fn iso_handler_name(
+        &self,
+        reserved: &'static str,
+        unterminated: &'static str,
+        non_ascii: &'static str,
+    ) -> Result<Bytes> {
+        let body = self.raw_hdlr.payload();
+        if fields::fourcc(body, 4)? != [0; 4] || fields::slice(body, 12, 12)? != [0; 12] {
+            return Err(Error::Unsupported(reserved));
+        }
+        self.handler_name(HandlerName::Nul, unterminated, non_ascii)
+    }
+
+    pub(crate) fn handler_name(
+        &self,
+        layout: HandlerName,
+        extent_error: &'static str,
+        encoding_error: &'static str,
+    ) -> Result<Bytes> {
+        let raw = &self.raw_hdlr;
+        let tail = raw.payload().get(24..).ok_or(Error::Truncated)?;
+        if tail.len() > 256 {
+            return Err(Error::Limit {
+                requested: tail.len(),
+                maximum: 256,
+            });
+        }
+        let name = match layout {
+            HandlerName::Nul => {
+                let length = tail
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .ok_or(Error::Unsupported(extent_error))?;
+                0..length
+            }
+            HandlerName::Pascal => {
+                let length = usize::from(*tail.first().ok_or(Error::Truncated)?);
+                if tail.len() != length + 1 {
+                    return Err(Error::Unsupported(extent_error));
+                }
+                1..tail.len()
+            }
+        };
+        if !tail[name.clone()]
+            .iter()
+            .all(|byte| byte.is_ascii() && *byte != 0)
+        {
+            return Err(Error::Unsupported(encoding_error));
+        }
+        let start = usize::from(raw.header().header_size) + 24;
+        raw.bytes().slice(start + name.start..start + name.end)
+    }
+
     /// Reads the three boxes of one track. `Error::Invalid` for a wrong box type, a zero
     /// track ID or a zero timescale; `Error::Unsupported` for an unknown `tkhd` or `mdhd`
     /// version, nonzero `mdhd` flags, or nonzero `hdlr` version or flags.
@@ -153,6 +264,28 @@ impl TrackHeader {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum HandlerName {
+    Nul,
+    Pascal,
+}
+
+/// Decodes the packed ISO 639-2/T letters of an `mdhd` language word.
+pub(crate) fn packed_language(word: u16) -> Option<[u8; 3]> {
+    if word & 0x8000 != 0 {
+        return None;
+    }
+    let mut language = [0; 3];
+    for (i, letter) in language.iter_mut().enumerate() {
+        let value = ((word >> (10 - 5 * i)) & 31) as u8;
+        if !(1..=26).contains(&value) {
+            return None;
+        }
+        *letter = value + 0x60;
+    }
+    Some(language)
+}
+
 /// The fixed fields a sample entry has before its child boxes, as the caller names them
 /// for [`SampleDescription::extensions`].
 #[derive(Clone, Copy, Debug)]
@@ -199,6 +332,13 @@ impl SampleDescription {
     pub fn raw(&self) -> &BoxView {
         &self.raw
     }
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        self.index == other.index
+            && self.format == other.format
+            && self.data_reference_index == other.data_reference_index
+            && self.raw.same_source(&other.raw)
+    }
+
     /// Walks the child boxes after the fixed fields of `layout`, which the caller picks;
     /// nothing is inferred from the format. `Error::Invalid` for [`EntryLayout::Tx3g`] on
     /// another format, `Error::Unsupported` for [`EntryLayout::AudioV0`] on a version 1 or
@@ -236,6 +376,7 @@ pub struct EditEntry {
     /// Fractional part of the media rate, in 1/65536 units.
     pub rate_fraction: i16,
 }
+
 impl EditEntry {
     /// Whether this is an empty edit (`media_time` -1), which presents no media.
     pub fn is_empty(&self) -> bool {
@@ -270,6 +411,18 @@ impl EditEntry {
     }
 }
 
+/// An edit-list entry placed on the movie timeline.
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectedEdit {
+    /// The source edit with duration in movie ticks and origin in media ticks.
+    pub entry: EditEntry,
+    /// The presentation time at which the edit starts: the sum of the durations of
+    /// the entries before it.
+    pub movie_start: Time,
+    /// The `mvhd` time base in which `entry.segment_duration` counts.
+    pub movie_base: TimeBase,
+}
+
 /// A checked `elst` box of version 0 (32-bit fields) or 1 (64-bit fields), as Adobe F4V
 /// 10.1 §2.5.4 describes both. Entries are read on demand with their stored rates.
 #[derive(Debug)]
@@ -292,7 +445,7 @@ impl EditList {
         }
         let count = fields::u32_at(raw.payload(), 4)?;
         fields::exact_rows(raw.payload(), 8, count, if version == 0 { 12 } else { 20 })?;
-        policy(count, limits.max_records)?;
+        require_count(count.into(), limits.max_records.into(), "edit list entries")?;
         Ok(Self {
             raw,
             count,

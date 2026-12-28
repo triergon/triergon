@@ -6,7 +6,7 @@
 //! box payload and from the first packet of an Ogg FLAC stream. [`FlacFrameHeader`]
 //! reads and checks a frame header.
 use crate::canonical::replace;
-use triergon_bitstream::crc::crc8;
+use triergon_bitstream::crc::Crc8;
 use triergon_core::{BudgetVec, Error, Result};
 
 /// Metadata block type of STREAMINFO.
@@ -62,8 +62,8 @@ impl FlacStreamInfo {
         if info.bits_per_sample < 4 {
             return Err(Error::Invalid("FLAC bits per sample"));
         }
-        // RFC 9639 wants both block sizes at least 16, except in a final block; FFmpeg
-        // accepts smaller ones too, so only an inverted pair is refused.
+        // RFC 9639 wants both block sizes at least 16, except in a final block. Smaller
+        // ones do not stop a decoder, so only an inverted pair is refused.
         if info.min_block_size > info.max_block_size {
             return Err(Error::Invalid("FLAC block size range"));
         }
@@ -91,38 +91,47 @@ pub fn metadata_blocks(
     let mut rest = bytes
         .strip_prefix(MARKER)
         .ok_or(Error::Invalid("FLAC marker"))?;
-    let mut done = false;
     Ok(core::iter::from_fn(move || {
-        if done || rest.is_empty() {
+        if rest.is_empty() {
             return None;
         }
-        let Some(header) = rest.get(..4) else {
-            done = true;
-            return Some(Err(Error::Truncated));
-        };
-        let length = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
-        let Some(body) = rest.get(4..4 + length) else {
-            done = true;
-            return Some(Err(Error::Truncated));
-        };
-        let block = FlacMetadataBlock {
+        Some(
+            read_metadata_block(std::mem::take(&mut rest)).map(|(block, remaining)| {
+                if !block.last {
+                    rest = remaining;
+                }
+                block
+            }),
+        )
+    }))
+}
+
+fn read_metadata_block(bytes: &[u8]) -> Result<(FlacMetadataBlock<'_>, &[u8])> {
+    let (header, rest) = bytes.split_first_chunk::<4>().ok_or(Error::Truncated)?;
+    let length = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
+    let (body, remaining) = rest.split_at_checked(length).ok_or(Error::Truncated)?;
+    Ok((
+        FlacMetadataBlock {
             kind: header[0] & 0x7f,
             last: header[0] & 0x80 != 0,
             body,
-        };
-        rest = &rest[4 + length..];
-        done = block.last;
-        Some(Ok(block))
-    }))
+        },
+        remaining,
+    ))
 }
 
 /// The STREAMINFO of a canonical configuration: its first metadata block. Fails when
 /// `configuration` does not start with the `fLaC` marker, or its first metadata block
 /// is missing, incomplete, not STREAMINFO or one [`FlacStreamInfo::parse`] refuses.
 pub fn stream_info(configuration: &[u8]) -> Result<FlacStreamInfo> {
-    let first = metadata_blocks(configuration)?
-        .next()
-        .ok_or(Error::Truncated)??;
+    let blocks = configuration
+        .strip_prefix(MARKER)
+        .ok_or(Error::Invalid("FLAC marker"))?;
+    stream_info_blocks(blocks)
+}
+
+fn stream_info_blocks(blocks: &[u8]) -> Result<FlacStreamInfo> {
+    let (first, _) = read_metadata_block(blocks)?;
     if first.kind != STREAMINFO {
         return Err(Error::Invalid(
             "FLAC first metadata block is not STREAMINFO",
@@ -143,19 +152,27 @@ fn dfla_blocks(payload: &[u8]) -> Result<&[u8]> {
     Ok(blocks)
 }
 
-/// The native stream header inside the first packet of an Ogg FLAC stream (the Ogg
-/// mapping: `0x7f "FLAC"`, version 1.0, a header packet count, `fLaC` and STREAMINFO).
-fn ogg_native(packet: &[u8]) -> Result<&[u8]> {
+/// The native STREAMINFO header and following header-packet count in the first
+/// packet of an Ogg FLAC stream (RFC 9639 §10.1). The native bytes include the
+/// `fLaC` marker and the metadata block header. A count of zero is unspecified.
+/// The packet must have the version-one mapping prefix and exactly one 34-byte
+/// STREAMINFO body. The body may then be parsed by [`stream_info`].
+pub fn ogg_stream_header(packet: &[u8]) -> Result<(&[u8], u16)> {
     let rest = packet
         .strip_prefix(b"\x7fFLAC")
         .ok_or(Error::Invalid("Ogg FLAC mapping header"))?;
-    let header = rest.get(..4).ok_or(Error::Truncated)?;
+    let (header, native) = rest.split_first_chunk::<4>().ok_or(Error::Truncated)?;
     if header[0] != 1 {
         return Err(Error::Unsupported("Ogg FLAC mapping version"));
     }
-    let native = &rest[4..];
-    stream_info(native)?;
-    Ok(native)
+    if native.len() != 8 + FlacStreamInfo::BYTES
+        || !native.starts_with(MARKER)
+        || native[4] & 0x7f != STREAMINFO
+        || native[5..8] != [0, 0, FlacStreamInfo::BYTES as u8]
+    {
+        return Err(Error::Invalid("Ogg FLAC STREAMINFO"));
+    }
+    Ok((native, u16::from_be_bytes([header[2], header[3]])))
 }
 
 /// Writes the canonical configuration of `configuration` to `out`: a native stream
@@ -166,6 +183,7 @@ fn ogg_native(packet: &[u8]) -> Result<&[u8]> {
 ///
 /// Fails when the first metadata block is not a complete STREAMINFO, the `dfLa` or Ogg
 /// mapping version is not supported, or the budget of `out` refuses the bytes.
+/// An error leaves the previous configuration in `out`.
 pub fn canonical_configuration(configuration: &[u8], out: &mut BudgetVec<u8>) -> Result<()> {
     if configuration.is_empty() {
         out.clear();
@@ -176,11 +194,13 @@ pub fn canonical_configuration(configuration: &[u8], out: &mut BudgetVec<u8>) ->
         return replace(out, &[configuration]);
     }
     if configuration.starts_with(b"\x7fFLAC") {
-        return replace(out, &[ogg_native(configuration)?]);
+        let (native, _) = ogg_stream_header(configuration)?;
+        stream_info(native)?;
+        return replace(out, &[native]);
     }
-    replace(out, &[MARKER, dfla_blocks(configuration)?])?;
-    stream_info(out)?;
-    Ok(())
+    let blocks = dfla_blocks(configuration)?;
+    stream_info_blocks(blocks)?;
+    replace(out, &[MARKER, blocks])
 }
 
 /// How the block sizes of a stream vary.
@@ -235,14 +255,6 @@ pub struct FlacFrameHeader {
 }
 
 impl FlacFrameHeader {
-    #[cfg(test)]
-    fn first_sample(&self, max_block_size: u16) -> Option<u64> {
-        match self.blocking {
-            FlacBlocking::Variable => Some(self.number),
-            FlacBlocking::Fixed => self.number.checked_mul(u64::from(max_block_size)),
-        }
-    }
-
     /// Parses the header at the start of `bytes`. `Err(Truncated)` asks for more bytes;
     /// any other error means no valid header starts here.
     pub fn parse(bytes: &[u8]) -> Result<FlacFrameHeader> {
@@ -338,7 +350,7 @@ impl FlacFrameHeader {
             _ => Some(32),
         };
         let crc = *bytes.get(at).ok_or(Error::Truncated)?;
-        if crc8(0, &bytes[..at]) != crc {
+        if Crc8::of(&bytes[..at]) != crc {
             return Err(Error::Invalid("FLAC frame header CRC"));
         }
         Ok(FlacFrameHeader {
@@ -356,6 +368,19 @@ impl FlacFrameHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_dfla_leaves_the_previous_configuration() {
+        let pool = triergon_core::Budget::new(1024).unwrap();
+        let mut output = BudgetVec::new(&pool);
+        output.try_extend_from_slice(b"previous").unwrap();
+        let empty_first_block = [0, 0, 0, 0, 0x80, 0, 0, 0];
+        assert_eq!(
+            canonical_configuration(&empty_first_block, &mut output),
+            Err(Error::Truncated)
+        );
+        assert_eq!(&*output, b"previous");
+    }
 
     fn streaminfo() -> [u8; 34] {
         let mut b = [0u8; 34];
@@ -394,6 +419,21 @@ mod tests {
     }
 
     #[test]
+    fn an_ogg_flac_identification_packet_has_exactly_one_streaminfo_block() {
+        let pool = triergon_core::Budget::new(1024).unwrap();
+        let mut output = BudgetVec::new(&pool);
+        output.try_extend_from_slice(b"previous").unwrap();
+        let mut packet = b"\x7fFLAC\x01\x00\x00\x00fLaC\x80\0\0\x22".to_vec();
+        packet.extend_from_slice(&streaminfo());
+        packet.push(0);
+        assert_eq!(
+            canonical_configuration(&packet, &mut output),
+            Err(Error::Invalid("Ogg FLAC STREAMINFO"))
+        );
+        assert_eq!(&*output, b"previous");
+    }
+
+    #[test]
     fn a_stream_without_a_header_keeps_an_empty_configuration() {
         let budget = triergon_core::Budget::new(1 << 16).unwrap();
         let mut out = BudgetVec::try_filled(&budget, 1, 3).unwrap();
@@ -406,7 +446,7 @@ mod tests {
     fn frame_headers_check_their_crc() {
         // Fixed blocking, 4096 samples, 44.1 kHz, stereo, 16 bits, frame 0.
         let mut header = vec![0xff, 0xf8, 0xc9, 0x18, 0x00];
-        header.push(crc8(0, &header));
+        header.push(Crc8::of(&header));
         let parsed = FlacFrameHeader::parse(&header).unwrap();
         assert_eq!(parsed.block_size, 4096);
         assert_eq!(parsed.sample_rate, Some(44100));
@@ -417,10 +457,11 @@ mod tests {
         assert!(FlacFrameHeader::parse(&header).is_err());
         // Variable blocking, explicit 16-bit block size, two-byte coded number.
         let mut header = vec![0xff, 0xf9, 0x79, 0x08, 0xc2, 0x80, 0x01, 0x00];
-        header.push(crc8(0, &header));
+        header.push(Crc8::of(&header));
         let parsed = FlacFrameHeader::parse(&header).unwrap();
         assert_eq!((parsed.number, parsed.block_size), (128, 257));
-        assert_eq!(parsed.first_sample(4096), Some(128));
+        // The number of a variable-size block is its first sample.
+        assert_eq!(parsed.blocking, FlacBlocking::Variable);
         assert!(matches!(
             FlacFrameHeader::parse(&header[..5]),
             Err(Error::Truncated)

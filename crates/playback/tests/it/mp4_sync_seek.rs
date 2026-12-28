@@ -28,7 +28,7 @@ fn indexed_mp4_seek_starts_at_late_sync_and_republishes_its_configuration() {
     let request = indexed_seek_request(target);
     let mut job = p.prepare_mp4_sync_seek(request, Selection::All).unwrap();
     assert!(!job.poll(&mut WorkBudget::new(0), &off()).unwrap());
-    while !job.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+    bounded("MP4 plan", || job.poll(&mut WorkBudget::new(1), &off())).unwrap();
     let command = job.finish().unwrap();
     #[cfg(feature = "reference-trace")]
     assert_eq!(command.sync_ordinal(), 4);
@@ -95,6 +95,89 @@ fn indexed_seek_request(source_time: Time) -> Mp4SyncSeekRequest {
 }
 
 #[test]
+fn indexed_mp4_seek_refuses_a_command_after_the_clock_changes() {
+    let raw = include_bytes!("../fixtures/mp4/r-description-change.mov");
+    let (mut player, _) = mp4(raw, View::Source, 7, 1).unwrap();
+    let request = indexed_seek_request(Time::new(7, 2).unwrap());
+    let mut job = player
+        .prepare_mp4_sync_seek(request, Selection::All)
+        .unwrap();
+    bounded("MP4 seek plan", || {
+        job.poll(&mut WorkBudget::new(1), &off())
+    })
+    .unwrap();
+    let command = job.finish().unwrap();
+    player.set_clock_view(ClockChoice::Demux).unwrap();
+    let mut work = WorkBudget::new(1);
+    assert!(matches!(
+        player.apply_mp4_sync_seek(&command, &mut work, &off()),
+        Err(C::Invalid("source seek clock changed"))
+    ));
+    assert_eq!(work.remaining(), 1);
+    assert!(player.seek_intent().is_none());
+
+    player.set_clock_view(ClockChoice::Source).unwrap();
+    assert!(
+        player
+            .apply_mp4_sync_seek(&command, &mut work, &off())
+            .unwrap()
+    );
+}
+
+#[test]
+fn an_external_reply_over_the_seek_budget_ends_playback() {
+    let raw = include_bytes!("../fixtures/mp4/r-description-change.mov");
+    let (opened, _) = open(raw, 7, 64).unwrap();
+    let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
+    bounded("MP4 plan", || index.poll(&mut WorkBudget::new(64), &off())).unwrap();
+    let engine = Engine::mp4(opened.input, index.finish().unwrap(), 1 << 20).unwrap();
+    let mut player = QueuedPlayer::new_queued(
+        engine,
+        opened.source,
+        Selection::All,
+        PlayerPolicy {
+            seek_input_bytes: 1,
+            ..PlayerPolicy::default()
+        },
+    )
+    .unwrap();
+    let mut seek = player
+        .prepare_mp4_sync_seek(
+            indexed_seek_request(Time::new(7, 2).unwrap()),
+            Selection::All,
+        )
+        .unwrap();
+    bounded("MP4 seek", || seek.poll(&mut WorkBudget::new(64), &off())).unwrap();
+    assert!(
+        player
+            .apply_mp4_sync_seek(&seek.finish().unwrap(), &mut WorkBudget::new(64), &off())
+            .unwrap()
+    );
+    bounded("seek input request", || {
+        player.advance(&mut WorkBudget::new(1), &off())?;
+        Ok(player.pending_request().is_some())
+    })
+    .unwrap();
+    let request = player.pending_request().unwrap().clone();
+    let reply = player
+        .source_mut()
+        .unwrap()
+        .poll(&request, &mut WorkBudget::new(64), &off())
+        .unwrap();
+
+    assert!(matches!(
+        player.provide(&reply),
+        Err(C::Limit {
+            requested: 7,
+            maximum: 1
+        })
+    ));
+    assert_eq!(player.state(), State::Failed);
+    assert!(player.pending_request().is_none());
+    assert!(player.pop().is_none());
+}
+
+#[test]
 fn indexed_mp4_seek_budget_covers_preroll_and_stops_at_the_target() {
     let raw = include_bytes!("../fixtures/mp4/r-description-change.mov");
     let target = Time::new(7, 2).unwrap();
@@ -103,9 +186,9 @@ fn indexed_mp4_seek_budget_covers_preroll_and_stops_at_the_target() {
     for seek_input_bytes in [34, 35] {
         let (opened, _) = open(raw, 7, 64).unwrap();
         let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-        while !index.poll(&mut WorkBudget::new(64), &off()).unwrap() {}
+        bounded("MP4 plan", || index.poll(&mut WorkBudget::new(64), &off())).unwrap();
         let engine = Engine::mp4(opened.input, index.finish().unwrap(), 1 << 20).unwrap();
-        let mut player = Player::new(
+        let mut player = QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,
@@ -118,7 +201,7 @@ fn indexed_mp4_seek_budget_covers_preroll_and_stops_at_the_target() {
         let mut job = player
             .prepare_mp4_sync_seek(indexed_seek_request(target), Selection::All)
             .unwrap();
-        while !job.poll(&mut WorkBudget::new(64), &off()).unwrap() {}
+        bounded("MP4 plan", || job.poll(&mut WorkBudget::new(64), &off())).unwrap();
         assert!(
             player
                 .apply_mp4_sync_seek(&job.finish().unwrap(), &mut WorkBudget::new(64), &off())
@@ -184,15 +267,15 @@ fn indexed_mp4_seek_keeps_selected_subtitle_prefix_and_only_late_video() {
         .unwrap();
     assert!(matches!(
         limited.poll(&mut WorkBudget::new(3), &off()),
-        Err(C::Limit {
-            requested: 3,
-            maximum: 2
-        })
+        Err(C::Policy("MP4 source seek scan row count"))
     ));
-    assert!(matches!(limited.finish(), Err(C::Limit { .. })));
+    assert!(matches!(
+        limited.finish(),
+        Err(C::Policy("MP4 source seek scan row count"))
+    ));
     assert!(p.current(before.last().unwrap()));
     let mut job = p.prepare_mp4_sync_seek(request, selection).unwrap();
-    while !job.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+    bounded("MP4 plan", || job.poll(&mut WorkBudget::new(1), &off())).unwrap();
     let command = job.finish().unwrap();
     #[cfg(feature = "reference-trace")]
     assert_eq!(command.sync_ordinal(), 4);
@@ -220,9 +303,9 @@ fn indexed_mp4_seek_reads_aac_preroll_and_matches_the_encoded_suffix() {
     ) {}
     let opened = open.finish().unwrap();
     let mut index = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !index.poll(&mut WorkBudget::new(64), &off()).unwrap() {}
+    bounded("MP4 plan", || index.poll(&mut WorkBudget::new(64), &off())).unwrap();
     let engine = Engine::mp4(opened.input, index.finish().unwrap(), 1 << 20).unwrap();
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         opened.source,
         Selection::All,
@@ -280,7 +363,7 @@ fn indexed_mp4_seek_reads_aac_preroll_and_matches_the_encoded_suffix() {
         ..indexed_seek_request(target)
     };
     let mut job = p.prepare_mp4_sync_seek(request, Selection::All).unwrap();
-    while !job.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+    bounded("MP4 plan", || job.poll(&mut WorkBudget::new(1), &off())).unwrap();
     let command = job.finish().unwrap();
     #[cfg(feature = "reference-trace")]
     assert_eq!(command.sync_ordinal(), 17);

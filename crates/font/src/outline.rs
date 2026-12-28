@@ -76,8 +76,6 @@ pub enum Segment {
 pub struct Outline {
     points: BudgetVec<OutlinePoint>,
     ends: BudgetVec<u32>,
-    /// The first point of the contour under construction.
-    start: usize,
     limit: usize,
 }
 
@@ -87,7 +85,6 @@ impl Outline {
         Self {
             points: BudgetVec::new(budget),
             ends: BudgetVec::new(budget),
-            start: 0,
             limit: usize::MAX,
         }
     }
@@ -131,7 +128,6 @@ impl Outline {
     pub fn clear(&mut self) {
         self.points.clear();
         self.ends.clear();
-        self.start = 0;
     }
 
     /// Replaces the contents with a copy of `other`'s, reusing this outline's
@@ -144,14 +140,8 @@ impl Outline {
         self.clear();
         self.points.try_reserve_exact(other.points.len())?;
         self.ends.try_reserve_exact(other.ends.len())?;
-        for &p in other.points() {
-            self.points.try_push(p).map_err(|e| e.error)?;
-        }
-        for &e in other.contour_ends() {
-            self.ends.try_push(e).map_err(|e| e.error)?;
-        }
-        self.start = self.points.len();
-        Ok(())
+        self.points.try_extend_from_slice(other.points())?;
+        self.ends.try_extend_from_slice(other.contour_ends())
     }
 
     /// Bytes of storage currently charged.
@@ -181,22 +171,17 @@ impl Outline {
     pub(crate) fn end_contour(&mut self) -> Result<()> {
         let end = u32::try_from(self.points.len()).map_err(|_| Error::Overflow)?;
         self.ends.try_push(end).map_err(|e| e.error)?;
-        self.start = self.points.len();
         Ok(())
     }
 
     /// Removes the last contour end; its points become the open contour.
     pub(crate) fn pop_contour_end(&mut self) {
         self.ends.pop();
-        self.start = self.ends.as_slice().last().map_or(0, |&e| e as usize);
     }
 
     /// Keeps the first `len` points.
     pub(crate) fn truncate_points(&mut self, len: usize) {
-        while self.points.len() > len {
-            self.points.pop();
-        }
-        self.start = self.start.min(len);
+        self.points.truncate(len);
     }
 
     pub(crate) fn points_mut(&mut self) -> &mut [OutlinePoint] {
@@ -215,7 +200,6 @@ impl Outline {
             let end = end.checked_add(base).ok_or(Error::Overflow)?;
             self.ends.try_push(end).map_err(|e| e.error)?;
         }
-        self.start = self.points.len();
         Ok(())
     }
 }
@@ -229,10 +213,24 @@ struct ContourSegments<'a> {
     offset: usize,
     /// Points left to visit.
     left: usize,
-    began: bool,
-    closed: bool,
-    pending: Option<Point>,
-    cubic: Option<Point>,
+    stage: Stage,
+    controls: Controls,
+}
+
+/// What a contour's segments go on with.
+#[derive(Clone, Copy, Debug)]
+enum Stage {
+    Move,
+    Lines,
+    Done,
+}
+
+/// The control points since the last point on the curve.
+#[derive(Clone, Copy, Debug)]
+enum Controls {
+    None,
+    One(Point),
+    Two(Point, Point),
 }
 
 fn contour_segments(points: &[OutlinePoint]) -> ContourSegments<'_> {
@@ -247,10 +245,12 @@ fn contour_segments(points: &[OutlinePoint]) -> ContourSegments<'_> {
         start,
         offset,
         left,
-        began: points.is_empty(),
-        closed: points.is_empty(),
-        pending: None,
-        cubic: None,
+        stage: if points.is_empty() {
+            Stage::Done
+        } else {
+            Stage::Move
+        },
+        controls: Controls::None,
     }
 }
 
@@ -258,45 +258,44 @@ impl Iterator for ContourSegments<'_> {
     type Item = Segment;
 
     fn next(&mut self) -> Option<Segment> {
-        if !self.began {
-            self.began = true;
-            return Some(Segment::MoveTo(self.start));
+        match self.stage {
+            Stage::Move => {
+                self.stage = Stage::Lines;
+                return Some(Segment::MoveTo(self.start));
+            }
+            Stage::Lines => {}
+            Stage::Done => return None,
         }
         while self.left > 0 {
             let p = self.points[self.offset % self.points.len()];
             self.offset += 1;
             self.left -= 1;
-            match p.kind {
-                PointKind::On => return Some(self.curve_to(p.point)),
-                PointKind::Quadratic => {
-                    if let Some(control) = self.pending.replace(p.point) {
-                        return Some(Segment::QuadTo(control, control.midpoint(p.point)));
-                    }
+            self.controls = match (p.kind, self.controls) {
+                (PointKind::On, _) => return Some(self.curve_to(p.point)),
+                (PointKind::Quadratic, Controls::One(control)) => {
+                    self.controls = Controls::One(p.point);
+                    return Some(Segment::QuadTo(control, control.midpoint(p.point)));
                 }
-                PointKind::Cubic => {
-                    if let Some(c1) = self.pending.replace(p.point) {
-                        self.cubic = Some(c1);
-                    }
+                (PointKind::Cubic, Controls::One(c1) | Controls::Two(_, c1)) => {
+                    Controls::Two(c1, p.point)
                 }
-            }
+                (PointKind::Quadratic | PointKind::Cubic, _) => Controls::One(p.point),
+            };
         }
-        if self.pending.is_some() {
+        if !matches!(self.controls, Controls::None) {
             return Some(self.curve_to(self.start));
         }
-        if self.closed {
-            return None;
-        }
-        self.closed = true;
+        self.stage = Stage::Done;
         Some(Segment::Close)
     }
 }
 
 impl ContourSegments<'_> {
     fn curve_to(&mut self, end: Point) -> Segment {
-        match (self.cubic.take(), self.pending.take()) {
-            (Some(c1), Some(c2)) => Segment::CubicTo(c1, c2, end),
-            (None, Some(control)) => Segment::QuadTo(control, end),
-            _ => Segment::LineTo(end),
+        match std::mem::replace(&mut self.controls, Controls::None) {
+            Controls::None => Segment::LineTo(end),
+            Controls::One(control) => Segment::QuadTo(control, end),
+            Controls::Two(c1, c2) => Segment::CubicTo(c1, c2, end),
         }
     }
 }

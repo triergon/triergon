@@ -1,4 +1,4 @@
-//! CodedPicture analysis before coding: the motion vector and intra or inter decision of
+//! Picture analysis before coding: the motion vector and intra or inter decision of
 //! every macroblock of a P picture, the scene-change test that turns a P picture into
 //! an I picture, and the per-row activity the rate model plans with.
 
@@ -32,7 +32,7 @@ pub(crate) enum Repetition {
     /// The luma repeats and the chroma differs.
     Luma,
     /// Every plane repeats.
-    CodedPicture,
+    Whole,
 }
 
 impl Encoder {
@@ -43,7 +43,7 @@ impl Encoder {
         }
         let (previous_cb, previous_cr) = self.previous_chroma.split_at(input.cb().len());
         if input.cb() == previous_cb && input.cr() == previous_cr {
-            Repetition::CodedPicture
+            Repetition::Whole
         } else {
             Repetition::Luma
         }
@@ -54,7 +54,7 @@ impl Encoder {
         if repetition == Repetition::None {
             self.previous_luma.copy_from_slice(input.y());
         }
-        if repetition != Repetition::CodedPicture {
+        if repetition != Repetition::Whole {
             let (cb, cr) = self.previous_chroma.split_at_mut(input.cb().len());
             cb.copy_from_slice(input.cb());
             cr.copy_from_slice(input.cr());
@@ -154,7 +154,7 @@ impl Encoder {
                         u32::MAX
                     };
                     search.run(&candidates, coarse, mb_x, mb_y, neighbour)
-                } else if self.skipped_at[i] != 0 {
+                } else if self.skipped_at[i].is_some() {
                     // The source luma and the skipped zero-vector prediction
                     // are both unchanged, so the previous SAD still holds.
                     (Mv::ZERO, self.analysis[i].sad)
@@ -235,13 +235,7 @@ impl Encoder {
         for mb_y in 0..g.macroblock_height() {
             let mut row = 0.0;
             for mb_x in 0..g.macroblock_width() {
-                let cost = intra_activity(&input.y()[mb_y * 16 * stride + mb_x * 16..], stride);
-                self.analysis[mb_y * g.macroblock_width() + mb_x] = Decision {
-                    mv: Mv::ZERO,
-                    sad: 0,
-                    intra: true,
-                };
-                row += cost as f64;
+                row += intra_activity(&input.y()[mb_y * 16 * stride + mb_x * 16..], stride) as f64;
             }
             self.row_activity[mb_y] = row;
         }
@@ -266,7 +260,7 @@ fn variance256(block: &[u8], stride: usize) -> u32 {
     squares - (sum * sum) / 256
 }
 
-/// Mean absolute deviation of a 16×16 block from its mean (intra cost proxy).
+/// Sum of absolute deviations of a 16×16 block from its mean (intra cost proxy).
 fn intra_activity(block: &[u8], stride: usize) -> u32 {
     let mut sum = 0u32;
     for r in 0..16 {

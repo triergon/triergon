@@ -15,15 +15,49 @@
 use crate::buffer::{Buffer, CharFlag, Info, ShaperProps};
 use crate::metrics::Scaled;
 use crate::tag::Script;
-use crate::unicode::vowel_constraints;
+use crate::unicode::{IndicCategory as Cat, IndicPosition as Pos, vowel_constraints};
+use crate::work;
 use std::ops::Range;
 use triergon_core::Result;
 
-/// A regular expression over the categories a shaper stores in
-/// [`Info::shaper`]`[0]`.
+pub(super) fn indic_category(info: &Info) -> Cat {
+    match info.shaper {
+        ShaperProps::Indic(category, _) => category,
+        _ => Cat::X,
+    }
+}
+
+pub(super) fn indic_position(info: &Info) -> Pos {
+    match info.shaper {
+        ShaperProps::Indic(_, position) => position,
+        _ => Pos::Start,
+    }
+}
+
+pub(super) fn indic_set_position(info: &mut Info, position: Pos) {
+    info.shaper = ShaperProps::Indic(indic_category(info), position);
+}
+
+/// Restores pre-base vowel groups to logical order, keeping their marks.
+pub(super) fn restore_prebase_order(
+    buffer: &mut Buffer,
+    first: usize,
+    last: usize,
+    is_vowel: impl Fn(Cat) -> bool,
+) {
+    buffer.reverse_range(first, last + 1);
+    let mut start = first;
+    for i in first..=last {
+        if is_vowel(indic_category(&buffer.infos()[i])) {
+            buffer.reverse_range(start, i + 1);
+            start = i + 1;
+        }
+    }
+}
+
+/// A grammar expression over shaping categories.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Expr {
-    /// One glyph whose category bit is set in the mask.
     Class(u64),
     Seq(&'static [Expr]),
     Alt(&'static [Expr]),
@@ -32,7 +66,6 @@ pub(super) enum Expr {
     Plus(&'static Expr),
 }
 
-/// The class of the categories with these discriminants.
 pub(super) const fn class(categories: &[u8]) -> Expr {
     let mut mask = 0;
     let mut i = 0;
@@ -44,10 +77,8 @@ pub(super) const fn class(categories: &[u8]) -> Expr {
     Expr::Class(mask)
 }
 
-/// Any one glyph.
 pub(super) const ANY: Expr = Expr::Class(u64::MAX);
 
-/// A set of automaton states.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct States([u64; 4]);
 
@@ -96,7 +127,6 @@ impl States {
     }
 }
 
-/// What the construction knows of a subexpression.
 #[derive(Clone, Copy)]
 struct Part {
     nullable: bool,
@@ -104,19 +134,14 @@ struct Part {
     last: States,
 }
 
-/// A compiled grammar: the scanner of one shaper.
 #[derive(Debug)]
 pub(super) struct Machine {
     /// The syllable type of the rule each state belongs to; states are
     /// numbered in rule order.
     kind: [u8; States::CAPACITY],
-    /// The states that consume each category.
     by_category: [States; 64],
-    /// The states a match may start with.
     first: States,
-    /// The states that may follow each state.
     follow: [States; States::CAPACITY],
-    /// The states a match of their rule may end with.
     last: States,
 }
 
@@ -150,7 +175,6 @@ impl Machine {
         machine
     }
 
-    /// Adds the states of `expr` from `*next` on and links them.
     const fn compile(&mut self, expr: &Expr, next: &mut usize) -> Part {
         match *expr {
             Expr::Class(mask) => {
@@ -226,7 +250,6 @@ impl Machine {
         }
     }
 
-    /// Lets every state of `from` be followed by every state of `to`.
     const fn link(&mut self, from: States, to: States) {
         let mut word = 0;
         while word < from.0.len() {
@@ -241,17 +264,12 @@ impl Machine {
     }
 
     /// The longest match at the start of `categories`: its length (at least one
-    /// category) and syllable type, or `None` if no rule matches; and the
-    /// categories read.
-    pub(super) fn longest(
-        &self,
-        categories: impl Iterator<Item = u8>,
-    ) -> (Option<(usize, u8)>, usize) {
+    /// category) and syllable type, or `None` if no rule matches. It reads one
+    /// category past the last that can continue a match.
+    pub(super) fn longest(&self, categories: impl Iterator<Item = u8>) -> Option<(usize, u8)> {
         let mut candidates = self.first;
         let mut best = None;
-        let mut read = 0;
-        for category in categories {
-            read += 1;
+        for (before, category) in categories.enumerate() {
             let consumed = self
                 .by_category
                 .get(usize::from(category))
@@ -260,13 +278,13 @@ impl Machine {
                 break;
             }
             if let Some(state) = consumed.intersection(self.last).first() {
-                best = Some((read, self.kind[state]));
+                best = Some((before + 1, self.kind[state]));
             }
             candidates = consumed
                 .iter()
                 .fold(States::EMPTY, |acc, state| acc.union(self.follow[state]));
         }
-        (best, read)
+        best
     }
 }
 
@@ -283,7 +301,8 @@ pub(super) fn syllable_type(info: &Info) -> u8 {
 /// where the next starts get the matched rule's syllable type (a glyph no rule
 /// matches gets type 0) and a serial number counting from 1 to 15 and around.
 /// Glyphs `skipped` passes over join the syllable before them (and keep their
-/// value before the first).
+/// value before the first). Each glyph a match looks at is charged, those
+/// `skipped` passes over too.
 pub(super) fn find_syllables(
     machine: &Machine,
     buffer: &mut Buffer,
@@ -302,13 +321,24 @@ pub(super) fn find_syllables(
     };
     let mut serial = 1;
     while start < len {
-        let infos = buffer.infos();
-        let categories =
-            visible(infos, start, &skipped).map(|i| infos[i].shaper.syllabic_category());
-        let (found, read) = machine.longest(categories);
-        let (length, kind) = found.unwrap_or((1, 0));
+        let (infos, work) = buffer.infos_and_work();
+        let infos = &*infos;
+        let mut refused = None;
+        let categories = (start..len)
+            .map_while(|i| match work::charge(work, 1) {
+                Ok(()) => Some(i),
+                Err(error) => {
+                    refused = Some(error);
+                    None
+                }
+            })
+            .filter(|&i| !skipped(infos, i))
+            .map(|i| infos[i].shaper.syllabic_category());
+        let (length, kind) = machine.longest(categories).unwrap_or((1, 0));
+        if let Some(error) = refused {
+            return Err(error);
+        }
         let end = visible(infos, start, &skipped).nth(length).unwrap_or(len);
-        buffer.charge(read)?;
         let syllable = (serial << 4) | kind;
         for info in &mut buffer.infos_mut()[start..end] {
             info.syllable = syllable;
@@ -334,7 +364,6 @@ pub(super) fn for_each_syllable(
     Ok(())
 }
 
-/// The syllable starting at `start`, if any.
 fn next_syllable(buffer: &Buffer, start: usize) -> Option<Range<usize>> {
     let infos = buffer.infos();
     if start >= infos.len() {
@@ -348,13 +377,44 @@ fn next_syllable(buffer: &Buffer, start: usize) -> Option<Range<usize>> {
     Some(start..end)
 }
 
-/// How a dotted circle is classified when it is inserted into a broken
-/// syllable.
+/// The Khmer and Myanmar pauses between lookup stages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SyllableStep {
+    SetupSyllables,
+    Reorder,
+}
+
+/// Syllable kinds common to the Khmer and Myanmar grammars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Syllable {
+    Consonant,
+    Broken,
+    Other,
+}
+
+pub(super) fn reorder_syllables(
+    buffer: &mut Buffer,
+    font: &Scaled<'_>,
+    mut reorder: impl FnMut(&mut Buffer, Range<usize>) -> Result<()>,
+) -> Result<()> {
+    let circle = DottedCircle {
+        broken: Syllable::Broken as u8,
+        shaper: ShaperProps::Indic(Cat::DottedCircle, Pos::Start),
+        after: None,
+    };
+    insert_dotted_circles(buffer, font, circle)?;
+    for_each_syllable(buffer, |buffer, range| {
+        if syllable_type(&buffer.infos()[range.start]) != Syllable::Other as u8 {
+            reorder(buffer, range)?;
+        }
+        Ok(())
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DottedCircle {
-    /// The syllable type of broken syllables.
     pub(super) broken: u8,
-    /// The shaper values of the dotted circle.
     pub(super) shaper: ShaperProps,
     /// A category (by its discriminant) the dotted circle goes after, at the
     /// start of the syllable.
@@ -450,7 +510,7 @@ pub(super) fn insert_vowel_constraint_circles(script: Script, buffer: &mut Buffe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shapers::testing::{TestFont, contents, scaled, text_buffer};
+    use crate::shapers::testing::{TestFont, contents, scaled, shaped_letters, text_buffer};
     use crate::unicode::{IndicCategory, IndicPosition};
     use triergon_core::Budget;
 
@@ -484,12 +544,7 @@ mod tests {
     }
 
     fn categorised(budget: &Budget, categories: &[u8]) -> Buffer {
-        let text: Vec<u32> = (0..categories.len() as u32).map(|i| 0x41 + i).collect();
-        let mut buffer = text_buffer(budget, &text);
-        for (info, &category) in buffer.infos_mut().iter_mut().zip(categories) {
-            info.shaper = props(category);
-        }
-        buffer
+        shaped_letters(budget, categories.iter().map(|&category| props(category)))
     }
 
     fn syllable_list(buffer: &mut Buffer) -> Vec<(Range<usize>, u8)> {
@@ -530,6 +585,18 @@ mod tests {
         .unwrap();
         let syllables: Vec<u8> = buffer.infos().iter().map(|i| i.syllable).collect();
         assert_eq!(syllables, [0, 0x10, 0x10, 0x10, 0x10]);
+    }
+
+    #[test]
+    fn a_scan_charges_every_glyph_it_looks_at() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut buffer = categorised(&budget, &[1, 9, 9, 9, 2]);
+        let before = buffer.work().remaining();
+        find_syllables(&MACHINE, &mut buffer, |infos, i| {
+            infos[i].shaper.syllabic_category() == 9
+        })
+        .unwrap();
+        assert_eq!(before - buffer.work().remaining(), 5);
     }
 
     #[test]

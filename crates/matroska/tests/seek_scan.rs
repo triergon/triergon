@@ -10,13 +10,13 @@ mod seek_scan_kit;
 use ebml_kit::{ABC, cluster, element as e, uint as u};
 use seek_scan_kit::{
     Feed, Fixture, PacketView, Receipt, drain, entry, file, group, immutable_fixture, new_reader,
-    open, repeated, seek, seek_error, simple, view,
+    open, repeated, seek, seek_error, simple,
 };
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Backpressure, Budget, Step, WorkBudget};
+use triergon_core::{Budget, Step, WorkBudget};
 use triergon_matroska::{
-    ElementEvent, Error, Event, InitializationOrigin, Limits, MatroskaSeekReceipt,
-    PayloadOwnership, Reader, SourcePosition, TypedPacket, timing,
+    Error, Event, InitializationOrigin, Limits, MatroskaSeekReceipt, PayloadOwnership, Reader,
+    ReaderOptions, SourcePosition, TypedPacket, timing,
 };
 
 struct Run {
@@ -92,6 +92,35 @@ fn assert_origin(run: &Run, fixture: &Fixture, count: usize) {
 }
 
 #[test]
+fn negative_preroll_retry_counts_both_scans_in_the_receipt_and_limit() {
+    let clusters = [cluster(0, simple(1, 1, 0, 0x80, &[b'x'; 512]))];
+    let fixture = file(&entry(1, 1, &u(0x56bb, 80_000_000)), &[], &clusters);
+    let result = run(&fixture.raw, 7, 1, false, 0);
+    assert_eq!(result.receipt.actual, 0);
+    assert_eq!(result.receipt.scanned, fixture.clusters * 2);
+
+    let pool = Budget::new(128 * 1024).unwrap();
+    let mut reader = new_reader(
+        &pool,
+        &fixture.raw,
+        Limits {
+            scan_bytes: fixture.clusters,
+            ..Limits::default()
+        },
+    );
+    let mut feed = Feed::new(&fixture.raw, 7);
+    open(&mut reader, &mut feed).unwrap();
+    reader.seek_for_playback(0, 0).unwrap();
+    assert_eq!(
+        seek(&mut reader, &mut feed, 8192).unwrap_err(),
+        Error::Limit {
+            requested: 1,
+            maximum: 0
+        }
+    );
+}
+
+#[test]
 fn scan_prefix_resource_scan_does_not_materialize_a_fragmented_32k_opaque_frame() {
     let fixture = repeated(1, 32 * 1024);
     let eligible = run(&fixture.raw, 64, 8192, false, 0);
@@ -104,7 +133,6 @@ fn scan_prefix_resource_scan_does_not_materialize_a_fragmented_32k_opaque_frame(
     // One64-byte source window plus existing metadata fits comfortably in8KiB;
     // no scan output needs an additional32KiB owner.
     let growth = eligible.scan_peak.saturating_sub(eligible.initial_peak);
-    eprintln!("SCAN_PREFIX_MATERIALIZATION scan_growth={growth} limit=8192");
     assert!(growth <= 8192, "unused scan payload materialized: {growth}");
 }
 
@@ -128,10 +156,6 @@ fn scan_prefix_resource_linear_work_excludes_frame_staging_and_publication() {
     // generously cover bounded envelope/prefix/track/timing checks;32 units
     // cover differing file/Cluster boundaries. No emitted scan packet exists.
     let bound = 64 * 16 + 32;
-    eprintln!(
-        "SCAN_PREFIX_WORK small={} large={} growth={growth} bound={bound}",
-        small.work, large.work
-    );
     assert!(
         growth <= bound,
         "scan performs unused frame work: {growth} > {bound}"
@@ -202,7 +226,7 @@ fn scan_prefix_physical_equal_time_and_other_tracks_use_identical_receipts() {
 }
 
 #[test]
-fn scan_prefix_plain_previous_uses_the_real_block_and_unchanged_epoch_receipt() {
+fn previous_seek_reports_the_real_block_and_its_epoch() {
     let entries = [entry(1, 1, &[]), entry(2, 17, &[])].concat();
     let fixture = file(
         &entries,
@@ -628,25 +652,34 @@ fn scan_prefix_short_prefix_and_missing_timestamp_keep_body_error_order() {
 #[test]
 fn scan_prefix_declared_block_and_overall_scan_limits_stay_permanent() {
     let fixture = repeated(2, 128);
-    for limits in [
-        Limits {
-            block_bytes: 64,
-            ..Limits::default()
-        },
-        Limits {
-            scan_bytes: fixture.clusters - 1,
-            ..Limits::default()
-        },
+    for (limits, expected) in [
+        (
+            Limits {
+                block_bytes: 64,
+                ..Limits::default()
+            },
+            Error::Limit {
+                requested: 132,
+                maximum: 64,
+            },
+        ),
+        (
+            Limits {
+                scan_bytes: fixture.clusters - 1,
+                ..Limits::default()
+            },
+            Error::Limit {
+                requested: 132,
+                maximum: 131,
+            },
+        ),
     ] {
         let pool = Budget::new(128 * 1024).unwrap();
         let mut reader = new_reader(&pool, &fixture.raw, limits);
         let mut feed = Feed::new(&fixture.raw, 64);
         open(&mut reader, &mut feed).unwrap();
         reader.seek_for_playback(0, 0).unwrap();
-        assert!(matches!(
-            seek(&mut reader, &mut feed, 8192),
-            Err(Error::Policy(_))
-        ));
+        assert_eq!(seek(&mut reader, &mut feed, 8192).unwrap_err(), expected);
     }
 }
 
@@ -665,6 +698,7 @@ fn scan_prefix_real_subtitle_recovery_prefix_preserves_all_native_suffix_rows() 
     assert_eq!(a.receipt, b.receipt);
     assert_eq!(a.packets, b.packets);
     assert_eq!(a.packets.len(), 78);
+    assert_eq!(a.packets.len(), NATIVE.lines().count());
     assert_eq!(
         a.packets
             .iter()
@@ -708,72 +742,32 @@ fn scan_prefix_real_subtitle_recovery_prefix_preserves_all_native_suffix_rows() 
     );
 }
 
-// Traces of a seek job that keeps its slot in the reader.
-fn inplace_trace_step(step: &Step<Event, Backpressure>) -> String {
-    match step {
-        Step::NeedInput(r) => format!(
-            "input:{}:{}:{}:{}:{}",
-            r.source.0,
-            r.token.generation(),
-            r.token.request(),
-            r.offset,
-            r.maximum
-        ),
-        Step::Yield => "yield".to_owned(),
-        Step::End(_) => "finished".to_owned(),
-        Step::Backpressure(Backpressure {
-            requested,
-            available,
-        }) => format!("pressure:{requested}:{available}"),
-        Step::Ready(Event::Packet(p)) => format!("packet:{:?}", view(p.clone())),
-        Step::Ready(Event::Configuration(c)) => format!(
-            "configuration:{}:{}:{:?}",
-            c.generation(),
-            c.revision(),
-            c.tracks()
-                .iter()
-                .map(|t| (t.number, t.kind, t.codec_private.to_vec()))
-                .collect::<Vec<_>>()
-        ),
-        Step::Ready(Event::Seek(r)) => format!("seek:{:?}", Receipt::from(*r)),
-        Step::Ready(Event::Document(d)) => format!("document:{}:{:?}", d.kind(), d.raw()),
-        Step::Ready(Event::Envelope(ElementEvent::Leaf { header, data })) => {
-            format!("leaf:{header:?}:{:?}", data.as_ref())
-        }
-        Step::Ready(Event::Envelope(e)) => format!("envelope:{e:?}"),
-    }
-}
-
-fn inplace_trace_seek(
-    reader: &mut Reader,
-    feed: &mut Feed<'_>,
-    quanta: &[u64],
-) -> (Receipt, Vec<String>) {
-    let mut trace = Vec::new();
-    for index in 0..200_000 {
-        let mut work = WorkBudget::new(quanta[index % quanta.len()]);
-        let before = reader.position();
+fn seek_with_quanta(reader: &mut Reader, feed: &mut Feed<'_>, quanta: &[u64]) -> Receipt {
+    for &quantum in quanta.iter().cycle().take(200_000) {
+        let mut work = WorkBudget::new(quantum);
         let step = reader.step(&mut work, &AtomicBool::new(false)).unwrap();
-        trace.push(format!(
-            "{before}:{}:{}:{}:{}",
-            reader.position(),
-            work.spent(),
-            reader.budget().used(),
-            inplace_trace_step(&step)
-        ));
+        assert!(work.spent() <= quantum);
         match step {
-            Step::NeedInput(request) => feed.supply(reader, request).unwrap(),
-            Step::Ready(Event::Seek(receipt)) => return (receipt.into(), trace),
+            Step::NeedInput(request) => {
+                let current = reader.request();
+                assert_eq!(
+                    (request.source, request.token, request.offset),
+                    (current.source, current.token, current.offset)
+                );
+                assert!(request.maximum <= current.maximum);
+                feed.supply(reader, request).unwrap();
+            }
+            Step::Ready(Event::Seek(receipt)) => return receipt.into(),
             Step::Ready(Event::Packet(_)) => panic!("packet before seek receipt"),
             Step::Yield | Step::Ready(_) => (),
-            other => panic!("seek trace did not finish: {other:?}"),
+            other => panic!("seek did not finish: {other:?}"),
         }
     }
-    panic!("trace stalled")
+    panic!("seek stalled");
 }
 
 #[test]
-fn scan_in_place_exact_request_work_and_owner_trace() {
+fn fragmented_scan_replays_the_selected_packet_and_its_suffix() {
     let fixture = file(
         &[entry(1, 1, &[]), entry(17, 17, &[])].concat(),
         &[],
@@ -811,18 +805,24 @@ fn scan_in_place_exact_request_work_and_owner_trace() {
         feed.hold = true;
         open(&mut reader, &mut feed).unwrap();
         reader.seek_previous(0, 8_000_000).unwrap();
-        let (receipt, trace) = inplace_trace_seek(&mut reader, &mut feed, &quanta);
+        let receipt = seek_with_quanta(&mut reader, &mut feed, &quanta);
         assert_eq!(receipt.actual, 7_000_000);
         assert!(!receipt.indexed);
         let packets = drain(&mut reader, &mut feed, 7).unwrap();
-        println!("SCAN_INPLACE_TRACE|requests-{chunk}|{receipt:?}|{trace:?}|{packets:?}");
+        assert_eq!(
+            packets
+                .iter()
+                .map(|p| p.payload.as_slice())
+                .collect::<Vec<_>>(),
+            [b"best", b"last"]
+        );
         drop((reader, feed));
         assert_eq!(pool.used(), baseline);
     }
 }
 
 #[test]
-fn scan_in_place_codec_epoch_and_reentrant_seek_trace() {
+fn repeated_seeks_restore_the_initialization_at_each_landing() {
     let fixture = file(
         &entry(1, 1, &u(0x55ee, 1)),
         &[],
@@ -840,10 +840,11 @@ fn scan_in_place_codec_epoch_and_reentrant_seek_trace() {
     open(&mut reader, &mut feed).unwrap();
     for target in [1_000_000, 0, 2_000_000, 1_000_000] {
         reader.seek_for_playback(0, target).unwrap();
-        let (receipt, trace) = inplace_trace_seek(&mut reader, &mut feed, &[0, 1, 7]);
+        let receipt = seek_with_quanta(&mut reader, &mut feed, &[0, 1, 7]);
         let packets = drain(&mut reader, &mut feed, 1).unwrap();
-        assert!(!packets.is_empty());
-        println!("SCAN_INPLACE_TRACE|epoch-{target}|{receipt:?}|{trace:?}|{packets:?}");
+        assert_eq!(receipt.requested, target);
+        assert_eq!(packets[0].pts, Some(receipt.actual));
+        assert_eq!(packets[0].tracks[0].initialization, b"new-state");
     }
     drop((reader, feed));
     assert_eq!(pool.used(), baseline);
@@ -992,10 +993,257 @@ fn immutable_cold_seek_coalesces_refills_and_keeps_scan_faults() {
         assert!(fast_feed.requests < ordinary_feed.requests);
         match (ordinary_result, fast_result) {
             (Ok((expected, _)), Ok((receipt, _))) => assert_eq!(receipt, expected),
-            (Err(expected), Err(error)) => {
-                assert_eq!(format!("{error:?}"), format!("{expected:?}"));
-            }
+            (Err(expected), Err(error)) => assert_eq!(error, expected),
             (ordinary, fast) => panic!("ordinary {ordinary:?}, immutable {fast:?}"),
         }
     }
+}
+
+/// One audio track of a Segment without video.
+struct Audio {
+    codec: &'static [u8],
+    fields: Vec<u8>,
+    delay_ns: i64,
+    /// Block timestamps in milliseconds, by Cluster.
+    clusters: Vec<Vec<u64>>,
+}
+
+/// AAC at 44.1 kHz, AC-3 and Opus at 48 kHz: four Clusters of twelve frames each. The
+/// Opus track has a CodecDelay of 7 ms and a SeekPreRoll of 80 ms.
+fn audio_tracks() -> [Audio; 3] {
+    let rate = |hz: f64| e(0xe1, &e(0xb5, &hz.to_be_bytes()));
+    let clusters = |tick: fn(u64) -> u64| {
+        let ticks: Vec<_> = (0..48).map(tick).collect();
+        ticks.chunks(12).map(<[u64]>::to_vec).collect()
+    };
+    let head = b"OpusHead\x01\x02\x38\x01\x80\xbb\0\0\0\0\0";
+    [
+        Audio {
+            codec: b"A_AAC",
+            fields: [e(0x63a2, &[0x12, 0x10]), rate(44_100.0)].concat(),
+            delay_ns: 0,
+            clusters: clusters(|frame| (frame * 1024 * 1000 + 22_050) / 44_100),
+        },
+        Audio {
+            codec: b"A_AC3",
+            fields: rate(48_000.0),
+            delay_ns: 0,
+            clusters: clusters(|frame| frame * 32),
+        },
+        Audio {
+            codec: b"A_OPUS",
+            fields: [
+                e(0x63a2, head),
+                u(0x56aa, 7_000_000),
+                u(0x56bb, 80_000_000),
+                rate(48_000.0),
+            ]
+            .concat(),
+            delay_ns: 7_000_000,
+            clusters: clusters(|frame| frame * 20 + 1),
+        },
+    ]
+}
+
+impl Audio {
+    fn pts(&self, tick: u64) -> i64 {
+        tick as i64 * 1_000_000 - self.delay_ns
+    }
+    /// The latest Block at or before `target`.
+    fn landing(&self, target: i64) -> u64 {
+        let mut ticks = self.clusters.iter().flatten();
+        *ticks.rfind(|tick| self.pts(**tick) <= target).unwrap()
+    }
+    /// A file whose Cues hold a time in milliseconds, a Cluster and an error in that
+    /// Cluster's position. Each payload is its Block's timestamp.
+    fn file(&self, cues: &[(u64, usize, u64)]) -> Vec<u8> {
+        let tracks = e(
+            0x1654_ae6b,
+            &e(
+                0xae,
+                &[
+                    u(0xd7, 1),
+                    u(0x73c5, 1),
+                    u(0x83, 2),
+                    e(0x86, self.codec),
+                    self.fields.clone(),
+                ]
+                .concat(),
+            ),
+        );
+        let clusters: Vec<_> = self
+            .clusters
+            .iter()
+            .map(|ticks| {
+                let blocks: Vec<_> = ticks
+                    .iter()
+                    .map(|tick| simple(1, 1, (tick - ticks[0]) as i16, 0x80, &tick.to_be_bytes()))
+                    .collect();
+                cluster(ticks[0], blocks.concat())
+            })
+            .collect();
+        let index = |media: usize| {
+            let points: Vec<_> = cues
+                .iter()
+                .map(|&(tick, at, error)| {
+                    let position = media + clusters[..at].iter().map(Vec::len).sum::<usize>();
+                    let track = [u(0xf7, 1), u(0xf1, position as u64 + error)].concat();
+                    e(0xbb, &[u(0xb3, tick), e(0xb7, &track)].concat())
+                })
+                .collect();
+            if points.is_empty() {
+                Vec::new()
+            } else {
+                e(0x1c53_bb6b, &points.concat())
+            }
+        };
+        let media = tracks.len() + index(0).len();
+        ebml_kit::mkv(&[tracks, index(media), clusters.concat()].concat())
+    }
+    /// A Cue for the first Block of every Cluster.
+    fn cued(&self) -> Vec<(u64, usize, u64)> {
+        let starts = self.clusters.iter().enumerate();
+        starts.map(|(at, ticks)| (ticks[0], at, 0)).collect()
+    }
+}
+
+/// The timestamp of a packet of [`Audio::file`].
+fn tick(packet: &PacketView) -> u64 {
+    u64::from_be_bytes(packet.payload.as_slice().try_into().unwrap())
+}
+
+#[test]
+fn audio_lands_on_the_last_block_at_or_before_the_target() {
+    let [aac, ac3, opus] = audio_tracks();
+    assert_eq!(aac.pts(aac.landing(1_010_000_000)), 998_000_000);
+    assert_eq!(ac3.pts(ac3.landing(127_600_000)), 96_000_000);
+    assert_eq!(opus.pts(opus.landing(500_000_000)), 494_000_000);
+    for audio in [aac, ac3, opus] {
+        let (cued, plain) = (audio.file(&audio.cued()), audio.file(&[]));
+        for target in [0, 127_600_000, 128_000_000, 500_000_000, 900_000_000] {
+            let landing = audio.landing(target);
+            for (raw, indexed) in [(&cued, true), (&plain, false)] {
+                for (chunk, quantum) in [(4096, 8192), (7, 1)] {
+                    let run = run_mode(raw, chunk, quantum, false, target, false);
+                    assert_eq!(run.receipt.actual, audio.pts(landing), "{target}");
+                    assert_eq!(run.receipt.indexed, indexed);
+                    assert_eq!((run.receipt.preroll, tick(&run.packets[0])), (0, landing));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn audio_playback_replays_the_cluster_of_the_target_less_the_preroll() {
+    for (audio, preroll) in audio_tracks().into_iter().zip([0, 0, 80_000_000]) {
+        let raw = audio.file(&audio.cued());
+        let last = audio.clusters[3][0];
+        for target in [500_000_000, 900_000_000, audio.pts(last) + 90_000_000] {
+            let run = run(&raw, 4096, 8192, false, target);
+            let wanted = target - preroll as i64;
+            let mut starts = audio.clusters.iter().map(|ticks| ticks[0]);
+            let start = starts.rfind(|tick| audio.pts(*tick) <= wanted);
+            // After the last Cue the landing is the last Block before the preroll.
+            let landing = start.map(|start| {
+                if start == last {
+                    audio.landing(wanted)
+                } else {
+                    start
+                }
+            });
+            assert_eq!(
+                Some(run.receipt.actual),
+                landing.map(|tick| audio.pts(tick))
+            );
+            assert_eq!(Some(tick(&run.packets[0])), start);
+            assert_eq!(run.receipt.preroll, preroll);
+            assert_eq!(run.receipt.discard_until, target);
+            assert!(run.receipt.indexed);
+        }
+    }
+}
+
+#[test]
+fn audio_without_a_preceding_cue_or_with_a_stale_one_is_scanned() {
+    for audio in audio_tracks() {
+        let second = audio.clusters[1][0];
+        for cues in [
+            // The first Cue follows the target.
+            vec![(second, 1, 0)],
+            // The chosen Cue points past its Cluster's start, or gives a time at which
+            // no Block starts.
+            vec![(audio.clusters[0][0], 0, 1), (second, 1, 0)],
+            vec![(audio.clusters[0][0] + 3, 0, 0), (second, 1, 0)],
+        ] {
+            let raw = audio.file(&cues);
+            let landing = audio.landing(130_000_000);
+            let exact = run_mode(&raw, 4096, 8192, false, 130_000_000, false);
+            assert_eq!(exact.receipt.actual, audio.pts(landing));
+            assert!(!exact.receipt.indexed);
+            assert_eq!(tick(&exact.packets[0]), landing);
+            let playback = run(&raw, 4096, 8192, false, 130_000_000);
+            assert!(!playback.receipt.indexed && playback.receipt.from_start);
+            assert_eq!(tick(&playback.packets[0]), audio.clusters[0][0]);
+        }
+    }
+}
+
+#[test]
+fn audio_before_the_block_of_the_next_cue_is_found_in_its_cluster() {
+    for audio in audio_tracks() {
+        let cues = [
+            (audio.clusters[0][0], 0, 0),
+            (audio.clusters[1][6], 1, 0),
+            (audio.clusters[2][6], 2, 0),
+        ];
+        let raw = audio.file(&cues);
+        let landing = audio.clusters[1][3];
+        let run = run_mode(&raw, 4096, 8192, false, audio.pts(landing) + 1, false);
+        assert_eq!(run.receipt.actual, audio.pts(landing));
+        assert!(run.receipt.indexed);
+    }
+}
+
+#[test]
+fn audio_beside_video_is_refused_and_the_reader_goes_on() {
+    let clusters = [cluster(
+        0,
+        [simple(1, 1, 0, 0x80, b"v"), simple(2, 1, 0, 0x80, b"a")].concat(),
+    )];
+    let entries = [entry(1, 1, &[]), entry(2, 2, &[])].concat();
+    let fixture = file(&entries, &[], &clusters);
+    let pool = Budget::new(256 * 1024).unwrap();
+    let mut reader = new_reader(&pool, &fixture.raw, Limits::default());
+    let mut feed = Feed::new(&fixture.raw, 64);
+    open(&mut reader, &mut feed).unwrap();
+    for track in [1, 2] {
+        assert!(matches!(
+            reader.seek_for_playback(track, 0),
+            Err(Error::Unsupported(_))
+        ));
+    }
+    assert_eq!(drain(&mut reader, &mut feed, 8192).unwrap().len(), 2);
+}
+
+#[test]
+fn audio_beside_subtitles_and_other_audio_replays_every_track() {
+    let clusters = [0, 1000].map(|time| {
+        cluster(
+            time,
+            [
+                simple(1, 1, 0, 0x80, b"a"),
+                simple(2, 1, 0, 0x80, b"b"),
+                simple(3, 1, 0, 0x80, b"s"),
+                simple(1, 1, 500, 0x80, b"a"),
+            ]
+            .concat(),
+        )
+    });
+    let entries = [entry(1, 2, &[]), entry(2, 2, &[]), entry(3, 17, &[])].concat();
+    let fixture = file(&entries, &[], &clusters);
+    let run = run(&fixture.raw, 4096, 8192, false, 1_200_000_000);
+    assert_eq!(run.receipt.actual, 1_000_000_000);
+    let tracks: Vec<_> = run.packets.iter().map(|packet| packet.track).collect();
+    assert_eq!(tracks, [0, 1, 2, 0]);
 }

@@ -1,10 +1,13 @@
 use super::{
-    Budget, Drive, Error, Event, ID, OFF, PID, PacketInfo, Reader, ReaderEvent, ReaderLimits,
-    SourceCapabilities, Step, TraceEvent, Transport, WorkBudget, adts, timestamp,
+    Budget, Drive, Error, Event, ID, OFF, PID, Reader, ReaderConfig, ReaderEvent,
+    SourceCapabilities, Step, TraceEvent, Transport, WorkBudget, adts,
 };
+use crate::support::timestamp;
 use triergon_core::{InputRequest, SourceLocation, container::TrackId};
 use triergon_mpegts::SourceRange;
 use triergon_mpegts::compat::adts::PesPolicy;
+use triergon_mpegts::reader::ObservationKind;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::FaultKind;
 use triergon_mpegts::transport::TransportPacket;
 
@@ -16,8 +19,8 @@ const REPLACEMENT: usize = HEADER_BYTES * size_of::<SourceRange>();
 fn source(policy: PesPolicy) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     // 9 fixed bytes, PTS/DTS, the private-data extension and 29 stuffing bytes.
     let mut header = vec![0, 0, 1, 0xc0, 0, 0, 0x80, 0xc1, 56];
-    timestamp(&mut header, 3, 90_000);
-    timestamp(&mut header, 1, 89_000);
+    header.extend_from_slice(&timestamp(3, 90_000));
+    header.extend_from_slice(&timestamp(1, 89_000));
     header.push(0x8e);
     header.extend_from_slice(&[0x5a; 16]);
     header.resize(HEADER_BYTES, 0xff);
@@ -53,9 +56,9 @@ fn before_growth(
         length: None,
         random_access: false,
     };
-    let limits = ReaderLimits {
+    let limits = ReaderConfig {
         adts_pes_policy: policy,
-        ..ReaderLimits::default()
+        ..ReaderConfig::default()
     };
     let reader = if selected {
         Reader::new_with_packet_tracks(&pool, ID, caps, limits, CARRIER, &[TrackId(PID.into())])
@@ -90,7 +93,10 @@ fn before_growth(
             }
             Event::Other(ReaderEvent::Continuity { .. }) => (),
             Event::Other(ReaderEvent::Source(source)) => {
-                assert!(!matches!(source.event(), TraceEvent::Diagnostic(_)));
+                assert!(!matches!(
+                    source.event(),
+                    SourceEventView::Other(TraceEvent::Diagnostic(_))
+                ));
             }
             other => panic!("unexpected output before header growth: {other:?}"),
         }
@@ -110,7 +116,7 @@ fn grow(reader: &mut Reader) -> Result<InputRequest, Error> {
                 return Err(Error::Backpressure(pressure));
             }
             Step::Ready(Event::Other(ReaderEvent::Source(source))) => {
-                let TraceEvent::Diagnostic(fault) = source.event() else {
+                let SourceEventView::Other(TraceEvent::Diagnostic(fault)) = source.event() else {
                     panic!("unexpected source event: {source:?}");
                 };
                 assert_eq!(fault.kind, FaultKind::Pes);
@@ -204,12 +210,15 @@ fn retry_header_growth(policy: PesPolicy) {
         let packet = match event {
             Event::Other(ReaderEvent::Source(source)) => {
                 let event = source.event();
-                if let TraceEvent::Diagnostic(fault) = event {
+                if let SourceEventView::Other(TraceEvent::Diagnostic(fault)) = event {
                     panic!("unexpected fault after retry: {fault:?}");
                 }
                 if let Some(pes) = event.pes_source() {
                     assert!(!saw_source);
-                    assert_eq!(matches!(event, TraceEvent::UnboundedAdtsPes(_)), unbounded);
+                    assert_eq!(
+                        matches!(event, SourceEventView::UnboundedAdtsPes(_)),
+                        unbounded
+                    );
                     assert_eq!(pes.header.as_bytes(), header);
                     assert_eq!(pes.header.pts_raw33, Some(90_000));
                     assert_eq!(pes.header.dts_raw33, Some(89_000));
@@ -226,9 +235,16 @@ fn retry_header_growth(policy: PesPolicy) {
                 }
                 continue;
             }
-            Event::Packet(packet) if !unbounded => packet,
-            Event::Other(ReaderEvent::RecoveredAdts(packet)) if unbounded => packet,
-            Event::Packet(_) | Event::Other(ReaderEvent::RecoveredAdts(_)) => {
+            Event::Packet(packet) if !unbounded => packet.into_framed_source(),
+            Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::RecoveredAdts,
+                source: packet,
+            }) if unbounded => packet,
+            Event::Packet(_)
+            | Event::Other(ReaderEvent::FramedObservation {
+                kind: ObservationKind::RecoveredAdts,
+                source: _,
+            }) => {
                 panic!("unexpected packet class for {policy:?}")
             }
             _ => continue,

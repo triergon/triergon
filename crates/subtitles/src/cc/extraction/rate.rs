@@ -19,22 +19,11 @@
 //! Packets of a length-prefixed (Matroska) stream that carry only
 //! presentation times are taken in [`Shown`] order instead.
 
-/// The most times the estimate takes: those of a time base coarser than
-/// 1/2000 s.
 const TAKEN_MAX: usize = 41;
-
-/// The times the estimate takes in a time base of 1/2000 s or finer
-/// (TimestampScale 500000 ns takes 21, 500001 ns 41).
 const TAKEN_FINE: usize = 21;
-
-/// The estimate takes times from the packets read before this many bytes of
-/// packets (untimed access units of 1000, 2000 and 4000 bytes up to 4,980,000
-/// bytes in all leave room for the times after them, 5,000,000 do not; a
-/// packet that starts below 5,000,000 bytes counts, also when it ends above,
-/// one that starts at it does not).
+/// A packet contributes if it starts before this offset, even when it ends after it.
 const LOOK_BYTES: u64 = 5_000_000;
 
-/// The times the estimate takes in `time_base`.
 fn taken(time_base: (u32, u32)) -> usize {
     if u64::from(time_base.0) * 2000 <= u64::from(time_base.1) {
         TAKEN_FINE
@@ -43,32 +32,14 @@ fn taken(time_base: (u32, u32)) -> usize {
     }
 }
 
-/// The divisor takes the steps from the fourth packet taken (moving the
-/// second or third packet leaves the divisor).
 const DIVISOR_FROM: usize = 3;
-
-/// The fit takes the times from the second packet taken (the second and
-/// third packets count in the fit, not in the divisor).
 const FIT_FROM: usize = 1;
-
-/// A divisor of the steps is the duration when longer than this fraction of
-/// a second (180 ticks of 1/90000 s give the fit, 181 the divisor).
 const DIVISOR_ABOVE: (u128, u128) = (1, 500);
-
-/// A rate below this fraction of the rate of the mean step over every step
-/// taken is left out (0.799986 left out, 0.8 kept).
+/// Minimum rate as a fraction of the mean step's rate.
 const SLOWEST: f64 = 0.8;
-
-/// A rate's score must be below this (0.009972 kept, 0.010028 not).
 const CLOSE: f64 = 0.01;
 
-/// The candidate rates in frames per second, as (numerator, denominator), in
-/// the order they are tried: twelfths of a frame per second from 1 to 30,
-/// whole rates from 31 to 60, 80, 120 and 240, and the NTSC rates of 12, 15,
-/// 24, 30, 48 and 60 (each is picked for packets at its own rate; rates below
-/// 1, between 30 and 31 off the twelfths, from 61 to 79, 81 to 119, 121 to
-/// 239 and above 240, and the NTSC rates of 25, 50, 72, 90, 96, 100, 120, 144
-/// and 240 are not).
+/// Candidates in ascending order at each step size, followed by NTSC rates.
 fn candidates() -> impl Iterator<Item = (u32, u32)> {
     let twelfths = (12..=360).map(|k| (k, 12));
     let whole = (31..=60).chain([80, 120, 240]).map(|k| (k, 1));

@@ -10,17 +10,19 @@
     clippy::expect_used
 )]
 
-mod layer1;
-mod layer2;
+pub mod compat;
+mod layer12;
 mod layer3;
-mod subband;
 mod synthesis;
 
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
+pub use triergon_codec::{
+    AudioFrame, Budget, ChannelLayout, Concealment, DecodeError, Error, Speaker,
+};
 
-use triergon_codec::{AudioDecoder, Charged, DownmixLevels, Reservation};
+use triergon_codec::{AudioDecoder, Charged, Decoded, Reservation, SampleFormat};
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegLayer};
 
+use compat::ffmpeg::Policy;
 use layer3::Layer3;
 use synthesis::Synthesis;
 
@@ -49,6 +51,7 @@ pub struct Decoder {
     output_charge: Reservation,
     /// Built and charged with the first frame.
     state: Option<Charged<Box<State>>>,
+    policy: Policy,
 }
 
 /// Signal state, fixed in size.
@@ -56,8 +59,6 @@ pub struct Decoder {
 struct State {
     synthesis: [Synthesis; 2],
     layer3: Layer3,
-    mono: ChannelLayout,
-    stereo: ChannelLayout,
 }
 
 impl Default for Decoder {
@@ -88,35 +89,31 @@ impl Decoder {
             budget: budget.clone(),
             output_charge: Reservation::empty(budget),
             state: None,
+            policy: Policy::Specification,
         }
+    }
+
+    /// Selects the treatment of reserved codes for subsequently decoded frames.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Decodes one MPEG audio frame. The output holds the rate, layout and sample count;
     /// additional header fields are available from framing's `MpegAudioHeader`.
-    /// Replaces `out`; a refusal leaves `samples_per_channel == 0`.
+    /// Replaces `out`; a refusal leaves `samples_per_channel == 0`. The report names what
+    /// was missing, cut short or left unchecked.
     ///
     /// # Errors
     ///
     /// Refuses an invalid or free-format frame and a storage charge the pool cannot cover.
-    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        let header = MpegAudioHeader::from_bytes(au).ok_or_else(|| {
-            out.clear();
-            DecodeError::Invalid("frame header")
-        })?;
-        let length = header.frame_bytes().ok_or_else(|| {
-            out.clear();
-            DecodeError::Unsupported("free-format frame")
-        })?;
-        let decoded = self.decode_body(&header, &au[..length.min(au.len())], out);
-        if decoded.is_err() {
-            out.clear();
-        }
-        decoded
+    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
+        self.decode_pcm(au, out).inspect_err(|_| out.clear())
     }
 
-    /// Drop the bit reservoir and the filter bank and overlap history after a
-    /// discontinuity. Layer III scalefactors stay, as FFmpeg keeps them for a granule
-    /// that reuses them (`scfsi`) after a flush.
+    /// Clears the bit reservoir, filter bank and overlap history after a discontinuity.
+    /// Retains Layer III scalefactors for a granule that reuses them (`scfsi`).
     pub fn reset(&mut self) {
         if let Some(state) = &mut self.state {
             for filter in &mut state.synthesis {
@@ -126,64 +123,74 @@ impl Decoder {
         }
     }
 
-    fn decode_body(
-        &mut self,
-        header: &MpegAudioHeader,
-        frame: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<(), DecodeError> {
+    fn decode_pcm(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
+        let header = MpegAudioHeader::from_bytes(au).ok_or(DecodeError::Invalid("frame header"))?;
+        let length = header
+            .frame_bytes()
+            .ok_or(DecodeError::Unsupported("free-format frame"))?;
+        let frame = &au[..length.min(au.len())];
         let state: &mut State = match &mut self.state {
             Some(state) => state,
-            slot => slot.insert(Charged::boxed(&self.budget, State::new())?),
+            slot => slot.insert(Charged::boxed(
+                &self.budget,
+                State {
+                    synthesis: [Synthesis::default(), Synthesis::default()],
+                    layer3: Layer3::new(),
+                },
+            )?),
         };
         let channels = usize::from(header.channels());
         let samples = header.samples_per_frame() as usize;
         out.try_resize(channels, samples, &mut self.output_charge)?;
         out.sample_rate = header.sample_rate;
         out.layout = if channels == 1 {
-            state.mono
+            ChannelLayout::MONO
         } else {
-            state.stereo
+            ChannelLayout::STEREO
         };
         out.samples_per_channel = samples;
+        out.sample_format = SampleFormat::Float;
         let planes = &mut out.planes;
+        let mut concealment = Concealment::default();
+        if header.crc {
+            concealment.insert(Concealment::CHECKSUM_UNVERIFIED);
+        }
+        if frame.len() < length {
+            concealment.insert(Concealment::INPUT_TRUNCATED);
+        }
         match header.layer {
-            MpegLayer::I => layer1::decode(header, frame, &mut state.synthesis, planes),
-            MpegLayer::II => layer2::decode(header, frame, &mut state.synthesis, planes),
+            MpegLayer::I => {
+                if self.policy == Policy::Specification {
+                    layer12::validate_layer1(&header, frame)?;
+                }
+                layer12::decode::<1>(&header, frame, &mut state.synthesis, planes);
+            }
+            MpegLayer::II => layer12::decode::<3>(&header, frame, &mut state.synthesis, planes),
             MpegLayer::III => {
-                state
-                    .layer3
-                    .decode(header, frame, &mut state.synthesis, planes)?;
+                concealment.insert(state.layer3.decode(
+                    &header,
+                    frame,
+                    &mut state.synthesis,
+                    planes,
+                    self.policy,
+                )?);
             }
         }
-        Ok(())
+        Ok(concealment)
     }
 }
 
 impl AudioDecoder for Decoder {
     type Error = DecodeError;
 
-    fn decode(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Option<DownmixLevels>, DecodeError> {
-        Decoder::decode(self, au, out)?;
-        Ok(None)
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
+        Ok(Decoded {
+            downmix: None,
+            concealment: Decoder::decode(self, au, out)?,
+        })
     }
 
     fn reset(&mut self) {
         Decoder::reset(self);
-    }
-}
-
-impl State {
-    fn new() -> State {
-        State {
-            synthesis: [Synthesis::default(), Synthesis::default()],
-            layer3: Layer3::new(),
-            mono: ChannelLayout::MONO,
-            stereo: ChannelLayout::STEREO,
-        }
     }
 }

@@ -6,17 +6,16 @@ use triergon_core::TimeBase;
 use triergon_core::{Budget, Error, InputCursor, SourceCapabilities, SourceId, WorkBudget};
 #[cfg(feature = "reference-trace")]
 use triergon_isobmff::{
-    BuildStatus,
-    compat::mov::packets::StreamView,
-    reference_trace::mov::sample_entry::{PrivateCatalogueProfile, PrivateConfigurationJob},
+    BuildStatus, compat::mov::packets::StreamView,
+    reference_trace::mov::sample_entry::PrivateConfigurationJob,
 };
 use triergon_isobmff::{
     CursorStatus, Limits, Next,
     boxes::BoxView,
     compat::mov::{
-        edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits},
-        encoded::{EncodedInitial, EncodedSelection, EncodedStreamJob},
-        packets::{DemuxTrack, PacketCursor, PacketLimits},
+        edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditView},
+        encoded::{EncodedEntryView, EncodedInitial, EncodedSelection, EncodedStreamJob},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
     },
     config::ConfigurationLimits,
     movie::{EditList, TrackHeader},
@@ -104,7 +103,7 @@ impl Source {
         table: &SampleTable,
         input: &mut InputCursor,
     ) -> triergon_isobmff::compat::mov::encoded::EncodedStream {
-        let mut job = EncodedStreamJob::new_description_with_metadata(
+        let mut job = EncodedStreamJob::with_view(
             &self.header,
             table,
             input,
@@ -113,6 +112,7 @@ impl Source {
                 description: 1,
                 limits: ConfigurationLimits::default(),
             },
+            EncodedEntryView::Metadata,
         )
         .unwrap();
         for _ in 0..10000 {
@@ -137,7 +137,6 @@ fn private(
         &s.pool,
         1024 * 1024,
         Limits::default(),
-        PrivateCatalogueProfile,
     )
     .unwrap();
     for _ in 0..10000 {
@@ -172,14 +171,8 @@ fn same_bytes_relocated_physical_entry_is_rejected() {
     assert_eq!(a.bytes().len(), b.bytes().len());
     assert_ne!(a.header().start, b.header().start);
     let config = private(&s, &shifted);
-    let result = StreamView::for_source_private(
-        &s.header,
-        &s.table,
-        false,
-        Some(*b"qt  "),
-        &config,
-        PrivateCatalogueProfile,
-    );
+    let result =
+        StreamView::for_source_private(&s.header, &s.table, false, Some(*b"qt  "), &config);
     assert!(
         matches!(
             result,
@@ -243,7 +236,7 @@ fn packet_cursor_rejects_plan_at_relocated_metadata_origin() {
     let mut input = s.input();
     let config = s.encoded(&shifted, &mut input);
     let configs = [config.clone()];
-    let mut job = EncodedEditJob::new_with_dependency_table(
+    let mut job = EncodedEditJob::with_view(
         EncodedEditContext {
             table: &shifted,
             edits: s.edits.as_ref().unwrap(),
@@ -254,6 +247,7 @@ fn packet_cursor_rejects_plan_at_relocated_metadata_origin() {
         &configs,
         &input,
         EncodedEditLimits::default(),
+        EncodedEditView::DependencyTable,
     )
     .unwrap();
     while job
@@ -270,12 +264,12 @@ fn packet_cursor_rejects_plan_at_relocated_metadata_origin() {
         edits: Some((s.edits.as_ref().unwrap(), TimeBase::new(1, 1000).unwrap())),
     }];
     let plans = [Some(plan)];
-    let result = PacketCursor::new_encoded_regular(
+    let result = PacketCursor::with_source(
         &s.pool,
         &tracks,
         &s.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     );
     assert!(
         matches!(
@@ -292,15 +286,8 @@ fn private_same_allocation_same_physical_start_stays_valid() {
     let reconstructed = s.shifted(0);
     let config = private(&s, &reconstructed);
     assert!(
-        StreamView::for_source_private(
-            &s.header,
-            &s.table,
-            false,
-            Some(*b"qt  "),
-            &config,
-            PrivateCatalogueProfile
-        )
-        .is_ok()
+        StreamView::for_source_private(&s.header, &s.table, false, Some(*b"qt  "), &config,)
+            .is_ok()
     );
 }
 #[test]

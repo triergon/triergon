@@ -2,11 +2,15 @@
 //! (8.4.1.2), and the motion compensation / weighted prediction dispatch (8.4.2).
 
 use crate::SliceError;
-use crate::mbinfo::Kind;
-use crate::mc::*;
-use crate::picture::*;
-use crate::slicedec::{MbGeom, SliceCtx, SliceDecoder, Wp};
-use crate::tables::*;
+use crate::mbinfo::{DirectPartitions, Kind};
+use crate::mc::{
+    NARROW_IN_SCRATCH, PlaneRef, chroma_mc, luma_mc, weight_bi, weight_bi_narrow, weight_uni,
+};
+use crate::picture::{
+    Coding, Field, FrameBuf, Motion, RefIdentity, RefIndex, RefPic, Structure, ref_id,
+};
+use crate::slicedec::{MbGeom, MbMotion, SliceCtx, SliceDecoder, SpatialMotion, Wp};
+use crate::tables::{PartPrediction, SubShape};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum VertScale {
@@ -15,8 +19,81 @@ enum VertScale {
     FldToFrm,
 }
 
-/// Neighbouring partition motion: None = partition not available.
-type NbMv = Option<([i32; 2], i32)>;
+/// Motion and reference identity of the selected collocated block.
+#[derive(Clone, Copy)]
+struct Colocated {
+    vector: [i32; 2],
+    ref_idx: i32,
+    ref_id: i32,
+    scale: VertScale,
+}
+
+impl Colocated {
+    fn read(
+        motion: &Motion,
+        mb: usize,
+        x: i32,
+        y: i32,
+        scale: VertScale,
+    ) -> Result<Self, SliceError> {
+        if mb >= motion.mbs {
+            return Err(SliceError::Invalid("co-located macroblock out of range"));
+        }
+        let unavailable = || Self {
+            vector: [0; 2],
+            ref_idx: -1,
+            ref_id: -1,
+            scale,
+        };
+        if motion.mb_flags[mb].is_intra() {
+            return Ok(unavailable());
+        }
+        let b8 = mb * 4 + ((y / 8) * 2 + x / 8) as usize;
+        let list = usize::from(motion.ref_idx[0][b8].is_unused());
+        let ref_idx = motion.ref_idx[list][b8].signed();
+        if ref_idx < 0 {
+            return Ok(unavailable());
+        }
+        let b4 = ((y / 4) * 4 + x / 4) as usize;
+        Ok(Self {
+            vector: motion.mv_at(list, mb, b4).map(i32::from),
+            ref_idx,
+            ref_id: motion.ref_id[list][b8].signed(),
+            scale,
+        })
+    }
+
+    fn is_zero_prediction(self) -> bool {
+        self.ref_idx == 0
+            && (-1..=1).contains(&self.vector[0])
+            && (-1..=1).contains(&self.vector[1])
+    }
+}
+
+/// Motion of an available neighbouring partition.
+#[derive(Clone, Copy)]
+struct NeighbourMotion {
+    vector: [i32; 2],
+    reference: i32,
+}
+
+impl NeighbourMotion {
+    /// An intra partition or an inter partition that does not use this list.
+    const NO_REFERENCE: Self = Self {
+        vector: [0; 2],
+        reference: -1,
+    };
+}
+
+type NbMv = Option<NeighbourMotion>;
+
+/// The partition shapes that can prefer a particular neighbour (8.4.1.3.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum MacroblockSplit {
+    Horizontal = 1,
+    Vertical = 2,
+}
 
 /// A motion vector as stored in the 16-bit motion arrays.
 #[inline(always)]
@@ -50,12 +127,9 @@ impl SliceDecoder<'_> {
         let b4 = ((yw / 4) * 4 + xw / 4) as usize;
         let b8 = ((yw / 8) * 2 + xw / 8) as usize;
         let m = &self.pic.motion;
-        let r = m.ref_idx[list][n * 4 + b8] as i32;
-        if n != self.cur && self.pic.mbs[n].kind.is_intra() {
-            return Some(([0, 0], -1));
-        }
-        if r < 0 {
-            return Some(([0, 0], -1));
+        let r = m.ref_idx[list][n * 4 + b8].signed();
+        if (n != self.cur && self.pic.mbs[n].kind.is_intra()) || r < 0 {
+            return Some(NeighbourMotion::NO_REFERENCE);
         }
         let mv = m.mv[list][n * 16 + b4];
         let mut mv = [mv[0] as i32, mv[1] as i32];
@@ -71,7 +145,10 @@ impl SliceDecoder<'_> {
                 r /= 2;
             }
         }
-        Some((mv, r))
+        Some(NeighbourMotion {
+            vector: mv,
+            reference: r,
+        })
     }
 
     /// Is the location inside the current MB already decoded relative to the partition at (x, y)?
@@ -99,8 +176,7 @@ impl SliceDecoder<'_> {
         (a, b, c)
     }
 
-    /// Luma motion vector prediction (8.4.1.3). `shape`: 0 generic, 1 16x8, 2 8x16 with
-    /// partition index `p`.
+    /// Luma motion vector prediction (8.4.1.3) for partition `p`.
     fn mvp(
         &self,
         list: usize,
@@ -108,35 +184,36 @@ impl SliceDecoder<'_> {
         x: i32,
         y: i32,
         w: i32,
-        shape: u8,
+        split: Option<MacroblockSplit>,
         p: usize,
     ) -> [i32; 2] {
         let abc = self.nb_abc(list, x, y, w);
-        Self::mvp_from(abc, ref_idx, shape, p)
+        Self::mvp_from(abc, ref_idx, split, p)
     }
 
     /// 8.4.1.3 from already derived neighbours A, B, C.
     #[inline]
-    #[expect(
-        clippy::map_unwrap_or,
-        reason = "map_or combined with the list-index rewrite added 0.147% instructions"
-    )]
-    fn mvp_from(abc: (NbMv, NbMv, NbMv), ref_idx: i32, shape: u8, p: usize) -> [i32; 2] {
+    fn mvp_from(
+        abc: (NbMv, NbMv, NbMv),
+        ref_idx: i32,
+        split: Option<MacroblockSplit>,
+        p: usize,
+    ) -> [i32; 2] {
         let (a, b, c) = abc;
-        let ra = a.map(|v| v.1).unwrap_or(-1);
-        let rb = b.map(|v| v.1).unwrap_or(-1);
-        let rc = c.map(|v| v.1).unwrap_or(-1);
-        let ma = a.map(|v| v.0).unwrap_or([0, 0]);
-        let mb = b.map(|v| v.0).unwrap_or([0, 0]);
-        let mc = c.map(|v| v.0).unwrap_or([0, 0]);
-        if shape == 1 {
+        let ra = a.map_or(-1, |v| v.reference);
+        let rb = b.map_or(-1, |v| v.reference);
+        let rc = c.map_or(-1, |v| v.reference);
+        let ma = a.map_or([0, 0], |v| v.vector);
+        let mb = b.map_or([0, 0], |v| v.vector);
+        let mc = c.map_or([0, 0], |v| v.vector);
+        if split == Some(MacroblockSplit::Horizontal) {
             if p == 0 && rb == ref_idx {
                 return mb;
             }
             if p == 1 && ra == ref_idx {
                 return ma;
             }
-        } else if shape == 2 {
+        } else if split == Some(MacroblockSplit::Vertical) {
             if p == 0 && ra == ref_idx {
                 return ma;
             }
@@ -145,14 +222,13 @@ impl SliceDecoder<'_> {
             }
         }
         // 8.4.1.3.1 median.
-        let (mut ra, mut rb, mut rc, mut mb2, mut mc2) = (ra, rb, rc, mb, mc);
+        let (ra, mut rb, mut rc, mut mb2, mut mc2) = (ra, rb, rc, mb, mc);
         if b.is_none() && c.is_none() && a.is_some() {
             mb2 = ma;
             mc2 = ma;
             rb = ra;
             rc = ra;
         }
-        let _ = &mut ra;
         let cnt = (ra == ref_idx) as u32 + (rb == ref_idx) as u32 + (rc == ref_idx) as u32;
         if cnt == 1 {
             if ra == ref_idx {
@@ -185,8 +261,8 @@ impl SliceDecoder<'_> {
             -1
         };
         let m = &mut self.pic.motion;
-        m.ref_idx[list][cur * 4 + b8] = r as i8;
-        m.ref_id[list][cur * 4 + b8] = id;
+        m.ref_idx[list][cur * 4 + b8] = RefIndex::from_signed(r);
+        m.ref_id[list][cur * 4 + b8] = RefIdentity::from_signed(id);
     }
 
     /// Reference picture for refIdx (field MBs in MBAFF index the derived field list).
@@ -195,14 +271,19 @@ impl SliceDecoder<'_> {
         if self.pic.mbaff && self.pic.mbs[self.cur].field {
             let f = *l.get((r >> 1) as usize)?;
             // An even index is the field of the current MB's parity, an odd one the other.
-            let field = (self.cur & 1) ^ (r & 1) as usize;
-            let par = Structure::FIELDS[field];
+            let current = Field::ALL[self.cur & 1];
+            let field = if r & 1 == 0 {
+                current
+            } else {
+                current.opposite()
+            };
+            let par = field.structure();
             let st = self.refs.dpb[f.idx];
             // A frame of a frame list is short-term or long-term in both fields.
             Some(RefPic {
                 idx: f.idx,
                 parity: par,
-                poc: st.poc[field],
+                poc: st.poc[field.index()],
                 long: f.long,
                 id: ref_id(st.uid, par),
             })
@@ -225,45 +306,37 @@ impl SliceDecoder<'_> {
     pub(crate) fn inter_mb(&mut self) -> Result<(), SliceError> {
         let cur = self.cur;
         let kind = self.mb.kind;
-        let field = self.pic.mbs[cur].field;
-        self.pic.motion.mb_flags[cur] = if field { MBF_FIELD } else { 0 };
-        // Reset motion of the MB.
-        for l in 0..2 {
-            for b8 in 0..4 {
-                self.pic.motion.ref_idx[l][cur * 4 + b8] = -1;
-                self.pic.motion.ref_id[l][cur * 4 + b8] = -1;
-            }
-            self.pic.motion.mv[l][cur * 16..cur * 16 + 16].fill([0, 0]);
-        }
+        self.reset_motion(false);
         let mut direct8 = 0u8;
         self.spatial_cache = None;
         self.mb_motion = None;
         match kind {
             Kind::PSkip => {
                 let mv = self.pskip_mv();
-                self.mb_motion = Some(([0, -1], [clip_mv(mv), [0, 0]]));
-                self.store_ref(0, 0, 0);
-                self.store_ref(0, 1, 0);
-                self.store_ref(0, 2, 0);
-                self.store_ref(0, 3, 0);
+                self.mb_motion = Some(MbMotion {
+                    ref_idx: [0, -1],
+                    vectors: [clip_mv(mv), [0, 0]],
+                });
+                for b8 in 0..4 {
+                    self.store_ref(0, b8, 0);
+                }
                 self.store_mv(0, 0, 0, 16, 16, mv);
             }
             Kind::P16x16 | Kind::P16x8 | Kind::P8x16 | Kind::B16x16 | Kind::B16x8 | Kind::B8x16 => {
-                let nparts = if matches!(kind, Kind::P16x16 | Kind::B16x16) {
-                    1
-                } else {
-                    2
+                let split = match kind {
+                    Kind::P16x8 | Kind::B16x8 => Some(MacroblockSplit::Horizontal),
+                    Kind::P8x16 | Kind::B8x16 => Some(MacroblockSplit::Vertical),
+                    _ => None,
                 };
-                let shape = match kind {
-                    Kind::P16x8 | Kind::B16x8 => 1,
-                    Kind::P8x16 | Kind::B8x16 => 2,
-                    _ => 0,
+                let nparts = 1 + usize::from(split.is_some());
+                let mut whole = MbMotion {
+                    ref_idx: [-1; 2],
+                    vectors: [[0; 2]; 2],
                 };
-                let mut whole = ([-1i32; 2], [[0i32; 2]; 2]);
                 for p in 0..nparts {
                     let (x, y, w, h) = self.part_rect(p);
                     for list in 0..2 {
-                        if self.mb.part_pred[p] & (1 << list) == 0 {
+                        if !self.mb.part_pred[p].uses_list(list) {
                             continue;
                         }
                         let b8 = ((y / 8) * 2 + x / 8) as usize;
@@ -273,12 +346,12 @@ impl SliceDecoder<'_> {
                                 self.store_ref(list, b8 + (by * 2 + bx) as usize, r);
                             }
                         }
-                        let mvp = self.mvp(list, r, x, y, w, shape, p);
+                        let mvp = self.mvp(list, r, x, y, w, split, p);
                         let d = self.mb.mvd[list][((y / 4) * 4 + x / 4) as usize];
                         let mv = [mvp[0] + d[0], mvp[1] + d[1]];
                         self.store_mv(list, x, y, w, h, mv);
-                        whole.0[list] = r;
-                        whole.1[list] = clip_mv(mv);
+                        whole.ref_idx[list] = r;
+                        whole.vectors[list] = clip_mv(mv);
                     }
                 }
                 if nparts == 1 {
@@ -286,42 +359,27 @@ impl SliceDecoder<'_> {
                 }
             }
             Kind::P8x8 | Kind::B8x8 => {
-                let is_b = kind == Kind::B8x8;
                 for i in 0..4 {
                     let x0 = (i as i32 & 1) * 8;
                     let y0 = (i as i32 >> 1) * 8;
-                    if is_b && self.mb.sub[i] == 0 {
+                    if self.mb.part_pred[i] == PartPrediction::Direct {
                         direct8 |= 1 << i;
                         self.direct_8x8(i)?;
                         continue;
                     }
-                    let shape = if is_b {
-                        B_SUB_TYPES[self.mb.sub[i] as usize].0
-                    } else {
-                        self.mb.sub[i]
-                    };
-                    let (sw, sh_) = match shape {
-                        0 => (8, 8),
-                        1 => (8, 4),
-                        2 => (4, 8),
-                        _ => (4, 4),
-                    };
+                    let shape = self.mb.sub[i];
+                    let (sw, sh_) = shape.dimensions();
                     for list in 0..2 {
-                        if self.mb.part_pred[i] & (1 << list) == 0 {
+                        if !self.mb.part_pred[i].uses_list(list) {
                             continue;
                         }
                         let r = self.mb.ref_idx[list][i] as i32;
                         self.store_ref(list, i, r);
-                        for s in 0..SUB_PARTS[shape as usize] {
-                            let (sx, sy) = match shape {
-                                0 => (0, 0),
-                                1 => (0, s as i32 * 4),
-                                2 => (s as i32 * 4, 0),
-                                _ => ((s as i32 & 1) * 4, (s as i32 >> 1) * 4),
-                            };
+                        for sub in 0..shape.count() {
+                            let (sx, sy) = shape.offset(sub);
                             let x = x0 + sx;
                             let y = y0 + sy;
-                            let mvp = self.mvp(list, r, x, y, sw, 0, 0);
+                            let mvp = self.mvp(list, r, x, y, sw, None, 0);
                             let d = self.mb.mvd[list][((y / 4) * 4 + x / 4) as usize];
                             self.store_mv(list, x, y, sw, sh_, [mvp[0] + d[0], mvp[1] + d[1]]);
                         }
@@ -340,7 +398,7 @@ impl SliceDecoder<'_> {
             }
             _ => {}
         }
-        self.pic.mbs[cur].direct8 = direct8;
+        self.pic.mbs[cur].direct8 = DirectPartitions(direct8);
         self.motion_compensate(direct8)
     }
 
@@ -349,11 +407,13 @@ impl SliceDecoder<'_> {
         let abc = self.nb_abc(0, 0, 0, 16);
         match (abc.0, abc.1) {
             (None, _) | (_, None) => [0, 0],
-            (Some((ma, ra)), Some((mb, rb))) => {
-                if (ra == 0 && ma == [0, 0]) || (rb == 0 && mb == [0, 0]) {
+            (Some(a), Some(b)) => {
+                if (a.reference == 0 && a.vector == [0, 0])
+                    || (b.reference == 0 && b.vector == [0, 0])
+                {
                     [0, 0]
                 } else {
-                    Self::mvp_from(abc, 0, 0, 0)
+                    Self::mvp_from(abc, 0, None, 0)
                 }
             }
         }
@@ -370,7 +430,7 @@ impl SliceDecoder<'_> {
     }
 
     /// Spatial direct reference indices and predictors, cached per MB.
-    fn spatial_refs(&mut self) -> ([i32; 2], [[i32; 2]; 2], bool) {
+    fn spatial_refs(&mut self) -> SpatialMotion {
         if let Some(v) = self.spatial_cache {
             return v;
         }
@@ -392,20 +452,23 @@ impl SliceDecoder<'_> {
             let mbs = &self.pic.mbs;
             let get = |list: usize, (n, b4): (Option<usize>, usize)| -> NbMv {
                 let n = n?;
-                let r = m.ref_idx[list][n * 4 + (b4 / 8) * 2 + (b4 % 4) / 2] as i32;
+                let r = m.ref_idx[list][n * 4 + (b4 / 8) * 2 + (b4 % 4) / 2].signed();
                 if r < 0 || mbs[n].kind.is_intra() {
-                    return Some(([0, 0], -1));
+                    return Some(NeighbourMotion::NO_REFERENCE);
                 }
                 let v = m.mv[list][n * 16 + b4];
-                Some(([v[0] as i32, v[1] as i32], r))
+                Some(NeighbourMotion {
+                    vector: v.map(i32::from),
+                    reference: r,
+                })
             };
             [0, 1].map(|l| (get(l, parts[0]), get(l, parts[1]), get(l, parts[2])))
         };
         for list in 0..2 {
             let (a, b, c) = abcs[list];
-            let ra = a.map_or(-1, |v| v.1);
-            let rb = b.map_or(-1, |v| v.1);
-            let rc = c.map_or(-1, |v| v.1);
+            let ra = a.map_or(-1, |v| v.reference);
+            let rb = b.map_or(-1, |v| v.reference);
+            let rc = c.map_or(-1, |v| v.reference);
             refs[list] = min_positive(ra, min_positive(rb, rc));
         }
         let mut zero = false;
@@ -415,10 +478,16 @@ impl SliceDecoder<'_> {
         }
         for list in 0..2 {
             if !zero && refs[list] >= 0 {
-                mvps[list] = Self::mvp_from(abcs[list], refs[list], 0, 0);
+                mvps[list] = Self::mvp_from(abcs[list], refs[list], None, 0);
             }
         }
-        let v = (refs, mvps, zero);
+        let v = SpatialMotion {
+            prediction: MbMotion {
+                ref_idx: refs,
+                vectors: mvps,
+            },
+            zero,
+        };
         self.spatial_cache = Some(v);
         v
     }
@@ -428,7 +497,14 @@ impl SliceDecoder<'_> {
     /// indices stored once and colZeroFlag gathered as a 4x4-block mask. The MB's motion must
     /// have been reset (refIdx -1, zero vectors).
     fn direct_spatial_mb(&mut self) -> Result<(), SliceError> {
-        let (refs, mvps, zero) = self.spatial_refs();
+        let SpatialMotion {
+            prediction:
+                MbMotion {
+                    ref_idx: refs,
+                    vectors: mvps,
+                },
+            zero,
+        } = self.spatial_refs();
         let cur = self.cur;
         for list in 0..2 {
             let id = if refs[list] >= 0 {
@@ -437,11 +513,14 @@ impl SliceDecoder<'_> {
                 -1
             };
             let m = &mut self.pic.motion;
-            m.ref_idx[list][cur * 4..cur * 4 + 4].fill(refs[list] as i8);
-            m.ref_id[list][cur * 4..cur * 4 + 4].fill(id);
+            m.ref_idx[list][cur * 4..cur * 4 + 4].fill(RefIndex::from_signed(refs[list]));
+            m.ref_id[list][cur * 4..cur * 4 + 4].fill(RefIdentity::from_signed(id));
         }
         if zero || (refs[0] < 0 && refs[1] < 0) {
-            self.mb_motion = Some((refs, [[0, 0]; 2]));
+            self.mb_motion = Some(MbMotion {
+                ref_idx: refs,
+                vectors: [[0, 0]; 2],
+            });
             return Ok(()); // all motion vectors are zero
         }
         let col = self
@@ -464,36 +543,33 @@ impl SliceDecoder<'_> {
             if cur >= motion.mbs {
                 return Err(SliceError::Invalid("co-located macroblock out of range"));
             }
-            if motion.mb_flags[cur] & MBF_INTRA == 0 {
+            if !motion.mb_flags[cur].is_intra() {
                 for (i, b4) in [0usize, 3, 12, 15].into_iter().enumerate() {
                     let b8 = cur * 4 + i;
-                    let (l, r) = if motion.ref_idx[0][b8] >= 0 {
+                    let (l, r) = if !motion.ref_idx[0][b8].is_unused() {
                         (0, motion.ref_idx[0][b8])
                     } else {
                         (1, motion.ref_idx[1][b8])
                     };
                     let mv = motion.mv_at(l, cur, b4);
-                    if r == 0 && (-1..=1).contains(&mv[0]) && (-1..=1).contains(&mv[1]) {
+                    if r.signed() == 0 && (-1..=1).contains(&mv[0]) && (-1..=1).contains(&mv[1]) {
                         colz |= 0x33 << ((i >> 1) * 8 + (i & 1) * 2);
                     }
                 }
             }
         } else if col.short_term && (refs[0] == 0 || refs[1] == 0) {
-            let is_zero = |c: ([i32; 2], i32, i32, VertScale)| {
-                c.1 == 0 && (-1..=1).contains(&c.0[0]) && (-1..=1).contains(&c.0[1])
-            };
             if self.s.direct_8x8_inference {
                 // Corner 4x4 block of each 8x8 decides the whole 8x8.
                 for i in 0..4i32 {
                     let (x0, y0) = ((i & 1) * 8, (i >> 1) * 8);
-                    if is_zero(self.colocated(x0 * 3 / 2, y0 * 3 / 2)?) {
+                    if self.colocated(x0 * 3 / 2, y0 * 3 / 2)?.is_zero_prediction() {
                         colz |= 0x33 << ((y0 / 4) * 4 + x0 / 4);
                     }
                 }
             } else {
                 for b in 0..16i32 {
                     let (x, y) = ((b % 4) * 4, (b / 4) * 4);
-                    if is_zero(self.colocated(x, y)?) {
+                    if self.colocated(x, y)?.is_zero_prediction() {
                         colz |= 1 << b;
                     }
                 }
@@ -508,7 +584,10 @@ impl SliceDecoder<'_> {
                     clip_mv(mvps[l])
                 }
             };
-            self.mb_motion = Some((refs, [mv(0), mv(1)]));
+            self.mb_motion = Some(MbMotion {
+                ref_idx: refs,
+                vectors: [mv(0), mv(1)],
+            });
         }
         for list in 0..2 {
             let r = refs[list];
@@ -527,7 +606,14 @@ impl SliceDecoder<'_> {
 
     #[inline(never)]
     fn direct_spatial(&mut self, i: usize) -> Result<(), SliceError> {
-        let (refs, mvps, zero) = self.spatial_refs();
+        let SpatialMotion {
+            prediction:
+                MbMotion {
+                    ref_idx: refs,
+                    vectors: mvps,
+                },
+            zero,
+        } = self.spatial_refs();
         let x0 = (i as i32 & 1) * 8;
         let y0 = (i as i32 >> 1) * 8;
         for list in 0..2 {
@@ -549,11 +635,8 @@ impl SliceDecoder<'_> {
             } else {
                 (x, y)
             };
-            let (mv_col, ref_col, _, _) = self.colocated(cx, cy)?;
-            let col_zero = l1_short
-                && ref_col == 0
-                && (-1..=1).contains(&mv_col[0])
-                && (-1..=1).contains(&mv_col[1]);
+            let col = self.colocated(cx, cy)?;
+            let col_zero = l1_short && col.is_zero_prediction();
             for list in 0..2 {
                 let r = refs[list];
                 let mv = if zero || r < 0 || (r == 0 && col_zero) {
@@ -570,13 +653,9 @@ impl SliceDecoder<'_> {
     }
 
     /// Co-located 4x4 partition (8.4.1.2.1) for luma location (xCol, yCol) of the current MB.
-    /// Returns (mvCol, refIdxCol, refPicCol id, vertMvScale).
+    // Table 8-6 derives the colocated picture, block and motion scale together.
     #[inline(never)]
-    fn colocated(
-        &self,
-        xcol: i32,
-        ycol: i32,
-    ) -> Result<([i32; 2], i32, i32, VertScale), SliceError> {
+    fn colocated(&self, xcol: i32, ycol: i32) -> Result<Colocated, SliceError> {
         let col = self
             .s
             .col
@@ -584,31 +663,7 @@ impl SliceDecoder<'_> {
         let st = &self.refs.dpb[col.idx];
         if self.pic.structure == Structure::Frame && !self.pic.mbaff && st.coding == Coding::Frame {
             // FRM / FRM: co-located MB is CurrMbAddr, yM = yCol, One_To_One (Table 8-8).
-            let motion = &st.motion[0];
-            let mb_col = self.cur;
-            if mb_col >= motion.mbs {
-                return Err(SliceError::Invalid("co-located macroblock out of range"));
-            }
-            if motion.mb_flags[mb_col] & MBF_INTRA != 0 {
-                return Ok(([0, 0], -1, -1, VertScale::One));
-            }
-            let b4 = ((ycol / 4) * 4 + xcol / 4) as usize;
-            let b8 = mb_col * 4 + ((ycol / 8) * 2 + xcol / 8) as usize;
-            let (l, r) = if motion.ref_idx[0][b8] >= 0 {
-                (0, motion.ref_idx[0][b8])
-            } else {
-                (1, motion.ref_idx[1][b8])
-            };
-            if r < 0 {
-                return Ok(([0, 0], -1, -1, VertScale::One));
-            }
-            let mv = motion.mv_at(l, mb_col, b4);
-            return Ok((
-                [mv[0] as i32, mv[1] as i32],
-                r as i32,
-                motion.ref_id[l][b8],
-                VertScale::One,
-            ));
+            return Colocated::read(&st.motion[0], self.cur, xcol, ycol, VertScale::One);
         }
         let cur = self.cur;
         let w = self.pic.w.get();
@@ -616,13 +671,8 @@ impl SliceDecoder<'_> {
         let cur_poc = self.pic.pic_poc();
         // Select colPic motion, mbAddrCol, yM, vertMvScale (Tables 8-6, 8-8).
         let (motion, mb_col, ym, vs): (&Motion, usize, i32, VertScale);
-        let top_closer = {
-            let t = (st.poc[0] - cur_poc).abs();
-            let b = (st.poc[1] - cur_poc).abs();
-            t < b
-        };
-        if self.pic.structure.is_field() {
-            // Current is a field.
+        let top_closer = top_field_is_closer(st.poc, cur_poc);
+        if let Some(field) = self.pic.structure.field() {
             match st.coding {
                 Coding::Fields => {
                     motion = &st.motion[usize::from(col.parity == Structure::Bottom)];
@@ -639,12 +689,18 @@ impl SliceDecoder<'_> {
                 Coding::Mbaff => {
                     motion = &st.motion[0];
                     let x = 2 * cur;
-                    if motion.mb_flags.get(x).copied().unwrap_or(0) & MBF_FIELD == 0 {
+                    if !motion
+                        .mb_flags
+                        .get(x)
+                        .copied()
+                        .unwrap_or_default()
+                        .is_field()
+                    {
                         mb_col = 2 * cur + (ycol as usize / 8);
                         ym = (2 * ycol) % 16;
                         vs = VertScale::FrmToFld;
                     } else {
-                        mb_col = 2 * cur + self.pic.structure.index();
+                        mb_col = 2 * cur + field.index();
                         ym = ycol;
                         vs = VertScale::One;
                     }
@@ -677,7 +733,12 @@ impl SliceDecoder<'_> {
                 }
             } else {
                 motion = &st.motion[0];
-                let x_field = motion.mb_flags.get(cur).copied().unwrap_or(0) & MBF_FIELD != 0;
+                let x_field = motion
+                    .mb_flags
+                    .get(cur)
+                    .copied()
+                    .unwrap_or_default()
+                    .is_field();
                 if !cur_field {
                     if !x_field {
                         mb_col = cur;
@@ -699,29 +760,7 @@ impl SliceDecoder<'_> {
                 }
             }
         }
-        if mb_col >= motion.mbs {
-            return Err(SliceError::Invalid("co-located macroblock out of range"));
-        }
-        if motion.mb_flags[mb_col] & MBF_INTRA != 0 {
-            return Ok(([0, 0], -1, -1, vs));
-        }
-        let b4 = ((ym / 4) * 4 + xcol / 4) as usize;
-        let b8 = mb_col * 4 + ((ym / 8) * 2 + xcol / 8) as usize;
-        let (l, r) = if motion.ref_idx[0][b8] >= 0 {
-            (0, motion.ref_idx[0][b8])
-        } else {
-            (1, motion.ref_idx[1][b8])
-        };
-        if r < 0 {
-            return Ok(([0, 0], -1, -1, vs));
-        }
-        let mv = motion.mv_at(l, mb_col, b4);
-        Ok((
-            [mv[0] as i32, mv[1] as i32],
-            r as i32,
-            motion.ref_id[l][b8],
-            vs,
-        ))
+        Colocated::read(motion, mb_col, xcol, ym, vs)
     }
 
     #[inline(never)]
@@ -743,13 +782,18 @@ impl SliceDecoder<'_> {
             } else {
                 (x, y)
             };
-            let (mut mv_col, ref_col, ref_col_id, vs) = self.colocated(cx, cy)?;
-            let ref0 = if ref_col < 0 {
+            let Colocated {
+                vector: mut mv_col,
+                ref_idx,
+                ref_id,
+                scale,
+            } = self.colocated(cx, cy)?;
+            let ref0 = if ref_idx < 0 {
                 0
             } else {
-                self.map_col_to_list0(ref_col_id, vs)?
+                self.map_col_to_list0(ref_id, scale)?
             };
-            match vs {
+            match scale {
                 VertScale::FrmToFld => mv_col[1] /= 2,
                 VertScale::FldToFrm => mv_col[1] *= 2,
                 VertScale::One => {}
@@ -760,10 +804,10 @@ impl SliceDecoder<'_> {
             let p1 = self
                 .ref_pic(1, 0)
                 .ok_or(SliceError::Invalid("direct ref_idx_l1"))?;
-            let (mv0, mv1) = if p0.long || p1.poc - p0.poc == 0 {
+            let (mv0, mv1) = if p0.long || p1.poc == p0.poc {
                 (mv_col, [0, 0])
             } else {
-                let dsf = dist_scale_factor(self.cur_poc() - p0.poc, p1.poc - p0.poc);
+                let dsf = dist_scale_factor(self.cur_poc(), p0.poc, p1.poc);
                 let m0 = [(dsf * mv_col[0] + 128) >> 8, (dsf * mv_col[1] + 128) >> 8];
                 (m0, [m0[0] - mv_col[0], m0[1] - mv_col[1]])
             };
@@ -785,15 +829,15 @@ impl SliceDecoder<'_> {
         let st_code = id & 3;
         let field_pic = self.pic.structure.is_field();
         let cur_field_mb = self.pic.mbaff && self.pic.mbs[self.cur].field;
-        let find = |pred: &dyn Fn(&RefPic) -> bool| -> Option<i32> {
-            l0.iter().position(pred).map(|p| p as i32)
-        };
+        fn find(list: &[RefPic], pred: impl Fn(&RefPic) -> bool) -> Option<i32> {
+            list.iter().position(pred).map(|p| p as i32)
+        }
         let uid_of = |p: &RefPic| self.refs.dpb[p.idx].uid as i32;
         let res = match vs {
             VertScale::One => {
                 if !field_pic && cur_field_mb {
                     // refPicCol is a field; find the frame containing it.
-                    find(&|p: &RefPic| uid_of(p) == uid).map(|f| {
+                    find(l0, |p: &RefPic| uid_of(p) == uid).map(|f| {
                         let cur_par = 1 + (self.cur & 1) as i32;
                         if st_code == cur_par {
                             f << 1
@@ -802,18 +846,18 @@ impl SliceDecoder<'_> {
                         }
                     })
                 } else {
-                    find(&|p: &RefPic| p.id == id)
+                    find(l0, |p: &RefPic| p.id == id)
                 }
             }
             VertScale::FrmToFld => {
                 if !field_pic {
-                    find(&|p: &RefPic| uid_of(p) == uid).map(|f| f << 1)
+                    find(l0, |p: &RefPic| uid_of(p) == uid).map(|f| f << 1)
                 } else {
                     let want = ref_id(uid as u32, self.pic.structure);
-                    find(&|p: &RefPic| p.id == want)
+                    find(l0, |p: &RefPic| p.id == want)
                 }
             }
-            VertScale::FldToFrm => find(&|p: &RefPic| uid_of(p) == uid),
+            VertScale::FldToFrm => find(l0, |p: &RefPic| uid_of(p) == uid),
         };
         res.ok_or(SliceError::Invalid(
             "temporal direct: co-located reference not in RefPicList0",
@@ -824,9 +868,11 @@ impl SliceDecoder<'_> {
 
     #[inline(never)]
     fn motion_compensate(&mut self, direct8: u8) -> Result<(), SliceError> {
-        if let (Some((r, mv)), false) = (self.mb_motion.take(), self.self_ref_possible) {
+        if let (Some(MbMotion { ref_idx, vectors }), false) =
+            (self.mb_motion.take(), self.self_ref_possible)
+        {
             // One 16x16 prediction block with motion known from its derivation.
-            let p = self.make_part(0, 0, 16, 16, r, mv)?;
+            let p = self.make_part(0, 0, 16, 16, ref_idx, vectors)?;
             let refs = self.refs;
             for rp in p.refs.iter().flatten() {
                 if refs.dpb[rp.idx].buf.is_none() {
@@ -859,7 +905,7 @@ impl SliceDecoder<'_> {
             (0..2).all(|l| {
                 let r = &m.ref_idx[l][cur * 4..cur * 4 + 4];
                 let mv = &m.mv[l][cur * 16..cur * 16 + 16];
-                r.iter().all(|&x| x == r[0]) && (r[0] < 0 || mv.iter().all(|&v| v == mv[0]))
+                r.iter().all(|&x| x == r[0]) && (r[0].is_unused() || mv.iter().all(|&v| v == mv[0]))
             })
         };
         let kind = if uniform { Kind::P16x16 } else { kind };
@@ -882,20 +928,17 @@ impl SliceDecoder<'_> {
                 for i in 0..4 {
                     let x0 = (i as i32 & 1) * 8;
                     let y0 = (i as i32 >> 1) * 8;
-                    let shape = if direct8 & (1 << i) != 0 {
-                        if self.s.direct_8x8_inference { 0 } else { 3 }
-                    } else if kind == Kind::B8x8 {
-                        B_SUB_TYPES[self.mb.sub[i] as usize].0
-                    } else {
+                    let shape = if direct8 & (1 << i) == 0 {
                         self.mb.sub[i]
+                    } else if self.s.direct_8x8_inference {
+                        SubShape::Full
+                    } else {
+                        SubShape::Quarter
                     };
-                    for s in 0..SUB_PARTS[shape as usize] {
-                        parts[n] = match shape {
-                            0 => (x0, y0, 8, 8),
-                            1 => (x0, y0 + s as i32 * 4, 8, 4),
-                            2 => (x0 + s as i32 * 4, y0, 4, 8),
-                            _ => (x0 + (s as i32 & 1) * 4, y0 + (s as i32 >> 1) * 4, 4, 4),
-                        };
+                    let (w, h) = shape.dimensions();
+                    for sub in 0..shape.count() {
+                        let (x, y) = shape.offset(sub);
+                        parts[n] = (x0 + x, y0 + y, w, h);
                         n += 1;
                     }
                 }
@@ -926,58 +969,67 @@ impl SliceDecoder<'_> {
                 );
             }
         } else {
-            // A reference may be the first field of the current frame: predict into a scratch MB.
-            let mut pm = [PartMv::default(); 16];
-            for k in 0..n {
-                let (x, y, w, h) = parts[k];
-                pm[k] = self.part_motion(x, y, w, h)?;
-                for r in pm[k].refs.iter().flatten() {
-                    if Some(r.idx) != self.pic.first_field && self.refs.dpb[r.idx].buf.is_none() {
-                        return Err(SliceError::Invalid("reference picture missing"));
+            self.predict_from_first_field(&parts[..n], field_dbl)?;
+        }
+        Ok(())
+    }
+
+    /// Predict into scratch when the input can include the current frame's first field.
+    #[inline(never)]
+    fn predict_from_first_field(
+        &mut self,
+        parts: &[(i32, i32, i32, i32)],
+        field_dbl: bool,
+    ) -> Result<(), SliceError> {
+        let mut pm = [PartMv::default(); 16];
+        for (&(x, y, w, h), part) in parts.iter().zip(&mut pm) {
+            *part = self.part_motion(x, y, w, h)?;
+            for r in part.refs.iter().flatten() {
+                if Some(r.idx) != self.pic.first_field && self.refs.dpb[r.idx].buf.is_none() {
+                    return Err(SliceError::Invalid("reference picture missing"));
+                }
+            }
+        }
+        let g = self.geom;
+        let lctx = McCtx {
+            s: self.s,
+            g: MbGeom {
+                off_y: 0,
+                stride_y: 16,
+                off_c: 0,
+                stride_c: 8,
+                ..g
+            },
+            field_dbl,
+        };
+        let refs = self.refs;
+        let first_field = self.pic.first_field;
+        let cur_buf = &self.pic.buf;
+        for p in &pm[..parts.len()] {
+            mc_part(
+                &lctx,
+                |i| {
+                    if Some(i) == first_field {
+                        cur_buf
+                    } else {
+                        refs.samples(i)
                     }
-                }
-            }
-            let g = self.geom;
-            let lctx = McCtx {
-                s: self.s,
-                g: MbGeom {
-                    off_y: 0,
-                    stride_y: 16,
-                    off_c: 0,
-                    stride_c: 8,
-                    ..g
                 },
-                field_dbl,
-            };
-            let refs = self.refs;
-            let first_field = self.pic.first_field;
-            let cur_buf = &self.pic.buf;
-            for p in &pm[..n] {
-                mc_part(
-                    &lctx,
-                    |i| {
-                        if Some(i) == first_field {
-                            cur_buf
-                        } else {
-                            refs.samples(i)
-                        }
-                    },
-                    p,
-                    &mut *self.mb_out,
-                    &mut self.mc_tmp,
-                );
-            }
-            let (buf, out) = (&mut self.pic.buf, &*self.mb_out);
-            for yy in 0..16 {
-                let o = g.off_y + yy * g.stride_y;
-                buf.y[o..o + 16].copy_from_slice(&out.y[yy * 16..yy * 16 + 16]);
-            }
-            if self.s.chroma {
-                for yy in 0..8 {
-                    let o = g.off_c + yy * g.stride_c;
-                    buf.cb[o..o + 8].copy_from_slice(&out.cb[yy * 8..yy * 8 + 8]);
-                    buf.cr[o..o + 8].copy_from_slice(&out.cr[yy * 8..yy * 8 + 8]);
-                }
+                p,
+                &mut *self.mb_out,
+                &mut self.mc_tmp,
+            );
+        }
+        let (buf, out) = (&mut self.pic.buf, &*self.mb_out);
+        for yy in 0..16 {
+            let o = g.off_y + yy * g.stride_y;
+            buf.planes[0].data[o..o + 16].copy_from_slice(&out.y[yy * 16..yy * 16 + 16]);
+        }
+        if self.s.chroma {
+            for yy in 0..8 {
+                let o = g.off_c + yy * g.stride_c;
+                buf.planes[1].data[o..o + 8].copy_from_slice(&out.cb[yy * 8..yy * 8 + 8]);
+                buf.planes[2].data[o..o + 8].copy_from_slice(&out.cr[yy * 8..yy * 8 + 8]);
             }
         }
         Ok(())
@@ -989,7 +1041,7 @@ impl SliceDecoder<'_> {
         let b8 = ((y / 8) * 2 + x / 8) as usize;
         let b4 = ((y / 4) * 4 + x / 4) as usize;
         let m = &self.pic.motion;
-        let r = [0, 1].map(|l| m.ref_idx[l][cur * 4 + b8] as i32);
+        let r = [0, 1].map(|l| m.ref_idx[l][cur * 4 + b8].signed());
         let mv = [0, 1].map(|l| {
             let v = m.mv[l][cur * 16 + b4];
             [v[0] as i32, v[1] as i32]
@@ -1039,10 +1091,10 @@ impl SliceDecoder<'_> {
 
     /// Implicit bi-predictive weights (8.4.2.3.1, equations 8-275 .. 8-280).
     fn implicit_weights(&self, p0: &RefPic, p1: &RefPic) -> (i32, i32) {
-        if p1.poc - p0.poc == 0 || p0.long || p1.long {
+        if p1.poc == p0.poc || p0.long || p1.long {
             return (32, 32);
         }
-        let dsf = dist_scale_factor(self.cur_poc() - p0.poc, p1.poc - p0.poc);
+        let dsf = dist_scale_factor(self.cur_poc(), p0.poc, p1.poc);
         if (dsf >> 2) < -64 || (dsf >> 2) > 128 {
             return (32, 32);
         }
@@ -1066,13 +1118,22 @@ const TX: [i32; 256] = {
     tx
 };
 
-/// DistScaleFactor (8.4.1.2.3, 8.4.2.3.1) for the POC distances tb and td, td != 0, both
-/// clipped to -128..=127.
+/// DistScaleFactor (8.4.1.2.3, 8.4.2.3.1) of the current picture between two references of
+/// different picture order counts. The differences wrap, as a conforming stream keeps them
+/// within 16 bits, and are clipped to -128..=127.
 #[inline]
-fn dist_scale_factor(tb: i32, td: i32) -> i32 {
-    let (tb, td) = (tb.clamp(-128, 127), td.clamp(-128, 127));
+fn dist_scale_factor(cur_poc: i32, poc0: i32, poc1: i32) -> i32 {
+    let tb = cur_poc.wrapping_sub(poc0).clamp(-128, 127);
+    let td = poc1.wrapping_sub(poc0).clamp(-128, 127);
     let tx = TX[(td + 128) as usize];
     ((tb * tx + 32) >> 6).clamp(-1024, 1023)
+}
+
+/// Whether the top field of a frame with field order counts `poc` is nearer in output order to
+/// the picture at `cur_poc` than its bottom field is (8.4.1.2.1).
+fn top_field_is_closer(poc: [i32; 2], cur_poc: i32) -> bool {
+    let distance = |field: i32| field.wrapping_sub(cur_poc).unsigned_abs();
+    distance(poc[0]) < distance(poc[1])
 }
 
 /// Motion of one prediction block.
@@ -1092,7 +1153,7 @@ struct PartMv {
 // repr(C) in the measured field order: the macroblock functions load neighbouring fields together.
 #[repr(C)]
 struct McCtx<'s> {
-    s: &'s SliceCtx,
+    s: &'s SliceCtx<'s>,
     /// Destination geometry (picture position via mbx / y_pic, write offsets via off_* / stride_*).
     g: MbGeom,
     field_dbl: bool,
@@ -1123,15 +1184,15 @@ trait McOut {
 impl McOut for FrameBuf {
     #[inline(always)]
     fn y(&mut self) -> &mut [u8] {
-        &mut self.y
+        &mut self.planes[0].data
     }
     #[inline(always)]
     fn cb(&mut self) -> &mut [u8] {
-        &mut self.cb
+        &mut self.planes[1].data
     }
     #[inline(always)]
     fn cr(&mut self) -> &mut [u8] {
-        &mut self.cr
+        &mut self.planes[2].data
     }
 }
 
@@ -1187,6 +1248,16 @@ struct ListPos<'r> {
     parity: Structure,
 }
 
+impl<'r> ListPos<'r> {
+    /// Reference plane `k` (0 luma, 1 Cb, 2 Cr) as this list's frame or field reads it.
+    #[inline(always)]
+    fn plane(&self, k: usize) -> PlaneRef<'r> {
+        let fb = self.fb;
+        let size = &fb.planes[k.min(1)];
+        PlaneRef::new(&fb.planes[k].data, size.width, size.height, self.parity)
+    }
+}
+
 fn list_pos<'r>(g: &MbGeom, p: &PartMv, list: usize, rp: &RefPic, fb: &'r FrameBuf) -> ListPos<'r> {
     let [mvx, mvy] = p.mv[list];
     let xa = (g.mbx * 16) as i32 + p.x;
@@ -1214,12 +1285,12 @@ fn list_pos<'r>(g: &MbGeom, p: &PartMv, list: usize, rp: &RefPic, fb: &'r FrameB
     }
 }
 
+// Packed reference rows use the coded width: loading the separate stride adds 0.049280% instructions on 1080p AVC.
 /// Luma prediction samples of one list as (samples, stride): a window of the reference plane
 /// at a full-sample position inside it, else interpolated into `tmp` (stride 16).
 #[inline]
 fn luma_src<'a>(lp: &ListPos<'a>, w: usize, h: usize, tmp: &'a mut [u8; 256]) -> (&'a [u8], usize) {
-    let fb = lp.fb;
-    let r = PlaneRef::new(&fb.y, fb.width, fb.height, lp.parity);
+    let r = lp.plane(0);
     if lp.fx == 0
         && lp.fy == 0
         && lp.xi >= 0
@@ -1243,9 +1314,7 @@ fn chroma_src<'a>(
     h: usize,
     tmp: &'a mut [u8; 64],
 ) -> (&'a [u8], usize) {
-    let fb = lp.fb;
-    let plane: &'a [u8] = if k == 0 { &fb.cb } else { &fb.cr };
-    let r = PlaneRef::new(plane, fb.cwidth, fb.cheight, lp.parity);
+    let r = lp.plane(1 + k);
     if lp.cfx == 0
         && lp.cfy == 0
         && lp.xc >= 0
@@ -1264,22 +1333,38 @@ fn chroma_src<'a>(
 /// (stride 16).
 #[inline]
 fn luma_scratch(lp: &ListPos<'_>, w: usize, h: usize, tmp: &mut [u8; 256]) {
-    let fb = lp.fb;
-    let r = PlaneRef::new(&fb.y, fb.width, fb.height, lp.parity);
-    luma_mc(&r, lp.xi, lp.yi, lp.fx, lp.fy, w, h, &mut tmp[..], 16);
+    luma_mc(
+        &lp.plane(0),
+        lp.xi,
+        lp.yi,
+        lp.fx,
+        lp.fy,
+        w,
+        h,
+        &mut tmp[..],
+        16,
+    );
 }
 
 /// Chroma prediction of one list for plane `k`, packed (stride `w`) into `tmp`.
 #[inline]
 fn chroma_packed(lp: &ListPos<'_>, k: usize, w: usize, h: usize, tmp: &mut [u8; 64]) {
-    let fb = lp.fb;
-    let plane = if k == 0 { &fb.cb } else { &fb.cr };
-    let r = PlaneRef::new(plane, fb.cwidth, fb.cheight, lp.parity);
-    chroma_mc(&r, lp.xc, lp.yc, lp.cfx, lp.cfy, w, h, &mut tmp[..], w);
+    chroma_mc(
+        &lp.plane(1 + k),
+        lp.xc,
+        lp.yc,
+        lp.cfx,
+        lp.cfy,
+        w,
+        h,
+        &mut tmp[..],
+        w,
+    );
 }
 
 /// Motion-compensated prediction of one block (8.4.2.2) with weighted sample prediction
 /// (8.4.2.3), written into `out` at the geometry's offsets.
+/// Each list combination selects its weights once for both luma and chroma.
 #[inline]
 fn mc_part<'r, F: Fn(usize) -> &'r FrameBuf, O: McOut>(
     c: &McCtx<'_>,
@@ -1357,17 +1442,11 @@ fn mc_part<'r, F: Fn(usize) -> &'r FrameBuf, O: McOut>(
         }
         return;
     }
-    #[expect(
-        clippy::bool_to_int_with_if,
-        reason = "integer conversion combined with the map_or rewrite added 0.147% instructions"
-    )]
-    let list = if p.refs[0].is_some() { 0 } else { 1 };
+    let list = usize::from(p.refs[0].is_none());
     let Some(rp) = &p.refs[list] else { return };
     let lp = list_pos(&g, p, list, rp, refbuf(rp.idx));
-    let fb = lp.fb;
-    let ry = PlaneRef::new(&fb.y, fb.width, fb.height, lp.parity);
     luma_mc(
-        &ry,
+        &lp.plane(0),
         lp.xi,
         lp.yi,
         lp.fx,
@@ -1378,10 +1457,8 @@ fn mc_part<'r, F: Fn(usize) -> &'r FrameBuf, O: McOut>(
         sy,
     );
     if chroma {
-        let rcb = PlaneRef::new(&fb.cb, fb.cwidth, fb.cheight, lp.parity);
-        let rcr = PlaneRef::new(&fb.cr, fb.cwidth, fb.cheight, lp.parity);
         chroma_mc(
-            &rcb,
+            &lp.plane(1),
             lp.xc,
             lp.yc,
             lp.cfx,
@@ -1392,7 +1469,7 @@ fn mc_part<'r, F: Fn(usize) -> &'r FrameBuf, O: McOut>(
             sc,
         );
         chroma_mc(
-            &rcr,
+            &lp.plane(2),
             lp.xc,
             lp.yc,
             lp.cfx,
@@ -1450,8 +1527,16 @@ mod tests {
                 let (b, d) = (i32::clamp(tb, -128, 127), i32::clamp(td, -128, 127));
                 let tx = (16384 + (d / 2).abs()) / d;
                 let want = ((b * tx + 32) >> 6).clamp(-1024, 1023);
-                assert_eq!(dist_scale_factor(tb, td), want, "{tb} {td}");
+                assert_eq!(dist_scale_factor(tb, 0, td), want, "{tb} {td}");
             }
         }
+    }
+
+    #[test]
+    fn picture_order_count_differences_wrap() {
+        assert_eq!(dist_scale_factor(i32::MAX, i32::MIN, 0), 2);
+        assert_eq!(dist_scale_factor(i32::MIN, i32::MAX, i32::MIN), 256);
+        assert!(top_field_is_closer([i32::MIN, 0], i32::MAX));
+        assert!(!top_field_is_closer([0, i32::MAX], i32::MIN));
     }
 }

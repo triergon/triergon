@@ -24,11 +24,13 @@
 //! first packet starts after it (`landing_check`); in a chained file that is the track
 //! at the case track's position in the link the reader sought.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::ffprobe::{self, Ratio};
 use crate::json::{self, Value};
 use crate::process::{Stop, run_text};
 use crate::{python, sha256};
@@ -253,24 +255,8 @@ struct Scope {
     reference: Relation,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct Disposition {
-    id: String,
-    /// The disposition covers a difference any of its scopes covers.
-    scopes: Vec<Scope>,
-}
-
-/// The reviewed differences of one case and view.
-#[derive(Clone, Debug, PartialEq)]
-struct Reviewed {
-    sha256: String,
-    name: String,
-    view: View,
-    dispositions: Vec<String>,
-    difference_sha256: String,
-    /// Each difference with the disposition it was reviewed under.
-    attributed: Vec<String>,
-}
+type Disposition = NamedDisposition<Scope>;
+type Reviewed = ReviewedCase<View>;
 
 /// `harness/codecs/reader-rules.json` and `harness/codecs/reader-differences.json`.
 #[derive(Clone, Debug, PartialEq)]
@@ -280,7 +266,7 @@ pub struct Rules {
     reviewed: Vec<Reviewed>,
 }
 
-fn text_list(value: Option<&Value>) -> Option<Vec<String>> {
+pub(super) fn text_list(value: Option<&Value>) -> Option<Vec<String>> {
     value?
         .as_array()?
         .iter()
@@ -323,21 +309,8 @@ fn scope(value: &Value, id: &str) -> Result<Scope, String> {
         .iter()
         .map(|v| View::parse(v).ok_or_else(|| format!("{id}: unknown view {v}")))
         .collect::<Result<Vec<_>, String>>()?;
-    let fields = text_list(value.get("fields"))
-        .filter(|f| !f.is_empty())
-        .ok_or_else(|| format!("{id}: scope.fields"))?;
-    if let Some(field) = fields
-        .iter()
-        .find(|f| field_index(f).is_none() && !OTHER.contains(&f.as_str()))
-    {
-        return Err(format!("{id}: unknown field {field}"));
-    }
-    let packets = value
-        .get("packets")
-        .and_then(Value::as_str)
-        .and_then(Packets::parse)
-        .ok_or_else(|| format!("{id}: scope.packets"))?;
-    let reference = match value.get("reference").and_then(Value::as_str) {
+    let (fields, packets) = scope_fields(value, id, &FIELDS, &OTHER, Packets::parse)?;
+    let reference = match json::string_field(value, "reference") {
         None | Some("any") => Relation::Any,
         Some("absent") => Relation::ReferenceAbsent,
         Some("candidate-plus-2^32") => Relation::Unsigned32,
@@ -355,17 +328,171 @@ fn scope(value: &Value, id: &str) -> Result<Scope, String> {
     })
 }
 
+/// A named disposition covers a difference that matches any of its scopes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct NamedDisposition<Scope> {
+    pub id: String,
+    pub scopes: Vec<Scope>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ReviewedCase<View> {
+    pub name: String,
+    pub sha256: String,
+    pub view: View,
+    pub dispositions: Vec<String>,
+    pub pin: DifferencePin,
+}
+
+pub(super) fn load_rules<T>(
+    rules: &Path,
+    differences: &Path,
+    parse: impl FnOnce(&Value, &Value) -> Result<T, String>,
+) -> Result<T, String> {
+    parse(&json::read(rules)?, &json::read(differences)?)
+        .map_err(|error| format!("{} / {}: {error}", rules.display(), differences.display()))
+}
+
+pub(super) fn disposition_list<Scope>(
+    document: &Value,
+    scopes: impl Fn(&Value, &str) -> Result<Vec<Scope>, String>,
+    unique: bool,
+) -> Result<Vec<NamedDisposition<Scope>>, String> {
+    let mut dispositions = Vec::<NamedDisposition<Scope>>::new();
+    for item in document.list("dispositions")? {
+        let id = item.text("id")?;
+        if json::string_field(item, "reason").is_none_or(str::is_empty) {
+            return Err(format!("disposition {id} has no reason"));
+        }
+        let scopes = scopes(item, id)?;
+        if unique && dispositions.iter().any(|disposition| disposition.id == id) {
+            return Err(format!("disposition {id} is listed twice"));
+        }
+        dispositions.push(NamedDisposition {
+            id: id.to_owned(),
+            scopes,
+        });
+    }
+    Ok(dispositions)
+}
+
+pub(super) fn review_list<Scope, View>(
+    differences: &Value,
+    dispositions: &[NamedDisposition<Scope>],
+    view: impl Fn(&Value) -> Result<View, String>,
+    unique: bool,
+) -> Result<Vec<ReviewedCase<View>>, String> {
+    if json::string_field(differences, "schema") != Some(DIFFERENCES_SCHEMA) {
+        return Err(format!("differences schema is not {DIFFERENCES_SCHEMA}"));
+    }
+    let mut reviewed = Vec::<ReviewedCase<View>>::new();
+    for item in differences.list("cases")? {
+        let name = review_text(item, "name")?;
+        let view = view(item)?;
+        let listed = text_list(item.get("dispositions"))
+            .filter(|entries| !entries.is_empty())
+            .ok_or_else(|| format!("{name}: no dispositions"))?;
+        if let Some(id) = listed
+            .iter()
+            .find(|id| !dispositions.iter().any(|known| known.id == **id))
+        {
+            return Err(format!("{name}: unknown disposition {id}"));
+        }
+        let pin = DifferencePin::read(item, name)?;
+        if unique && reviewed.iter().any(|case| case.name == name) {
+            return Err(format!("{name} is reviewed twice"));
+        }
+        reviewed.push(ReviewedCase {
+            name: name.to_owned(),
+            sha256: review_text(item, "sha256")?.to_owned(),
+            view,
+            dispositions: listed,
+            pin,
+        });
+    }
+    Ok(reviewed)
+}
+
+fn review_text<'a>(item: &'a Value, key: &str) -> Result<&'a str, String> {
+    json::string_field(item, key).ok_or_else(|| format!("reviewed case without {key}"))
+}
+
+pub(super) fn scope_fields<Packets>(
+    value: &Value,
+    id: &str,
+    fields: &[&str],
+    other: &[&str],
+    parse_packets: impl Fn(&str) -> Option<Packets>,
+) -> Result<(Vec<String>, Packets), String> {
+    let selected = text_list(value.get("fields"))
+        .filter(|f| !f.is_empty())
+        .ok_or_else(|| format!("{id}: scope.fields"))?;
+    if let Some(field) = selected
+        .iter()
+        .find(|f| !fields.contains(&f.as_str()) && !other.contains(&f.as_str()))
+    {
+        return Err(format!("{id}: unknown field {field}"));
+    }
+    let packets = json::string_field(value, "packets")
+        .and_then(parse_packets)
+        .ok_or_else(|| format!("{id}: scope.packets"))?;
+    Ok((selected, packets))
+}
+
 /// The canonical text a difference list is hashed by: its rows without dispositions.
 pub(super) fn list_sha256(rows: &[Value]) -> String {
     sha256::hex(json::canonical(&Value::Array(rows.to_vec())).as_bytes())
+}
+
+/// Pins the ordered difference rows and the ordered dispositions chosen for them.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DifferencePin {
+    count: usize,
+    pub(super) difference_sha256: String,
+    attribution_sha256: String,
+}
+
+impl DifferencePin {
+    pub(super) fn read(item: &Value, name: &str) -> Result<Self, String> {
+        use crate::harness::validation::hash;
+
+        let digest = hash(item, "difference_sha256")?.to_owned();
+        if item.get("differences").is_some() {
+            return Err(format!(
+                "{name}: reviewed differences require a count and digests"
+            ));
+        }
+        let count = item
+            .get("difference_count")
+            .and_then(python::int)
+            .and_then(|count| usize::try_from(count).ok())
+            .filter(|count| *count != 0)
+            .ok_or_else(|| format!("{name}: invalid difference count"))?;
+        Ok(Self {
+            count,
+            difference_sha256: digest,
+            attribution_sha256: hash(item, "attribution_sha256")?.to_owned(),
+        })
+    }
+
+    pub(super) fn matches(&self, digest: &str, count: usize) -> bool {
+        self.count == count && self.difference_sha256 == digest
+    }
+
+    pub(super) fn matches_attribution(&self, found: &[Option<String>]) -> bool {
+        self.attribution_sha256 == attribution_sha256(found.iter().flatten())
+    }
+}
+
+fn attribution_sha256(data: impl IntoIterator<Item = impl Into<String>>) -> String {
+    sha256::hex(json::canonical(&Value::strings(data)).as_bytes())
 }
 
 impl Rules {
     pub fn load(root: &Path) -> Result<Rules, String> {
         let rules = root.join(RULES);
         let differences = root.join(DIFFERENCES);
-        Rules::parse(&json::read(&rules)?, &json::read(&differences)?)
-            .map_err(|e| format!("{} / {}: {e}", rules.display(), differences.display()))
+        load_rules(&rules, &differences, Self::parse)
     }
 
     fn parse(document: &Value, differences: &Value) -> Result<Rules, String> {
@@ -375,14 +502,12 @@ impl Rules {
         let formats = formats
             .iter()
             .map(|(name, rules)| {
-                let streams = match rules.get("streams").and_then(Value::as_str) {
+                let streams = match json::string_field(rules, "streams") {
                     Some("position-in-link") => Streams::PositionInLink,
                     Some("first-audio") => Streams::FirstAudio,
                     _ => return Err(format!("formats.{name}.streams")),
                 };
-                let align_by = rules
-                    .get("align_by")
-                    .and_then(Value::as_str)
+                let align_by = json::string_field(rules, "align_by")
                     .and_then(field_index)
                     .ok_or_else(|| format!("formats.{name}.align_by"))?;
                 let views = rules
@@ -420,96 +545,27 @@ impl Rules {
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut dispositions = Vec::new();
-        for item in document
-            .get("dispositions")
-            .and_then(Value::as_array)
-            .ok_or("no dispositions")?
-        {
-            let id = item
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or("disposition id")?;
-            if item
-                .get("reason")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-            {
-                return Err(format!("disposition {id} has no reason"));
-            }
-            if item
-                .get("clause")
-                .and_then(Value::as_str)
-                .is_none_or(|clause| clause.trim().is_empty() || clause.contains('\n'))
-            {
-                return Err(format!("disposition {id} needs a one-line clause"));
-            }
-            dispositions.push(Disposition {
-                id: id.to_owned(),
-                scopes: scopes(item.get("scope"), id)?,
-            });
-        }
-        if differences.get("schema").and_then(Value::as_str) != Some(DIFFERENCES_SCHEMA) {
-            return Err(format!("differences schema is not {DIFFERENCES_SCHEMA}"));
-        }
-        let mut reviewed = Vec::new();
-        for item in differences
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("no reviewed cases")?
-        {
-            let field = |key: &str| {
-                item.get(key)
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("reviewed case without {key}"))
-            };
-            let (sha, name) = (field("sha256")?, field("name")?);
-            let view = View::parse(&field("view")?).ok_or("reviewed case with unknown view")?;
-            let listed = text_list(item.get("dispositions"))
-                .filter(|d| !d.is_empty())
-                .ok_or_else(|| format!("{name}: no dispositions"))?;
-            if let Some(id) = listed
-                .iter()
-                .find(|d| !dispositions.iter().any(|known| known.id == **d))
-            {
-                return Err(format!("{name}: unknown disposition {id}"));
-            }
-            let rows = item
-                .get("differences")
-                .and_then(Value::as_array)
-                .ok_or_else(|| format!("{name}: no differences"))?;
-            let mut plain = Vec::new();
-            let mut attributed = Vec::new();
-            for row in rows {
-                let cells = row
-                    .as_array()
-                    .filter(|c| c.len() == COLUMNS.len())
-                    .ok_or_else(|| format!("{name}: a difference is not {COLUMNS:?}"))?;
-                plain.push(Value::Array(cells[..COLUMNS.len() - 1].to_vec()));
-                attributed.push(
-                    cells[COLUMNS.len() - 1]
-                        .as_str()
-                        .ok_or_else(|| format!("{name}: a difference without disposition"))?
-                        .to_owned(),
-                );
-            }
-            let difference_sha256 = field("difference_sha256")?;
-            if list_sha256(&plain) != difference_sha256 {
-                return Err(format!(
-                    "{name} ({}): the differences do not hash to difference_sha256",
-                    view.name()
-                ));
-            }
-            reviewed.push(Reviewed {
-                sha256: sha,
-                name,
-                view,
-                dispositions: listed,
-                difference_sha256,
-                attributed,
-            });
-        }
+        let dispositions = disposition_list(
+            document,
+            |item, id| {
+                if json::string_field(item, "clause")
+                    .is_none_or(|clause| clause.trim().is_empty() || clause.contains('\n'))
+                {
+                    return Err(format!("disposition {id} needs a one-line clause"));
+                }
+                scopes(item.get("scope"), id)
+            },
+            false,
+        )?;
+        let reviewed = review_list(
+            differences,
+            &dispositions,
+            |item| {
+                View::parse(review_text(item, "view")?)
+                    .ok_or("reviewed case with unknown view".into())
+            },
+            false,
+        )?;
         Ok(Rules {
             formats,
             dispositions,
@@ -578,25 +634,16 @@ impl SeekCase {
     }
 
     fn parse(document: &Value) -> Result<Vec<SeekCase>, String> {
-        if document.get("schema").and_then(Value::as_str) != Some(SEEKS_SCHEMA) {
+        if json::string_field(document, "schema") != Some(SEEKS_SCHEMA) {
             return Err(format!("schema is not {SEEKS_SCHEMA}"));
         }
-        if document
-            .get("contract")
-            .and_then(Value::as_str)
-            .is_none_or(str::is_empty)
-        {
+        if json::string_field(document, "contract").is_none_or(str::is_empty) {
             return Err("no contract".into());
         }
         let mut cases: Vec<SeekCase> = Vec::new();
-        for case in document
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("no cases")?
-        {
+        for case in document.list("cases")? {
             let text = |key: &str| {
-                case.get(key)
-                    .and_then(Value::as_str)
+                json::string_field(case, key)
                     .map(str::to_owned)
                     .ok_or_else(|| format!("a case without {key}"))
             };
@@ -635,12 +682,9 @@ impl SeekCase {
                 .ok_or_else(|| format!("open seek {name}: no such case"))?;
             let expected = expected
                 .filter(|expected| {
-                    expected
-                        .get("difference_sha256")
-                        .and_then(Value::as_str)
-                        .is_some_and(|sha| {
-                            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        })
+                    json::string_field(expected, "difference_sha256").is_some_and(|sha| {
+                        sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
                 })
                 .ok_or_else(|| format!("open seek {name}: no pinned difference"))?;
             if case.open.is_some() {
@@ -655,13 +699,8 @@ impl SeekCase {
         };
         if let Some(open) = document.get("open_cases") {
             for row in open.as_array().ok_or("open_cases is not an array")? {
-                let name = row
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .ok_or("open seek without name")?;
-                let reason = row
-                    .get("reason")
-                    .and_then(Value::as_str)
+                let name = row.text("name")?;
+                let reason = json::string_field(row, "reason")
                     .filter(|reason| !reason.trim().is_empty())
                     .ok_or_else(|| format!("open seek {name}: missing reason"))?;
                 attach(name, reason, row.get("expected"), false)?;
@@ -690,8 +729,7 @@ impl SeekCase {
                     return Err("seek deviations apply to all gate targets".into());
                 }
                 let line = |key| {
-                    row.get(key)
-                        .and_then(Value::as_str)
+                    json::string_field(row, key)
                         .filter(|text| !text.trim().is_empty() && !text.contains('\n'))
                         .ok_or_else(|| format!("seek deviation needs a one-line {key}"))
                 };
@@ -705,10 +743,7 @@ impl SeekCase {
                 if row.get("compat").is_some() {
                     line("compat")?;
                 }
-                let ids = row
-                    .get("cases")
-                    .and_then(Value::as_array)
-                    .ok_or("missing seek case IDs")?;
+                let ids = row.list("cases")?;
                 let Some(expected @ Value::Object(observations)) = row.get("expected_by_case")
                 else {
                     return Err("missing seek deviation observations".into());
@@ -728,8 +763,6 @@ impl SeekCase {
 
 /// One packet's compared fields, `None` where absent.
 type Fields = [Option<i128>; 7];
-/// A time base as numerator and denominator.
-type Ratio = (i128, i128);
 
 const SIZE: usize = 0;
 const POSITION: usize = 1;
@@ -780,7 +813,7 @@ struct Reference {
     stderr: String,
 }
 
-fn entry<T>(streams: &mut Vec<(i128, Vec<T>)>, index: i128) -> &mut Vec<T> {
+pub(super) fn entry<T>(streams: &mut Vec<(i128, Vec<T>)>, index: i128) -> &mut Vec<T> {
     if let Some(at) = streams.iter().position(|(i, _)| *i == index) {
         return &mut streams[at].1;
     }
@@ -788,22 +821,17 @@ fn entry<T>(streams: &mut Vec<(i128, Vec<T>)>, index: i128) -> &mut Vec<T> {
     &mut streams.last_mut().expect("pushed").1
 }
 
-fn packets_of<T>(streams: &[(i128, Vec<T>)], index: i128) -> &[T] {
+pub(super) fn packets_of<T>(streams: &[(i128, Vec<T>)], index: i128) -> &[T] {
     streams
         .iter()
         .find(|(s, _)| *s == index)
         .map_or(&[], |(_, p)| p)
 }
 
-fn int(value: Option<&Value>) -> Option<i128> {
+pub(super) fn int(value: Option<&Value>) -> Option<i128> {
     value
         .filter(|v| !matches!(v, Value::Null))
         .and_then(python::int)
-}
-
-fn ratio(text: &str) -> Option<Ratio> {
-    let (n, d) = text.split_once('/')?;
-    Some((n.parse().ok()?, d.parse().ok()?)).filter(|&(n, d)| n > 0 && d > 0)
 }
 
 /// FFmpeg's packets of the `media` stream types, from `seek` seconds when given.
@@ -846,45 +874,26 @@ fn reference(
         error: (done.code != 0).then(|| python::tail(&done.stderr, 300)),
         ..Reference::default()
     };
-    for stream in document
-        .get("streams")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
-        let Some(index) = int(stream.get("index")) else {
-            continue;
-        };
-        if let Some(base) = stream
-            .get("time_base")
-            .and_then(Value::as_str)
-            .and_then(ratio)
-        {
-            reference.time_bases.push((index, base));
+    for stream in ffprobe::streams(&document) {
+        if let Some(base) = stream.time_base {
+            reference.time_bases.push((stream.index, base));
         }
         if stream
-            .get("codec_type")
-            .and_then(Value::as_str)
+            .codec_type
             .is_some_and(|kind| media.iter().any(|m| m == kind))
         {
-            reference.tracks.push(index);
+            reference.tracks.push(stream.index);
         } else {
-            reference.ignored.push(index);
+            reference.ignored.push(stream.index);
         }
     }
-    for packet in document
-        .get("packets")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for packet in ffprobe::packets(&document) {
         let index = int(packet.get("stream_index")).unwrap_or(0);
         if !reference.tracks.contains(&index) {
             reference.other_packets += 1;
             continue;
         }
-        let trims = packet
-            .get("side_data_list")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let trims = json::items(packet, "side_data_list")
             .iter()
             .find(|d| d.get("skip_samples").is_some() || d.get("discard_padding").is_some());
         let trim = |key: &str| int(trims.and_then(|d| d.get(key)));
@@ -1044,10 +1053,7 @@ fn parse_candidate(stdout: &str, rules: &FormatRules, audio: &[i128]) -> Result<
     let lines = python::splitlines(stdout);
     let (last, lines) = lines.split_last().ok_or("codec-worker printed nothing")?;
     let end = python::loads(last).ok_or("codec-worker: the last line is not JSON")?;
-    let tracks = end
-        .get("tracks")
-        .and_then(Value::as_array)
-        .ok_or("codec-worker: no track list")?;
+    let tracks = end.list("tracks")?;
     let link = |index: i128| {
         tracks
             .iter()
@@ -1085,7 +1091,7 @@ fn parse_candidate(stdout: &str, rules: &FormatRules, audio: &[i128]) -> Result<
     let mut reading = Candidate {
         tracks: mapped,
         stream_of_track,
-        error: match end.get("end").and_then(Value::as_str) {
+        error: match json::string_field(&end, "end") {
             Some("eof") => None,
             _ => Some(python::str(end.get("error").unwrap_or(&Value::Null))),
         },
@@ -1096,7 +1102,7 @@ fn parse_candidate(stdout: &str, rules: &FormatRules, audio: &[i128]) -> Result<
     let mut resync = false;
     for line in lines {
         let packet = python::loads(line).ok_or("codec-worker: a line is not JSON")?;
-        match packet.get("event").and_then(Value::as_str) {
+        match json::string_field(&packet, "event") {
             Some("lost") => {
                 lost.push(int(packet.get("track")).ok_or("codec-worker: lost without track")?);
                 continue;
@@ -1257,13 +1263,13 @@ pub(super) fn align(a: &[Key], b: &[Key], apart: bool) -> Vec<Pair> {
 
 /// One difference between the two readings.
 #[derive(Clone, Debug, PartialEq)]
-struct Difference {
-    stream: Option<i128>,
-    candidate: Option<usize>,
-    reference: Option<usize>,
-    field: &'static str,
-    ours: Value,
-    theirs: Value,
+pub(super) struct Difference {
+    pub(super) stream: Option<i128>,
+    pub(super) candidate: Option<usize>,
+    pub(super) reference: Option<usize>,
+    pub(super) field: &'static str,
+    pub(super) ours: Value,
+    pub(super) theirs: Value,
 }
 
 fn optional<T: Into<i128>>(value: Option<T>) -> Value {
@@ -1271,7 +1277,7 @@ fn optional<T: Into<i128>>(value: Option<T>) -> Value {
 }
 
 impl Difference {
-    fn row(&self) -> Value {
+    pub(super) fn row(&self) -> Value {
         Value::Array(vec![
             optional(self.stream),
             optional(self.candidate.map(|c| c as i128)),
@@ -1613,11 +1619,11 @@ impl<'a> Comparison<'a> {
 }
 
 /// The result of attributing one view's unexplained differences.
-struct Attribution {
+pub(super) struct Attribution {
     /// The disposition of each difference that exactly one listed scope covers.
-    each: Vec<Option<String>>,
-    unattributed: usize,
-    ambiguous: usize,
+    pub(super) each: Vec<Option<String>>,
+    pub(super) unattributed: usize,
+    pub(super) ambiguous: usize,
 }
 
 fn attribute(
@@ -1626,13 +1632,8 @@ fn attribute(
     found: &[Difference],
     dispositions: &[&Disposition],
 ) -> Attribution {
-    let mut result = Attribution {
-        each: Vec::with_capacity(found.len()),
-        unattributed: 0,
-        ambiguous: 0,
-    };
-    for d in found {
-        let covering: Vec<&str> = dispositions
+    attribute_differences(found, |d| {
+        dispositions
             .iter()
             .filter(|disposition| {
                 disposition
@@ -1641,8 +1642,21 @@ fn attribute(
                     .any(|scope| comparison.covers(scope, view, d, found))
             })
             .map(|disposition| disposition.id.as_str())
-            .collect();
-        match covering.as_slice() {
+            .collect()
+    })
+}
+
+pub(super) fn attribute_differences<'a>(
+    found: &[Difference],
+    covering: impl Fn(&Difference) -> Vec<&'a str>,
+) -> Attribution {
+    let mut result = Attribution {
+        each: Vec::with_capacity(found.len()),
+        unattributed: 0,
+        ambiguous: 0,
+    };
+    for d in found {
+        match covering(d).as_slice() {
             [one] => result.each.push(Some((*one).to_owned())),
             [] => {
                 result.unattributed += 1;
@@ -1657,7 +1671,7 @@ fn attribute(
     result
 }
 
-fn field_counts(found: &[Difference]) -> Value {
+fn difference_fields(found: &[Difference]) -> Value {
     let mut counts: Vec<(&str, i128)> = Vec::new();
     for d in found {
         match counts.iter_mut().find(|(k, _)| *k == d.field) {
@@ -1666,6 +1680,104 @@ fn field_counts(found: &[Difference]) -> Value {
         }
     }
     Value::object(counts.into_iter().map(|(k, n)| (k, Value::int(n))))
+}
+
+/// Ordered difference rows and the digest used by both reader reports.
+pub(super) struct ObservedDifferences {
+    rows: Vec<Value>,
+    digest: String,
+}
+
+impl ObservedDifferences {
+    pub(super) fn new(found: &[Difference]) -> Self {
+        let rows: Vec<_> = found.iter().map(Difference::row).collect();
+        let digest = list_sha256(&rows);
+        Self { rows, digest }
+    }
+
+    pub(super) fn summary(&self, found: &[Difference]) -> Vec<(String, Value)> {
+        vec![
+            ("differences".into(), Value::int(found.len() as i128)),
+            ("difference_fields".into(), difference_fields(found)),
+            (
+                "first_differences".into(),
+                Value::Array(self.rows.iter().take(SHOWN).cloned().collect()),
+            ),
+            ("difference_sha256".into(), Value::str(&self.digest)),
+        ]
+    }
+
+    pub(super) fn matches(&self, pin: &DifferencePin) -> bool {
+        pin.matches(&self.digest, self.rows.len())
+    }
+
+    pub(super) fn proposal(
+        &self,
+        name: &str,
+        sha: &str,
+        view: Option<&str>,
+        attribution: &[Option<String>],
+    ) -> Value {
+        let ids: BTreeSet<_> = attribution.iter().flatten().map(String::as_str).collect();
+        let mut fields = vec![("name", Value::str(name)), ("sha256", Value::str(sha))];
+        fields.extend(view.map(|name| ("view", Value::str(name))));
+        let differences = self.rows.iter().zip(attribution).map(|(row, id)| {
+            let mut cells = row.as_array().unwrap_or_default().to_vec();
+            cells.push(id.as_deref().map_or(Value::Null, Value::str));
+            Value::Array(cells)
+        });
+        fields.extend([
+            ("dispositions", Value::strings(ids)),
+            ("difference_sha256", Value::str(&self.digest)),
+            ("differences", Value::Array(differences.collect())),
+        ]);
+        Value::object(fields)
+    }
+
+    pub(super) fn review(
+        &self,
+        row: &mut Vec<(String, Value)>,
+        pin: &DifferencePin,
+        listed: &[String],
+        attribute: impl FnOnce() -> Attribution,
+    ) -> Vec<String> {
+        if !self.matches(pin) {
+            row.push((
+                "reviewed_difference_sha256".into(),
+                Value::str(&pin.difference_sha256),
+            ));
+            return vec!["the differences are not the reviewed ones".into()];
+        }
+        let Attribution {
+            each,
+            unattributed,
+            ambiguous,
+        } = attribute();
+        let mut problems = Vec::new();
+        if unattributed > 0 {
+            problems.push(format!(
+                "{unattributed} differences in no listed disposition's scope"
+            ));
+        }
+        if ambiguous > 0 {
+            problems.push(format!(
+                "{ambiguous} differences in more than one listed scope"
+            ));
+        }
+        for id in listed {
+            if !each.iter().flatten().any(|found| found == id) {
+                problems.push(format!("{id} covers none of the differences"));
+            }
+        }
+        if unattributed + ambiguous == 0 && !pin.matches_attribution(&each) {
+            problems.push("a difference is attributed other than reviewed".into());
+        }
+        row.push((
+            "dispositions".into(),
+            Value::strings(listed.iter().cloned()),
+        ));
+        problems
+    }
 }
 
 /// One view's grade, and its unexplained differences proposed for review.
@@ -1685,17 +1797,8 @@ fn grade_view(
     seek: bool,
 ) -> Graded {
     let (name, sha) = case;
-    let rows: Vec<Value> = found.iter().map(Difference::row).collect();
-    let digest = list_sha256(&rows);
-    let mut row = vec![
-        ("differences".to_owned(), Value::int(found.len() as i128)),
-        ("difference_fields".to_owned(), field_counts(found)),
-        (
-            "first_differences".to_owned(),
-            Value::Array(rows.iter().take(SHOWN).cloned().collect()),
-        ),
-        ("difference_sha256".to_owned(), Value::str(digest.as_str())),
-    ];
+    let observed = ObservedDifferences::new(found);
+    let mut row = observed.summary(found);
     if view == View::Native
         && comparison
             .candidate
@@ -1735,85 +1838,19 @@ fn grade_view(
         .iter()
         .filter(|d| {
             reviewed
-                .filter(|r| r.difference_sha256 == digest)
+                .filter(|r| observed.matches(&r.pin))
                 .is_none_or(|r| r.dispositions.contains(&d.id))
         })
         .collect();
     let proposed = attribute(comparison, view, found, &considered);
-    let proposal = Value::object([
-        ("name", Value::str(name)),
-        ("sha256", Value::str(sha)),
-        ("view", Value::str(view.name())),
-        ("dispositions", {
-            let mut ids: Vec<&str> = proposed.each.iter().flatten().map(String::as_str).collect();
-            ids.sort_unstable();
-            ids.dedup();
-            Value::strings(ids)
+    let proposal = observed.proposal(name, sha, Some(view.name()), &proposed.each);
+    let problems = match reviewed {
+        None => vec!["no reviewed differences".into()],
+        Some(reviewed) => observed.review(&mut row, &reviewed.pin, &reviewed.dispositions, || {
+            // A matching digest makes the proposal use exactly the reviewed dispositions.
+            proposed
         }),
-        ("difference_sha256", Value::str(digest.as_str())),
-        (
-            "differences",
-            Value::Array(
-                rows.iter()
-                    .zip(&proposed.each)
-                    .map(|(r, d)| {
-                        let mut cells = r.as_array().unwrap_or_default().to_vec();
-                        cells.push(d.as_deref().map_or(Value::Null, Value::str));
-                        Value::Array(cells)
-                    })
-                    .collect(),
-            ),
-        ),
-    ]);
-    let mut problems = Vec::new();
-    match reviewed {
-        None => problems.push("no reviewed differences".to_owned()),
-        Some(reviewed) if reviewed.difference_sha256 != digest => {
-            row.push((
-                "reviewed_difference_sha256".into(),
-                Value::str(reviewed.difference_sha256.as_str()),
-            ));
-            problems.push("the differences are not the reviewed ones".to_owned());
-        }
-        Some(reviewed) => {
-            let listed: Vec<&Disposition> = rules
-                .dispositions
-                .iter()
-                .filter(|d| reviewed.dispositions.contains(&d.id))
-                .collect();
-            let attribution = attribute(comparison, view, found, &listed);
-            if attribution.unattributed > 0 {
-                problems.push(format!(
-                    "{} differences in no listed disposition's scope",
-                    attribution.unattributed
-                ));
-            }
-            if attribution.ambiguous > 0 {
-                problems.push(format!(
-                    "{} differences in more than one listed scope",
-                    attribution.ambiguous
-                ));
-            }
-            for id in &reviewed.dispositions {
-                if !attribution.each.iter().flatten().any(|d| d == id) {
-                    problems.push(format!("{id} covers none of the differences"));
-                }
-            }
-            if attribution
-                .each
-                .iter()
-                .zip(&reviewed.attributed)
-                .any(|(found, reviewed)| found.as_deref() != Some(reviewed.as_str()))
-                && attribution.unattributed + attribution.ambiguous == 0
-            {
-                problems.push("a difference is attributed other than reviewed".to_owned());
-            }
-            row.push((
-                "dispositions".into(),
-                Value::strings(reviewed.dispositions.clone()),
-            ));
-        }
-    }
+    };
     let status = if problems.is_empty() {
         "disposition"
     } else {
@@ -2205,7 +2242,7 @@ fn view_status(row: &Value, view: &str) -> Option<String> {
 }
 
 fn seek_observation(row: &Value) -> Value {
-    let field = |name| row.get(name).cloned().unwrap_or(Value::Null);
+    let field = |name| json::or_null(row, name);
     Value::object([
         ("candidate_end", field("candidate_end")),
         ("candidate_packets", field("candidate_packets")),
@@ -2231,10 +2268,7 @@ fn seek_observation(row: &Value) -> Value {
 /// per lane and view; the unexplained differences go to `OUT.differences.json`.
 pub fn run(options: &Options) -> Result<(), String> {
     let manifest = json::read(&options.manifest)?;
-    let vectors = manifest
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("manifest has no vectors")?;
+    let vectors = manifest.list("vectors")?;
     let only: Option<Vec<&str>> = options.only.as_deref().map(|o| o.split(',').collect());
     let mut out = fs::OpenOptions::new()
         .create(true)
@@ -2247,8 +2281,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut known_open = 0;
     let mut declared_deviations = 0;
     let text = |v: &Value, key: &str| -> Result<String, String> {
-        v.get(key)
-            .and_then(Value::as_str)
+        json::string_field(v, key)
             .map(str::to_owned)
             .ok_or_else(|| format!("vector without {key}"))
     };
@@ -2278,7 +2311,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     for seek in &options.seeks {
         let vector = vectors
             .iter()
-            .find(|v| v.get("name").and_then(Value::as_str) == Some(seek.input.as_str()))
+            .find(|v| json::string_field(v, "name") == Some(seek.input.as_str()))
             .ok_or_else(|| format!("seek {}: no vector {}", seek.name, seek.input))?;
         let base = text(vector, "lane")?;
         let lane = format!("{base}-seek");
@@ -2399,8 +2432,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         ("columns", Value::strings(COLUMNS)),
         ("cases", Value::Array(proposals)),
     ]);
-    fs::write(&record, differences_text(&document))
-        .map_err(|e| format!("{}: {e}", record.display()))?;
+    crate::files::write(&record, differences_text(&document))?;
     counts.sort();
     for (key, n) in &counts {
         println!("COUNT {key} {n}");
@@ -2429,10 +2461,7 @@ pub fn differences_text(document: &Value) -> String {
         out.push_str(&format!(" {}: {},\n", line(&Value::str(key)), line(value)));
     }
     out.push_str(" \"cases\": [");
-    let cases = document
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let cases = json::items(document, "cases");
     for (at, case) in cases.iter().enumerate() {
         out.push_str(if at == 0 { "\n  {\n" } else { ",\n  {\n" });
         let Value::Object(members) = case else {

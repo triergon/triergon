@@ -43,7 +43,10 @@ fn decoding_resumes_once_a_refused_charge_fits() {
     send_within_budget(&mut decoder, &access_unit());
     decoder.flush();
     let picture = decoder.receive().unwrap();
-    assert_eq!((picture.width, picture.height, picture.poc), (64, 64, 0));
+    assert_eq!(
+        (picture.width, picture.height, picture.picture_order_count()),
+        (64, 64, 0)
+    );
     assert!(decoder.receive().is_none());
 }
 
@@ -73,7 +76,10 @@ fn the_default_limit_holds_the_largest_level_6_2_dpb() {
             }
         }
     }
-    let pocs: Vec<i32> = held.iter().map(|p| p.poc).collect();
+    let pocs: Vec<i32> = held
+        .iter()
+        .map(triergon_codec_hevc::Picture::picture_order_count)
+        .collect();
     assert_eq!(pocs, [2, 3, 4, 5, 6, 7, 8, 9]);
     let frame = (8192 * 4352 + 2 * 4096 * 2176) * size_of::<u16>();
     assert!(budget.peak() >= 9 * frame, "{}", budget.peak());

@@ -42,6 +42,8 @@
 //! - `TOKEN*N`: the token N times; `[` tokens `]*N`: the tokens between the
 //!   brackets N times (`]` alone once). Groups nest.
 
+use crate::fonts::probe::asm::number;
+
 /// The one-byte Type 2 and CFF2 operators by name.
 const OPERATORS: [(&str, u8); 25] = [
     ("hstem", 1),
@@ -177,7 +179,7 @@ impl Description {
                 "variation-data" => {
                     d.variation_data = args
                         .iter()
-                        .map(|a| integer(a).and_then(|n| narrow(n, a)))
+                        .map(|a| number(a).and_then(|n| narrow(n, a)))
                         .collect::<Result<_, _>>()
                         .map_err(fail)?;
                 }
@@ -199,7 +201,7 @@ impl Description {
                     let rest = args.strip_suffix(&["end"]).unwrap_or(&args);
                     let vsindex = match rest {
                         [] => None,
-                        ["vsindex", n] => Some(integer(n).map_err(fail)?),
+                        ["vsindex", n] => Some(number(n).map_err(fail)?),
                         _ => return Err(fail("font-dict [vsindex N]".into())),
                     };
                     if rest.len() == args.len() {
@@ -224,13 +226,13 @@ impl Description {
                     for option in args.chunks(2) {
                         match option {
                             ["fd", n] => {
-                                fd = integer(n).and_then(|v| narrow(v, n)).map_err(fail)?;
+                                fd = number(n).and_then(|v| narrow(v, n)).map_err(fail)?;
                             }
                             ["advance", n] => {
-                                advance = integer(n).and_then(|v| narrow(v, n)).map_err(fail)?;
+                                advance = number(n).and_then(|v| narrow(v, n)).map_err(fail)?;
                             }
                             ["sid", n] => {
-                                sid = Some(integer(n).and_then(|v| narrow(v, n)).map_err(fail)?);
+                                sid = Some(number(n).and_then(|v| narrow(v, n)).map_err(fail)?);
                             }
                             _ => return Err(fail("glyph [fd N] [advance N] [sid N]".into())),
                         }
@@ -294,23 +296,29 @@ impl Description {
         } else {
             (*b"CFF ", self.cff_table())
         };
-        sfnt(vec![
-            (*b"head", head(self.units_per_em)),
-            (*b"hhea", hhea(glyphs, self.units_per_em)),
-            (*b"maxp", maxp(glyphs)),
-            (*b"OS/2", os2(self.units_per_em)),
-            (
-                *b"hmtx",
-                self.glyphs
-                    .iter()
-                    .flat_map(|g| u16s(&[g.advance, 0]))
-                    .collect(),
-            ),
-            (*b"cmap", cmap()),
-            (*b"name", name()),
-            (*b"post", post()),
-            outlines,
-        ])
+        crate::fixtures::font_probe::sfnt(
+            *b"OTTO",
+            vec![
+                (*b"head", head(self.units_per_em)),
+                (*b"hhea", hhea(glyphs, self.units_per_em)),
+                (*b"maxp", crate::fixtures::font_probe::short_maxp(glyphs)),
+                (*b"OS/2", os2(self.units_per_em)),
+                (
+                    *b"hmtx",
+                    self.glyphs
+                        .iter()
+                        .flat_map(|g| u16s(&[g.advance, 0]))
+                        .collect(),
+                ),
+                (*b"cmap", cmap()),
+                (
+                    *b"name",
+                    crate::fixtures::font_probe::name("Triergon Probe"),
+                ),
+                (*b"post", crate::fixtures::font_probe::post((-100, 50))),
+                outlines,
+            ],
+        )
     }
 
     fn cid_keyed(&self) -> bool {
@@ -673,7 +681,7 @@ fn sequence<'t>(tokens: &'t [String], out: &mut Vec<u8>) -> Result<&'t [String],
             let next = rest.first().ok_or("a group without `]`")?;
             if let Some(count) = next.strip_prefix(']') {
                 let count = match count.strip_prefix('*') {
-                    Some(n) => usize::try_from(integer(n)?).map_err(|_| format!("`{next}`"))?,
+                    Some(n) => usize::try_from(number(n)?).map_err(|_| format!("`{next}`"))?,
                     None if count.is_empty() => 1,
                     None => return Err(format!("`{next}` is not `]` or `]*N`")),
                 };
@@ -686,7 +694,7 @@ fn sequence<'t>(tokens: &'t [String], out: &mut Vec<u8>) -> Result<&'t [String],
     let (token, count) = match first.rsplit_once('*') {
         Some((token, n)) => (
             token,
-            usize::try_from(integer(n)?).map_err(|_| format!("`{first}`"))?,
+            usize::try_from(number(n)?).map_err(|_| format!("`{first}`"))?,
         ),
         None => (first.as_str(), 1),
     };
@@ -702,7 +710,7 @@ fn assemble(token: &str) -> Result<Vec<u8>, String> {
     if let Some(&(_, op)) = ESCAPED.iter().find(|(name, _)| *name == token) {
         return Ok(vec![12, op]);
     }
-    let byte = |text: &str| integer(text).and_then(|v| narrow::<u8>(v, text));
+    let byte = |text: &str| number(text).and_then(|v| narrow::<u8>(v, text));
     if let Some((kind, value)) = token.split_once(':') {
         return match kind {
             "op" => Ok(vec![byte(value)?]),
@@ -710,7 +718,7 @@ fn assemble(token: &str) -> Result<Vec<u8>, String> {
             "byte" => Ok(vec![byte(value)?]),
             "bytes" => hex_bytes(value),
             "short" => {
-                let v: i16 = narrow(integer(value)?, value)?;
+                let v: i16 = narrow(number(value)?, value)?;
                 let mut out = vec![28];
                 out.extend(v.to_be_bytes());
                 Ok(out)
@@ -728,7 +736,7 @@ fn assemble(token: &str) -> Result<Vec<u8>, String> {
             _ => Err(format!("unknown token `{token}`")),
         };
     }
-    let value = integer(token)?;
+    let value = number(token)?;
     Ok(match value {
         -107..=107 => vec![(value + 139) as u8],
         108..=1131 => {
@@ -761,16 +769,10 @@ fn fixed(text: &str) -> Result<u32, String> {
 }
 
 fn hex_bytes(text: &str) -> Result<Vec<u8>, String> {
-    if text.is_empty() || !text.len().is_multiple_of(2) {
+    if text.is_empty() {
         return Err(format!("`{text}` is not hexadecimal bytes"));
     }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&text[i..i + 2], 16)
-                .map_err(|_| format!("`{text}` is not hexadecimal"))
-        })
-        .collect()
+    crate::files::unhex(text).map_err(|_| format!("`{text}` is not hexadecimal"))
 }
 
 /// A decimal number's text: an optional `-`, digits and at most one `.`.
@@ -785,27 +787,13 @@ fn decimal_text(text: &str) -> Result<&str, String> {
         .ok_or_else(|| format!("`{text}` is not a decimal"))
 }
 
-fn integer(token: &str) -> Result<i32, String> {
-    let (negative, digits) = match token.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, token),
-    };
-    let magnitude = match digits.strip_prefix("0x") {
-        Some(hex) => i64::from_str_radix(hex, 16),
-        None => digits.parse::<i64>(),
-    }
-    .map_err(|_| format!("`{token}` is not a number"))?;
-    i32::try_from(if negative { -magnitude } else { magnitude })
-        .map_err(|_| format!("`{token}` does not fit 32 bits"))
-}
-
 fn narrow<T: TryFrom<i32>>(value: i32, text: &str) -> Result<T, String> {
     T::try_from(value).map_err(|_| format!("{text} is out of range"))
 }
 
 fn single<T: TryFrom<i32>>(args: &[&str]) -> Result<T, String> {
     match args {
-        [one] => narrow(integer(one)?, one),
+        [one] => narrow(number(one)?, one),
         _ => Err("expected one value".into()),
     }
 }
@@ -890,13 +878,6 @@ fn hhea(glyphs: u16, units_per_em: u16) -> Vec<u8> {
     t
 }
 
-/// A version 0.5 `maxp`, as CFF faces carry.
-fn maxp(glyphs: u16) -> Vec<u8> {
-    let mut t = 0x0000_5000_u32.to_be_bytes().to_vec();
-    t.extend(glyphs.to_be_bytes());
-    t
-}
-
 fn os2(units_per_em: u16) -> Vec<u8> {
     let ascender = units_per_em - units_per_em / 5;
     let descender = ascender as i16 - units_per_em as i16;
@@ -918,84 +899,6 @@ fn cmap() -> Vec<u8> {
     let mut t = u16s(&[0, 1, 3, 1, 0, 12]);
     t.extend(u16s(&[4, 24, 0, 2, 2, 0, 0, 0xFFFF, 0, 0xFFFF, 1, 0]));
     t
-}
-
-fn name() -> Vec<u8> {
-    let records: [(u16, &str); 4] = [
-        (1, "Triergon Probe"),
-        (2, "Regular"),
-        (4, "Triergon Probe Regular"),
-        (6, "TriergonProbe-Regular"),
-    ];
-    let mut strings = Vec::new();
-    let mut t = u16s(&[0, records.len() as u16, (6 + 12 * records.len()) as u16]);
-    for (id, text) in records {
-        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
-        t.extend(u16s(&[
-            3,
-            1,
-            0x0409,
-            id,
-            utf16.len() as u16,
-            strings.len() as u16,
-        ]));
-        strings.extend(utf16);
-    }
-    t.extend(strings);
-    t
-}
-
-fn post() -> Vec<u8> {
-    let mut t = vec![0, 3, 0, 0]; // version 3.0: no glyph names
-    t.extend([0; 4]); // italicAngle
-    t.extend(u16s(&[(-100_i16) as u16, 50]));
-    t.extend([0; 20]); // isFixedPitch, memory hints
-    t
-}
-
-/// The font file: the table directory, then each table padded to four bytes,
-/// with every checksum and `head`'s checksum adjustment.
-fn sfnt(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
-    tables.sort_by_key(|t| t.0);
-    let count = tables.len();
-    let search = 1_usize << count.ilog2();
-    let mut out = b"OTTO".to_vec();
-    out.extend(u16s(&[
-        count as u16,
-        (16 * search) as u16,
-        count.ilog2() as u16,
-        (16 * (count - search)) as u16,
-    ]));
-    let mut offset = 12 + 16 * count;
-    let mut head_at = None;
-    for (tag, data) in &tables {
-        if tag == b"head" {
-            head_at = Some(offset);
-        }
-        out.extend(tag);
-        out.extend(checksum(data).to_be_bytes());
-        out.extend((offset as u32).to_be_bytes());
-        out.extend((data.len() as u32).to_be_bytes());
-        offset += data.len().next_multiple_of(4);
-    }
-    for (_, data) in &tables {
-        out.extend(data);
-        out.resize(out.len().next_multiple_of(4), 0);
-    }
-    if let Some(at) = head_at {
-        let adjustment = 0xB1B0_AFBA_u32.wrapping_sub(checksum(&out));
-        out[at + 8..at + 12].copy_from_slice(&adjustment.to_be_bytes());
-    }
-    out
-}
-
-/// The sum of the big-endian 32-bit words of `data`, zero padded.
-fn checksum(data: &[u8]) -> u32 {
-    data.chunks(4).fold(0_u32, |sum, chunk| {
-        let mut word = [0; 4];
-        word[..chunk.len()].copy_from_slice(chunk);
-        sum.wrapping_add(u32::from_be_bytes(word))
-    })
 }
 
 #[cfg(test)]

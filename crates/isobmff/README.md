@@ -18,11 +18,10 @@ available for finer control. The crate exposes two views of the same file:
   `None`.
 - **FFmpeg-compatible view** (`compat::mov`). It reproduces the packet order,
   timestamps, flags and seek behaviour of FFmpeg's MOV demuxer run with
-  `+noparse+nofillin` (`DemuxProfile::NoParseNoFillin`), for a consumer that
-  chooses FFmpeg's result. It is a separate projection and never rewrites source
-  facts. The `compat::mov` documentation names the FFmpeg revision it reproduces.
+  `+noparse+nofillin`. The `compat::mov` documentation names the FFmpeg
+  revision it reproduces.
 
-## Cargo features
+## Features
 
 - `reference-trace` (off by default): values that only make sense when comparing
   traces with FFmpeg, such as its return codes, log lines and models of its input
@@ -39,6 +38,7 @@ Read every packet through the neutral container reader:
 ```rust
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{ContainerReader, Event, PacketInfo};
+use triergon_core::source::InputReceiver;
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget};
 use triergon_isobmff::{Reader, ReaderLimits};
 
@@ -168,7 +168,7 @@ of all tracks in file order through `PhysicalSampleCursor`.
 | Box framing | `boxes::{BoxReader, BoxView, BoxChildren}` |
 | Movie/track headers | `movie::{MovieHeader, TrackHeader, SampleDescription}` |
 | Regular sample tables | `table::SampleTableBuilder` → `table::SampleTable::{cursor, locate, previous_sync}` |
-| Fragments (`moof`/`traf`) | `fragment::{Trex, FragmentBuilder}` → `fragment::{FragmentIndex, OwnedFragmentCursor}` |
+| Fragments (`moof`/`traf`) | `fragment::{tfhd_track_id, Trex, FragmentBuilder}` → `fragment::{FragmentIndex, OwnedFragmentCursor}` |
 | One track, regular + fragments | `interleave::{SourceTrack, TrackSampleCursor}` |
 | All tracks in file order | `interleave::PhysicalSampleCursor::new_with_media_extents` |
 | Payload bytes | `payload::SampleReader::{new, new_with_shared_window, new_terminal_mdat}` |
@@ -177,13 +177,16 @@ of all tracks in file order through `PhysicalSampleCursor`.
 | Segment/fragment indexes | `index::{SegmentIndex, TrackFragmentRandomAccess, MovieFragmentRandomAccessTail}` (`sidx`, `tfra`, `mfro`) |
 | Recovery groups | `sample_groups::{RecoveryDescriptions, RecoveryMappings, RecoveryLookup}` (`sgpd`, `sbgp`) |
 | Codec configuration | `SampleDescription::extensions`, `config::{AacConfigurationJob, ObjectTypeScan, check_dts_core_description}` |
-| QuickTime sound | `quicktime::{SoundDescriptionV0, PcmSampleReader}` |
-| Whole movie | `open::MovieOpen` → `open::Movie`, under `open::OpenLimits`; `new_progressive` stops at the first media after a front movie, `new_recovery` admits terminal media declarations. On a source without random access `new` keeps up to 32 KiB of media that precedes `moov` (`Movie::media_cache`, `open::CachedMedia`); `open::box_reader` and `open::PendingMedia` read the later root boxes and such media for a caller that continues after the open |
+| QuickTime sound | `quicktime::{SoundDescriptionV0, PcmDescription, PcmSampleReader}` |
+| Whole movie | `open::MovieOpen` → `open::Movie`, under `open::OpenLimits`; `new_progressive` stops at the first media after a front movie, `compat::mov::recovery::open_movie` admits terminal media declarations. On a source without random access `new` keeps up to 32 KiB of media that precedes `moov` (`Movie::media_cache`, `open::CachedMedia`); `open::box_reader` and `open::PendingMedia` read the later root boxes and such media for a caller that continues after the open |
 | Neutral reader | `Reader`, `ReaderLimits`, `Track`, `Packet`, `ReaderEvent` |
 | FFmpeg-compatible packets | `compat::mov::packets::{PacketCursor, StreamView}`, `compat::mov::edits::EditCursor` |
 | FFmpeg-compatible seek | `compat::mov::seek::{IndexCursor, SeekJob, GlobalSeekJob}` |
 | FFmpeg-compatible recovery | `compat::mov::recovery::{RecoveryTrackHeader, RunRecoveryBuilder, PartialSampleReader}` |
 | Encoded tracks | `compat::mov::encoded::EncodedStreamJob`, `compat::mov::edits::EncodedEditJob`; `compat::mov::edits::DemuxEditsJob` plans every edited audio and video track of a movie once and the movie keeps the plans |
+
+Description recovery's read-window setting and modeled initial EOF are available
+with `reference-trace`, along with the zero-timescale source clock diagnostic.
 
 `SampleReader::new_with_shared_window` returns a view of a complete sample in an
 existing shared input window and retains the window's budget charge; samples split
@@ -212,11 +215,15 @@ Without random access:
   track whose chunks go back in the file, two samples that share bytes, a fragment
   whose samples precede its `moof`. A sample without bytes is delivered wherever the
   cursor is.
-- A `moof` and its index are held until their samples are delivered, so memory does
-  not grow with the source, and `OpenLimits::roots` and `fragments` bound the open,
-  not the boxes after it. `Reader::media_extents` is the first `mdat`.
+- A `moof` and its index are held until their samples are delivered.
+  `OpenLimits::fragments` bounds undelivered fragments per track and reports
+  `Error::Policy("undelivered fragments per track")` when another would exceed
+  the bound. `Reader::media_extents` is the first `mdat`.
 - `ReaderEvent::Box` for an `mdat` follows its samples; one of size zero is passed at
-  the end of the source, which the reader reads to.
+  the end of the source, which the reader reads to. Fragment runs can be read
+  with a one-unit work grant.
+- A confirmed end before a pending sample's bytes arrive is `Error::Truncated`,
+  including when the source ends after a complete `moof` and before its media.
 - `request_seek` fails with the cursor's `Error::Unsupported("random-access input")`
   and delivery goes on. `reset` restarts at offset zero.
 
@@ -249,9 +256,11 @@ Limits of the reader:
   `Track::edits`. `compat::mov` gives FFmpeg's edited packets.
 - `TrackInfo` describes the first sample entry; `Packet::sample` names each
   sample's entry and `Track::descriptions` keeps them all.
-- Colour, chapters and other metadata have no typed field (`colour`,
-  `default_track` and `forced` are `None`); read them through `Track::descriptions`
-  and `Reader::movie_box`.
+- `Track::colour` reports the `colr` (`nclx`, `nclc`), `mdcv` and `clli` boxes of the
+  first sample entry; `config::EntryConfiguration::colour` does so for any `vide`
+  entry. ICC profiles are not read. Chapters and other metadata have no typed field
+  (`default_track` and `forced` are `None`); read them through
+  `Track::descriptions` and `Reader::movie_box`.
 - External data references and media outside an `mdat` are refused; only a `url `
   entry flagged self-contained counts as this file. An empty `traf` fails the open.
 - A fragment without `tfdt` starts where its track's preceding samples end: the
@@ -277,8 +286,8 @@ Limits of the reader:
 
 `AacConfigurationJob` returns the AudioSpecificConfig bytes of an `mp4a` entry
 (including QuickTime v1/v2 `wave`) unvalidated; callers determine the object type.
-The MOV metadata view accepts a QuickTime MPEG-4 audio `wave` with its `esds`
-and no optional `frma` format atom.
+The configuration reader and MOV metadata view accept a QuickTime MPEG-4 audio
+`wave` with its `esds` and an optional `frma` format atom.
 Empty `sbgp` runs associate no samples. Samples beyond the last run use the group
 default when present. The recovery view retains the version-1 grouping type
 parameter with its mapping. It skips unknown grouping types and refuses groups
@@ -287,7 +296,14 @@ the length of each recovery description individually. The dependency view can re
 `sdtp` flags for tracks with their own roll groups. `EncodedCreationSource` gives the
 media header time and the creation tag the metadata view reports.
 
+The MOV edit planner borrows a `compat::mov::edits::DemuxMovie` that owns the
+source movie, cached streams and edit plans. `DemuxMovie::into_source` returns
+the movie and releases the cache.
+
 ## Behaviour and limits
+
+`BoxReader::next_event` requires a positive work grant per poll when driven
+through a blocking source.
 
 - **Input.** `BoxReader` retains only boxes the caller asks for with
   `read_metadata`; `mdat` is never retained. A reader is bound to one input
@@ -297,21 +313,34 @@ media header time and the creation tag the metadata view reports.
 - **Bounds.** `Limits` caps boxes, table records and sample descriptions
   (defaults 1,000,000 / 1,000,000 / 256). All storage is charged to the shared
   `Budget`; tables stay as compact wire runs and nothing allocates per sample.
-  Every operation can yield and be cancelled.
+  Long opening indexes grow geometrically when the pool can hold the spare
+  capacity. A configured count bound reports `Error::Policy` with the name of the
+  bound. A permanent byte bound reports `Error::Limit`. Every operation can yield
+  and be cancelled. `MovieOpen::finish` takes the cursor the
+  movie was read from and refuses one of another source or pool.
 - **Clocks.** `Sample` carries exact source ticks; `Sample::source_times`
   converts to core `Time`. A fragment with no `tfdt` and no caller-supplied
   `FragmentContext::decode_origin` has unknown DTS/CTS, not zero.
   `CompositionOffset` keeps version, raw bits and the signed reading separate;
   an absent offset differs from an explicit zero.
+  Compatibility packet occurrences report their decode clock and duration
+  origins through `PredecessorClock` and `DurationBasis`. A fragment clock
+  continued from a predecessor names the sample and duration it used.
 - **Table policies.** A sample's times come from the `stts` and `ctts` runs that
-  cover it, and ISO/IEC 14496-12 puts no rule on what the runs total: by default
-  the runs of a nonempty table may count more samples than it has, the rest is not
-  read, and `SampleTable::timing_run_surplus` reports it. Runs that leave a sample
+  cover it. The reader defaults to the bounded-prefix policy, matching the MOV
+  reference on nonempty tables with surplus timing runs. It stops at the last sample,
+  and `SampleTable::timing_run_surplus` reports the surplus. Runs that leave a sample
   uncovered are refused. `TimingRunPolicy::Strict` refuses surplus runs too, for a
   caller that checks a file's consistency. By default an out-of-range `stss` entry
   is refused; `SyncSamplePolicy::BoundedPrefix` counts such entries in
   `SampleTable::unused_sync_entries` and never seeks to them.
-- **Payload ranges.** `SampleReader::new` requires the sample inside the caller's
+  Both `stsz` and `stz2` reject trailing bytes as `Error::Invalid`.
+- **Recovery groups.** A zero `sbgp` index explicitly assigns no group. A default
+  `sgpd` entry applies when the mapping is absent or ends before the sample.
+  A fragment inherits the track's default unless the fragment declares a default.
+- **Payload ranges.** `SampleReader::poll_recovery` reports complete or short
+  source payloads as `payload::RecoverySampleRead`. `SampleReader::new` requires
+  the sample inside the caller's
   `mdat` payload extent; `PhysicalSampleCursor::new_with_media_extents` checks every
   track first and returns `Unsupported` for valid backward-ordered layouts. Physical
   order and per-track decode order cannot both be maintained in such a track. After
@@ -320,25 +349,45 @@ media header time and the creation tag the metadata view reports.
   `resume_in_track_order` traverses the validated samples track by track; payload
   access may require backward range requests. Neither can resume when media validation
   was deferred.
+- **PCM descriptions.** `PcmSampleReader` reads version 0. Its raw PCM layout
+  requires one or two channels and supported sample encodings. The MOV packet
+  view requires revision and vendor zero and data reference one for this layout.
 - **Edits.** Source edit lists are parsed and mapped at rate one only; non-unit
   rates and dwell edits are refused. The source view never repeats or shifts
   packets; the FFmpeg-compatible view does, including AAC and Opus trim for range
   playback and, for fragmented files, one open-ended rate-one media edit after an
   optional leading empty edit.
-- **Seek.** Seek planners select a preceding container sync sample, record
-  available and missing preroll, and validate every media range before publishing
-  a plan. A sync sample is a container fact, not proof of decoder recovery. `sidx`
+- **Seek.** Seek planners select a preceding container sync sample and record
+  available and missing preroll. Source plans validate the ranges they decode.
+  A sync sample is a container fact, not proof of decoder recovery. `sidx`
   and `tfra` entries are hints, not verified against the media. The
-  FFmpeg-compatible `SeekJob` lands on the last key entry at or before the target
-  in index order, also where repeated edits put earlier times after later ones. As
-  the demuxer does, it first lowers the target of an unedited track by the track's
-  composition shift, the largest amount by which a composition time the demuxer took
-  into account precedes its decode time. Its index times are the demuxer's signed
-  64-bit field: a decode time from 2^63 on (a version-1 `tfdt` is unsigned) reads
-  there as a negative time and is compared as one.
+  FFmpeg-compatible `SeekJob` and checkpointed `RangeSeekJob` land on the last key
+  entry at or before the target in index order, including when repeated edits put
+  earlier times after later ones. For an unedited track they lower the target by
+  the composition shift, the largest amount by which a considered composition
+  time precedes its decode time. The index times use signed 64-bit values, so a
+  decode time from 2^63 on (an unsigned version-1 `tfdt`) compares as negative.
+  `IndexEntry` reports the MOV index flag bits in their signed and unsigned
+  forms and the distance from the last key entry. Global seeks validate every
+  media range before publishing a plan.
+  `SeekLanding::scanned_entries` reports the index entries accounted for by the
+  seek. The global seek applies its entry limit across the selected tracks.
+  A plain edited seek advances with one work unit per poll.
+  For an unedited regular track admitted by `SeekJob`, the sample-size,
+  sample-to-chunk and chunk-offset tables establish the selected sample's byte
+  range independently of damage in other chunks (ISO/IEC 14496-12:2015
+  §§8.7.3–8.7.5). The selected range must lie in a media extent. Replay from
+  a recovered landing checks each subsequent sample before yielding it.
+- **Completion.** Call a builder's `finish` or a cursor's `take` after the
+  matching poll announces that its result is available. A premature call
+  returns `Error::Invalid`.
 - **Refusals.** Unknown box versions, unknown flags, `stz2` widths other than 4, 8
   and 16, non-unit edits and inputs the FFmpeg-compatible views do not reproduce
   return `Error::Unsupported`. Structural damage returns `Invalid` or `Truncated`.
+  A child that crosses a complete parent's boundary is `Invalid`. A root box
+  that crosses the source boundary is `Truncated` under the strict media policy.
+  Descriptor fields that cross a complete descriptor's boundary and recovery
+  descriptions shorter than their distance field are `Invalid`.
   Readers keep a failure sticky; build a new reader to continue.
 - **Not handled.** External data references (`dref` URLs), encryption,
   metadata (`udta`/`meta`) interpretation, decoder recovery and muxing.
@@ -353,9 +402,10 @@ Specification basis:
 - ISO/IEC 14496-14:2020 §6.7 (sample entries and elementary stream descriptors).
 - ISO/IEC 14496-12:2008/Amd1:2009 §§8.6.1.3.1–.3 (signed `ctts`);
   14496-12:2008/FDAmd2 §8.8.7.1 (moof-relative base).
-- MPEG m76694 Table 9 and FDAM3 draft text for `stz2`, signed `trun` and
-  `roll`/`prol`. These are draft sources: the code treats them as
-  experimental and refuses fields they leave open.
+- ISO/IEC 14496-12:2015 §§8.7.3.3, 8.8.8, 8.9.2–8.9.4 and 10.1
+  (`stz2`, signed version-1 `trun` offsets, fragment-local group indexes
+  and `roll`/`prol`). `RecoverySyntax::Versions0To2` also reads the version-2
+  `sgpd` layout in 14496-12:2012/Amd.3:2015, with the default entry length first.
 - ETSI TS 102 366 Annex F (AC-3/E-AC-3 in ISO media).
 
 Fixture hashes and provenance are in `tests/fixtures/PROVENANCE.json`;

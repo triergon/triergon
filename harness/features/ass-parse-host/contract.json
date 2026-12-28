@@ -30,14 +30,15 @@
       "rule": "Rejects the drawing at the extreme coordinate (folds 6/44/7102520413637202956 and 15881649056746129386), the 32-bit ARM pins.",
       "documented": "crates/ass/README.md#target-dependent-results",
       "reference_rule": "On AArch64 rounds with a 64-bit long, keeps the low 32 bits and admits the drawing (6/44/2758801544890065950 and 17791394752719166305).",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the two reference builds disagree on values outside the target integer range; one host's overflow does not define a portable drawing",
       "targets": [
         "aarch64-unknown-linux-gnu"
       ],
       "cases": [
         "drawings-infinite-ass",
         "drawings-int-min-ass"
-      ]
+      ],
+      "states": "An out-of-range drawing coordinate therefore discards the drawing."
     },
     {
       "policy": "A drawing coordinate of exactly INT_MIN is rejected",
@@ -45,7 +46,7 @@
       "rule": "Rejects the drawing with an INT_MIN coordinate in either axis on both targets (6/31/7855372470377351486 and 6/31/16898026539907838526).",
       "documented": "crates/ass/README.md#target-dependent-results",
       "reference_rule": "Both target builds admit it (6/31/956854100840633194 and 6/31/6665314754141197418, the same pin on each target).",
-      "compat": "none: no compat item reproduces the reference's rule",
+      "compat": "none: the two reference builds disagree on values outside the target integer range; one host's overflow does not define a portable drawing",
       "targets": [
         "aarch64-unknown-linux-gnu",
         "thumbv7neon-unknown-linux-gnueabihf"
@@ -53,19 +54,8 @@
       "cases": [
         "drawings-int-min-x-ass",
         "drawings-int-min-y-ass"
-      ]
-    }
-  ],
-  "open_unpinned": [
-    {
-      "cases": [
-        "drawings-int-min-x-ass",
-        "drawings-int-min-y-ass"
       ],
-      "cause": "The candidate's fold of these drawings on 32-bit ARM is recorded on that host; the AArch64 fold is pinned",
-      "targets": [
-        "thumbv7neon-unknown-linux-gnueabihf"
-      ]
+      "states": "A coordinate landing exactly on INT_MIN"
     }
   ],
   "iterations": 1,

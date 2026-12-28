@@ -274,6 +274,19 @@ impl Glyf {
         Ok((contours != 0).then_some((Header { contours, bounds }, r)))
     }
 
+    fn read_charged<'d>(
+        &self,
+        cx: &Context<'d>,
+        glyph: u16,
+        work: &mut WorkBudget,
+    ) -> Result<Option<(Header, Reader<'d>)>> {
+        if glyph >= cx.glyph_count {
+            return Err(Error::Invalid("glyph index outside the face"));
+        }
+        charge(work, 1)?;
+        self.read(cx.data, glyph)
+    }
+
     /// Reports whose metrics apply to `glyph` without loading its points, and
     /// passes every glyph program loading it would run to `program`: its own
     /// and those of its components.
@@ -295,11 +308,7 @@ impl Glyf {
         program: &mut dyn FnMut(&[u8]) -> Result<()>,
         depth: u32,
     ) -> Result<Metrics> {
-        if glyph >= cx.glyph_count {
-            return Err(Error::Invalid("glyph index outside the face"));
-        }
-        charge(work, 1)?;
-        let Some((header, mut r)) = self.read(cx.data, glyph)? else {
+        let Some((header, mut r)) = self.read_charged(cx, glyph, work)? else {
             return Ok(Metrics::empty(glyph));
         };
         let contours = header.contours;
@@ -307,27 +316,24 @@ impl Glyf {
         if contours > 0 {
             r.skip(2 * contours.unsigned_abs() as usize)?;
         } else {
-            if depth >= MAX_COMPONENT_DEPTH.min(cx.limits.depth) {
-                return Err(Error::Policy("glyph nesting depth"));
-            }
+            check_depth(cx, depth)?;
             let instructed = loop {
                 charge(work, 1)?;
                 let c = component(&mut r)?;
                 let own = self.walk_at(cx, c.glyph, work, program, depth + 1)?;
-                if c.flags & USE_MY_METRICS != 0 {
+                if c.has(USE_MY_METRICS) {
                     metrics = own;
                 }
                 // The last component says whether the composite has a program.
-                if c.flags & MORE_COMPONENTS == 0 {
-                    break c.flags & WE_HAVE_INSTRUCTIONS != 0;
+                if !c.has(MORE_COMPONENTS) {
+                    break c.has(WE_HAVE_INSTRUCTIONS);
                 }
             };
             if !instructed {
                 return Ok(metrics);
             }
         }
-        let len = usize::from(r.u16()?);
-        program(r.take(len)?)?;
+        program(glyph_program(&mut r)?)?;
         Ok(metrics)
     }
 
@@ -342,110 +348,167 @@ impl Glyf {
         work: &mut WorkBudget,
         hint: &mut H,
     ) -> Result<Metrics> {
-        self.load(cx, glyph.0, scale, outline, work, hint, 0)
+        let mut loader = Loader {
+            glyf: self,
+            cx,
+            scale,
+            outline,
+            work,
+            hint,
+        };
+        loader.glyph(glyph.0, 0)
     }
+}
 
-    #[allow(clippy::too_many_arguments, reason = "the recursion carries the load")]
-    fn load<H: Hint>(
-        &self,
-        cx: &Context<'_>,
-        glyph: u16,
-        scale: Scale,
-        outline: &mut Outline,
-        work: &mut WorkBudget,
-        hint: &mut H,
-        depth: u32,
-    ) -> Result<Metrics> {
-        if glyph >= cx.glyph_count {
-            return Err(Error::Invalid("glyph index outside the face"));
-        }
-        charge(work, 1)?;
-        let Some((header, mut r)) = self.read(cx.data, glyph)? else {
+/// One load, of a glyph and its components.
+struct Loader<'l, 'd, H> {
+    glyf: &'l Glyf,
+    cx: &'l Context<'d>,
+    scale: Scale,
+    outline: &'l mut Outline,
+    work: &'l mut WorkBudget,
+    hint: &'l mut H,
+}
+
+impl<H: Hint> Loader<'_, '_, H> {
+    /// Appends `glyph`, nested in `depth` composites, and returns the metrics
+    /// that apply to it.
+    fn glyph(&mut self, glyph: u16, depth: u32) -> Result<Metrics> {
+        let Some((header, mut r)) = self.glyf.read_charged(self.cx, glyph, self.work)? else {
             return Ok(Metrics::empty(glyph));
         };
-        let contours = header.contours;
-        let mut metrics = Metrics::of(glyph, header);
-        if contours > 0 {
-            simple(
-                &mut r,
-                contours.unsigned_abs(),
-                scale,
-                outline,
-                work,
-                hint,
-                metrics,
-            )?;
-        } else {
-            // FreeType reads every negative count as a composite.
-            if depth >= MAX_COMPONENT_DEPTH {
-                return Err(Error::Invalid("composite glyphs nest too deeply"));
-            }
-            if depth >= cx.limits.depth {
-                return Err(Error::Policy("glyph nesting depth"));
-            }
-            if let Some(own) =
-                self.composite(cx, &mut r, scale, outline, work, hint, depth, metrics)?
-            {
+        let metrics = Metrics::of(glyph, header);
+        if header.contours > 0 {
+            self.simple(&mut r, header.contours.unsigned_abs(), metrics)?;
+            return Ok(metrics);
+        }
+        // FreeType reads every negative count as a composite.
+        check_depth(self.cx, depth)?;
+        self.composite(&mut r, depth, metrics)
+    }
+
+    /// Appends the components, then runs the composite's program; returns the
+    /// metrics of the last `USE_MY_METRICS` component, else `metrics`, the
+    /// composite's own.
+    fn composite(
+        &mut self,
+        r: &mut Reader<'_>,
+        depth: u32,
+        mut metrics: Metrics,
+    ) -> Result<Metrics> {
+        let first = self.outline.len();
+        let ends = self.outline.contour_ends().len();
+        // The last component says whether the composite has a program.
+        let instructed = loop {
+            charge(self.work, 1)?;
+            let c = component(r)?;
+            let base = self.outline.len();
+            let own = self.glyph(c.glyph, depth + 1)?;
+            if c.has(USE_MY_METRICS) {
                 metrics = own;
             }
+            // FreeType places only components that add points.
+            if self.outline.len() > base {
+                let fitted = H::ACTIVE && self.hint.grid_fitting();
+                place(&c, self.scale, self.outline, first, base, fitted)?;
+            }
+            if !c.has(MORE_COMPONENTS) {
+                break c.has(WE_HAVE_INSTRUCTIONS);
+            }
+        };
+        if H::ACTIVE {
+            let loaded = Loaded {
+                metrics,
+                composite: true,
+                base: first,
+                ends,
+                instructions: if instructed { glyph_program(r)? } else { &[] },
+            };
+            self.hint.glyph(loaded, self.outline, self.work)?;
         }
         Ok(metrics)
     }
 
-    /// Appends the components, then runs the composite's program with
-    /// `hint`; returns the metrics of the last `USE_MY_METRICS` component.
-    /// `own` are the composite's own metrics.
-    #[allow(clippy::too_many_arguments, reason = "the recursion carries the load")]
-    fn composite<H: Hint>(
-        &self,
-        cx: &Context<'_>,
-        r: &mut Reader<'_>,
-        scale: Scale,
-        outline: &mut Outline,
-        work: &mut WorkBudget,
-        hint: &mut H,
-        depth: u32,
-        own: Metrics,
-    ) -> Result<Option<Metrics>> {
-        let mut metrics = None;
-        let first = outline.len();
-        let ends = outline.contour_ends().len();
-        loop {
-            charge(work, 1)?;
-            let c = component(r)?;
-            let base = outline.len();
-            let component = self.load(cx, c.glyph, scale, outline, work, hint, depth + 1)?;
-            if c.flags & USE_MY_METRICS != 0 {
-                metrics = Some(component);
+    /// Appends a simple glyph's contours, recording their font-unit points for
+    /// its program, then runs that; `metrics` are the glyph's.
+    fn simple(&mut self, r: &mut Reader<'_>, contours: u16, metrics: Metrics) -> Result<()> {
+        let Self {
+            scale,
+            outline,
+            work,
+            hint,
+            ..
+        } = self;
+        let ends = r.take(2 * usize::from(contours))?;
+        let mut count = 0_usize;
+        for end in ends.chunks_exact(2) {
+            let end = usize::from(u16::from_be_bytes([end[0], end[1]]));
+            if end < count {
+                return Err(Error::Invalid("contour end points out of order"));
             }
-            // FreeType places only components that add points.
-            if outline.len() > base {
-                let fitted = H::ACTIVE && hint.grid_fitting();
-                place(&c, scale, outline, first, base, fitted)?;
-            }
-            if c.flags & MORE_COMPONENTS == 0 {
-                if H::ACTIVE {
-                    // The last component says whether the composite has a
-                    // program.
-                    let instructions = if c.flags & WE_HAVE_INSTRUCTIONS != 0 {
-                        let len = usize::from(r.u16()?);
-                        r.take(len)?
-                    } else {
-                        &[]
-                    };
-                    let loaded = Loaded {
-                        metrics: metrics.unwrap_or(own),
-                        composite: true,
-                        base: first,
-                        ends,
-                        instructions,
-                    };
-                    hint.glyph(loaded, outline, work)?;
-                }
-                return Ok(metrics);
+            count = end + 1;
+        }
+        charge(work, count)?;
+        let program = glyph_program(r)?;
+        let instructions = if H::ACTIVE { program } else { &[] };
+        // First pass: the flags, to find where the x and y coordinates start.
+        let flags_at = *r;
+        let mut flags = Flags::new(r, count);
+        let mut x_bytes = 0;
+        while let Some(flag) = flags.next()? {
+            x_bytes += coordinate_len(flag, X_SHORT, X_SAME_OR_POSITIVE);
+        }
+        let mut xs = *r;
+        r.skip(x_bytes)?;
+        let mut ys = *r;
+        // Second pass: the points.
+        let mut reader = flags_at;
+        let mut flags = Flags::new(&mut reader, count);
+        let base = u32::try_from(outline.len()).map_err(|_| Error::Overflow)?;
+        let (mut x, mut y) = (0_i64, 0_i64);
+        while let Some(flag) = flags.next()? {
+            x += delta(&mut xs, flag, X_SHORT, X_SAME_OR_POSITIVE)?;
+            y += delta(&mut ys, flag, Y_SHORT, Y_SAME_OR_POSITIVE)?;
+            let kind = if flag & ON_CURVE != 0 {
+                PointKind::On
+            } else {
+                PointKind::Quadratic
+            };
+            outline.push_point(point(*scale, x, y)?, kind)?;
+            if H::ACTIVE {
+                hint.unit(Point::new(narrow(x)?, narrow(y)?))?;
             }
         }
+        let ends = ends
+            .chunks_exact(2)
+            .map(|end| u32::from(u16::from_be_bytes([end[0], end[1]])) + 1);
+        let first_end = outline.contour_ends().len();
+        outline.extend_ends(ends, base)?;
+        *r = ys;
+        if H::ACTIVE {
+            let loaded = Loaded {
+                metrics,
+                composite: false,
+                base: base as usize,
+                ends: first_end,
+                instructions,
+            };
+            hint.glyph(loaded, outline, work)?;
+        }
+        Ok(())
     }
+}
+
+/// Refuses a composite nested in `depth` others: beyond the reader's own
+/// ceiling as malformed, beyond the caller's as over its limit.
+fn check_depth(cx: &Context<'_>, depth: u32) -> Result<()> {
+    if depth >= MAX_COMPONENT_DEPTH {
+        return Err(Error::Invalid("composite glyphs nest too deeply"));
+    }
+    if depth >= cx.limits.depth {
+        return Err(Error::Policy("glyph nesting depth"));
+    }
+    Ok(())
 }
 
 /// Transforms and moves the component points from `base` on: by its offset,
@@ -466,10 +529,10 @@ fn place(
     if let Some(m) = c.matrix {
         transform(&mut outline.points_mut()[base..], m)?;
     }
-    let offset = if c.flags & ARGS_ARE_XY_VALUES != 0 {
-        let scaled = c.matrix.filter(|_| c.flags & SCALED_COMPONENT_OFFSET != 0);
+    let offset = if c.has(ARGS_ARE_XY_VALUES) {
+        let scaled = c.matrix.filter(|_| c.has(SCALED_COMPONENT_OFFSET));
         let (x, y) = offset(scale, a, b, scaled);
-        if fitted && c.flags & ROUND_XY_TO_GRID != 0 {
+        if fitted && c.has(ROUND_XY_TO_GRID) {
             (x, (y + 32) & !63)
         } else {
             (x, y)
@@ -504,22 +567,29 @@ struct Component {
     matrix: Option<Matrix>,
 }
 
+impl Component {
+    const fn has(&self, flag: u16) -> bool {
+        self.flags & flag != 0
+    }
+}
+
 fn component(r: &mut Reader<'_>) -> Result<Component> {
     let flags = r.u16()?;
+    let has = |flag: u16| flags & flag != 0;
     let glyph = r.u16()?;
-    let args = match (flags & ARGS_ARE_WORDS != 0, flags & ARGS_ARE_XY_VALUES != 0) {
+    let args = match (has(ARGS_ARE_WORDS), has(ARGS_ARE_XY_VALUES)) {
         (true, true) => (i32::from(r.i16()?), i32::from(r.i16()?)),
         (true, false) => (i32::from(r.u16()?), i32::from(r.u16()?)),
         (false, true) => (i32::from(r.i8()?), i32::from(r.i8()?)),
         (false, false) => (i32::from(r.u8()?), i32::from(r.u8()?)),
     };
-    let matrix = if flags & HAVE_A_SCALE != 0 {
+    let matrix = if has(HAVE_A_SCALE) {
         let s = r.i16()?;
         Some([s, 0, 0, s])
-    } else if flags & HAVE_X_AND_Y_SCALE != 0 {
+    } else if has(HAVE_X_AND_Y_SCALE) {
         let (xx, yy) = (r.i16()?, r.i16()?);
         Some([xx, 0, 0, yy])
-    } else if flags & HAVE_TWO_BY_TWO != 0 {
+    } else if has(HAVE_TWO_BY_TWO) {
         Some([r.i16()?, r.i16()?, r.i16()?, r.i16()?])
     } else {
         None
@@ -532,79 +602,9 @@ fn component(r: &mut Reader<'_>) -> Result<Component> {
     })
 }
 
-/// Appends a simple glyph's contours, recording their font-unit points with
-/// `hint`, then runs its program with `hint`; `metrics` are the glyph's.
-fn simple<H: Hint>(
-    r: &mut Reader<'_>,
-    contours: u16,
-    scale: Scale,
-    outline: &mut Outline,
-    work: &mut WorkBudget,
-    hint: &mut H,
-    metrics: Metrics,
-) -> Result<()> {
-    let ends = r.take(2 * usize::from(contours))?;
-    let mut count = 0_usize;
-    for end in ends.chunks_exact(2) {
-        let end = usize::from(u16::from_be_bytes([end[0], end[1]]));
-        if end < count {
-            return Err(Error::Invalid("contour end points out of order"));
-        }
-        count = end + 1;
-    }
-    charge(work, count)?;
+fn glyph_program<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
     let len = usize::from(r.u16()?);
-    let instructions = if H::ACTIVE {
-        r.take(len)?
-    } else {
-        r.skip(len)?;
-        &[]
-    };
-    // First pass: the flags, to find where the x and y coordinates start.
-    let flags_at = *r;
-    let mut flags = Flags::new(r, count);
-    let mut x_bytes = 0;
-    while let Some(flag) = flags.next()? {
-        x_bytes += coordinate_len(flag, X_SHORT, X_SAME_OR_POSITIVE);
-    }
-    let mut xs = *r;
-    r.skip(x_bytes)?;
-    let mut ys = *r;
-    // Second pass: the points.
-    let mut reader = flags_at;
-    let mut flags = Flags::new(&mut reader, count);
-    let base = u32::try_from(outline.len()).map_err(|_| Error::Overflow)?;
-    let (mut x, mut y) = (0_i64, 0_i64);
-    while let Some(flag) = flags.next()? {
-        x += delta(&mut xs, flag, X_SHORT, X_SAME_OR_POSITIVE)?;
-        y += delta(&mut ys, flag, Y_SHORT, Y_SAME_OR_POSITIVE)?;
-        let kind = if flag & ON_CURVE != 0 {
-            PointKind::On
-        } else {
-            PointKind::Quadratic
-        };
-        outline.push_point(point(scale, x, y)?, kind)?;
-        if H::ACTIVE {
-            hint.unit(Point::new(narrow(x)?, narrow(y)?))?;
-        }
-    }
-    let ends = ends
-        .chunks_exact(2)
-        .map(|end| u32::from(u16::from_be_bytes([end[0], end[1]])) + 1);
-    let first_end = outline.contour_ends().len();
-    outline.extend_ends(ends, base)?;
-    *r = ys;
-    if H::ACTIVE {
-        let loaded = Loaded {
-            metrics,
-            composite: false,
-            base: base as usize,
-            ends: first_end,
-            instructions,
-        };
-        hint.glyph(loaded, outline, work)?;
-    }
-    Ok(())
+    r.take(len)
 }
 
 /// Point flags with their repeat counts expanded.

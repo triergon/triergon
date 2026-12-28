@@ -1,6 +1,9 @@
 //! Explicit source epochs: H.222.0 §2.4.3.5 and §2.4.4.9–10.
 use super::*;
+use crate::support::seek_options;
+use std::num::NonZeroUsize;
 use std::ops::Range;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::{SourceEpochs, SourceRange};
 
 const NO_ENTRY: Error = Error::Unsupported(
@@ -107,7 +110,10 @@ fn codec_changing_epoch_matches_the_original_carrier_suffix() {
         && packet.pmt_version == 1));
     let mut seeking = reader(&pool, &ts.bytes, PacketFormat::Ts188);
     seeking
-        .request_seek_in_epoch(request(112_000), epoch(0, 3))
+        .request_seek_with_options(
+            request(112_000),
+            seek_options(Some(epoch(0, 3)), None, None),
+        )
         .unwrap();
     let mut received = Vec::new();
     let mut map_version = None;
@@ -155,7 +161,7 @@ fn codec_changing_epoch_matches_the_original_carrier_suffix() {
                 received.push(snapshot(&packet));
             }
             Step::Ready(Event::Other(ReaderEvent::Source(source))) => {
-                if let TraceEvent::ProgramMap {
+                if let SourceEventView::ProgramMap {
                     map, active: true, ..
                 } = source.event()
                 {
@@ -217,7 +223,7 @@ fn snapshot(packet: &Packet) -> Snapshot {
             .sources()
             .iter()
             .map(|source| {
-                let TraceEvent::Pes(pes) = source.pes.event() else {
+                let SourceEventView::Pes(pes) = source.pes.event() else {
                     panic!("missing original PES");
                 };
                 Origin {
@@ -287,9 +293,9 @@ fn clock_and_configuration_selection_preserves_the_exact_decode_suffix() {
                     length: Some(raw.len() as u64),
                     random_access: true,
                 },
-                ReaderLimits {
+                ReaderConfig {
                     format,
-                    ..ReaderLimits::default()
+                    ..ReaderConfig::default()
                 },
                 4096,
                 &[TrackId(PID.into())],
@@ -309,13 +315,15 @@ fn clock_and_configuration_selection_preserves_the_exact_decode_suffix() {
                                 .clock()
                                 .unwrap()
                                 .pts
-                                .exact
+                                .exact()
                                 .is_some_and(|time| time <= target.target)
                     })
-                    .max_by_key(|(index, packet)| (packet.clock().unwrap().pts.exact, *index))
+                    .max_by_key(|(index, packet)| (packet.clock().unwrap().pts.exact(), *index))
                     .unwrap();
                 let expected: Vec<_> = packets[at..].iter().map(snapshot).collect();
-                seeking.request_seek_in_epoch(target, epochs).unwrap();
+                seeking
+                    .request_seek_with_options(target, seek_options(Some(epochs), None, None))
+                    .unwrap();
                 let mut received = Vec::new();
                 let mut landed = false;
                 let mut map_version = None;
@@ -325,7 +333,10 @@ fn clock_and_configuration_selection_preserves_the_exact_decode_suffix() {
                         Event::Seek(result) => {
                             assert!(!landed);
                             assert_eq!(result.requested, target.target);
-                            assert_eq!(result.landing, landing.clock().unwrap().pts.exact.unwrap());
+                            assert_eq!(
+                                result.landing,
+                                landing.clock().unwrap().pts.exact().unwrap()
+                            );
                             assert_eq!(result.discard_until, target.target);
                             assert_eq!(result.method, SeekMethod::BoundedScan);
                             assert_eq!(result.scanned_bytes, raw.len() as u64);
@@ -358,10 +369,12 @@ fn clock_and_configuration_selection_preserves_the_exact_decode_suffix() {
                             received.push(snapshot(&packet));
                         }
                         Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                            TraceEvent::ProgramMap {
+                            SourceEventView::ProgramMap {
                                 map, active: true, ..
                             } => map_version = Some(map.header.version),
-                            TraceEvent::Timeline { clock_epoch, .. } => timeline = *clock_epoch,
+                            SourceEventView::Other(TraceEvent::Timeline {
+                                clock_epoch, ..
+                            }) => timeline = *clock_epoch,
                             _ => (),
                         },
                         Event::Other(_) => (),
@@ -401,7 +414,7 @@ fn selected_video_epoch_needs_its_own_preceding_random_access_picture() {
         let pool = Budget::new(32 << 20).unwrap();
         let mut seeking = reader(&pool, &ts.bytes, PacketFormat::Ts188);
         seeking
-            .request_seek_in_epoch(request(80_000), selected)
+            .request_seek_with_options(request(80_000), seek_options(Some(selected), None, None))
             .unwrap();
         refusal(&mut seeking, &pool, &ts.bytes, NO_ENTRY);
     }
@@ -423,7 +436,10 @@ fn replay_refuses_a_changed_landing_without_a_seek_result() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut seeking = reader(&pool, &raw, PacketFormat::Ts188);
     seeking
-        .request_seek_in_epoch(request(100_000), epoch(1, 2))
+        .request_seek_with_options(
+            request(100_000),
+            seek_options(Some(epoch(1, 2)), None, None),
+        )
         .unwrap();
     let mut starts = 0;
     for _ in 0..100_000 {
@@ -483,7 +499,7 @@ fn selected_epoch_never_borrows_a_preceding_unit_from_another_epoch() {
         for epochs in [selected, epoch(99, 99)] {
             let mut seeking = reader(&pool, &ts.bytes, PacketFormat::Ts188);
             seeking
-                .request_seek_in_epoch(request(100_000), epochs)
+                .request_seek_with_options(request(100_000), seek_options(Some(epochs), None, None))
                 .unwrap();
             refusal(&mut seeking, &pool, &ts.bytes, NO_ENTRY);
         }
@@ -502,7 +518,10 @@ fn selected_clock_still_refuses_ambiguous_wraps_but_ignores_other_clocks() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut seeking = reader(&pool, &ts.bytes, PacketFormat::Ts188);
     seeking
-        .request_seek_in_epoch(request(100_000), epoch(1, 2))
+        .request_seek_with_options(
+            request(100_000),
+            seek_options(Some(epoch(1, 2)), None, None),
+        )
         .unwrap();
     let mut packets = 0;
     while let Some(event) = next(&mut seeking, &pool, &ts.bytes, 7, 1).unwrap() {
@@ -513,7 +532,10 @@ fn selected_clock_still_refuses_ambiguous_wraps_but_ignores_other_clocks() {
     }
     assert_eq!(packets, 1);
     seeking
-        .request_seek_in_epoch(request(period - 1), epoch(0, 2))
+        .request_seek_with_options(
+            request(period - 1),
+            seek_options(Some(epoch(0, 2)), None, None),
+        )
         .unwrap();
     refusal(
         &mut seeking,
@@ -531,14 +553,20 @@ fn explicit_selection_does_not_reuse_a_timestamp_only_index() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut seeking = reader(&pool, &ts.bytes, PacketFormat::Ts188);
     seeking
-        .request_seek_and_index(request(100_000), 16)
+        .request_seek_with_options(
+            request(100_000),
+            seek_options(None, None, NonZeroUsize::new(16)),
+        )
         .unwrap();
     while next(&mut seeking, &pool, &ts.bytes, 4096, 8192)
         .unwrap()
         .is_some()
     {}
     seeking
-        .request_seek_in_epoch(request(100_000), epoch(1, 2))
+        .request_seek_with_options(
+            request(100_000),
+            seek_options(Some(epoch(1, 2)), None, None),
+        )
         .unwrap();
     refusal(&mut seeking, &pool, &ts.bytes, NO_ENTRY);
 }
@@ -557,7 +585,7 @@ fn epoch_selection_cannot_replace_a_missing_clock_anchor() {
             length: Some(ts.bytes.len() as u64),
             random_access: true,
         },
-        ReaderLimits {
+        ReaderConfig {
             time_policy: SourceTimePolicy::Bounded(SourceClockAnchor {
                 key: ClockKey {
                     tsid: 9,
@@ -568,13 +596,16 @@ fn epoch_selection_cannot_replace_a_missing_clock_anchor() {
                 sample: SourceClockSample::Pts90(90_000),
                 maximum_distance27: 90_000 * 300,
             }),
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         4096,
     )
     .unwrap();
     seeking
-        .request_seek_in_epoch(request(112_000), epoch(1, 2))
+        .request_seek_with_options(
+            request(112_000),
+            seek_options(Some(epoch(1, 2)), None, None),
+        )
         .unwrap();
     refusal(
         &mut seeking,
@@ -601,7 +632,9 @@ fn tied_landings_stay_within_the_selected_epoch_and_keep_missing_dts() {
     let mut seeking = reader(&pool, &ts.bytes, PacketFormat::Ts188);
     let mut target = request(91_000);
     target.policy = SeekPolicy::PreviousRandomAccess;
-    seeking.request_seek_in_epoch(target, epoch(1, 2)).unwrap();
+    seeking
+        .request_seek_with_options(target, seek_options(Some(epoch(1, 2)), None, None))
+        .unwrap();
     let mut packets = Vec::new();
     let mut landed = false;
     while let Some(event) = next(&mut seeking, &pool, &ts.bytes, 7, 1).unwrap() {
@@ -646,7 +679,10 @@ fn seek_picks_the_last_tied_packet_after_a_table_version_change() {
         let target = request(91_000);
         if explicit {
             seeking
-                .request_seek_in_epoch(target, original[1].epochs())
+                .request_seek_with_options(
+                    target,
+                    seek_options(Some(original[1].epochs()), None, None),
+                )
                 .unwrap();
         } else {
             seeking.request_seek(target).unwrap();
@@ -671,7 +707,7 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 length: None,
                 random_access: true,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             PID,
             Error::Unsupported("MPEG-TS seek needs one length-known seekable entity"),
         ),
@@ -680,7 +716,7 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 length: Some(ts.bytes.len() as u64),
                 random_access: false,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             PID,
             Error::Unsupported("MPEG-TS seek needs one length-known seekable entity"),
         ),
@@ -689,9 +725,9 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 length: Some(ts.bytes.len() as u64),
                 random_access: true,
             },
-            ReaderLimits {
-                maximum_seek_scan_bytes: 1,
-                ..ReaderLimits::default()
+            ReaderConfig {
+                maximum_seek_scan_bytes: std::num::NonZeroU64::new(1),
+                ..ReaderConfig::default()
             },
             PID,
             Error::Policy("MPEG-TS seek scan bytes"),
@@ -701,9 +737,9 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 length: Some(ts.bytes.len() as u64),
                 random_access: true,
             },
-            ReaderLimits {
+            ReaderConfig {
                 time_policy: triergon_mpegts::clock::SourceTimePolicy::Unanchored,
-                ..ReaderLimits::default()
+                ..ReaderConfig::default()
             },
             PID,
             Error::Unsupported("MPEG-TS seek needs a resolved clock"),
@@ -713,7 +749,7 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 length: Some(ts.bytes.len() as u64),
                 random_access: true,
             },
-            ReaderLimits::default(),
+            ReaderConfig::default(),
             0,
             Error::Invalid("MPEG-TS seek track is not selected"),
         ),
@@ -724,7 +760,7 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
         target.track = TrackId(track.into());
         assert_eq!(
             seeking
-                .request_seek_in_epoch(target, epoch(1, 2))
+                .request_seek_with_options(target, seek_options(Some(epoch(1, 2)), None, None))
                 .unwrap_err(),
             error
         );
@@ -737,7 +773,10 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
     let mut seeking = reader(&pool, &ts.bytes, PacketFormat::Ts188);
     let old = seeking.request().unwrap();
     let input = seeking
-        .request_seek_in_epoch(request(112_000), epoch(1, 2))
+        .request_seek_with_options(
+            request(112_000),
+            seek_options(Some(epoch(1, 2)), None, None),
+        )
         .unwrap();
     assert_eq!(input.source, ID);
     assert_eq!(input.offset, 0);
@@ -859,16 +898,17 @@ fn entity_epoch_indexes_preserve_codec_changes_ties_and_exact_suffixes() {
             ] {
                 if build {
                     seeking
-                        .request_seek_in_entities_in_epoch_and_index(
+                        .request_seek_with_options(
                             request(112_000),
-                            &plan,
-                            epochs,
-                            128,
+                            seek_options(Some(epochs), Some(&plan), NonZeroUsize::new(128)),
                         )
                         .unwrap();
                 } else {
                     seeking
-                        .request_seek_in_entities_in_epoch(request(112_000), &plan, epochs)
+                        .request_seek_with_options(
+                            request(112_000),
+                            seek_options(Some(epochs), Some(&plan), None),
+                        )
                         .unwrap();
                 }
                 let (actual, suffix) = entity_suffix(&mut seeking, &pool, &parts, &plan);
@@ -887,7 +927,10 @@ fn entity_epoch_indexes_preserve_codec_changes_ties_and_exact_suffixes() {
             let mut changed = plan;
             changed[1].source = SourceId(100);
             seeking
-                .request_seek_in_entities_in_epoch(request(112_000), &changed, selected)
+                .request_seek_with_options(
+                    request(112_000),
+                    seek_options(Some(selected), Some(&changed), None),
+                )
                 .unwrap();
             assert_eq!(
                 entity_suffix(&mut seeking, &pool, &parts, &changed).0,
@@ -900,7 +943,10 @@ fn entity_epoch_indexes_preserve_codec_changes_ties_and_exact_suffixes() {
             resized[0].length = recut as u64;
             resized[1].length = (raw.len() - recut) as u64;
             seeking
-                .request_seek_in_entities_in_epoch(request(112_000), &resized, selected)
+                .request_seek_with_options(
+                    request(112_000),
+                    seek_options(Some(selected), Some(&resized), None),
+                )
                 .unwrap();
             assert_eq!(
                 entity_suffix(&mut seeking, &pool, &recut_parts, &resized).0,
@@ -930,11 +976,17 @@ fn explicit_epoch_index_bounds_and_ties_match_the_full_scan() {
         for build in [true, false] {
             if build {
                 seeking
-                    .request_seek_in_epoch_and_index(request(91_000), epoch(1, 2), limit)
+                    .request_seek_with_options(
+                        request(91_000),
+                        seek_options(Some(epoch(1, 2)), None, NonZeroUsize::new(limit)),
+                    )
                     .unwrap();
             } else {
                 seeking
-                    .request_seek_in_epoch(request(91_000), epoch(1, 2))
+                    .request_seek_with_options(
+                        request(91_000),
+                        seek_options(Some(epoch(1, 2)), None, None),
+                    )
                     .unwrap();
             }
             let mut received = Vec::new();
@@ -986,11 +1038,17 @@ fn indexed_epoch_landing_keeps_a_pes_split_between_entities() {
     for build in [true, false] {
         if build {
             seeking
-                .request_seek_in_entities_in_epoch_and_index(request(91_000), &plan, epoch(1, 2), 1)
+                .request_seek_with_options(
+                    request(91_000),
+                    seek_options(Some(epoch(1, 2)), Some(&plan), NonZeroUsize::new(1)),
+                )
                 .unwrap();
         } else {
             seeking
-                .request_seek_in_entities_in_epoch(request(91_000), &plan, epoch(1, 2))
+                .request_seek_with_options(
+                    request(91_000),
+                    seek_options(Some(epoch(1, 2)), Some(&plan), None),
+                )
                 .unwrap();
         }
         let (method, suffix) = entity_suffix(&mut seeking, &pool, &parts, &plan);

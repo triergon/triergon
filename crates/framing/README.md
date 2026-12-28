@@ -7,9 +7,17 @@ samples; it returns source-preserving views, decoder-ready Annex-B/ADTS/temporal
 output and typed refusals. It depends on `triergon-core` and `triergon-bitstream`, does
 no I/O and does not decode audio or video.
 
-`access::AccessUnits` frames a container track's packets using its `TrackInfo`
-and their `PacketInfo`. It emits AVC and HEVC as Annex B and wraps raw AAC in
-ADTS when the configuration is known. Other packets retain their original payload.
+The format modules (`nal`, `avc`, `hevc`, `av1`, `vp9`, `aac`, `ac3`, `dts`, `flac`,
+`opus`, `vorbis`, `mpeg_audio`) follow the specifications. `picture_output` orders,
+marks and bounds decoded pictures for H.264 and H.265. `compat` holds what follows
+FFmpeg where a consumer needs its result instead: the `mp4toannexb` packet receiver,
+the AAC parser's packet boundaries, lenient HEVC readers, and
+`compat::nal::access::AccessUnits`, which turns a container track's packets into decoder
+access units (parameter sets before random access points, raw AAC wrapped in ADTS).
+
+The AVC and HEVC parameter-set and slice-header readers read what framing, seeking and
+picture output need, and leave the rest of each RBSP opaque. They are not a decoder's
+parameter sets: `triergon-codec-h264` and `triergon-codec-hevc` parse their own.
 
 ## Usage
 
@@ -17,6 +25,8 @@ Every record job, packet job and incremental reader takes a core `Budget` pool, 
 `WorkBudget` and a cancel flag, and is driven by `step`. Record and packet jobs return
 `BuildStep::{Yield, Ready, Complete}`; incremental readers return core `Step::{NeedInput,
 Yield, Ready, End}` and are fed with `provide` and closed with `finish` or `fail`.
+`run_build` drives a packet or record job to its next output when blocking is
+appropriate.
 
 The AVC and HEVC record parsers, their compatibility wrappers and the packet job also
 offer `step_into`, which publishes the output into an empty caller-provided slot and
@@ -94,23 +104,47 @@ that parse configurations or assemble decoder input. Comparison projections requ
 | Module | Entry points | Output |
 |---|---|---|
 | `nal` | `NalReader`, `AnnexBUnits`, `RawAnnexBReader`, `AnnexBConfigParser`, `DeclaredConfigParser` | AVC/HEVC NAL units, raw access units and declared configurations with original bytes and offsets |
-| `avc` | `AvcConfigParser`, `AvcAnnexBJob`, `read_sps`, `read_pps`, `read_slice_header` | avcC records, Annex B samples and validated SPS, PPS and slice syntax |
+| `avc` | `AvcConfigParser`, `AvcAnnexBJob`, `read_sps`, `read_pps`, `read_slice` | avcC records, Annex B samples and validated SPS, PPS and slice syntax |
 | `hevc` | `HvcConfigParser`, `HevcAnnexBJob`, `HvcAnnexBWriter`, `HvcDecoderConfigWriter`, `read_sps_prefix` | hvcC records, Annex B samples and parameter-set prefixes |
+| `compat::hevc` | `read_hevc_picture_sps`, `read_hevc_slice_reference_set` | Picture-order widths of 4–16 bits, two bits for code `0xfffffffe`, bounded reference sets and recovery for incomplete optional VUI fields |
 | `compat::nal` | `NalPacketSession`, `NalPacketConfigWriter`, `AvcRecordParser`, `HevcRecordParser` | Annex B packets and configuration as FFmpeg's `mp4toannexb` filters frame them, with in-band parameter sets |
+| `compat::nal::access` | `AccessUnits`, `AccessUnitLimits` | Decoder access units from container packets, with compatibility parameter-set insertion |
 | `picture_output` | `DecodedPictures`, `order::{AvcOrder, HevcOrder}`, `levels::{max_dpb_mbs, max_dpb_frames}` | Picture order, marking and bounded output for H.264 and H.265 |
 | `av1` | `Av1ObuReader`, `Av1ConfigParser`, `Av1TemporalUnitJob` | Low-overhead or externally sized OBUs, av1C and temporal units |
 | `vp9` | `Vp9ConfigParser` | vpcC profile, level, bit depth, range and CICP |
 | `aac` | `AacAscParser`, `AacAscScopeParser`, `AacAdtsParser`, `AacAdtsWriter`, `AacAdtsStreamReader`, `AacAdtsCarrierReader` | AudioSpecificConfig and bounded single-block ADTS framing |
+| `compat::aac` | `decoder_configuration_view` | Whether a parsed AudioSpecificConfig is within what a caller says its decoder supports |
+| `compat::adts` | `for_parser_packets` | ADTS carrier packets with AAC parser boundary rules |
 | `ac3` | `probe_header`, `Ac3FrameReader`, `Ac3ConfigParser`, `Eac3BsiParser` | Aligned AC-3 and E-AC-3 frames, dac3/dec3 records and E-AC-3 BSI |
 | `dts` | `probe_core_header`, `probe_frame_extent`, `probe_extension_substream_extent`, `DtsCoreFrameReader`, `DtsHeaderInspector` | Core headers, complete core acquisition and declared core and extension extents |
-| `dts` packed | `DtsPackedPayloadJob`, `Dts14CarrierReader`, `DtsNormalSourceReader` | Canonical header and payload from packed DTS words |
-| `flac` | `stream_info`, `metadata_blocks`, `FlacFrameHeader`, `canonical_configuration` | STREAMINFO, metadata, frame headers and canonical FLAC configuration |
+| `dts` packed | `DtsPackedPayloadJob`, `DtsPackedFrameReader` | Canonical header, payload and core frames from packed DTS words |
+| `compat::dts` | `Dts14CarrierReader` | 14-bit DTS carrier packets as FFmpeg's `dca` parser cuts them |
+| `flac` | `stream_info`, `metadata_blocks`, `ogg_stream_header`, `FlacFrameHeader`, `canonical_configuration` | STREAMINFO, metadata, frame headers and canonical FLAC configuration |
 | `opus` | `OpusHead`, `packet_samples`, `canonical_configuration` | Identification, TOC duration and canonical Opus configuration |
 | `vorbis` | `VorbisHeaders`, `VorbisIdentification`, `VorbisModes`, `canonical_configuration` | Xiph-laced headers, modes and canonical Vorbis configuration |
 | `mpeg_audio` | `MpegAudioHeader`, `info_frame` | Layers I–III frame headers with MPEG-2.5 rates, Xing, Info and VBRI |
 | `reference_trace::dts` | `ParserOperation` | Source frame and demuxer parser packet, clock and position comparisons |
 
 ## Behaviour and limits
+
+Parameter sets are checked against each other where they are used together.
+`avc::read_slice` asks its caller for the PPS a slice names and the SPS that PPS names,
+and refuses any other pair and frame number or order count widths outside 4 to 16
+bits. `HevcAnnexBConfig::new` refuses a record whose parameter-set arrays hold NAL
+units of another type; `AvcAnnexBConfig::new` passes them on. `hevc::check_parameter_sets`
+refuses a PPS, SPS and VPS that do not name each other. The profile and level fields
+of an avcC or hvcC record are not compared with its SPS.
+
+Each stored picture has a unique identifier within its buffer. A refused HEVC picture
+store returns the picture and leaves the waiting pictures' latency counts intact for
+a retry.
+
+FLAC, Opus and Vorbis canonical configuration writers keep the previous output if
+the pool refuses the replacement. The FLAC writer also keeps the previous output
+if the configuration's first metadata block is not a valid STREAMINFO block.
+
+Byte capacity refusals report `Error::Limit`. Configured NAL, OBU, frame,
+packet, descriptor and segment counts report `Error::Policy`.
 
 **Reference compatibility.** The format modules follow the specifications.
 `compat::nal` reproduces FFmpeg's `mp4toannexb` packet receiver where a consumer needs
@@ -132,7 +166,8 @@ distinct (`None` vs `Some(0)`). Views share the pool-owned input, and a retained
 keeps the whole backing allocation charged.
 
 **Resources.** All arithmetic is checked. Every operation has caller limits (bytes,
-NAL/OBU/frame counts, input window) and charges work per byte or field. Allocation
+NAL/OBU/frame counts, input window) and charges work per byte or field. On a terminal error, NAL readers release the
+input window and partial output. Allocation
 pressure returns retryable `Backpressure` at the exact checkpoint; no partial output is
 published. A `compat::nal::NalPacketSession` frames packets, records and outputs of at
 most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
@@ -140,7 +175,10 @@ most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
 **Codec-specific limits.**
 
 - NAL: Annex B start-code offsets, padding and widths use `AnnexBPrefix`, also
-  carried by `NalFraming::AnnexB`. Payload bytes are opaque; no RBSP, SPS/PPS body or decoder-consistency check.
+  carried by `NalFraming::AnnexB`. A start-code search beyond the slice returns
+  no match. An in-memory length prefix whose value cannot fit in an input slice
+  yields no unit. Payload bytes are opaque to the framing, including RBSP and
+  parameter-set bodies.
   The leading `zero_byte` rule is not enforced. `AnnexBWriter` never edits emulation
   prevention.
 - avcC/hvcC parsers refuse `lengthSizeMinusOne = 2` (three-byte lengths) and unknown
@@ -151,15 +189,27 @@ most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
 - AV1: LEB128 up to 8 bytes and `u32::MAX`; `OneObu` needs an external length; AV1
   Annex-B (length-delimited) streams and sequence headers are not parsed.
 - VP9: only vpcC version 1; no frame header or superframe parsing.
+- MPEG audio: frame length is unavailable for free-format headers or a zero sample rate.
 - AAC: other object types, unsupported extension modes and frequency indices 13/14 are
-  refused. ADTS wrapping refuses channel configurations above 7. ADTS CRC is carried but
-  not verified; multi-block and protected frames are not parsed.
+  refused. ADTS wrapping refuses channel configurations above 7.
+  ADTS accepts layer zero. The frame parser accepts AAC-LC with one raw data block
+  and preserves its optional header CRC. ADTS frames must reach their declared extent
+  before publication. `parse_adts_header` reports the profile and raw block count.
+  `find_adts_frame` locates the next plausible frame, including a final candidate that
+  runs past the input so the caller can report truncation. Raw AAC data blocks in
+  multi-block and protected frames are not parsed by these header operations.
+  The AudioSpecificConfig reader supports channel configurations 0–7, 11, 12 and 14.
+  It refuses the defined 22.2-channel configuration 13. A scalar field past the
+  configuration's declared bit extent is truncated.
 - AC-3/E-AC-3: input must be aligned big-endian syncframes; no resync search,
   word-swapped or IEC 61937 input, and no CRC or audio-block check. bsid 9/10 and E-AC-3
-  mixing definition 3 are refused. `sample_span()` is the coded duration of one frame,
-  not a presentation time.
-- DTS: canonical big-endian normal frames only in `DtsCoreFrameReader`; no resync or
-  termination frames. HCRC is reported, not checked.
+  mixing definition 3 are refused. A terminal parse error releases any buffered input
+  and partial frame. `sample_span()` gives the coded duration of one frame.
+- DTS: `DtsCoreFrameReader` reads aligned canonical big-endian frames, including
+  termination frames. It reports HCRC without checking it. Encoder revisions 8–15
+  are unsupported. Reserved internal-extension codes are refused.
+  The packed DTS readers require complete headers and source words.
+  `DtsPackedFrameReader` with 14-bit words refuses a frame whose canonical extent is ambiguous.
 
 ## Conformance
 

@@ -4,25 +4,73 @@
 pub(crate) mod feed;
 pub(crate) mod tracks;
 
-use crate::compat::pes::{AdmittedCarriage, Carriage, MAXIMUM_SELECTIONS, PidSelection};
-use crate::engine::ts::feed::{FeedStep, TsStepProjection};
+#[cfg(test)]
+use crate::compat::DemuxEvent;
+use crate::compat::pes::{
+    AdmittedCarriage, Carriage, MAXIMUM_SELECTIONS, PidSelection, ProgramTrack,
+};
+use crate::engine::TrackFact;
+use crate::engine::ts::feed::{FeedEvent, TsStep, TsStepProjection};
 use crate::engine::ts::tracks::{PesTrack, PesTracks, TrackUpdate};
-use crate::engine::{TrackFact, track_kind};
 use crate::event::TsEvent;
 use crate::{MAXIMUM_TRACKS, Result, SeekIntent, TrackKey};
-use std::sync::atomic::AtomicBool;
-use triergon_core::source::SourceReply;
-use triergon_core::{BudgetVec, Error, InputCursor, Step, WorkBudget};
+use std::{num::NonZeroU16, sync::atomic::AtomicBool};
+use triergon_core::{Budget, BudgetVec, Error, InputCursor, Step, WorkBudget};
 use triergon_mpegts::stream::{FeedContinuation, FeedItem, TraceEvent, TransportStream};
 use triergon_mpegts::{
     self as ts,
     clock::{ClockKey, SourceTimePolicy, source_timestamp},
 };
 use ts::compat::pes::{
-    DemuxClock, FeedPacket, ReadyContinuation, SourceContext, selected_track_kind,
+    DemuxClock, FeedPacket, ReadyContinuation, SourceContext, TransportFeed, selected_track_kind,
 };
 use ts::psi::DescriptorNamespace;
 use ts::transport::pid;
+#[derive(Debug)]
+struct Program {
+    id: NonZeroU16,
+    tsid: Option<u16>,
+    pcr_pid: Option<u16>,
+    pes: DemuxClock,
+    source: DemuxClock,
+}
+
+impl Program {
+    fn new(id: u16) -> Result<Self> {
+        let pes = DemuxClock::new(id)?;
+        Ok(Self {
+            id: NonZeroU16::new(id).ok_or(Error::Invalid(
+                "demux clock requires a nonzero program number",
+            ))?,
+            tsid: None,
+            pcr_pid: None,
+            pes,
+            source: DemuxClock::new(id)?,
+        })
+    }
+}
+
+// One extra slot denotes the end of a bounded track scan.
+const _: () = {
+    assert!(MAXIMUM_TRACKS < u8::MAX as usize);
+    assert!(MAXIMUM_SELECTIONS < u8::MAX as usize);
+};
+
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct TrackSlot(std::num::NonZeroU8);
+
+impl TrackSlot {
+    fn at(index: usize) -> Self {
+        debug_assert!(index <= MAXIMUM_TRACKS.max(MAXIMUM_SELECTIONS));
+        Self(std::num::NonZeroU8::MIN.saturating_add(index as u8))
+    }
+
+    fn index(self) -> usize {
+        usize::from(self.0.get()) - 1
+    }
+}
+
 /// TS delivery mode and track discovery policy.
 // Preserve the byte encoding used on the per-carrier path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +83,8 @@ pub(crate) enum Delivery {
     Progressive = 2,
     /// Demux PES only, to an AVC and AAC segment reader.
     AvcAacFeed = 3,
-    /// Demux PES only, to a media segment reader (HLS audio carriage rules).
+    /// Demux PES only, to a media segment reader: a private-data stream with a
+    /// DVB audio descriptor is audio in any descriptor namespace.
     MediaFeed = 4,
     /// Source events of a declared program, plus demux PES of the selected PIDs.
     Program = 5,
@@ -46,12 +95,6 @@ impl Delivery {
     #[inline]
     pub(crate) const fn discovers_tracks(self) -> bool {
         !matches!(self, Self::Program)
-    }
-
-    /// Whether a progressive reader takes the PES.
-    #[inline]
-    pub(crate) const fn is_progressive(self) -> bool {
-        matches!(self, Self::Progressive)
     }
 
     /// Whether only the PES feed is delivered, not the source events.
@@ -124,18 +167,61 @@ impl Life {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum SourceStream {
+    Literal(TransportStream),
+    Feed(TransportFeed),
+}
+
+impl std::ops::Deref for SourceStream {
+    type Target = TransportStream;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Literal(stream) => stream,
+            Self::Feed(stream) => stream,
+        }
+    }
+}
+
+impl SourceStream {
+    pub(super) fn end_of_source(&mut self) -> Result<()> {
+        match self {
+            Self::Literal(stream) => stream.end_of_source(),
+            Self::Feed(stream) => stream.end_of_source(),
+        }
+    }
+
+    pub(super) fn discontinuity(&mut self) -> Result<()> {
+        match self {
+            Self::Literal(stream) => stream.discontinuity(),
+            Self::Feed(stream) => stream.discontinuity(),
+        }
+    }
+
+    fn poll(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Step<TraceEvent>> {
+        match self {
+            Self::Literal(stream) => stream.poll(input, work, cancel),
+            Self::Feed(stream) => stream.poll(input, work, cancel),
+        }
+    }
+}
+
 /// The transport stream demuxer of one program: the engine of
 /// [`Engine::Ts`](crate::Engine::Ts) and of the PES feed.
 #[derive(Debug)]
 // Fields in the order the compiler chose for them, held by `repr(C)`.
-#[repr(C)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct TsEngine {
-    pub(super) source_pes_clock: Option<DemuxClock>,
-    pub(super) pes_clock: Option<DemuxClock>,
     pub(super) policy: SourceTimePolicy,
-    pub(super) stream: TransportStream,
-    pub(super) pes_active: Option<usize>,
-    pub(super) pes_updates_from: Option<usize>,
+    pub(super) stream: SourceStream,
+    pes_active: Option<TrackSlot>,
+    pes_updates_from: Option<TrackSlot>,
     pub(super) pes_pending: Option<FeedPacket>,
     pub(super) pending: Option<TraceEvent>,
     pub(super) entities: Entities,
@@ -144,12 +230,10 @@ pub struct TsEngine {
     pub(crate) binding: Binding,
     pub(super) pes_tracks: PesTracks,
     pub(super) facts: BudgetVec<TrackFact>,
-    pub(super) pes_adopting: usize,
+    pes_adopting: u8,
     pub(super) event_ordinal: u64,
-    pub(super) suppressed_events: u64,
-    pub(super) tsid: Option<u16>,
-    pub(super) pcr_pid: Option<u16>,
-    pub(super) program: u16,
+    pub(crate) suppressed_events: u64,
+    program: Option<Program>,
     pub(super) format: ts::PacketFormat,
     pub(super) life: Life,
     pub(super) namespace: DescriptorNamespace,
@@ -158,8 +242,22 @@ pub struct TsEngine {
 
 #[cfg(target_arch = "aarch64")]
 const _: () = assert!(size_of::<TsEngine>() <= 5_440);
+#[cfg(all(target_arch = "arm", target_os = "linux"))]
+const _: () = assert!(size_of::<TsEngine>() <= 4_104);
+
+enum Admission<'a> {
+    Selected(&'a [PidSelection]),
+    Discover(Delivery),
+}
 
 impl TsEngine {
+    fn program_id(&self) -> Result<u16> {
+        self.program
+            .as_ref()
+            .map(|program| program.id.get())
+            .ok_or(Error::Internal("TS program is undiscovered"))
+    }
+
     pub(super) fn start_draining(&mut self) {
         self.life = Life::Draining(Completion::Pending);
     }
@@ -180,7 +278,7 @@ impl TsEngine {
         let TrackKey::Ts { program, pid: _ } = intent.track else {
             return Err(Error::Invalid("seek track format"));
         };
-        if program != self.program {
+        if Some(program) != self.program.as_ref().map(|state| state.id.get()) {
             return Err(Error::Invalid("seek source program"));
         }
         if matches!(self.policy, SourceTimePolicy::Unanchored)
@@ -189,16 +287,14 @@ impl TsEngine {
             return Err(Error::Unsupported("unanchored TS source time"));
         }
         self.input.reset(0)?;
-        self.stream = TransportStream::new_with_namespace(
+        self.stream = SourceStream::Literal(TransportStream::new_with_namespace(
             self.input.budget().clone(),
             self.format,
             self.limits,
-            self.program,
+            program,
             self.namespace,
-        )?;
-        self.source_pes_clock = Some(DemuxClock::new(self.program)?);
-        self.tsid = None;
-        self.pcr_pid = None;
+        )?);
+        self.program = Some(Program::new(program)?);
         self.pending = None;
         self.life = Life::Reading;
         for track in self.pes_tracks.as_mut_slice() {
@@ -208,7 +304,6 @@ impl TsEngine {
         self.pes_active = None;
         self.pes_adopting = 0;
         self.pes_pending = None;
-        self.pes_clock = Some(DemuxClock::new(self.program)?);
         self.event_ordinal = 0;
         self.pes_updates_from = None;
         if matches!(self.entities, Entities::AtEnd(_)) {
@@ -222,59 +317,40 @@ impl TsEngine {
         limits: ts::ParseLimits,
         policy: SourceTimePolicy,
         namespace: DescriptorNamespace,
-        stream: TransportStream,
+        stream: SourceStream,
+        admission: Admission<'_>,
     ) -> Result<Self> {
         let pool = input.budget().clone();
-        let program = stream.selected_program();
-        let clock = || match program {
-            0 => Ok(None),
-            program => DemuxClock::new(program).map(Some),
+        let program = stream.selected_program().map(Program::new).transpose()?;
+        let (delivery, pes_tracks) = match admission {
+            Admission::Selected(tracks) => (
+                Delivery::Program,
+                Self::selected_tracks(input.budget(), tracks)?,
+            ),
+            Admission::Discover(delivery) => (delivery, PesTracks::Inline(None)),
         };
         Ok(Self {
             binding: Binding::Unbound,
             stream,
-            source_pes_clock: clock()?,
             input,
             format,
             program,
             limits,
             policy,
             namespace,
-            tsid: None,
-            pcr_pid: None,
             facts: BudgetVec::new(&pool),
             pending: None,
             life: Life::Reading,
-            pes_tracks: PesTracks::Inline(None),
+            pes_tracks,
             pes_active: None,
             pes_adopting: 0,
             pes_pending: None,
-            pes_clock: clock()?,
             event_ordinal: 0,
             suppressed_events: 0,
             pes_updates_from: None,
-            delivery: Delivery::Program,
+            delivery,
             entities: Entities::One,
         })
-    }
-
-    /// The source events of `program`; see [`Engine::ts`].
-    pub(crate) fn program(
-        input: InputCursor,
-        format: ts::PacketFormat,
-        program: u16,
-        limits: ts::ParseLimits,
-        policy: SourceTimePolicy,
-        namespace: DescriptorNamespace,
-    ) -> Result<Self> {
-        let stream = TransportStream::new_with_namespace(
-            input.budget().clone(),
-            format,
-            limits,
-            program,
-            namespace,
-        )?;
-        Self::from_stream(input, format, limits, policy, namespace, stream)
     }
 
     /// The source events of `program` and the demux PES of the selected
@@ -282,20 +358,14 @@ impl TsEngine {
     pub(crate) fn with_selections(
         input: InputCursor,
         format: ts::PacketFormat,
-        program: u16,
-        limits: ts::ParseLimits,
-        policy: SourceTimePolicy,
-        namespace: DescriptorNamespace,
+        options: crate::ProgramOptions,
         selections: &[PidSelection],
     ) -> Result<Self> {
         if selections.is_empty() {
             return Err(Error::Invalid("PES program selection has no PIDs"));
         }
         if selections.len() > MAXIMUM_SELECTIONS {
-            return Err(Error::Limit {
-                requested: selections.len(),
-                maximum: MAXIMUM_SELECTIONS,
-            });
+            return Err(Error::Policy("PES program selection count"));
         }
         if selections
             .iter()
@@ -305,93 +375,81 @@ impl TsEngine {
                 "selected PES PID must be between 1 and 8190",
             ));
         }
-        let engine = Self::program(input, format, program, limits, policy, namespace)?;
-        let pes_tracks = if let [selection] = selections {
-            PesTracks::Inline(Some(PesTrack::new(*selection)))
-        } else {
-            let mut tracks = BudgetVec::new(engine.input.budget());
-            tracks.try_reserve_exact(selections.len())?;
-            for selection in selections {
-                tracks
-                    .try_push(PesTrack::new(*selection))
-                    .map_err(|e| e.error)?;
-            }
-            tracks.as_mut_slice().sort_unstable_by_key(PesTrack::pid);
-            if tracks
-                .as_slice()
-                .windows(2)
-                .any(|pair| pair[0].pid() == pair[1].pid())
-            {
-                return Err(Error::Invalid("duplicate PID in PES program selection"));
-            }
-            PesTracks::Multiple(tracks)
-        };
-        Ok(Self {
-            pes_tracks,
-            ..engine
-        })
+        Self::open_program(input, format, options, selections)
     }
 
-    /// The source events of `program` and the demux PES of one PID, with the
-    /// observer bound to the startup context of this input.
-    pub(crate) fn with_bound_input(
+    pub(super) fn open_program(
         input: InputCursor,
         format: ts::PacketFormat,
-        program: u16,
-        limits: ts::ParseLimits,
-        policy: SourceTimePolicy,
-        selection: PidSelection,
-        context: ts::compat::input::InputContext,
+        options: crate::ProgramOptions,
+        selections: &[PidSelection],
     ) -> Result<Self> {
-        context.validate_cursor(&input)?;
-        let engine = Self::program(
+        let stream = TransportStream::new_with_namespace(
+            input.budget().clone(),
+            format,
+            options.limits,
+            options.program,
+            options.namespace,
+        )?;
+        Self::from_stream(
             input,
             format,
-            program,
-            limits,
-            policy,
-            DescriptorNamespace::Unspecified,
-        )?;
-        Ok(Self {
-            pes_tracks: PesTracks::Inline(Some(PesTrack::new(selection))),
-            binding: Binding::Bound(context),
-            ..engine
-        })
+            options.limits,
+            options.clock,
+            options.namespace,
+            SourceStream::Literal(stream),
+            Admission::Selected(selections),
+        )
     }
 
-    /// The engine of a [`ProgressiveFeed`](crate::pes_feed::ProgressiveFeed), built
-    /// straight into it: [`Self::segment`] and a move into the feed doubled the
-    /// engine-sized temporaries of its caller (+0.66% of the instructions of a short
-    /// compact feed). Out of line, as `segment` is: inlined into the progressive
-    /// worker's operation it cost the reordered progressive input +0.074%.
+    fn selected_tracks(pool: &Budget, selections: &[PidSelection]) -> Result<PesTracks> {
+        match selections {
+            [] => Ok(PesTracks::Inline(None)),
+            [selection] => Ok(PesTracks::Inline(Some(PesTrack::new(*selection)))),
+            _ => {
+                let mut tracks = BudgetVec::new(pool);
+                tracks.try_reserve_exact(selections.len())?;
+                for selection in selections {
+                    tracks
+                        .try_push(PesTrack::new(*selection))
+                        .map_err(|e| e.error)?;
+                }
+                tracks.as_mut_slice().sort_unstable_by_key(PesTrack::pid);
+                if tracks
+                    .as_slice()
+                    .windows(2)
+                    .any(|pair| pair[0].pid() == pair[1].pid())
+                {
+                    return Err(Error::Invalid("duplicate PID in PES program selection"));
+                }
+                Ok(PesTracks::Multiple(tracks))
+            }
+        }
+    }
+
+    /// The engine of a [`ProgressiveFeed`](crate::pes_feed::ProgressiveFeed).
+    // Inlining this opener raises the reordered progressive input by 0.074%.
     #[inline(never)]
     pub(crate) fn progressive(
         input: InputCursor,
         limits: ts::ParseLimits,
     ) -> Result<crate::pes_feed::ProgressiveFeed> {
         let namespace = DescriptorNamespace::Unspecified;
-        let stream = TransportStream::new_single_program_progressive_feed(
-            input.budget().clone(),
-            limits,
-            namespace,
-        )?;
-        let engine = Self::from_stream(
+        let stream = TransportFeed::progressive(input.budget().clone(), limits, namespace)?;
+        Self::from_stream(
             input,
             ts::PacketFormat::Ts188,
             limits,
             SourceTimePolicy::Unanchored,
             namespace,
-            stream,
-        )?;
-        Ok(crate::pes_feed::ProgressiveFeed(Self {
-            delivery: Delivery::Progressive,
-            ..engine
-        }))
+            SourceStream::Feed(stream),
+            Admission::Discover(Delivery::Progressive),
+        )
+        .map(crate::pes_feed::Feed)
     }
 
-    /// `delivery` is one of the modes that discover their tracks.
-    // Out of line, as it is with three callers: inlined into the segment feed's
-    // opener it cost HLS segments up to +0.157% of their instructions.
+    /// Opens an independent segment, discovering the tracks for its delivery mode.
+    // Inlining the segment opener raises HLS instruction counts by up to 0.157%.
     #[inline(never)]
     pub(crate) fn segment(
         input: InputCursor,
@@ -401,35 +459,22 @@ impl TsEngine {
         discovery: Delivery,
     ) -> Result<Self> {
         let budget = input.budget().clone();
-        let stream = if discovery.is_progressive() {
-            TransportStream::new_single_program_progressive_feed(budget, limits, namespace)?
-        } else if discovery.is_feed() {
-            TransportStream::new_single_program_feed(budget, limits, namespace)?
+        let stream = if discovery.is_feed() {
+            SourceStream::Feed(TransportFeed::segment(budget, limits, namespace)?)
         } else {
-            TransportStream::new_single_program_segment(budget, limits, namespace)?
+            SourceStream::Literal(TransportStream::new_single_program_segment(
+                budget, limits, namespace,
+            )?)
         };
-        let engine = Self::from_stream(
+        Self::from_stream(
             input,
             ts::PacketFormat::Ts188,
             limits,
             policy,
             namespace,
             stream,
-        )?;
-        Ok(Self {
-            delivery: discovery,
-            ..engine
-        })
-    }
-
-    /// Hands a source reply to the input; true when it was accepted.
-    pub(crate) fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
-        reply.provide_to(&mut self.input)
-    }
-
-    /// Source events the feed consumed without delivering since the last call.
-    pub(crate) fn take_suppressed_events(&mut self) -> u64 {
-        std::mem::take(&mut self.suppressed_events)
+            Admission::Discover(discovery),
+        )
     }
 
     /// Hands a consumed PES's lists back to the observer of `pid` for its next PES.
@@ -460,7 +505,7 @@ impl TsEngine {
             match observer.append_ready_continuation(&mut packet, context, work, cancel)? {
                 ReadyContinuation::Buffered => return Ok(true),
                 ReadyContinuation::Complete => {
-                    self.pes_active = Some(index);
+                    self.pes_active = Some(TrackSlot::at(index));
                     return Ok(false);
                 }
                 ReadyContinuation::Unhandled => {}
@@ -471,10 +516,10 @@ impl TsEngine {
                 observer.push(packet, context)
             };
             match pushed {
-                Ok(()) => self.pes_active = Some(index),
+                Ok(()) => self.pes_active = Some(TrackSlot::at(index)),
                 Err(rejected) => {
                     track.refuse(rejected.error);
-                    self.pes_updates_from = Some(index);
+                    self.pes_updates_from = Some(TrackSlot::at(index));
                 }
             }
             return Ok(false);
@@ -501,7 +546,10 @@ impl TsEngine {
         let active = &mut self.pes_active;
         let ordinal = self.event_ordinal;
         let suppressed = self.suppressed_events;
-        self.stream.poll_feed_with_payload_runs(
+        let SourceStream::Feed(stream) = &mut self.stream else {
+            return self.stream.poll(&mut self.input, work, cancel);
+        };
+        stream.poll_feed_with_payload_runs(
             &mut self.input,
             work,
             cancel,
@@ -552,7 +600,7 @@ impl TsEngine {
                     match packet.append_ready_continuation(observer, context, work, cancel)? {
                         ReadyContinuation::Unhandled => return Ok(FeedContinuation::Emit),
                         ReadyContinuation::Buffered => {}
-                        ReadyContinuation::Complete => *active = Some(index),
+                        ReadyContinuation::Complete => *active = Some(TrackSlot::at(index)),
                     }
                 }
                 let charged = work.try_charge(1);
@@ -573,30 +621,24 @@ impl TsEngine {
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
+        storage: &mut T::Storage,
     ) -> Result<T> {
         let mut clock = Err(Error::Invalid("pending PES packet missing"));
         let packet = self.pes_pending.take_if(|packet| {
             clock = (|| {
                 // The PMT installs the projector before a PES can be delivered.
-                let projector = self
-                    .pes_clock
+                let projector = &mut self
+                    .program
                     .as_mut()
-                    .ok_or(Error::Invalid("PES packet before program discovery"))?;
-                let (pid, epochs, header) = match packet {
-                    FeedPacket::Owned(packet) => {
-                        (packet.pid, packet.source_epochs, packet.time_header())
-                    }
-                    FeedPacket::Compact(packet) => {
-                        (packet.pid, packet.source_epochs, packet.time_header())
-                    }
-                };
-                projector.project_header(pid, epochs, header, work, cancel)
+                    .ok_or(Error::Invalid("PES packet before program discovery"))?
+                    .pes;
+                projector.project_feed(packet, work, cancel)
             })();
             matches!(clock, Ok(Some(_)))
         });
         match (packet, clock?) {
-            (Some(packet), Some(clock)) => T::project(FeedStep::Packet { packet, clock }),
-            _ => T::project(FeedStep::Yield),
+            (Some(packet), Some(clock)) => T::packet(storage, packet, clock),
+            _ => T::project(storage, TsStep::Yield),
         }
     }
 
@@ -604,7 +646,8 @@ impl TsEngine {
     /// is waiting.
     #[inline(never)]
     #[cold]
-    fn next_track_update(&mut self, at: usize) -> Option<FeedStep> {
+    fn next_track_update(&mut self, at: usize) -> Option<FeedEvent> {
+        let program = self.program.as_ref()?.id.get();
         let (index, pid, update) = self
             .pes_tracks
             .as_mut_slice()
@@ -612,14 +655,11 @@ impl TsEngine {
             .enumerate()
             .skip(at)
             .find_map(|(i, track)| track.update.take().map(|update| (i, track.pid(), update)))?;
-        self.pes_updates_from = Some(index + 1);
+        self.pes_updates_from = Some(TrackSlot::at(index + 1));
         Some(match update {
-            TrackUpdate::Configuration(configuration) => FeedStep::Configuration(configuration),
-            TrackUpdate::Refusal(error) => FeedStep::Refusal {
-                track: TrackKey::Ts {
-                    program: self.program,
-                    pid,
-                },
+            TrackUpdate::Configuration(configuration) => FeedEvent::Configuration(configuration),
+            TrackUpdate::Refusal(error) => FeedEvent::Refusal {
+                track: ProgramTrack::new(program, pid),
                 error,
                 source_event_ordinal: self.event_ordinal,
             },
@@ -629,18 +669,28 @@ impl TsEngine {
     /// Ends the current entity: a segment reports its end, and the source's
     /// end starts draining the stream and every selected track.
     #[cold]
-    fn end_entity<T: TsStepProjection>(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<T> {
+    fn end_entity<T: TsStepProjection>(
+        &mut self,
+        w: &mut WorkBudget,
+        c: &AtomicBool,
+        storage: &mut T::Storage,
+    ) -> Result<T> {
         if self.life.drains() {
             return Err(Error::Invalid("TS repeated undrained entity End"));
         }
         if !matches!(self.entities, Entities::One) {
             if let Some(end) = self.stream.media_entity_end(&mut self.input, w, c)? {
                 self.entities = Entities::AtEnd(end.clone());
-                return T::project(FeedStep::EntityEnd(end));
+                return T::project(storage, TsStep::EntityEnd(end));
             }
-            return T::project(FeedStep::Yield);
+            return T::project(storage, TsStep::Yield);
         }
-        if self.delivery.discovers_tracks() && self.pcr_pid.is_none() {
+        if self.delivery.discovers_tracks()
+            && self
+                .program
+                .as_ref()
+                .is_none_or(|program| program.pcr_pid.is_none())
+        {
             return Err(Error::Invalid("TS segment ended without an active PMT"));
         }
         self.stream.end_of_source()?;
@@ -650,8 +700,8 @@ impl TsEngine {
                 observer.end_of_source()?;
             }
         }
-        self.pes_active = Some(0);
-        T::project(FeedStep::Yield)
+        self.pes_active = Some(TrackSlot::at(0));
+        T::project(storage, TsStep::Yield)
     }
 
     /// Refuses every selected track once an M2TS input loses its carrier grid.
@@ -663,19 +713,20 @@ impl TsEngine {
                 "M2TS carrier grid lost during PES playback",
             ));
         }
-        self.pes_updates_from = Some(0);
+        self.pes_updates_from = Some(TrackSlot::at(0));
     }
 
     // One function on purpose: the measured per-carrier loop, compiled once for a
-    // player (`EngineStep`) and once for a `ProgressiveFeed` (`FeedStep`, in which
+    // player (`EngineStep`) and once per feed mode (`InPlace`, in which
     // `T::PROGRESSIVE` folds the mode tests). Its rare parts are the cold functions
     // around it.
     pub(crate) fn poll<T: TsStepProjection>(
         &mut self,
         w: &mut WorkBudget,
         c: &AtomicBool,
+        storage: &mut T::Storage,
     ) -> Result<T> {
-        if let Some(at) = self.pes_updates_from.take()
+        if let Some(at) = self.pes_updates_from.take().map(TrackSlot::index)
             && self
                 .pes_tracks
                 .as_slice()
@@ -683,65 +734,48 @@ impl TsEngine {
                 .is_some_and(|tracks| tracks.iter().any(|track| track.update.is_some()))
             && let Some(event) = self.next_track_update(at)
         {
-            return T::project(event);
+            return T::project(storage, TsStep::Output(event));
         }
         if self.pes_pending.is_some() {
-            return self.project_pending_packet(w, c);
+            return self.project_pending_packet(w, c, storage);
         }
-        while let Some(index) = self.pes_active {
+        while let Some(index) = self.pes_active.map(TrackSlot::index) {
             let Some(track) = self.pes_tracks.as_mut_slice().get_mut(index) else {
                 self.pes_active = None;
                 break;
             };
             if let Some(observer) = track.observer.as_mut() {
-                let result = if observer.uses_compact_payloads() {
-                    let step = if self.binding.is_bound() {
-                        observer.poll_compact_payload_with_input(&self.input, w, c)
-                    } else {
-                        observer.poll_compact_payload(w, c)
-                    };
-                    step.map(|step| step.map(FeedPacket::Compact))
-                } else {
-                    let step = if self.binding.is_bound() {
-                        observer.poll_with_input(&self.input, w, c)
-                    } else {
-                        observer.poll(w, c)
-                    };
-                    step.map(|step| step.map(FeedPacket::Owned))
-                };
+                let result = observer.poll(self.binding.is_bound().then_some(&self.input), w, c);
                 match result {
                     Ok(ts::AssemblyStep::Output(packet)) => {
                         self.pes_pending = Some(packet);
-                        if T::PROGRESSIVE
-                            || self.delivery == Delivery::Program
-                            || self.delivery.is_progressive()
-                        {
-                            return self.project_pending_packet(w, c);
+                        if T::PROGRESSIVE || (!T::SEGMENT && self.delivery == Delivery::Program) {
+                            return self.project_pending_packet(w, c, storage);
                         }
-                        return T::project(FeedStep::Yield);
+                        return T::project(storage, TsStep::Yield);
                     }
-                    Ok(ts::AssemblyStep::Yield) => return T::project(FeedStep::Yield),
+                    Ok(ts::AssemblyStep::Yield) => return T::project(storage, TsStep::Yield),
                     Ok(ts::AssemblyStep::NeedPayload | ts::AssemblyStep::Finished) => {}
                     Err(error @ (Error::Backpressure { .. } | Error::Cancelled)) => {
                         return Err(error);
                     }
                     Err(error) => {
                         track.refuse(error);
-                        self.pes_updates_from = Some(index);
-                        self.pes_active = self.life.drains().then_some(index + 1);
-                        return T::project(FeedStep::Yield);
+                        self.pes_updates_from = Some(TrackSlot::at(index));
+                        self.pes_active = self.life.drains().then_some(TrackSlot::at(index + 1));
+                        return T::project(storage, TsStep::Yield);
                     }
                 }
             }
-            self.pes_active = self.life.drains().then_some(index + 1);
+            self.pes_active = self.life.drains().then_some(TrackSlot::at(index + 1));
         }
-        let progressive = T::PROGRESSIVE || self.delivery.is_progressive();
-        let feed_only = progressive || self.delivery.is_feed();
+        let progressive = T::PROGRESSIVE;
+        let feed_only = T::SEGMENT || progressive;
         if self.life.ended() {
-            return T::project(FeedStep::End);
+            return T::project(storage, TsStep::End);
         }
         if matches!(self.entities, Entities::AtEnd(_)) {
-            return T::project(FeedStep::AwaitEntity);
+            return T::project(storage, TsStep::AwaitEntity);
         }
         loop {
             if self.pending.is_none() {
@@ -750,8 +784,8 @@ impl TsEngine {
                 } else {
                     self.stream.poll(&mut self.input, w, c)
                 };
-                if feed_only {
-                    let omitted = self.stream.take_feed_omissions();
+                if feed_only && let SourceStream::Feed(stream) = &mut self.stream {
+                    let omitted = stream.take_feed_omissions();
                     self.event_ordinal = self
                         .event_ordinal
                         .checked_add(omitted)
@@ -760,14 +794,14 @@ impl TsEngine {
                 }
                 match step? {
                     Step::Ready(e) => self.pending = Some(e),
-                    Step::NeedInput(r) => return T::project(FeedStep::NeedInput(r)),
-                    Step::Yield => return T::project(FeedStep::Yield),
-                    Step::End(_) => return self.end_entity(w, c),
+                    Step::NeedInput(r) => return T::project(storage, TsStep::NeedInput(r)),
+                    Step::Yield => return T::project(storage, TsStep::Yield),
+                    Step::End(_) => return self.end_entity(w, c, storage),
                 }
             }
             if (feed_only || !matches!(self.pending, Some(TraceEvent::Pes(_)))) && !w.try_charge(1)
             {
-                return T::project(FeedStep::Yield);
+                return T::project(storage, TsStep::Yield);
             }
             if let Some(TraceEvent::Diagnostic(fault)) = &self.pending
                 && fault.breaks_packet_grid()
@@ -779,35 +813,26 @@ impl TsEngine {
             if matches!(
                 self.pending,
                 Some(TraceEvent::ProgramMap { active: true, .. } | TraceEvent::Pat(_))
-            ) && self.adopt_table(feed_only)?
+            ) && self.adopt_table()?
             {
-                return T::project(FeedStep::Yield);
+                return T::project(storage, TsStep::Yield);
             }
-            // A source event stays pending until its delivery path is chosen.
-            let event = self
-                .pending
-                .as_ref()
-                .ok_or(Error::Invalid("TS event missing"))?;
             // A feed consumes the payload carriers and the source facts its
             // observers need. The source parser still validates every carrier.
-            if feed_only
-                && !matches!(
-                    event,
-                    TraceEvent::ProgramMap { active: true, .. } | TraceEvent::Diagnostic(_)
-                )
-                && !(progressive
-                    && matches!(
+            if let Some(event) = self.pending.take_if(|event| {
+                feed_only
+                    && !matches!(
                         event,
-                        TraceEvent::Pat(_)
-                            | TraceEvent::Continuity { .. }
-                            | TraceEvent::Timeline { .. }
-                    ))
-            {
-                // Feed-only events are consumed here without passing through source-event delivery.
-                let event = self
-                    .pending
-                    .take()
-                    .ok_or(Error::Invalid("TS event missing"))?;
+                        TraceEvent::ProgramMap { active: true, .. } | TraceEvent::Diagnostic(_)
+                    )
+                    && !(progressive
+                        && matches!(
+                            event,
+                            TraceEvent::Pat(_)
+                                | TraceEvent::Continuity { .. }
+                                | TraceEvent::Timeline { .. }
+                        ))
+            }) {
                 let mut drained = true;
                 match event {
                     TraceEvent::Transport(packet) => {
@@ -816,7 +841,7 @@ impl TsEngine {
                             drained = self.offer_transport(index, packet, context, w, c)?;
                         }
                     }
-                    TraceEvent::Pes(_) if self.program == 0 => {
+                    TraceEvent::Pes(_) if self.program.is_none() => {
                         return Err(Error::Invalid("TS PES before program discovery"));
                     }
                     TraceEvent::Finished => self.life.finish(),
@@ -824,22 +849,17 @@ impl TsEngine {
                 }
                 self.event_ordinal = self.event_ordinal.checked_add(1).ok_or(Error::Overflow)?;
                 self.suppressed_events += 1;
-                // Return periodically to the player's cancellation and event cap.
+                // Return periodically for cancellation and event counting.
                 if !drained
                     || self.life.ended()
                     || w.remaining() == 0
                     || self.suppressed_events >= Self::FEED_EVENT_QUANTUM
                 {
-                    return T::project(FeedStep::Yield);
+                    return T::project(storage, TsStep::Yield);
                 }
                 continue;
             }
-            // A feed delivers only its rare table, clock and fault events whole.
-            return if feed_only {
-                self.deliver_feed_event(w, c)
-            } else {
-                self.deliver_event(w, c)
-            };
+            return self.deliver_event(w, c, storage);
         }
     }
 
@@ -847,7 +867,7 @@ impl TsEngine {
     /// their observers, and the track facts. True while the PMT's next track
     /// still needs its observer, which leaves the event pending.
     #[cold]
-    fn adopt_table(&mut self, feed_only: bool) -> Result<bool> {
+    fn adopt_table(&mut self) -> Result<bool> {
         let Some(event) = self.pending.as_ref() else {
             return Ok(false);
         };
@@ -857,20 +877,21 @@ impl TsEngine {
             configuration_epoch,
         } = event
         {
+            let program = self.program_id()?;
             if map.streams.len() > MAXIMUM_TRACKS {
-                return Err(Error::Limit {
-                    requested: map.streams.len(),
-                    maximum: MAXIMUM_TRACKS,
-                });
+                return Err(Error::Policy("TS program track count"));
             }
             if self.delivery.discovers_tracks() && self.pes_adopting == 0 {
                 self.pes_tracks = self.discover_tracks(map)?;
             }
             if !matches!(self.binding, Binding::GridLost)
-                && let Some(track) = self.pes_tracks.as_slice().get(self.pes_adopting)
+                && let Some(track) = self
+                    .pes_tracks
+                    .as_slice()
+                    .get(usize::from(self.pes_adopting))
             {
                 let observer = self.observer_for(track.selection, map, *configuration_epoch);
-                let track = &mut self.pes_tracks.as_mut_slice()[self.pes_adopting];
+                let track = &mut self.pes_tracks.as_mut_slice()[usize::from(self.pes_adopting)];
                 match observer {
                     Ok((mut observer, carriage)) => {
                         if let Binding::Bound(context) = &self.binding {
@@ -880,10 +901,7 @@ impl TsEngine {
                         track.update = (self.delivery.discovers_tracks()
                             || track.selection.carriage == Carriage::AudioFromPmt)
                             .then_some(TrackUpdate::Configuration(AdmittedCarriage {
-                                track: TrackKey::Ts {
-                                    program: self.program,
-                                    pid: track.pid(),
-                                },
+                                track: ProgramTrack::new(program, track.pid()),
                                 configuration_epoch: *configuration_epoch,
                                 carriage,
                             }));
@@ -891,7 +909,7 @@ impl TsEngine {
                     Err(error) => track.refuse(error),
                 }
                 self.pes_adopting += 1;
-                if self.pes_adopting < self.pes_tracks.as_slice().len() {
+                if usize::from(self.pes_adopting) < self.pes_tracks.as_slice().len() {
                     return Ok(true);
                 }
             }
@@ -903,15 +921,17 @@ impl TsEngine {
                     .pes_tracks
                     .index(e.pid)
                     .and_then(|i| self.pes_tracks.as_slice()[i].observer.as_ref());
-                let kind = track_kind(selected_track_kind(e, observer));
+                let kind = observer.map_or_else(
+                    || selected_track_kind(e, None),
+                    |observer| observer.track_kind(e),
+                );
                 self.facts
                     .try_push(TrackFact {
                         key: TrackKey::Ts {
-                            program: self.program,
+                            program,
                             pid: e.pid,
                         },
                         kind,
-                        enabled: true,
                     })
                     .map_err(|e| e.error)?;
             }
@@ -920,48 +940,53 @@ impl TsEngine {
                 .pes_tracks
                 .as_slice()
                 .iter()
-                .position(|track| track.update.is_some());
-            self.pcr_pid = Some(map.pcr_pid);
+                .position(|track| track.update.is_some())
+                .map(TrackSlot::at);
+            self.program
+                .as_mut()
+                .ok_or(Error::Internal("active PMT program"))?
+                .pcr_pid = Some(map.pcr_pid);
         }
         if let TraceEvent::Pat(table) = event {
-            if self.program == 0 {
-                let program = self.stream.selected_program();
-                if !feed_only {
-                    self.source_pes_clock = Some(DemuxClock::new(program)?);
-                }
-                self.pes_clock = Some(DemuxClock::new(program)?);
-                self.program = program;
+            if self.program.is_none() {
+                let program = self.stream.selected_program().ok_or(Error::Invalid(
+                    "demux clock requires a nonzero program number",
+                ))?;
+                self.program = Some(Program::new(program)?);
             }
-            self.tsid = Some(table.header.extension);
+            self.program
+                .as_mut()
+                .ok_or(Error::Internal("PAT program"))?
+                .tsid = Some(table.header.extension);
         }
         Ok(false)
     }
 
     /// Delivers the pending source event with its source and demux clocks,
     /// offering a transport packet to its track's observer first.
-    #[inline(always)]
+    #[inline(never)]
     fn deliver_event<T: TsStepProjection>(
         &mut self,
         w: &mut WorkBudget,
         c: &AtomicBool,
+        storage: &mut T::Storage,
     ) -> Result<T> {
-        // Clock projection borrows the pending event because it can yield.
+        // Taking the clocked event in place raises TS program instruction counts by up to 14.578%.
         let event = self
             .pending
             .as_ref()
             .ok_or(Error::Invalid("TS event missing"))?;
-        let key = match (self.tsid, self.pcr_pid) {
-            (Some(tsid), Some(pcr_pid)) => Some(ClockKey {
-                tsid,
-                program: self.program,
-                pcr_pid,
+        let key = self.program.as_ref().and_then(|program| {
+            Some(ClockKey {
+                tsid: program.tsid?,
+                program: program.id.get(),
+                pcr_pid: program.pcr_pid?,
                 epoch: match event {
                     TraceEvent::Pes(p) => p.epochs.clock,
                     _ => self.stream.source_epochs().clock,
                 },
-            }),
-            _ => None,
-        };
+            })
+        });
         let mut source_pts = None;
         let mut source_dts = None;
         let mut demux_clock = None;
@@ -973,12 +998,13 @@ impl TsEngine {
             // The demux clock charges its own work and may yield, which leaves the
             // source event pending. No demux time is copied into the source fields.
             let projector = self
-                .source_pes_clock
+                .program
                 .as_mut()
+                .map(|program| &mut program.source)
                 .ok_or(Error::Invalid("TS PES before program discovery"))?;
             demux_clock = projector.project(pes, w, c)?;
             if demux_clock.is_none() {
-                return T::project(FeedStep::Yield);
+                return T::project(storage, TsStep::Yield);
             }
         }
         // Taking the source event follows completion of its clock projection.
@@ -1006,16 +1032,16 @@ impl TsEngine {
                 };
                 match ready {
                     ReadyContinuation::Buffered => {}
-                    ReadyContinuation::Complete => self.pes_active = Some(index),
+                    ReadyContinuation::Complete => self.pes_active = Some(TrackSlot::at(index)),
                     ReadyContinuation::Unhandled => match observer.push_borrowed(
                         packet,
                         context,
                         self.binding.is_bound().then_some(&self.input),
                     ) {
-                        Ok(()) => self.pes_active = Some(index),
+                        Ok(()) => self.pes_active = Some(TrackSlot::at(index)),
                         Err(error) => {
                             track.refuse(error);
-                            self.pes_updates_from = Some(index);
+                            self.pes_updates_from = Some(TrackSlot::at(index));
                         }
                     },
                 }
@@ -1025,24 +1051,16 @@ impl TsEngine {
         if matches!(event, TraceEvent::Finished) {
             self.life.finish();
         }
-        T::project(FeedStep::Event(TsEvent {
-            source: event,
-            source_pts,
-            source_dts,
-            demux_clock,
-            clock_key: key,
-        }))
-    }
-
-    /// [`Self::deliver_event`] for a feed, which consumes its payload events and
-    /// delivers only the rare ones whole.
-    #[cold]
-    fn deliver_feed_event<T: TsStepProjection>(
-        &mut self,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
-    ) -> Result<T> {
-        self.deliver_event(w, c)
+        T::project(
+            storage,
+            TsStep::Output(FeedEvent::Event(TsEvent {
+                source: event,
+                source_pts,
+                source_dts,
+                demux_clock,
+                clock_key: key,
+            })),
+        )
     }
 }
 
@@ -1050,12 +1068,21 @@ impl TsEngine {
 mod projection_tests {
     use super::*;
     use crate::event::{EngineStep, Event};
+    use feed::{FeedSignal, InPlace};
     use ts::compat::pes::DemuxTimeView;
     use ts::{
         SourceEpochs,
         clock::SourceTimePolicy,
         compat::pes::{ClockOrigin, TimestampOrigin},
     };
+
+    fn project(slot: &mut Option<FeedEvent>, input: FeedEvent) -> EngineStep {
+        let InPlace(signal) = InPlace::<true>::project(slot, TsStep::Output(input)).unwrap();
+        assert!(matches!(signal, FeedSignal::Event));
+        let event = slot.take().unwrap();
+        assert_eq!(event.payload_bytes(), 0);
+        EngineStep::project(&mut (), TsStep::Output(event)).unwrap()
+    }
 
     #[test]
     fn ts_projection_preserves_source_clock_fields_and_refusal_ordinal() {
@@ -1095,9 +1122,9 @@ mod projection_tests {
             clock_key: Some(key),
         };
         let expected = format!("{event:?}");
-        let step = FeedStep::project(FeedStep::Event(event)).unwrap();
-        assert_eq!(step.payload_bytes(), Some(0));
-        let EngineStep::Event(Event::Ts(event)) = EngineStep::project(step).unwrap() else {
+        let mut slot = None;
+        let EngineStep::Event(Event::Ts(event)) = project(&mut slot, FeedEvent::Event(event))
+        else {
             panic!("source event was not delivered");
         };
         assert_eq!(format!("{event:?}"), expected);
@@ -1107,19 +1134,27 @@ mod projection_tests {
             pid: 257,
         };
         let error = Error::Unsupported("test carriage");
-        let step = FeedStep::project(FeedStep::Refusal {
-            track,
+        let refusal = FeedEvent::Refusal {
+            track: ProgramTrack::new(7, 257),
             error,
             source_event_ordinal: 109,
-        })
-        .unwrap();
-        assert_eq!(step.payload_bytes(), Some(0));
-        assert!(
-            matches!(EngineStep::project(step), Ok(EngineStep::Event(Event::PesRefusal {
-            track: actual_track, error: actual_error, source_event_ordinal: 109,
-        })) if actual_track == track && actual_error == error)
-        );
-        assert_eq!(FeedStep::End.payload_bytes(), None);
-        assert_eq!(FeedStep::AwaitEntity.payload_bytes(), None);
+        };
+        assert!(matches!(
+            project(&mut slot, refusal),
+            EngineStep::Event(Event::Demux(DemuxEvent::Refusal {
+                track: actual_track,
+                error: actual_error,
+                source_event_ordinal: 109,
+            })) if actual_track == track && actual_error == error
+        ));
+        assert!(matches!(
+            InPlace::<true>::project(&mut slot, TsStep::End),
+            Ok(InPlace(FeedSignal::End))
+        ));
+        assert!(matches!(
+            InPlace::<true>::project(&mut slot, TsStep::AwaitEntity),
+            Err(Error::Internal("PES feed entity boundary"))
+        ));
+        assert!(slot.is_none());
     }
 }

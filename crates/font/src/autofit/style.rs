@@ -31,6 +31,7 @@ pub(crate) struct Script {
     pub(crate) ranges: &'static [(u32, u32)],
     /// Inclusive ranges of the code points blue zones do not apply to.
     pub(crate) nonbase: &'static [(u32, u32)],
+    /// Whether horizontal edges are sorted downwards.
     pub(crate) top_to_bottom: bool,
     /// Space-separated clusters; the first one the face maps wins.
     pub(crate) standard: &'static str,
@@ -58,21 +59,81 @@ pub(crate) struct BlueString {
     pub(crate) properties: u8,
 }
 
-/// The most blue zones one style has.
+/// The flags a scaled blue zone carries.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct BlueFlags(u8);
+
+impl BlueFlags {
+    pub(super) const ACTIVE: Self = Self(1 << 0);
+    pub(super) const TOP: Self = Self(1 << 1);
+    pub(super) const SUB_TOP: Self = Self(1 << 2);
+    pub(super) const NEUTRAL: Self = Self(1 << 3);
+    /// The x height, which the vertical scale is fitted to.
+    pub(super) const ADJUSTMENT: Self = Self(1 << 4);
+    pub(super) const BOTTOM: Self = Self(1 << 5);
+    pub(super) const BOTTOM_SMALL: Self = Self(1 << 6);
+
+    pub(super) const EMPTY: Self = Self(0);
+
+    pub(super) const fn intersects(self, flags: Self) -> bool {
+        self.0 & flags.0 != 0
+    }
+
+    pub(super) const fn insert(&mut self, flags: Self) {
+        self.0 |= flags.0;
+    }
+
+    pub(super) const fn remove(&mut self, flags: Self) {
+        self.0 &= !flags.0;
+    }
+
+    pub(super) const fn union(self, flags: Self) -> Self {
+        Self(self.0 | flags.0)
+    }
+
+    pub(super) const fn contains(self, flags: Self) -> bool {
+        self.0 & flags.0 == flags.0
+    }
+}
+
+/// The most blue zones one style may have.
 pub(crate) const MAX_BLUES: usize = 8;
-/// The most clusters one blue string has.
+/// The most clusters one blue string may have.
 pub(crate) const MAX_CLUSTERS: usize = 51;
 
-/// The bits of a glyph's entry in [`Coverage`] that hold its style.
-pub(crate) const STYLE_MASK: u16 = 0x1FFF;
-/// A glyph no style covers yet.
-const UNASSIGNED: u16 = STYLE_MASK;
-/// The glyph of an ASCII digit.
-pub(crate) const DIGIT: u16 = 0x8000;
-/// A glyph blue zones do not apply to.
-pub(crate) const NONBASE: u16 = 0x4000;
-/// A glyph the charmap maps a character to.
-const HAS_CMAP_ENTRY: u16 = 0x2000;
+/// A glyph's style identifier and its digit and non-base flags.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CoverageEntry(u16);
+
+impl CoverageEntry {
+    const STYLE_MASK: u16 = 0x1fff;
+    const DIGIT: u16 = 0x8000;
+    const NONBASE: u16 = 0x4000;
+    const UNASSIGNED: Self = Self(Self::STYLE_MASK);
+
+    const fn style(self) -> u16 {
+        self.0 & Self::STYLE_MASK
+    }
+
+    const fn is_unassigned(self) -> bool {
+        self.style() == Self::STYLE_MASK
+    }
+
+    /// The entry given `style`, with the flags it has.
+    const fn with_style(self, style: u16) -> Self {
+        Self(self.0 & !Self::STYLE_MASK | style)
+    }
+
+    pub(super) const fn is_digit(self) -> bool {
+        self.0 & Self::DIGIT != 0
+    }
+
+    pub(super) const fn is_nonbase(self) -> bool {
+        self.0 & Self::NONBASE != 0
+    }
+}
 
 /// The characters of a string of space-separated clusters: each cluster's
 /// character, or `None` for a cluster of several characters, which the
@@ -85,11 +146,35 @@ pub(crate) fn clusters(text: &'static str) -> impl Iterator<Item = Option<char>>
     })
 }
 
-/// The style of each glyph of a face and its `DIGIT`, `NONBASE` and
-/// `HAS_CMAP_ENTRY` bits.
+/// The reference and overshoot medians, or the median of whichever sample
+/// is present. An overshoot on the wrong side collapses to their mean.
+pub(super) fn blue_positions(
+    reference: &mut [i64],
+    overshoot: &mut [i64],
+    overshoot_above: bool,
+) -> Option<(i64, i64)> {
+    let median = |values: &mut [i64]| {
+        values.sort_unstable();
+        values.get(values.len() / 2).copied()
+    };
+    match (median(reference), median(overshoot)) {
+        (None, None) => None,
+        (Some(value), None) | (None, Some(value)) => Some((value, value)),
+        (Some(reference), Some(shoot)) => {
+            if shoot != reference && overshoot_above != (shoot > reference) {
+                let mean = crate::fixed::wrap32::wrap(shoot + reference) / 2;
+                Some((mean, mean))
+            } else {
+                Some((reference, shoot))
+            }
+        }
+    }
+}
+
+/// The style of each glyph of a face and its per-glyph flags.
 #[derive(Debug)]
 pub(crate) struct Coverage {
-    entries: BudgetVec<u16>,
+    entries: BudgetVec<CoverageEntry>,
 }
 
 impl Coverage {
@@ -107,7 +192,8 @@ impl Coverage {
         budget: &Budget,
         work: &mut WorkBudget,
     ) -> Result<Self> {
-        let mut entries = BudgetVec::try_filled(budget, UNASSIGNED, usize::from(glyph_count))?;
+        let mut entries =
+            BudgetVec::try_filled(budget, CoverageEntry::UNASSIGNED, usize::from(glyph_count))?;
         if let Some(charmap) = charmap {
             // Every mapping, in order of code.
             let mut mappings = BudgetVec::new(budget);
@@ -135,8 +221,8 @@ impl Coverage {
                     for &(_, glyph) in within(first, last) {
                         charge(work, 1)?;
                         let entry = &mut entries[usize::from(glyph)];
-                        if *entry & STYLE_MASK == UNASSIGNED {
-                            *entry = style_index | HAS_CMAP_ENTRY;
+                        if entry.is_unassigned() {
+                            *entry = entry.with_style(style_index);
                         }
                     }
                 }
@@ -144,49 +230,94 @@ impl Coverage {
                     for &(_, glyph) in within(first, last) {
                         charge(work, 1)?;
                         let entry = &mut entries[usize::from(glyph)];
-                        if *entry & STYLE_MASK == style_index {
-                            *entry |= NONBASE;
+                        if entry.style() == style_index {
+                            entry.0 |= CoverageEntry::NONBASE;
                         }
                     }
                 }
             }
             for digit in 0x30..=0x39 {
                 if let Some(glyph) = charmap.glyph(digit) {
-                    entries[usize::from(glyph.0)] |= DIGIT;
+                    entries[usize::from(glyph.0)].0 |= CoverageEntry::DIGIT;
                 }
             }
         }
         for entry in entries.iter_mut() {
-            if *entry & STYLE_MASK == UNASSIGNED {
-                *entry = (*entry & !STYLE_MASK) | STYLE_FALLBACK;
+            if entry.is_unassigned() {
+                *entry = entry.with_style(STYLE_FALLBACK);
             }
         }
         Ok(Self { entries })
     }
 
     /// The entry of `glyph`, a glyph of the face.
-    pub(crate) fn entry(&self, glyph: u16) -> u16 {
+    pub(crate) fn entry(&self, glyph: u16) -> CoverageEntry {
         self.entries
             .get(usize::from(glyph))
             .copied()
-            .unwrap_or(STYLE_FALLBACK)
+            .unwrap_or(CoverageEntry(STYLE_FALLBACK))
     }
 
     /// The style of `glyph`, an index into [`STYLES`].
     pub(crate) fn style(&self, glyph: u16) -> usize {
-        usize::from(self.entry(glyph) & STYLE_MASK)
+        usize::from(self.entry(glyph).style())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tables::{SCRIPTS, STYLE_FALLBACK, STYLES};
-    use super::{WritingSystem, clusters};
+    use super::{Coverage, CoverageEntry, MAX_BLUES, MAX_CLUSTERS, WritingSystem, clusters};
+    use crate::cmap::{Charmap, Source};
+    use crate::postscript::UnicodeMap;
+    use triergon_core::{Budget, WorkBudget};
 
     #[test]
     fn clusters_of_several_characters_are_skipped() {
         let found: Vec<_> = clusters("o  O \u{915}\u{94d} 0").collect();
         assert_eq!(found, [Some('o'), Some('O'), None, Some('0')]);
+    }
+
+    #[test]
+    fn the_blue_strings_fit_the_lists_they_are_measured_in() {
+        assert!(STYLES.len() < usize::from(CoverageEntry::STYLE_MASK));
+        for style in &STYLES {
+            assert!(style.blues.len() <= MAX_BLUES);
+            for blue in style.blues {
+                assert!(clusters(blue.text).count() <= MAX_CLUSTERS, "{}", blue.text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_glyph_takes_the_style_and_the_flags_of_its_character() {
+        let names: [Option<&[u8]>; 6] = [
+            None,
+            Some(b"A"),
+            Some(b"one"),
+            Some(b"uni0301"),
+            Some(b"uni4E00"),
+            None,
+        ];
+        let budget = Budget::new(1 << 20).unwrap();
+        let map = UnicodeMap::new(names.into_iter(), &budget)
+            .unwrap()
+            .unwrap();
+        let charmap = Charmap::new(&[], 6, Source::Names(&map), 1 << 20);
+        let mut work = WorkBudget::new(1 << 20);
+        let coverage = Coverage::new(Some(charmap), 6, &budget, &mut work).unwrap();
+        let found = |glyph| {
+            let entry = coverage.entry(glyph);
+            let system = STYLES[coverage.style(glyph)].writing_system;
+            (system, entry.is_digit(), entry.is_nonbase())
+        };
+        assert_eq!(found(1), (WritingSystem::Latin, false, false));
+        assert_eq!(found(2), (WritingSystem::Latin, true, false));
+        // A combining accent is no base character.
+        assert_eq!(found(3), (WritingSystem::Latin, false, true));
+        assert_eq!(found(4), (WritingSystem::Cjk, false, false));
+        // A glyph without a character takes the fallback style.
+        assert_eq!(coverage.style(5), usize::from(STYLE_FALLBACK));
     }
 
     #[test]

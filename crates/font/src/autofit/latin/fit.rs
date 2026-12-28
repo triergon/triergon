@@ -5,53 +5,37 @@
 //!
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, Edge, EdgeFlags, GlyphHints, Point, Segment};
-use super::super::style::NONBASE;
+use super::super::hints::{
+    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PixelPosition, Point,
+    SegmentSlice, balance_three_stems, place_blue,
+};
+use super::super::style::CoverageEntry;
 use super::super::tables::{SCRIPTS, STYLES};
 use super::adjust;
 use super::{Axis, Metrics, analysis};
 use crate::fixed::wrap32::{abs, mul_div, pix_round, wrap};
-use crate::work::charge;
+use crate::work::charge_pairs;
 use triergon_core::{Result, WorkBudget};
 
-/// How much of a glyph to hint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Scope {
-    /// Both dimensions and every point: the hinted outline.
     Outline,
-    /// The horizontal edges only, which are all the advance depends on.
+    /// Fits only the vertical edges needed for the horizontal advance.
     Advance,
 }
 
-/// What hinting needs to know of the glyph besides its outline.
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct Glyph {
-    /// Its entry in the style coverage, with its `NONBASE` bit.
-    pub(in super::super) coverage: u16,
-    /// Its flags in the adjustment database, through the reverse charmap;
-    /// zero for none.
-    pub(in super::super) adjustment: u16,
-    /// The size's pixels per em.
+    pub(in super::super) coverage: CoverageEntry,
+    pub(in super::super) adjustment: super::Adjustment,
     pub(in super::super) ppem: u16,
     /// Whether the face is italic, which turns horizontal hinting off.
     pub(in super::super) italic: bool,
 }
 
-/// Hints the glyph loaded into `hints` (scaled by the metrics' scales,
-/// `x_scale` and the x height adjusted `y_scale`) with `metrics`, scaled.
-///
-/// Horizontally, unless the face is italic: vertical edges are found and
-/// fitted. Vertically: accents are first prepared as the adjustment
-/// database asks (tildes stretched and aligned, blue zones kept off
-/// diacritics), horizontal edges are found and given their blue zones
-/// (base characters only), then fitted. In each dimension the points then
-/// follow the edges, strong points are interpolated between them and weak
-/// points between those; vertically, diacritics are last kept a pixel away
-/// from their base.
-///
-/// With [`Scope::Advance`] only the vertical edges are fitted, with each
-/// point's coordinates set as the vertical analysis leaves them, which the
-/// serif test of the horizontal fitting reads.
+/// Fits x before y, skipping x for italics. Accent adjustments bracket
+/// vertical fitting so only base characters use blue zones and diacritics
+/// stay a pixel from their bases. Advance-only fitting reads unscaled serifs.
 pub(in super::super) fn apply(
     hints: &mut GlyphHints,
     metrics: &Metrics,
@@ -72,15 +56,13 @@ pub(in super::super) fn apply(
     }
     if scope == Scope::Advance {
         if horizontal {
-            for p in hints.points.as_mut_slice() {
-                (p.u, p.v) = (i64::from(p.fy), i64::from(p.fx));
-            }
             hint_edges(
                 hints,
                 Dimension::Horizontal,
                 metrics,
                 glyph.ppem,
                 script.top_to_bottom,
+                SerifExtent::FontUnits,
                 work,
             )?;
         }
@@ -88,14 +70,27 @@ pub(in super::super) fn apply(
     }
     let accent_height_limit =
         adjust::prepare(hints, metrics, glyph.adjustment, script.top_to_bottom, work)?;
-    if glyph.coverage & NONBASE == 0 {
+    if !glyph.coverage.is_nonbase() {
         analysis::compute_blue_edges(hints, metrics, work)?;
     }
     for dim in Dimension::BOTH {
         if dim == Dimension::Horizontal && !horizontal {
             continue;
         }
-        hint_edges(hints, dim, metrics, glyph.ppem, script.top_to_bottom, work)?;
+        let extent = if horizontal && dim == Dimension::Vertical {
+            SerifExtent::Scaled
+        } else {
+            SerifExtent::FontUnits
+        };
+        hint_edges(
+            hints,
+            dim,
+            metrics,
+            glyph.ppem,
+            script.top_to_bottom,
+            extent,
+            work,
+        )?;
         hints.align_edge_points(dim, work)?;
         hints.align_strong_points(dim, work)?;
         hints.align_weak_points(dim, work)?;
@@ -106,165 +101,143 @@ pub(in super::super) fn apply(
     Ok(())
 }
 
-/// The width of a stem for the default load, with stem adjustment and
-/// without snapping: that of a stem from an edge with flags `base_flags`
-/// moved by `base_delta`, lightly quantized. Widths of extra light axes and
-/// of vertical serifs under three pixels stay; others grow to 1 pixel
-/// (round edges under 1.25 pixel) or 7/8, snap to the standard width within
-/// 5/8 pixel, keep small fractions under three pixels, and round above,
-/// less part of the base edge's move at under 30 pixels per em. A width of
-/// `i32::MIN` stays negative when made positive.
-fn stem_width(
-    axis: &Axis,
-    dim: Dimension,
-    ppem: u16,
-    width: i64,
-    base_delta: i64,
-    base_flags: EdgeFlags,
-    stem_flags: EdgeFlags,
-) -> i64 {
-    if axis.extra_light {
-        return width;
-    }
-    let vertical = dim == Dimension::Vertical;
-    let mut dist = abs(width);
-    if !(stem_flags.contains(EdgeFlags::SERIF) && vertical && dist < 3 * 64) {
-        if base_flags.contains(EdgeFlags::ROUND) {
-            if dist < 80 {
-                dist = 64;
-            }
-        } else if dist < 56 {
-            dist = 56;
-        }
-        if let Some(standard) = axis.stems.widths().first() {
-            if abs(dist - standard.cur) < 40 {
-                dist = standard.cur.max(48);
-            } else if dist < 3 * 64 {
-                let fraction = dist & 63;
-                let kept = if fraction < 10 {
-                    fraction
-                } else if fraction < 32 {
-                    10
-                } else if fraction < 54 {
-                    54
-                } else {
-                    fraction
-                };
-                dist = wrap((dist & !63) + kept);
-            } else {
-                // Rounding both the stem's start and its length can move its
-                // end far at small sizes: take back part of the start's move
-                // when both go the same way.
-                let mut bdelta = 0;
-                if (width > 0 && base_delta > 0) || (width < 0 && base_delta < 0) {
-                    let ppem = i64::from(ppem);
-                    if ppem < 10 {
-                        bdelta = base_delta;
-                    } else if ppem < 30 {
-                        bdelta = wrap(base_delta * (30 - ppem)) / 20;
-                    }
-                    bdelta = abs(bdelta);
-                }
-                dist = wrap((dist - bdelta + 32) & !63);
-            }
-        }
-    }
-    if width < 0 { wrap(-dist) } else { dist }
-}
-
-/// The edges of one dimension and what fitting them reads.
-struct Fitter<'a> {
-    edges: &'a mut [Edge],
-    segments: &'a [Segment],
-    points: &'a [Point],
+/// What decides the fitted width of a stem along one dimension.
+#[derive(Clone, Copy)]
+struct Stems<'a> {
     axis: &'a Axis,
     dim: Dimension,
     ppem: u16,
 }
 
+impl Stems<'_> {
+    /// Quantizes `width`, the distance of an edge with the flags `stem` from
+    /// one with the flags `base` that fitting moved by `base_delta`: extra-light
+    /// widths and short vertical serifs stay. At small sizes the stem absorbs
+    /// part of its base edge's move. A width of `i32::MIN` stays negative when
+    /// made positive.
+    fn fitted(
+        &self,
+        width: PixelDelta,
+        base_delta: PixelDelta,
+        base: EdgeFlags,
+        stem: EdgeFlags,
+    ) -> PixelDelta {
+        if self.axis.extra_light {
+            return width;
+        }
+        let (width, base_delta) = (width.bits(), base_delta.bits());
+        let mut dist = abs(width);
+        let vertical = self.dim == Dimension::Vertical;
+        if !(stem.contains(EdgeFlags::SERIF) && vertical && dist < 3 * 64) {
+            if base.contains(EdgeFlags::ROUND) {
+                if dist < 80 {
+                    dist = 64;
+                }
+            } else if dist < 56 {
+                dist = 56;
+            }
+            if !self.axis.stems.widths.is_empty() {
+                let standard = self.axis.standard_scaled.bits();
+                if abs(dist - standard) < 40 {
+                    dist = standard.max(48);
+                } else if dist < 3 * 64 {
+                    let kept = match dist & 63 {
+                        10..32 => 10,
+                        32..54 => 54,
+                        fraction => fraction,
+                    };
+                    dist = wrap((dist & !63) + kept);
+                } else {
+                    // Rounding both the stem's start and its length can move
+                    // its end far at small sizes: take back part of the
+                    // start's move when both go the same way.
+                    let same_way = (width > 0 && base_delta > 0) || (width < 0 && base_delta < 0);
+                    let taken_back = match i64::from(self.ppem) {
+                        _ if !same_way => 0,
+                        ..10 => abs(base_delta),
+                        ppem @ 10..30 => abs(wrap(base_delta * (30 - ppem)) / 20),
+                        _ => 0,
+                    };
+                    dist = wrap((dist - taken_back + 32) & !63);
+                }
+            }
+        }
+        PixelDelta::from_bits(if width < 0 { -dist } else { dist })
+    }
+}
+
+/// Where a stem of `width` under 1.5 pixels centres nearest `center`: between
+/// pixels up to a pixel wide, else off centre.
+fn stem_center(center: i64, width: i64) -> i64 {
+    let (below, above) = if width <= 64 { (32, 32) } else { (38, 26) };
+    let pos = pix_round(center);
+    wrap(
+        if abs(center - (pos - below)) < abs(center - (pos + above)) {
+            pos - below
+        } else {
+            pos + above
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum SerifExtent {
+    FontUnits,
+    Scaled,
+}
+
+struct Fitter<'a> {
+    edges: EdgeSlice<'a>,
+    segments: SegmentSlice<'a>,
+    points: &'a [Point],
+    serif_extent: SerifExtent,
+    stems: Stems<'a>,
+}
+
 impl Fitter<'_> {
-    /// Places edge `stem` at its fitted stem width from edge `base`.
-    fn align_linked(&mut self, base: usize, stem: usize) {
+    fn align_linked(&mut self, base: EdgeId, stem: EdgeId) {
         let (base_edge, stem_edge) = (self.edges[base], self.edges[stem]);
-        let dist = wrap(stem_edge.opos - base_edge.opos);
-        let base_delta = wrap(base_edge.pos - base_edge.opos);
-        let fitted = stem_width(
-            self.axis,
-            self.dim,
-            self.ppem,
-            dist,
-            base_delta,
-            base_edge.flags,
-            stem_edge.flags,
-        );
-        self.edges[stem].pos = wrap(base_edge.pos + fitted);
+        let dist = stem_edge.opos.distance_from(base_edge.opos);
+        let base_delta = base_edge.pos.distance_from(base_edge.opos);
+        let fitted = self
+            .stems
+            .fitted(dist, base_delta, base_edge.flags, stem_edge.flags);
+        self.edges[stem].pos = base_edge.pos.shifted(fitted);
     }
 
     /// The fitted stem width between two edges, taking the first as unmoved.
-    fn width(&self, from: usize, to: usize) -> i64 {
+    fn width(&self, from: EdgeId, to: EdgeId) -> PixelDelta {
         let (a, b) = (self.edges[from], self.edges[to]);
-        stem_width(
-            self.axis,
-            self.dim,
-            self.ppem,
-            wrap(b.opos - a.opos),
-            0,
-            a.flags,
-            b.flags,
-        )
+        let width = b.opos.distance_from(a.opos);
+        self.stems.fitted(width, PixelDelta::ZERO, a.flags, b.flags)
     }
 
-    /// The extent along the edge of `e`'s first and last segments: the `v`
-    /// of their end points, as the points hold them now.
-    fn extent(&self, e: usize) -> (i64, i64) {
+    /// The first and last segments' x extent. Fitting y after x reads the
+    /// original pixel coordinates, as the x interpolation left them.
+    fn extent(&self, e: EdgeId) -> (i64, i64) {
         let edge = self.edges[e];
-        let ends = [self.segments[edge.first.0], self.segments[edge.last.0]];
+        let ends = [self.segments[edge.first], self.segments[edge.last]];
+        let x = |index: usize| match self.serif_extent {
+            SerifExtent::FontUnits => i64::from(self.points[index].fx),
+            SerifExtent::Scaled => self.points[index].ox.bits(),
+        };
         ends.iter()
-            .flat_map(|s| [self.points[s.first].v, self.points[s.last].v])
+            .flat_map(|s| [x(s.first), x(s.last)])
             .fold((i64::MAX, i64::MIN), |(min, max), v| {
                 (min.min(v), max.max(v))
             })
     }
+
     /// Places blue edges and fits their opposite edges at the stem width.
     #[inline]
-    fn align_blues(&mut self, anchor: &mut Option<usize>) {
-        for e in 0..self.edges.len() {
-            if self.edges[e].flags.contains(EdgeFlags::DONE) {
-                continue;
-            }
-            let mut link = self.edges[e].link.map(|link| link.0);
-            // A stem with a neutral and another blue zone keeps the other;
-            // with two neutral ones, the first.
-            if let Some(l) = link
-                && self.edges[e].blue_edge.is_some()
-                && self.edges[l].blue_edge.is_some()
-            {
-                if self.edges[l].flags.contains(EdgeFlags::NEUTRAL) {
-                    self.edges[l].blue_edge = None;
-                    self.edges[l].flags.remove(EdgeFlags::NEUTRAL);
-                } else if self.edges[e].flags.contains(EdgeFlags::NEUTRAL) {
-                    self.edges[e].blue_edge = None;
-                    self.edges[e].flags.remove(EdgeFlags::NEUTRAL);
-                }
-            }
-            let (blued, blue) = if let Some(blue) = self.edges[e].blue_edge {
-                (e, blue)
-            } else if let Some((l, blue)) =
-                link.and_then(|l| self.edges[l].blue_edge.map(|b| (l, b)))
-            {
-                // The other edge of the stem is in a zone.
-                link = Some(e);
-                (l, blue)
-            } else {
+    fn align_blues(&mut self, anchor: &mut Option<EdgeId>) {
+        for e in (0..self.edges.len()).map(EdgeId) {
+            let Some((blued, opposite)) = place_blue::<false>(&mut self.edges, e) else {
                 continue;
             };
-            self.edges[blued].pos = blue;
-            self.edges[blued].flags.insert(EdgeFlags::DONE);
-            if let Some(other) = link
-                && self.edges[other].blue_edge.is_none()
-            {
+            if let Some(other) = opposite {
                 self.align_linked(blued, other);
-                self.edges[other].flags.insert(EdgeFlags::DONE);
+                self.edges[other].finish();
             }
             if anchor.is_none() {
                 *anchor = Some(e);
@@ -274,244 +247,220 @@ impl Fitter<'_> {
 
     /// Fits stems in edge order around the first fitted edge.
     #[inline]
-    fn fit_stems(&mut self, anchor: &mut Option<usize>, top_to_bottom: bool) -> bool {
-        let count = self.edges.len();
-        // Whether `pos` lies before the position `limit` in the edges' order.
-        let before = |pos: i64, limit: i64| {
-            if top_to_bottom {
-                pos > limit
-            } else {
-                pos < limit
-            }
-        };
-        let mut has_non_stem_edges = false;
-        for e in 0..count {
-            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+    fn fit_stems(&mut self, anchor: &mut Option<EdgeId>, top_to_bottom: bool) {
+        for e in (0..self.edges.len()).map(EdgeId) {
+            if self.edges[e].is_done() {
                 continue;
             }
-            let Some(link) = self.edges[e].link.map(|link| link.0) else {
-                has_non_stem_edges = true;
+            let Some(link) = self.edges[e].link else {
                 continue;
             };
             if self.edges[link].blue_edge.is_some() {
                 // FreeType does not expect this.
                 self.align_linked(link, e);
-                self.edges[e].flags.insert(EdgeFlags::DONE);
+                self.edges[e].finish();
                 continue;
             }
-            let (edge, other) = (self.edges[e], self.edges[link]);
-            let org_len = wrap(other.opos - edge.opos);
-            let cur_len = self.width(e, link);
-            // Stems up to a pixel wide centre between pixels; up to 1.5 pixels,
-            // off centre.
-            let (u_off, d_off) = if cur_len <= 64 { (32, 32) } else { (38, 26) };
-            let centred = |org_center: i64| {
-                let pos = pix_round(org_center);
-                let error1 = abs(org_center - (pos - u_off));
-                let error2 = abs(org_center - (pos + d_off));
-                wrap(if error1 < error2 {
-                    pos - u_off
-                } else {
-                    pos + d_off
-                })
-            };
-            let Some(a) = *anchor else {
-                // The first stem.
-                if cur_len < 96 {
-                    let center = centred(wrap(edge.opos + (org_len >> 1)));
-                    self.edges[e].pos = wrap(center - cur_len / 2);
-                    self.edges[link].pos = wrap(self.edges[e].pos + cur_len);
-                } else {
-                    self.edges[e].pos = pix_round(edge.opos);
-                }
+            let Some(anchor) = *anchor else {
+                self.fit_first_stem(e, link);
+                self.edges[e].finish();
                 *anchor = Some(e);
-                self.edges[e].flags.insert(EdgeFlags::DONE);
-                self.align_linked(e, link);
                 continue;
             };
-            let anchor_edge = self.edges[a];
-            let org_pos = wrap(anchor_edge.pos + (edge.opos - anchor_edge.opos));
-            let org_center = wrap(org_pos + (org_len >> 1));
-            if other.flags.contains(EdgeFlags::DONE) {
-                self.edges[e].pos = wrap(other.pos - cur_len);
-            } else if cur_len < 96 {
-                let center = centred(org_center);
-                self.edges[e].pos = wrap(center - cur_len / 2);
-                self.edges[link].pos = wrap(center + cur_len / 2);
-            } else {
-                // Round the nearer end, keeping the width.
-                let pos1 = pix_round(org_pos);
-                let delta1 = abs(pos1 + (cur_len >> 1) - org_center);
-                let pos2 = wrap(pix_round(org_pos + org_len) - cur_len);
-                let delta2 = abs(pos2 + (cur_len >> 1) - org_center);
-                self.edges[e].pos = if delta1 < delta2 { pos1 } else { pos2 };
-                self.edges[link].pos = wrap(self.edges[e].pos + cur_len);
-            }
-            self.edges[e].flags.insert(EdgeFlags::DONE);
-            self.edges[link].flags.insert(EdgeFlags::DONE);
-            if e > 0 && before(self.edges[e].pos, self.edges[e - 1].pos) {
+            self.fit_stem(e, link, anchor);
+            self.edges[e].finish();
+            self.edges[link].finish();
+            if let Some(previous) = e.before().next_back() {
+                let (pos, previous) = (self.edges[e].pos, self.edges[previous].pos);
+                let crossed = if top_to_bottom {
+                    pos > previous
+                } else {
+                    pos < previous
+                };
                 // Unless the stem would (almost, by 1/4 pixel) disappear.
-                let previous = self.edges[e - 1].pos;
-                if abs(self.edges[link].pos - previous) > 16 {
+                if crossed && abs(self.edges[link].pos.distance_from(previous).bits()) > 16 {
                     self.edges[e].pos = previous;
                 }
             }
         }
-        has_non_stem_edges
     }
 
-    #[inline]
-    fn balance_three_stems(&mut self) {
-        let count = self.edges.len();
-        // A lowercase m: six vertical edges sans serif, twelve with. Its three
-        // stems keep their even spacing if they had it.
-        if self.dim == Dimension::Horizontal && (count == 6 || count == 12) {
-            let (e1, e2, e3) = if count == 6 { (0, 2, 4) } else { (1, 5, 9) };
-            let dist1 = self.edges[e2].opos - self.edges[e1].opos;
-            let dist2 = self.edges[e3].opos - self.edges[e2].opos;
-            if abs(dist1 - dist2) < 8 {
-                let delta = self.edges[e3].pos - (2 * self.edges[e2].pos - self.edges[e1].pos);
-                let shift = |edge: &mut Edge| edge.pos = wrap(edge.pos - delta);
-                shift(&mut self.edges[e3]);
-                if let Some(link) = self.edges[e3].link.map(|link| link.0) {
-                    shift(&mut self.edges[link]);
-                }
-                // The serifs move with the stem.
-                if count == 12 {
-                    shift(&mut self.edges[8]);
-                    shift(&mut self.edges[11]);
-                }
-                self.edges[e3].flags.insert(EdgeFlags::DONE);
-                if let Some(link) = self.edges[e3].link.map(|link| link.0) {
-                    self.edges[link].flags.insert(EdgeFlags::DONE);
-                }
-            }
+    /// Fits the stem between `e` and `link` where it is.
+    fn fit_first_stem(&mut self, e: EdgeId, link: EdgeId) {
+        let edge = self.edges[e];
+        let original = self.edges[link].opos.distance_from(edge.opos).bits();
+        let width = self.width(e, link).bits();
+        self.edges[e].pos = if width < 96 {
+            let center = stem_center(wrap(edge.opos.bits() + (original >> 1)), width);
+            PixelPosition::from_bits(center - width / 2)
+        } else {
+            edge.opos.rounded()
+        };
+        self.align_linked(e, link);
+    }
+
+    /// Fits the stem between `e` and `link`, moved as `anchor` was.
+    fn fit_stem(&mut self, e: EdgeId, link: EdgeId, anchor: EdgeId) {
+        let (edge, other, anchor) = (self.edges[e], self.edges[link], self.edges[anchor]);
+        let original = other.opos.distance_from(edge.opos).bits();
+        let width = self.width(e, link).bits();
+        let from_anchor = edge.opos.distance_from(anchor.opos);
+        let start = anchor.pos.shifted(from_anchor).bits();
+        let center = wrap(start + (original >> 1));
+        if other.is_done() {
+            self.edges[e].pos = other.pos.shifted(PixelDelta::from_bits(-width));
+        } else if width < 96 {
+            let center = stem_center(center, width);
+            self.edges[e].pos = PixelPosition::from_bits(center - width / 2);
+            self.edges[link].pos = PixelPosition::from_bits(center + width / 2);
+        } else {
+            // Round the end that moves the centre less, keeping the width.
+            let by_start = pix_round(start);
+            let by_end = wrap(pix_round(start + original) - width);
+            let moved = |pos: i64| abs(pos + (width >> 1) - center);
+            let pos = PixelPosition::from_bits(if moved(by_start) < moved(by_end) {
+                by_start
+            } else {
+                by_end
+            });
+            self.edges[e].pos = pos;
+            self.edges[link].pos = pos.shifted(PixelDelta::from_bits(width));
         }
     }
 
     /// Follows the stem for a nearby serif and places standalone edges.
     #[inline]
-    fn fit_remaining(&mut self, anchor: &mut Option<usize>) {
-        let count = self.edges.len();
+    fn fit_remaining(&mut self, mut anchor: Option<EdgeId>) {
         // Serifs and single edges. None of them has a link, so FreeType's
         // checks against crossing a neighbour never apply here.
-        for e in 0..count {
-            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+        for e in (0..self.edges.len()).map(EdgeId) {
+            let edge = self.edges[e];
+            if edge.is_done() {
                 continue;
             }
-            let mut delta = 1000;
-            if let Some(serif) = self.edges[e].serif.map(|serif| serif.0) {
-                delta = wrap(self.edges[serif].opos - self.edges[e].opos);
-                let (top, bottom) = if delta < 0 {
-                    delta = wrap(-delta);
-                    (e, serif)
-                } else {
-                    (serif, e)
-                };
-                if delta < 64 + 32 {
-                    // Not a real serif if an edge between the two overlaps
-                    // them, such as an accent near its base.
-                    let (top_min, top_max) = self.extent(top);
-                    let (bottom_min, bottom_max) = self.extent(bottom);
-                    let (min_pos, max_pos) = (top_min.min(bottom_min), top_max.max(bottom_max));
-                    let overlapped = (bottom + 1..top).any(|between| {
-                        let (e_min, e_max) = self.extent(between);
-                        !((e_min < min_pos && e_max < min_pos)
-                            || (e_min > max_pos && e_max > max_pos))
-                    });
-                    if overlapped {
-                        continue;
-                    }
+            // The base of a serif, and how far it is from it.
+            let serif = edge.serif.map(|base| {
+                let distance = self.edges[base].opos.distance_from(edge.opos).bits();
+                (base, distance)
+            });
+            // Not a real serif if an edge between the two overlaps them, such
+            // as an accent near its base.
+            if let Some((base, distance)) = serif
+                && abs(distance) < 64 + 32
+            {
+                let (bottom, top) = if distance < 0 { (base, e) } else { (e, base) };
+                if self.overlapped(bottom, top) {
+                    continue;
                 }
             }
-            let opos = self.edges[e].opos;
-            if delta < 64 + 16 {
+            self.edges[e].pos = if let Some((base, distance)) = serif
+                && abs(distance) < 64 + 16
+            {
                 // A serif within 1.25 pixels of its base follows it.
-                let base = self.edges[self.edges[e].serif.map_or(e, |serif| serif.0)];
-                self.edges[e].pos = wrap(base.pos + (opos - base.opos));
-            } else if let Some(a) = *anchor {
-                let done = |i: &usize| self.edges[*i].flags.contains(EdgeFlags::DONE);
-                let previous = (0..e).rev().find(done);
-                let next = (e + 1..count).find(done);
-                self.edges[e].pos = wrap(if let (Some(b), Some(n)) = (previous, next) {
-                    // Between the fitted edges around it.
-                    let (b, n) = (self.edges[b], self.edges[n]);
-                    if n.opos == b.opos {
-                        b.pos
-                    } else {
-                        b.pos + mul_div(opos - b.opos, n.pos - b.pos, n.opos - b.opos)
-                    }
-                } else {
-                    // From the anchor, in half pixels.
-                    let anchor = self.edges[a];
-                    anchor.pos + ((opos - anchor.opos + 16) & !31)
-                });
+                let base = self.edges[base];
+                base.pos.shifted(edge.opos.distance_from(base.opos))
+            } else if let Some(anchor) = anchor {
+                self.interpolated(e, anchor)
             } else {
-                self.edges[e].pos = pix_round(opos);
-                *anchor = Some(e);
-            }
-            self.edges[e].flags.insert(EdgeFlags::DONE);
+                anchor = Some(e);
+                edge.opos.rounded()
+            };
+            self.edges[e].finish();
         }
+    }
+
+    /// Whether an edge between `bottom` and `top` overlaps the extent of both.
+    fn overlapped(&self, bottom: EdgeId, top: EdgeId) -> bool {
+        let (top_min, top_max) = self.extent(top);
+        let (bottom_min, bottom_max) = self.extent(bottom);
+        let (min, max) = (top_min.min(bottom_min), top_max.max(bottom_max));
+        bottom.next().until(top).any(|between| {
+            let (e_min, e_max) = self.extent(between);
+            !((e_min < min && e_max < min) || (e_min > max && e_max > max))
+        })
+    }
+
+    /// The position of `e` between the fitted edges around it, or without one
+    /// on either side from `anchor`, in half pixels.
+    fn interpolated(&self, e: EdgeId, anchor: EdgeId) -> PixelPosition {
+        let opos = self.edges[e].opos;
+        let done = |i: &EdgeId| self.edges[*i].is_done();
+        let before = e.before().rev().find(done);
+        let after = e.next().until(EdgeId(self.edges.len())).find(done);
+        let (Some(before), Some(after)) = (before, after) else {
+            let anchor = self.edges[anchor];
+            let distance = (opos.bits() - anchor.opos.bits() + 16) & !31;
+            return PixelPosition::from_bits(anchor.pos.bits() + distance);
+        };
+        let (before, after) = (self.edges[before], self.edges[after]);
+        if after.opos == before.opos {
+            return before.pos;
+        }
+        before.pos.shifted(PixelDelta::from_bits(mul_div(
+            opos.distance_from(before.opos).bits(),
+            after.pos.distance_from(before.pos).bits(),
+            after.opos.distance_from(before.opos).bits(),
+        )))
     }
 }
 
-/// Fits the edges of `dim` to the pixel grid.
-///
-/// Horizontal edges in blue zones go to the zones' fitted positions first,
-/// with the other edge of their stem at the stem's width. Then every stem
-/// is fitted in order: the first one centred on the pixel grid (stems under
-/// 1.5 pixels between half pixels), later ones keeping their distance to it
-/// rounded, and none crossing the stem before it unless that would almost
-/// close it. A lowercase m's three vertical stems are kept evenly spaced.
-/// Last, serifs follow their stem, and remaining edges are interpolated
-/// between fitted ones or rounded from the first.
+/// Blue zones anchor stems before serif and standalone edges are fitted.
 fn hint_edges(
     hints: &mut GlyphHints,
     dim: Dimension,
     metrics: &Metrics,
     ppem: u16,
     top_to_bottom: bool,
+    serif_extent: SerifExtent,
     work: &mut WorkBudget,
 ) -> Result<()> {
     let axis_hints = &mut hints.axis[dim.index()];
     let count = axis_hints.edges.len();
-    charge(work, count * count + 1)?;
+    charge_pairs(work, count, 1, 1)?;
     let mut fit = Fitter {
-        edges: axis_hints.edges.as_mut_slice(),
-        segments: axis_hints.segments.as_slice(),
+        edges: axis_hints.edges.view_mut(),
+        segments: axis_hints.segments.view(),
         points: hints.points.as_slice(),
-        axis: &metrics.axis[dim.index()],
-        dim,
-        ppem,
+        serif_extent,
+        stems: Stems {
+            axis: &metrics.axis[dim.index()],
+            dim,
+            ppem,
+        },
     };
     let mut anchor = None;
     if dim == Dimension::Vertical {
         fit.align_blues(&mut anchor);
     }
-    let has_non_stem_edges =
-        fit.fit_stems(&mut anchor, dim == Dimension::Vertical && top_to_bottom);
-    fit.balance_three_stems();
-    if has_non_stem_edges || anchor.is_none() {
-        fit.fit_remaining(&mut anchor);
-    }
+    fit.fit_stems(&mut anchor, dim == Dimension::Vertical && top_to_bottom);
+    balance_three_stems::<false>(&mut fit.edges, dim);
+    fit.fit_remaining(anchor);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::hints::{Dimension, EdgeFlags, Width};
+    use super::super::super::hints::{Dimension, EdgeFlags, PixelDelta};
     use super::super::Axis;
-    use super::stem_width;
+    fn stem_width(
+        axis: &Axis,
+        dim: Dimension,
+        ppem: u16,
+        width: i64,
+        base_delta: i64,
+        base: EdgeFlags,
+        stem: EdgeFlags,
+    ) -> i64 {
+        let stems = super::Stems { axis, dim, ppem };
+        let [width, base_delta] = [width, base_delta].map(PixelDelta::from_bits);
+        stems.fitted(width, base_delta, base, stem).bits()
+    }
 
     fn axis(standard: Option<i64>, extra_light: bool) -> Axis {
         let mut axis = Axis::EMPTY;
         if let Some(cur) = standard {
-            axis.stems.widths[0] = Width {
-                org: 0,
-                cur,
-                fit: cur,
-            };
-            axis.stems.count = 1;
+            axis.stems.widths.push(0);
+            axis.standard_scaled = PixelDelta::from_bits(cur);
         }
         axis.extra_light = extra_light;
         axis

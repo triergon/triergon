@@ -1,6 +1,6 @@
 //! Format selection from the first bytes of a source.
 use triergon_core::signature::{
-    self, Container, Selection,
+    self, CAPTURE_SIGNATURE_BYTES, Container, Selection,
     TransportSync::{M2ts192, Ts188},
     TransportTie,
 };
@@ -29,6 +29,38 @@ pub enum SourceFormat {
     Ac3,
 }
 
+impl From<Container> for SourceFormat {
+    fn from(format: Container) -> Self {
+        match format {
+            Container::Matroska => Self::Matroska,
+            Container::Isobmff => Self::Isobmff,
+            Container::Ogg => Self::Ogg,
+            Container::Transport(Ts188) => Self::Ts,
+            Container::Transport(M2ts192) => Self::M2ts,
+        }
+    }
+}
+
+#[cfg(feature = "elementary")]
+impl From<triergon_elementary::Kind> for SourceFormat {
+    fn from(format: triergon_elementary::Kind) -> Self {
+        use triergon_elementary::Kind;
+        match format {
+            Kind::Flac => Self::Flac,
+            Kind::MpegAudio => Self::MpegAudio,
+            Kind::Adts => Self::Adts,
+            Kind::Ac3 => Self::Ac3,
+        }
+    }
+}
+
+#[cfg(feature = "playback")]
+impl From<triergon_playback::Format> for SourceFormat {
+    fn from(format: triergon_playback::Format) -> Self {
+        Container::from(format).into()
+    }
+}
+
 /// What a source prefix says about its format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probed {
@@ -37,7 +69,7 @@ pub enum Probed {
     /// Undecided until at least this many prefix bytes are available. For elementary
     /// streams this can be the 64 KiB probe limit. Call [`probe_whole`] at EOF.
     Need(usize),
-    /// No format the facade opens starts with these bytes, whatever follows them.
+    /// The supplied bytes do not select a format the facade opens.
     Unrecognised,
 }
 
@@ -46,12 +78,20 @@ pub enum Probed {
 /// eight, MPEG transport from three sync bytes); an elementary stream (MPEG audio, ADTS,
 /// AC-3) once the prefix holds the start of its second frame and any ID3v2 tag whole,
 /// and the facade's openers look for one in the first 64 KiB, so a shorter prefix that
-/// holds none yet is [`Probed::Need`] of 64 KiB.
+/// holds none yet is [`Probed::Need`] of 64 KiB. When those signatures do not
+/// match, a 580-byte prefix can select transport packets with a displaced grid
+/// when the MPEG-TS reader is enabled.
 pub fn probe(prefix: &[u8]) -> Probed {
     match signature::select(prefix, &POLICY) {
-        Selection::Container(kind) => Probed::Format(container(kind)),
+        Selection::Container(kind) => Probed::Format(kind.into()),
         Selection::Need(end) => Probed::Need(end),
-        Selection::Unrecognised | Selection::Ambiguous => match elementary(prefix) {
+        Selection::Unrecognised | Selection::Ambiguous => match elementary(prefix).or_else(|| {
+            if prefix.len() >= CAPTURE_SIGNATURE_BYTES {
+                displaced_transport(prefix)
+            } else {
+                None
+            }
+        }) {
             Some(format) => Probed::Format(format),
             None if ELEMENTARY && prefix.len() < LIMIT => Probed::Need(LIMIT),
             None => Probed::Unrecognised,
@@ -62,12 +102,13 @@ pub fn probe(prefix: &[u8]) -> Probed {
 /// Classify a whole source, which no more bytes follow: [`probe`]'s answer where that
 /// decides, else the format the bytes it has select. A source that ends before a third
 /// transport sync byte is MPEG transport when its first two sync bytes are in place (one
-/// packet and all or part of a second); a container signature cut short is not one.
+/// packet and all or part of a second), including on a displaced grid. A container
+/// signature cut short is not one.
 /// `None` when no format the facade opens starts the source.
 pub fn probe_whole(source: &[u8]) -> Option<SourceFormat> {
     match signature::select_whole(source, &POLICY) {
-        Selection::Container(kind) => Some(container(kind)),
-        Selection::Need(_) | Selection::Unrecognised | Selection::Ambiguous => elementary(source),
+        Selection::Container(kind) => Some(kind.into()),
+        Selection::Need(_) | Selection::Unrecognised | Selection::Ambiguous => extended(source),
     }
 }
 
@@ -85,30 +126,30 @@ pub(crate) const POLICY: signature::Policy = signature::Policy {
     transport_tie: TransportTie::Ts188,
 };
 
-/// Whether the elementary stream readers are built in.
-pub(crate) const ELEMENTARY: bool = cfg!(feature = "elementary");
-
-pub(crate) fn container(container: Container) -> SourceFormat {
-    match container {
-        Container::Matroska => SourceFormat::Matroska,
-        Container::Isobmff => SourceFormat::Isobmff,
-        Container::Ogg => SourceFormat::Ogg,
-        Container::Transport(Ts188) => SourceFormat::Ts,
-        Container::Transport(M2ts192) => SourceFormat::M2ts,
+/// The facade's capture fallback, after the fixed and elementary signatures.
+pub(crate) fn displaced_transport(source: &[u8]) -> Option<SourceFormat> {
+    // The earliest displaced TS188 grid can first be confirmed at byte 189.
+    if !cfg!(feature = "mpegts") || source.len() <= 189 {
+        return None;
+    }
+    match signature::select_displaced_transport(source, POLICY.transport_tie) {
+        Selection::Container(kind) => Some(kind.into()),
+        _ => None,
     }
 }
+
+pub(crate) fn extended(source: &[u8]) -> Option<SourceFormat> {
+    elementary(source).or_else(|| displaced_transport(source))
+}
+
+/// Whether the elementary stream readers are built in.
+pub(crate) const ELEMENTARY: bool = cfg!(feature = "elementary");
 
 /// The elementary stream `bytes` starts, when that reader is built in.
 pub(crate) fn elementary(bytes: &[u8]) -> Option<SourceFormat> {
     #[cfg(feature = "elementary")]
     {
-        use triergon_elementary::Kind;
-        triergon_elementary::probe(bytes).map(|kind| match kind {
-            Kind::Flac => SourceFormat::Flac,
-            Kind::MpegAudio => SourceFormat::MpegAudio,
-            Kind::Adts => SourceFormat::Adts,
-            Kind::Ac3 => SourceFormat::Ac3,
-        })
+        triergon_elementary::probe(bytes).map(SourceFormat::from)
     }
     #[cfg(not(feature = "elementary"))]
     {

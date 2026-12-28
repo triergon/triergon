@@ -2,11 +2,11 @@
 //! points in 26.6 fixed point, y down.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use triergon_core::{Budget, BudgetVec, Error, Result, round_ties_even_i32};
+use triergon_core::{Budget, BudgetVec, Error, Result};
 use triergon_font::{OutlinePoint, Point, PointKind};
 
 use crate::fp;
-use crate::geometry::{OUTLINE_MAX, Rect, Vector};
+use crate::geometry::{OUTLINE_MAX, Rect, Vector, round_ties_even_i32};
 use crate::transform::{Matrix, Projection};
 
 const OUT_OF_RANGE: Error = Error::Invalid("outline point out of range");
@@ -126,13 +126,6 @@ impl Outline {
         rect
     }
 
-    /// Replaces the outline with a copy of `other`.
-    pub fn copy_from(&mut self, other: &Self) -> Result<()> {
-        self.clear();
-        self.points.try_extend_from_slice(other.points())?;
-        self.segments.try_extend_from_slice(other.segments())
-    }
-
     /// Appends a segment of `kind` with the `kind.points()` points it owns, as a
     /// drawing adds them; [`Outline::close_contour`] ends the contour.
     ///
@@ -172,7 +165,8 @@ impl Outline {
     }
 
     /// Appends one point within ±[`OUTLINE_MAX`], starting a segment of
-    /// `starts` there: how the stroker emits border points.
+    /// `starts` there: how the stroker emits border points. A budget error may
+    /// leave the point without its segment; the stroker then drops the outline.
     pub(crate) fn push_point(&mut self, point: Vector, starts: Option<SegmentKind>) -> Result<()> {
         if !point.in_outline_range() {
             return Err(OUT_OF_RANGE);
@@ -188,11 +182,15 @@ impl Outline {
         Ok(())
     }
 
-    /// Overwrites point `index`, if there is one.
-    pub(crate) fn set_point(&mut self, index: usize, point: Vector) {
+    /// Overwrites point `index`, if there is one and the new point is in range.
+    pub(crate) fn set_point(&mut self, index: usize, point: Vector) -> Result<()> {
         if let Some(slot) = self.points.as_mut_slice().get_mut(index) {
+            if !point.in_outline_range() {
+                return Err(OUT_OF_RANGE);
+            }
             *slot = point;
         }
+        Ok(())
     }
 
     /// Makes the last segment close its contour; without segments, nothing.
@@ -233,7 +231,8 @@ impl Outline {
     /// negated, a contour that starts on a quadratic control point starts at its
     /// last point (or midway to it), implied on-curve points are made explicit
     /// with an arithmetic halving, and contours of one or two points are dropped.
-    /// A glyph without points adds nothing. The font's own segment walk starts a
+    /// Points past the last contour end belong to no contour and are ignored; a
+    /// glyph without points adds nothing. The font's own segment walk starts a
     /// contour at its first on-curve point, as FreeType decomposes it; libass
     /// starts at the first point, which this keeps.
     ///
@@ -276,6 +275,7 @@ impl Outline {
             return Err(Error::Invalid("rotated outline out of range"));
         }
         for point in self.points.as_mut_slice() {
+            // Every point was found to stay in range.
             *point = rotate(*point).unwrap_or(*point);
         }
         Ok(())
@@ -286,8 +286,8 @@ impl Outline {
     ///
     /// # Errors
     ///
-    /// `Invalid` when a scaled point would leave ±[`OUTLINE_MAX`]; `out` is then
-    /// empty.
+    /// `Invalid` when a scaled point would leave ±[`OUTLINE_MAX`], with `out`
+    /// empty; and the budget's errors, with `out` in no particular state.
     pub(crate) fn scale_pow2_into(&self, out: &mut Self, order: [i32; 2]) -> Result<()> {
         out.clear();
         if self.is_empty() {
@@ -322,7 +322,8 @@ impl Outline {
     ///
     /// # Errors
     ///
-    /// `Invalid` when a point lands outside ±[`OUTLINE_MAX`]; `out` is then empty.
+    /// `Invalid` when a point lands outside ±[`OUTLINE_MAX`], with `out` empty;
+    /// and the budget's errors, with `out` in no particular state.
     pub fn transform_into(&self, m: &Matrix, projection: Projection, out: &mut Self) -> Result<()> {
         out.clear();
         out.points
@@ -558,27 +559,16 @@ impl<'a> Iterator for Contours<'a> {
     fn next(&mut self) -> Option<Contour<'a>> {
         let (points, segments) = (self.points, self.segments);
         let start = *points.first()?;
-        let count = segments
-            .iter()
-            .position(|segment| segment.closes_contour)
-            .map_or(segments.len(), |last| last + 1);
-        let (own, rest) = segments.split_at_checked(count)?;
-        let closes = own.last()?.closes_contour;
-        let owned = own.iter().map(|segment| segment.kind.points()).sum();
-        let after = points
-            .split_at_checked(owned)
-            .filter(|_| closes)
-            .map(|(_, after)| after);
-        *self = match after {
-            Some(after) => Self {
-                points: after,
-                segments: rest,
-            },
-            None => Self {
-                points: &[],
-                segments: &[],
-            },
-        };
+        let mut owned = 0;
+        let closing = segments.iter().position(|segment| {
+            owned += segment.kind.points();
+            segment.closes_contour
+        });
+        let (own, rest) = segments.split_at(closing.map_or(segments.len(), |last| last + 1));
+        own.first()?;
+        let after = closing.and_then(|_| points.get(owned..));
+        self.points = after.unwrap_or_default();
+        self.segments = if after.is_some() { rest } else { &[] };
         Some(Contour {
             start,
             curves: Curves::new(points, own),

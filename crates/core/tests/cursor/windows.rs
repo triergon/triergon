@@ -118,7 +118,7 @@ fn old_ranges_errors_and_source_reuse_cannot_poison_a_new_request() {
     assert!(input.provide(&stale).is_err());
     assert!(
         input
-            .fail(SOURCE, stale.token.clone(), SourceFailure::Transport)
+            .fail(SOURCE, stale.token, SourceFailure::Transport)
             .is_err()
     );
     input.provide(&window(&input, b"new")).unwrap();
@@ -204,7 +204,7 @@ fn invalid_windows_and_truncation_are_checked_before_committing() {
     let request = input.request();
     let outside = InputWindow::new(
         request.source,
-        request.token.clone(),
+        request.token,
         request.offset,
         Bytes::copy_from_slice(&foreign, b"x").unwrap(),
     )

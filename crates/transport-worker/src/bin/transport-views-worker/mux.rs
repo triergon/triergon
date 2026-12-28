@@ -3,16 +3,14 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
-use triergon_core::{
-    Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
-};
-use triergon_harness_protocol::write_hex;
+use triergon_core::{Budget, Bytes, Error, InputCursor, Step, WorkBudget};
 use triergon_mpegts::ParseLimits;
 use triergon_mpegts::mux::{MuxConfig, Muxer};
 use triergon_mpegts::pes::Pes;
 use triergon_mpegts::psi::{DescriptorNamespace, PsiCrc32};
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 
+use super::input::{SOURCE, capabilities, explain, report_refusal, supply};
 use triergon_harness_runner::{Operation, Outcome};
 
 const TS_PACKET: u64 = 188;
@@ -80,13 +78,16 @@ fn config(args: &[OsString]) -> Option<MuxConfig> {
     })
 }
 
-fn mux(config: &MuxConfig, pictures: &[Picture<'_>]) -> triergon_core::Result<Vec<u8>> {
-    let mut muxer = Muxer::new(config)?;
+fn mux(
+    config: &MuxConfig,
+    mut muxer: Muxer,
+    pictures: &[Picture<'_>],
+) -> triergon_core::Result<Vec<u8>> {
     let mut ts = Vec::new();
     let mut wire = MuxWire::default();
     for picture in pictures {
         let begin = ts.len();
-        muxer.write_picture(picture.data, picture.pts, picture.dts, picture.key, &mut ts);
+        muxer.write_picture(picture.data, picture.pts, picture.dts, picture.key, &mut ts)?;
         wire.check_picture(config, picture, &ts[begin..])?;
     }
     Ok(ts)
@@ -274,11 +275,7 @@ pub(super) fn operation<'a>(
     input: &'a [u8],
     arguments: &[OsString],
 ) -> Result<Operation<'a>, String> {
-    // A registered refusal case asks the worker to name its typed unsupported detail.
-    let (report_refusal, arguments) = match arguments.split_last() {
-        Some((last, rest)) if last == "--report-refusal" => (true, rest),
-        _ => (false, arguments),
-    };
+    let (report_refusal, arguments) = report_refusal(arguments);
     let (export, arguments) = match arguments.split_first() {
         Some((arg, rest)) if arg == "--emit-ts" => {
             let (path, args) = rest.split_first().ok_or("missing TS output path")?;
@@ -293,21 +290,25 @@ pub(super) fn operation<'a>(
         name: "ts-mux-readback",
         run: Box::new(move |work, trace| {
             let mut rows = Rows { work, trace };
-            match mux(&config, &pictures) {
-                Ok(ts) => {
-                    if let Some(path) = &export {
-                        std::fs::write(path, ts).map_err(|error| error.to_string())
-                    } else {
-                        read_back(&ts, &mut rows)
-                    }
-                }
-                Err(Error::Unsupported(detail)) => {
+            let muxer = match Muxer::new(&config) {
+                Ok(muxer) => muxer,
+                Err(error) => {
                     if report_refusal {
-                        rows.work.unsupported = Some(detail);
+                        rows.work.unsupported = Some(match error {
+                            Error::Invalid("service name encoding: control character") => {
+                                "invalid data: service name encoding: control character"
+                            }
+                            _ => return Err(error.to_string()),
+                        });
                     }
-                    rows.record(8, &[], &[])
+                    return rows.record(8, &[], &[]);
                 }
-                Err(error) => Err(error.to_string()),
+            };
+            let ts = mux(&config, muxer, &pictures).map_err(explain)?;
+            if let Some(path) = &export {
+                std::fs::write(path, ts).map_err(explain)
+            } else {
+                read_back(&ts, &mut rows)
             }
         }),
     })
@@ -320,22 +321,7 @@ struct Rows<'work, 'trace> {
 
 impl Rows<'_, '_> {
     fn record(&mut self, kind: u64, words: &[u64], data: &[u8]) -> Result<(), String> {
-        self.work.record(kind, words, data);
-        if let Some(trace) = self.trace.as_mut() {
-            let mut write_row = || -> std::io::Result<()> {
-                write!(trace, "{kind}")?;
-                for word in words {
-                    write!(trace, " {word}")?;
-                }
-                if !data.is_empty() {
-                    write!(trace, " ")?;
-                    write_hex(trace, data)?;
-                }
-                writeln!(trace)
-            };
-            write_row().map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        self.work.record_trace(&mut self.trace, kind, words, data)
     }
 
     fn packet(&mut self, pes: &Pes, starts: &mut BTreeMap<u64, bool>) -> Result<(), String> {
@@ -405,25 +391,16 @@ fn decoded_text(field: &[u8]) -> &[u8] {
 }
 
 fn read_back(ts: &[u8], rows: &mut Rows<'_, '_>) -> Result<(), String> {
-    let fail = |error: Error| error.to_string();
-    let budget = Budget::new(16 * 1024 * 1024).map_err(fail)?;
-    let raw = Bytes::copy_from_slice(&budget, ts).map_err(fail)?;
-    let mut input = InputCursor::new(
-        &budget,
-        SourceId(1),
-        SourceCapabilities {
-            length: Some(ts.len() as u64),
-            random_access: false,
-        },
-        WINDOW,
-    )
-    .map_err(fail)?;
+    let budget = Budget::new(16 * 1024 * 1024).map_err(explain)?;
+    let raw = Bytes::copy_from_slice(&budget, ts).map_err(explain)?;
+    let mut input = InputCursor::new(&budget, SOURCE, capabilities(ts.len(), false), WINDOW)
+        .map_err(explain)?;
     let mut stream = TransportStream::new_single_program_segment(
         budget,
         ParseLimits::default(),
         DescriptorNamespace::Unspecified,
     )
-    .map_err(fail)?;
+    .map_err(explain)?;
     let mut starts = BTreeMap::new();
     let mut program = None;
     let mut names = None;
@@ -432,7 +409,7 @@ fn read_back(ts: &[u8], rows: &mut Rows<'_, '_>) -> Result<(), String> {
     loop {
         match stream
             .poll(&mut input, &mut WorkBudget::new(65536), &cancel)
-            .map_err(fail)?
+            .map_err(explain)?
         {
             // An SDT section can continue in the PID's following carriers.
             Step::Ready(TraceEvent::Transport(packet)) if packet.pid == 0x11 => {
@@ -473,21 +450,9 @@ fn read_back(ts: &[u8], rows: &mut Rows<'_, '_>) -> Result<(), String> {
             }
             Step::Ready(TraceEvent::Finished) => break,
             Step::NeedInput(request) => {
-                let start = request.offset as usize;
-                let end = raw.len().min(start.saturating_add(request.maximum));
-                if start < end {
-                    let chunk = raw.slice(start..end).map_err(fail)?;
-                    input
-                        .provide_owned(
-                            InputWindow::new(request.source, request.token, request.offset, chunk)
-                                .map_err(fail)?,
-                        )
-                        .map_err(fail)?;
-                } else {
-                    input.finish(request.source, request.token).map_err(fail)?;
-                }
+                supply(&mut input, &raw, request).map_err(explain)?;
             }
-            Step::End(_) => stream.end_of_source().map_err(fail)?,
+            Step::End(_) => stream.end_of_source().map_err(explain)?,
             Step::Yield | Step::Ready(_) => {}
             Step::Backpressure(never) => match never {},
         }

@@ -6,7 +6,10 @@
 //! optional fields are not checked. Continuity counters are not checked either:
 //! a repeated or missing transport packet changes the data as it arrives.
 use super::observer::DemuxBoundary;
-use crate::pes::{HEADER_MAX, START_CODE_PREFIX, stream_id, timestamp_bits};
+use crate::pes::{
+    BodyCut, HEADER_MAX, HeaderProgress, HeaderStage, HeaderTarget, PacketPrefix, append_header,
+    stream_id, timestamp_bits,
+};
 use crate::transport::TransportPacket;
 use crate::{ParseLimits, checked_pid, limit};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result};
@@ -44,19 +47,19 @@ impl CutPes {
 /// The PTS the demuxer gives a teletext packet whose raw PTS is `pts_raw33`
 /// and whose unit start followed the PCR base `pcr_base`: none before the
 /// program's first PCR, otherwise the PTS kept within 12,654 ticks (about
-/// 141 ms) after that PCR.
+/// 141 ms) after that PCR. The upper tick saturates at `u64::MAX`.
 #[must_use]
 pub fn pcr_bounded_pts(pts_raw33: Option<u64>, pcr_base: Option<u64>) -> Option<u64> {
     let pcr = pcr_base?;
-    Some(pts_raw33?.clamp(pcr, pcr + PCR_LEAD))
+    Some(pts_raw33?.clamp(pcr, pcr.saturating_add(PCR_LEAD)))
 }
 
 #[derive(Debug)]
 enum State {
     /// Waiting for a unit start.
     Idle,
-    /// Collecting header bytes into `PesCutter::header` up to `target`.
-    Header { target: usize },
+    /// Collecting header bytes up to the current grammar boundary.
+    Header,
     /// Collecting data: `remaining` bytes for a declared length.
     Data {
         head: Head,
@@ -87,7 +90,7 @@ pub struct PesCutter {
     limits: ParseLimits,
     state: State,
     header: [u8; HEADER_MAX],
-    used: usize,
+    progress: HeaderProgress,
     /// At most the packet a unit start ends and the one it starts.
     ready: [Option<CutPes>; 2],
     ended: bool,
@@ -106,7 +109,7 @@ impl PesCutter {
             limits: limits.validate()?,
             state: State::Idle,
             header: [0; HEADER_MAX],
-            used: 0,
+            progress: HeaderProgress::START,
             ready: [None, None],
             ended: false,
         })
@@ -125,6 +128,10 @@ impl PesCutter {
     /// Feed a carrier. The selected PID contributes payload and the PCR PID can
     /// supply a clock. Pending output or a push after logical EOF returns `Invalid`.
     /// Malformed PES, an over-limit extent and allocation failures propagate.
+    /// A refused publication at a new unit start keeps the preceding PES pending.
+    /// A finite PES charges its declared payload capacity and shared owner
+    /// together before admitting its first payload bytes. If reserving the
+    /// body fails, the carrier that completed the header can be retried.
     pub fn push(&mut self, packet: &TransportPacket) -> Result<()> {
         if self.ended {
             return Err(Error::Invalid("PES packet after the end"));
@@ -144,9 +151,9 @@ impl PesCutter {
             return Ok(());
         };
         if packet.payload_unit_start {
-            self.end(DemuxBoundary::NextPesStart)?;
-            self.used = 0;
-            self.state = State::Header { target: 6 };
+            self.end_with::<true>(DemuxBoundary::NextPesStart)?;
+            self.progress = HeaderProgress::START;
+            self.state = State::Header;
         }
         self.consume(payload.as_ref())
     }
@@ -156,49 +163,63 @@ impl PesCutter {
         self.ready.iter_mut().find_map(Option::take)
     }
 
-    /// Declare logical EOF and complete a nonempty pending packet, if any. A full
-    /// output queue or refused packet allocation prevents completion.
+    /// Declare logical EOF and complete a nonempty pending packet, if any.
+    /// A refused allocation leaves the pending PES available to finish.
     pub fn finish(&mut self) -> Result<()> {
-        self.end(DemuxBoundary::LogicalEof)?;
+        self.end_with::<true>(DemuxBoundary::LogicalEof)?;
         self.ended = true;
         Ok(())
     }
 
     fn consume(&mut self, mut bytes: &[u8]) -> Result<()> {
+        let input_len = bytes.len();
         loop {
             match &mut self.state {
                 State::Idle => return Ok(()),
-                State::Header { target } => {
-                    let target = *target;
-                    let count = (target - self.used).min(bytes.len());
-                    self.header[self.used..self.used + count].copy_from_slice(&bytes[..count]);
-                    self.used += count;
+                State::Header => {
+                    let boundary = self.progress.target();
+                    let used = self.progress.used();
+                    let target = boundary.bytes();
+                    let count = (target - used).min(bytes.len());
+                    let used = append_header(&mut self.header, used, &bytes[..count]);
                     bytes = &bytes[count..];
-                    if self.used < target {
+                    self.progress.update(used, boundary);
+                    if used < target {
                         return Ok(());
                     }
-                    self.state = self.after_header()?;
+                    self.state = self.after_header(used, boundary)?;
                 }
                 State::Data {
                     remaining, data, ..
                 } => {
-                    let count = remaining.map_or(bytes.len(), |r| r.min(bytes.len()));
+                    let cut = BodyCut::new(bytes.len(), *remaining);
+                    let count = cut.bytes;
                     let length = data.len() + count;
                     if length > self.limits.pes_bytes {
                         return Err(limit(length, self.limits.pes_bytes));
                     }
                     if length > data.capacity() {
-                        let wanted = remaining.map_or(2 * data.capacity(), |r| data.len() + r);
-                        let target = wanted.clamp(length, self.limits.pes_bytes);
-                        data.try_reserve_exact(target - data.len())?;
+                        let reservation = if let Some(remaining) = remaining {
+                            // The first finite allocation admits the whole declared body.
+                            // It also owns the charge required to publish the shared bytes.
+                            let target = (*remaining).min(self.limits.pes_bytes);
+                            BudgetVec::try_with_owner_capacity(data.budget(), target)
+                                .map(|buffer| *data = buffer)
+                        } else {
+                            let wanted = (2 * data.capacity()).clamp(length, self.limits.pes_bytes);
+                            data.try_reserve_exact(wanted - data.len())
+                        };
+                        if let Err(error) = reservation {
+                            self.rewind_header(input_len - bytes.len());
+                            return Err(error);
+                        }
                     }
                     data.try_extend_from_slice(&bytes[..count])?;
                     if let Some(remaining) = remaining {
                         *remaining -= count;
-                        if *remaining == 0 {
-                            // Bytes after the declared length are not PES data.
-                            return self.end(DemuxBoundary::FiniteLength);
-                        }
+                    }
+                    if cut.complete {
+                        return self.end_with::<false>(DemuxBoundary::FiniteLength);
                     }
                     return Ok(());
                 }
@@ -206,21 +227,33 @@ impl PesCutter {
         }
     }
 
-    /// The next state once `self.used` header bytes are in.
-    fn after_header(&self) -> Result<State> {
-        let header = &self.header[..self.used];
-        if self.used == 6 {
-            if header[..3] != START_CODE_PREFIX {
+    // Restore only the header prefix admitted before the refused carrier.
+    #[cold]
+    #[inline(never)]
+    fn rewind_header(&mut self, consumed: usize) {
+        if consumed == 0 {
+            return;
+        }
+        self.progress.rewind(consumed, &self.header);
+        self.state = State::Header;
+    }
+
+    fn after_header(&mut self, used: usize, boundary: HeaderTarget) -> Result<State> {
+        let header = &self.header[..used];
+        if matches!(boundary.stage(), HeaderStage::PacketPrefix) {
+            let Some(prefix) = PacketPrefix::read(header) else {
                 return Ok(State::Idle);
-            }
-            if !has_optional_header(header[3]) {
+            };
+            if !has_optional_header(prefix.stream_id()) {
                 return self.data(header, None, None);
             }
-            return Ok(State::Header { target: 9 });
+            self.progress.update(used, HeaderTarget::OPTIONAL_PREFIX);
+            return Ok(State::Header);
         }
-        let target = 9 + usize::from(header[8]);
-        if self.used < target {
-            return Ok(State::Header { target });
+        let target = HeaderTarget::with_optional_data(header[8]);
+        if used < target.bytes() {
+            self.progress.update(used, target);
+            return Ok(State::Header);
         }
         let flags = header[7] >> 6;
         let pts = (flags & 2 != 0)
@@ -235,14 +268,16 @@ impl PesCutter {
     }
 
     fn data(&self, header: &[u8], pts: Option<u64>, dts: Option<u64>) -> Result<State> {
-        let declared = usize::from(u16::from_be_bytes([header[4], header[5]]));
-        let remaining = (declared != 0).then(|| (6 + declared).saturating_sub(header.len()));
+        let prefix = PacketPrefix::read(header).ok_or(Error::Invalid("PES start code"))?;
+        let remaining = prefix
+            .declared_total()
+            .map(|total| total.saturating_sub(header.len()));
         if remaining == Some(0) {
             return Ok(State::Idle);
         }
         Ok(State::Data {
             head: Head {
-                stream_id: header[3],
+                stream_id: prefix.stream_id(),
                 pts_raw33: pts,
                 dts_raw33: dts,
                 pcr_base: self.pcr_base,
@@ -252,15 +287,29 @@ impl PesCutter {
         })
     }
 
-    /// Ends the packet in progress at `boundary`; one with data becomes ready.
-    fn end(&mut self, boundary: DemuxBoundary) -> Result<()> {
-        let State::Data { head, data, .. } = std::mem::replace(&mut self.state, State::Idle) else {
+    // A separate refused-output slot adds 9,058 instructions to the second MPEG-2 caption packet.
+    fn end_with<const KEEP_ON_REFUSAL: bool>(&mut self, boundary: DemuxBoundary) -> Result<()> {
+        let State::Data {
+            head,
+            remaining,
+            data,
+        } = std::mem::replace(&mut self.state, State::Idle)
+        else {
             return Ok(());
         };
         if data.is_empty() {
             return Ok(());
         }
-        let data = data.freeze().map_err(|failure| failure.error)?;
+        let data = data.freeze().map_err(|failure| {
+            if KEEP_ON_REFUSAL {
+                self.state = State::Data {
+                    head,
+                    remaining,
+                    data: failure.value,
+                };
+            }
+            failure.error
+        })?;
         let slot = self
             .ready
             .iter_mut()

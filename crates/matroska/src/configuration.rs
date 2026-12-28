@@ -8,12 +8,23 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 use triergon_core::{Budget, BudgetVec, Bytes, Reservation, WorkBudget};
+/// Admission of block additions a track does not declare; none by default.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Additions {
+    /// Whether to admit a group whose largest BlockAddID, given last, is above the
+    /// track's maximum. Asked only of a WebM source.
+    pub undeclared: Option<fn(&Track, &crate::BlockGroupSource, u64) -> bool>,
+}
+impl Additions {
+    pub(crate) const DECLARED: Self = Self { undeclared: None };
+}
+
 #[derive(Debug)]
 struct Data {
     tracks: BudgetVec<Track>,
     pool: Budget,
     charge: Reservation,
-    webm_vp9_t35: bool,
+    additions: Additions,
 }
 /// Opaque charged snapshot. The private Arc cannot be weakened by callers.
 ///
@@ -47,6 +58,13 @@ impl Configuration {
     pub fn tracks(&self) -> &[Track] {
         self.data.tracks.as_slice()
     }
+    /// The track a packet, Cue or seek of this configuration names by index.
+    #[inline(always)]
+    pub(crate) fn track(&self, index: usize) -> Result<&Track> {
+        self.tracks()
+            .get(index)
+            .required("track index outside its configuration")
+    }
     /// Whether this configuration is charged to `pool`.
     pub fn belongs_to(&self, pool: &Budget) -> bool {
         self.data.pool.same_pool(pool)
@@ -66,13 +84,10 @@ impl Configuration {
             states: self.states.clone(),
         }
     }
-    pub(crate) fn initial_rebind(&self, generation: u64, revision: u64) -> Self {
-        Self {
-            data: self.data.clone(),
-            generation,
-            revision,
-            states: None,
-        }
+    /// Binds this handle to `generation` with every track in its initial CodecState.
+    pub(crate) fn initialize(&mut self, generation: u64) {
+        self.generation = generation;
+        self.states = None;
     }
     pub(crate) fn has_codec_states(&self) -> bool {
         self.states.is_some()
@@ -124,23 +139,18 @@ impl Configuration {
     }
     pub(crate) fn validate_additions(
         &self,
-        track: usize,
+        track: &Track,
         group: &crate::packet::block_group::BlockGroupSource,
-        extensions: &crate::track::extensions::TrackExtensions,
+        maximum: u64,
     ) -> Result<()> {
-        let maximum = group.max_addition_id();
-        if maximum <= extensions.max_block_addition_id() {
+        if maximum <= track.max_block_addition_id {
             return Ok(());
         }
-        if self.data.webm_vp9_t35
-            && maximum == 4
-            && group.additions().len() == 1
-            && extensions.maximum_presence() == crate::packet::block_group::Presence::Absent
-            && extensions.mappings().len() == 0
-            && self
-                .tracks()
-                .get(track)
-                .is_some_and(|track| track.codec.as_ref() == "V_VP9")
+        if self
+            .data
+            .additions
+            .undeclared
+            .is_some_and(|admits| admits(track, group, maximum))
         {
             return Ok(());
         }
@@ -158,27 +168,29 @@ impl Configuration {
         let source = self
             .tracks()
             .get(track)
-            .required("unknown configuration track")?
+            .ok_or(Error::Invalid("unknown configuration track"))?
             .source_metadata
             .clone();
         crate::track::extensions::TrackExtensionsJob::new(source, limits, &self.data.pool)
     }
 }
 #[derive(Debug)]
+enum Seal {
+    Pending(BudgetVec<Track>),
+    Sealed(Configuration),
+}
+#[derive(Debug)]
 pub(crate) struct ConfigurationJob {
     pool: Budget,
-    tracks: Option<BudgetVec<Track>>,
+    seal: Seal,
     generation: u64,
     revision: u64,
-    result: Option<Configuration>,
     failed: bool,
     states: Option<CodecStates>,
-    webm_vp9_t35: bool,
+    additions: Additions,
 }
 impl ConfigurationJob {
-    /// Internal seam, not a public raw-Track admission API. The future Tracks
-    /// builder must create this vector in pool and complete all source validation
-    /// before calling it. No untracked Vec is adopted here.
+    /// Wrap tracks already validated and allocated in `pool` by the Tracks builder.
     pub(crate) fn from_validated_vec(
         tracks: BudgetVec<Track>,
         pool: &Budget,
@@ -187,23 +199,22 @@ impl ConfigurationJob {
     ) -> Self {
         Self {
             pool: pool.clone(),
-            tracks: Some(tracks),
+            seal: Seal::Pending(tracks),
             generation,
             revision,
-            result: None,
             failed: false,
             states: None,
-            webm_vp9_t35: false,
+            additions: Additions::DECLARED,
         }
     }
-    /// Only the Tracks builder calls this after preserving the previous Track
-    /// prefix. Sparse state slots for newly appended tracks mean initial state.
+    /// Retains CodecState for the unchanged track prefix. Appended tracks have
+    /// their initial state.
     pub(crate) fn inherit_states(mut self, previous: Option<&Configuration>) -> Self {
         self.states = previous.and_then(|configuration| configuration.states.clone());
         self
     }
-    pub(crate) fn with_webm_vp9_t35(mut self, enabled: bool) -> Self {
-        self.webm_vp9_t35 = enabled;
+    pub(crate) fn with_additions(mut self, additions: Additions) -> Self {
+        self.additions = additions;
         self
     }
     pub(crate) fn step(
@@ -211,46 +222,30 @@ impl ConfigurationJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<Configuration>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "configuration seal requires replacement after error",
-            ));
-        }
-        if let Err(error) = check(cancel) {
-            self.failed = true;
-            return Err(error);
-        }
-        if let Some(result) = &self.result {
-            return Ok(ParseStep::Event(result.clone()));
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
+    }
+    fn advance(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<Configuration>> {
+        check(cancel)?;
+        let tracks = match &mut self.seal {
+            Seal::Pending(tracks) => tracks,
+            Seal::Sealed(result) => return Ok(ParseStep::Event(result.clone())),
+        };
         if !work.try_charge(1) {
             return Ok(ParseStep::Yield);
         }
-        let charge = match self
+        let charge = self
             .pool
-            .reserve(size_of::<Data>() + 2 * size_of::<usize>())
-        {
-            Ok(charge) => charge,
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => {
-                return Ok(ParseStep::Backpressure {
-                    requested,
-                    available,
-                });
-            }
-            Err(error) => {
-                self.failed = true;
-                return Err(error);
-            }
-        };
-        let tracks = self.tracks.take().required("missing validated tracks")?;
+            .reserve(size_of::<Data>() + 2 * size_of::<usize>())?;
+        let tracks = std::mem::replace(tracks, BudgetVec::new(&self.pool));
         let data = Arc::new(Data {
             tracks,
             pool: self.pool.clone(),
             charge,
-            webm_vp9_t35: self.webm_vp9_t35,
+            additions: self.additions,
         });
         let result = Configuration {
             data,
@@ -258,7 +253,7 @@ impl ConfigurationJob {
             revision: self.revision,
             states: self.states.clone(),
         };
-        self.result = Some(result.clone());
+        self.seal = Seal::Sealed(result.clone());
         Ok(ParseStep::Event(result))
     }
 }
@@ -297,12 +292,11 @@ impl crate::storage::usage::Storage for Configuration {
         }
     }
 }
-crate::storage::usage::storage!(ConfigurationJob, |s| [
-    s.tracks,
-    crate::storage::usage::Tracks(s.tracks.as_ref().map_or(&[][..], BudgetVec::as_slice)),
-    s.result,
-    s.states
-]);
+crate::storage::usage::storage!(ConfigurationJob, |s| [s.seal, s.states]);
+crate::storage::usage::storage_union!(Seal {
+    Self::Pending(tracks) => [tracks, crate::storage::usage::Tracks(tracks.as_slice())],
+    Self::Sealed(configuration) => [configuration],
+});
 
 /// Where a track's effective initialization record comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,15 +407,18 @@ impl StateCopyJob {
     }
 }
 #[derive(Debug)]
+enum StateBuild {
+    Pending(BudgetVec<Option<CodecState>>),
+    Complete(Configuration),
+}
+
+#[derive(Debug)]
 pub(crate) struct StateChangeJob {
     base: Configuration,
     pool: Budget,
     track: usize,
     state: Option<CodecState>,
-    entries: Option<BudgetVec<Option<CodecState>>>,
-    at: usize,
-    reserved: bool,
-    result: Option<Configuration>,
+    build: StateBuild,
     failed: bool,
 }
 impl StateChangeJob {
@@ -439,7 +436,7 @@ impl StateChangeJob {
             return Err(Error::ForeignPool);
         }
         if track >= base.tracks().len() {
-            return Err(Error::Invalid("unknown state track"));
+            return Err(Error::Internal("unknown state track"));
         }
         base.revision.checked_add(1).ok_or(Error::Overflow)?;
         Ok(Self {
@@ -447,10 +444,7 @@ impl StateChangeJob {
             pool: pool.clone(),
             track,
             state,
-            entries: Some(BudgetVec::new(pool)),
-            at: 0,
-            reserved: false,
-            result: None,
+            build: StateBuild::Pending(BudgetVec::new(pool)),
             failed: false,
         })
     }
@@ -459,26 +453,10 @@ impl StateChangeJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<Configuration>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "state change requires replacement after error",
-            ));
-        }
-        match self.advance(work, cancel) {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
+    // Keep CodecState construction out of the frame loop.
+    #[inline(never)]
     fn advance(
         &mut self,
         work: &mut WorkBudget,
@@ -486,34 +464,28 @@ impl StateChangeJob {
     ) -> Result<ParseStep<Configuration>> {
         loop {
             check(cancel)?;
-            if let Some(result) = &self.result {
-                return Ok(ParseStep::Event(result.clone()));
-            }
-            if !self.reserved {
+            let entries = match &mut self.build {
+                StateBuild::Pending(entries) => entries,
+                StateBuild::Complete(result) => return Ok(ParseStep::Event(result.clone())),
+            };
+            let tracks = self.base.tracks().len();
+            if entries.capacity() < tracks {
                 if !work.try_charge(1) {
                     return Ok(ParseStep::Yield);
                 }
-                self.entries
-                    .as_mut()
-                    .required("missing state arena")?
-                    .try_reserve_exact(self.base.tracks().len())?;
-                self.reserved = true;
+                entries.try_reserve_exact(tracks)?;
             }
-            if self.at != self.base.tracks().len() {
+            let at = entries.len();
+            if at != tracks {
                 if !work.try_charge(1) {
                     return Ok(ParseStep::Yield);
                 }
-                let state = if self.at == self.track {
+                let state = if at == self.track {
                     self.state.clone()
                 } else {
-                    self.base.codec_state(self.at).cloned()
+                    self.base.codec_state(at).cloned()
                 };
-                self.entries
-                    .as_mut()
-                    .required("missing state arena")?
-                    .try_push(state)
-                    .map_err(|error| error.error)?;
-                self.at += 1;
+                entries.try_push(state).map_err(|error| error.error)?;
                 continue;
             }
             if !work.try_charge(1) {
@@ -522,7 +494,7 @@ impl StateChangeJob {
             let charge = self
                 .pool
                 .reserve(size_of::<StateData>() + 2 * size_of::<usize>())?;
-            let entries = self.entries.take().required("missing state arena")?;
+            let entries = std::mem::replace(entries, BudgetVec::new(&self.pool));
             let states = CodecStates(Arc::new(StateData { entries, charge }));
             let result = Configuration {
                 data: self.base.data.clone(),
@@ -530,7 +502,7 @@ impl StateChangeJob {
                 revision: self.base.revision.checked_add(1).ok_or(Error::Overflow)?,
                 states: Some(states),
             };
-            self.result = Some(result.clone());
+            self.build = StateBuild::Complete(result.clone());
             return Ok(ParseStep::Event(result));
         }
     }
@@ -551,14 +523,7 @@ impl crate::storage::usage::Storage for CodecStates {
         if index == 0 {
             return Ok(Some(crate::storage::usage::Owner::States(self.clone())));
         }
-        self.0
-            .entries
-            .as_slice()
-            .get(index - 1)
-            .and_then(Option::as_ref)
-            .map_or(Ok(None), |state| {
-                crate::storage::usage::Storage::storage_owner(state, 0)
-            })
+        StateEntries(self.0.entries.as_slice()).storage_owner(index - 1)
     }
 }
 struct StateEntries<'a>(&'a [Option<CodecState>]);
@@ -576,10 +541,8 @@ impl crate::storage::usage::Storage for StateEntries<'_> {
     }
 }
 crate::storage::usage::storage!(StateCopyJob, |s| [s.copy, s.result]);
-crate::storage::usage::storage!(StateChangeJob, |s| [
-    s.base,
-    s.state,
-    s.entries,
-    StateEntries(s.entries.as_ref().map_or(&[][..], BudgetVec::as_slice)),
-    s.result
-]);
+crate::storage::usage::storage!(StateChangeJob, |s| [s.base, s.state, s.build]);
+crate::storage::usage::storage_union!(StateBuild {
+    Self::Pending(entries) => [entries, StateEntries(entries.as_slice())],
+    Self::Complete(configuration) => [configuration],
+});

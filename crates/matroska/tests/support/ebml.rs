@@ -227,6 +227,15 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     !value
 }
 
+/// A master with a leading little-endian CRC-32, optionally damaged.
+pub(crate) fn protected_metadata(id: u64, body: &[u8], valid: bool) -> Vec<u8> {
+    let checksum = crc32(body) ^ u32::from(!valid);
+    element(
+        id,
+        &[element(0xbf, &checksum.to_le_bytes()).as_slice(), body].concat(),
+    )
+}
+
 /// The file shape of the BlockAdditions tests: one authored track, one Cluster.
 pub(crate) mod side_data {
     use super::{cluster, element, mkv};

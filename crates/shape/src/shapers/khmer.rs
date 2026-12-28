@@ -3,11 +3,13 @@
 //! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use super::Pause;
-use super::syllabic::{self, ANY, DottedCircle, Machine, for_each_syllable, syllable_type};
-use crate::buffer::{Buffer, Info, ShaperProps};
+use super::syllabic::{
+    self, ANY, Machine, Syllable, SyllableStep as Step, indic_category as category,
+};
+use crate::buffer::Buffer;
 use crate::metrics::Scaled;
 use crate::plan::{Builder, FeatureFlags, Plan};
-use crate::unicode::{self, IndicCategory as Cat, IndicPosition as Pos};
+use crate::unicode::{self, IndicCategory as Cat};
 use std::ops::Range;
 use triergon_core::Result;
 
@@ -15,15 +17,6 @@ use triergon_core::Result;
 const BASIC_FEATURES: [&[u8; 4]; 5] = [b"pref", b"blwf", b"abvf", b"pstf", b"cfar"];
 /// The presentation features, applied together after syllables are done.
 const OTHER_FEATURES: [&[u8; 4]; 4] = [b"pres", b"abvs", b"blws", b"psts"];
-
-/// The steps this shaper takes between lookup stages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// Finds the syllables.
-    SetupSyllables,
-    /// Puts each syllable in visual order and gives it the basic feature masks.
-    Reorder,
-}
 
 pub(super) fn collect_features(b: &mut Builder<'_>) {
     b.add_gsub_pause(Some(Pause::Khmer(Step::SetupSyllables)));
@@ -55,14 +48,6 @@ pub(super) fn collect_features(b: &mut Builder<'_>) {
 pub(super) fn override_features(b: &mut Builder<'_>) {
     b.enable_feature(b"clig");
     b.disable_feature(b"liga");
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-enum Syllable {
-    Consonant,
-    Broken,
-    NonKhmer,
 }
 
 /// The syllable grammar HarfBuzz extracted from what Uniscribe allows.
@@ -107,42 +92,19 @@ mod grammar {
 static MACHINE: Machine = Machine::new(&[
     (grammar::CONSONANT, Syllable::Consonant as u8),
     (grammar::BROKEN, Syllable::Broken as u8),
-    (ANY, Syllable::NonKhmer as u8),
+    (ANY, Syllable::Other as u8),
 ]);
 
-fn category(info: &Info) -> Cat {
-    match info.shaper {
-        ShaperProps::Indic(category, _) => category,
-        _ => Cat::X,
-    }
-}
-
-pub(super) fn pause(
-    step: Step,
-    plan: &Plan,
-    buffer: &mut Buffer,
-    font: &Scaled<'_>,
-) -> Result<bool> {
+pub(super) fn pause(step: Step, plan: &Plan, buffer: &mut Buffer, font: &Scaled<'_>) -> Result<()> {
     match step {
-        Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false)?,
+        Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false),
         Step::Reorder => {
-            let circle = DottedCircle {
-                broken: Syllable::Broken as u8,
-                shaper: ShaperProps::Indic(Cat::DottedCircle, Pos::Start),
-                after: None,
-            };
-            syllabic::insert_dotted_circles(buffer, font, circle)?;
             let masks = BASIC_FEATURES.map(|tag| plan.one_mask(tag));
-            for_each_syllable(buffer, |buffer, range| {
-                let kind = syllable_type(&buffer.infos()[range.start]);
-                if kind == Syllable::NonKhmer as u8 {
-                    return Ok(());
-                }
+            syllabic::reorder_syllables(buffer, font, |buffer, range| {
                 reorder_syllable(&masks, buffer, range)
-            })?;
+            })
         }
     }
-    Ok(false)
 }
 
 /// Gives the glyphs after the first the post-base form masks, moves a coeng
@@ -191,18 +153,14 @@ pub(super) fn decompose(ab: u32) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer::ShaperProps;
+    use crate::shapers::testing::{letters, shaped_letters};
+    use crate::unicode::IndicPosition;
+    use triergon_core::Budget;
 
     fn kinds(text: &[Cat]) -> Vec<(usize, Syllable)> {
-        let types = [Syllable::Consonant, Syllable::Broken, Syllable::NonKhmer];
-        let mut out = Vec::new();
-        let mut start = 0;
-        while start < text.len() {
-            let (found, _) = MACHINE.longest(text[start..].iter().map(|&c| c as u8));
-            let (len, rule) = found.unwrap();
-            out.push((len, types[usize::from(rule)]));
-            start += len;
-        }
-        out
+        let types = [Syllable::Consonant, Syllable::Broken, Syllable::Other];
+        super::super::testing::syllables(&MACHINE, text, |category| category as u8, &types)
     }
 
     #[test]
@@ -217,12 +175,27 @@ mod tests {
             kinds(&[C, Robatic, Xgroup, Ygroup]),
             [(4, Syllable::Consonant)]
         );
-        assert_eq!(kinds(&[X]), [(1, Syllable::NonKhmer)]);
+        assert_eq!(kinds(&[X]), [(1, Syllable::Other)]);
     }
 
     #[test]
     fn split_vowels_decompose() {
         assert_eq!(decompose(0x17BE), Some((0x17C1, 0x17BE)));
         assert_eq!(decompose(0x17C1), None);
+    }
+
+    #[test]
+    fn a_coeng_ro_and_a_prebase_vowel_move_before_the_base() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let props = [Cat::C, Cat::H, Cat::Ra, Cat::VPre]
+            .map(|category| ShaperProps::Indic(category, IndicPosition::Start));
+        let mut buffer = shaped_letters(&budget, props.into_iter());
+        reorder_syllable(&[1, 2, 4, 8, 16], &mut buffer, 0..4).unwrap();
+        assert_eq!(letters(&buffer), "DBCA");
+        // The coeng and Ro get `pref`, what follows them `cfar`, and all but
+        // the base the post-base forms.
+        let masks: Vec<u32> = buffer.infos().iter().map(|info| info.mask).collect();
+        assert_eq!(masks, [30, 15, 15, 0]);
+        assert!(buffer.infos().iter().all(|info| info.cluster == 0));
     }
 }

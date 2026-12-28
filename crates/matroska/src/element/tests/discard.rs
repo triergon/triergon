@@ -243,7 +243,7 @@ fn explicit_short_body_is_truncated_after_exact_bytes_and_scan_work() {
     assert_eq!(work.spent(), 2);
     assert!(matches!(
         reader.step(&mut work, &AtomicBool::new(false)),
-        Err(Error::Invalid("reader requires explicit reset after error"))
+        Err(Error::Closed)
     ));
 }
 
@@ -265,7 +265,10 @@ fn skipped_block_outside_cluster_does_not_refill_scan_budget() {
     let mut work = WorkBudget::new(5);
     assert!(matches!(
         reader.step(&mut work, &AtomicBool::new(false)),
-        Err(Error::Policy("operation read bytes"))
+        Err(Error::Limit {
+            requested: 1,
+            maximum: 0
+        })
     ));
     assert_eq!(reader.position(), 16);
     assert_eq!(work.spent(), 1);

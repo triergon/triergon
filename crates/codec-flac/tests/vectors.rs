@@ -16,7 +16,7 @@ use triergon_harness_protocol::test_report::skipped;
 fn read(path: &Path) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
     let pool = Budget::new(256 << 20).unwrap();
     let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
-    let mut source = triergon::open_blocking(file, &pool).ok()?;
+    let mut source = triergon::open_seekable(file, &pool).ok()?;
     let mut frames = Vec::new();
     while let Ok(Some(packet)) = source.next_packet() {
         frames.push(packet.payload().to_vec());
@@ -128,7 +128,7 @@ fn check_vector(path: &Path, expectation: &str) -> bool {
                 (x << (32 - bits)) as f32 / 2_147_483_648.0
             }
         };
-        for i in 0..integer.samples_per_channel {
+        for i in 0..integer.samples_per_channel() {
             for (plane, floats) in integer.planes().zip(&float.planes) {
                 assert_eq!(floats[i], scale(plane[i]), "{}", path.display());
                 pcm.extend_from_slice(&plane[i].to_le_bytes()[..width]);

@@ -5,6 +5,7 @@ mod teletext_common;
 
 use teletext_common::{Flags, NORMAL, SUBTITLE, enhancement, header, payload, row, triplet};
 use triergon_core::{Budget, WorkBudget};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::teletext::{
     Decoded, Decoder, Format, Options, PageSelection, Refusal,
 };
@@ -24,11 +25,15 @@ fn decode(options: Options, packets: &[Vec<u8>]) -> Vec<Call> {
             (p.as_slice(), Some(1_000_000 * (index as i64 + 1)))
         });
         let mut work = WorkBudget::new(Decoder::MAX_PACKET_WORK);
-        match decoder.decode(data, pts, &mut work).expect("decode") {
+        match decoder
+            .decode(data, PacketClock::from_microseconds(pts), &mut work)
+            .expect("decode")
+        {
             Decoded::Ready(s) => out.push((index, s.pts, Ok(s.ass.map(str::to_owned)))),
             Decoded::Refused(refusal) => out.push((index, None, Err(refusal))),
             Decoded::Nothing if index >= packets.len() => break,
             Decoded::Nothing => {}
+            Decoded::Yield => panic!("full packet work"),
         }
     }
     out
@@ -39,6 +44,25 @@ fn options(format: Format) -> Options {
         format,
         ..Options::default()
     }
+}
+
+#[test]
+fn decodes_the_same_packet_after_yielding() {
+    let pool = Budget::new(1 << 20).expect("pool");
+    let mut decoder = Decoder::new(&pool, Options::default()).expect("decoder");
+    let packet = subtitle_pages().remove(0);
+    let clock = PacketClock::from_microseconds(Some(1));
+    let mut work = WorkBudget::new(Decoder::MAX_PACKET_WORK - 1);
+    assert_eq!(
+        decoder.decode(&packet, clock, &mut work),
+        Ok(Decoded::Yield)
+    );
+    assert_eq!(work.spent(), 0);
+    let mut work = WorkBudget::new(Decoder::MAX_PACKET_WORK);
+    assert!(matches!(
+        decoder.decode(&packet, clock, &mut work),
+        Ok(Decoded::Ready(_))
+    ));
 }
 
 fn subtitle_pages() -> Vec<Vec<u8>> {

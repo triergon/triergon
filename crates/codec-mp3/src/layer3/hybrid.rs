@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 
 use super::bands::Bands;
-use super::side_info::BlockType;
+use super::side_info::Window;
 
 /// Lines of one subband.
 const SUBBAND: usize = 18;
@@ -72,24 +72,12 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
 });
 
 /// The overlap of one channel between granules.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Hybrid {
     overlap: [[f32; SUBBAND]; 32],
 }
 
-impl Default for Hybrid {
-    fn default() -> Self {
-        Hybrid {
-            overlap: [[0.0; SUBBAND]; 32],
-        }
-    }
-}
-
 impl Hybrid {
-    pub(crate) fn reset(&mut self) {
-        *self = Hybrid::default();
-    }
-
     /// Transform the requantized, stereo-processed spectrum `xr` of one granule, whose
     /// lines from `lines` on are +0, into the 18 time samples of each of the 32
     /// subbands. `xr` is used as scratch.
@@ -97,15 +85,14 @@ impl Hybrid {
         &mut self,
         xr: &mut [f32; 576],
         lines: usize,
-        block: BlockType,
-        mixed: bool,
+        window: Window,
         bands: &Bands,
         out: &mut [[f32; SUBBAND]; 32],
     ) {
         let tables = &*TABLES;
-        let (long_subbands, aliased) = match (block, mixed) {
-            (BlockType::Short, false) => (0, 0..0),
-            (BlockType::Short, true) => (2, 1..2),
+        let (long_subbands, aliased) = match window {
+            Window::Short { mixed: false, .. } => (0, 0..0),
+            Window::Short { mixed: true, .. } => (2, 1..2),
             _ => (32, 1..32),
         };
         if long_subbands < 32 {
@@ -143,10 +130,9 @@ impl Hybrid {
                 *samples = *overlap;
                 *overlap = [0.0; SUBBAND];
             } else if sb < long_subbands {
-                let window = match block {
-                    _ if mixed && sb < 2 => &tables.normal,
-                    BlockType::Start => &tables.start,
-                    BlockType::Stop => &tables.stop,
+                let window = match window {
+                    Window::Start { mixed } if !mixed || sb >= 2 => &tables.start,
+                    Window::Stop { mixed } if !mixed || sb >= 2 => &tables.stop,
                     _ => &tables.normal,
                 };
                 long_imdct(tables, coefficients, window, overlap, samples);
@@ -168,17 +154,17 @@ impl Hybrid {
 /// by band, window and frequency.
 fn reorder(xr: &mut [f32; 576], bands: &Bands, from: usize) {
     let mut sorted = [0.0; 576];
-    for b in 0..13 {
-        let band = bands.short_band(b);
-        if 3 * band.start < from {
-            continue;
-        }
-        let width = band.len();
-        for w in 0..3 {
-            let source = 3 * band.start + w * width;
-            for (j, &value) in xr[source..source + width].iter().enumerate() {
-                let f = band.start + j;
-                sorted[f / 6 * SUBBAND + w * 6 + f % 6] = value;
+    let first = if from == 0 {
+        0
+    } else {
+        bands.first_mixed_short_band()
+    };
+    for band in first..13 {
+        for window in 0..3 {
+            let lines = bands.short_window(band, window);
+            let frequency = bands.short_band(band).start;
+            for (f, &value) in (frequency..).zip(&xr[lines]) {
+                sorted[f / 6 * SUBBAND + window * 6 + f % 6] = value;
             }
         }
     }

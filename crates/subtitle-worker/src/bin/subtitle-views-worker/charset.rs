@@ -56,26 +56,35 @@ pub(super) fn operation<'a>(
             .map_err(|error| error.to_string())?,
         None => return Err("invalid charset profile name".into()),
     };
-    let mode = mode.to_str().ok_or("invalid charset mode")?.to_owned();
-    if !matches!(mode.as_str(), "bytes" | "pairs" | "stream") {
-        return Err("expected bytes, pairs or stream mode".into());
-    }
+    let mode = match mode.to_str().ok_or("invalid charset mode")? {
+        "bytes" => Mode::Bytes,
+        "pairs" => Mode::Pairs,
+        "stream" => Mode::Stream,
+        _ => return Err("expected bytes, pairs or stream mode".into()),
+    };
     Ok(Operation {
         name: "charset-streams",
         run: Box::new(move |work, trace| {
             let mut records = Records { work, trace };
-            if mode == "stream" {
-                return stream_conversion(&mut records, input, 0, profile, &pool, &cancel);
-            }
-            for byte in 0..=u8::MAX {
-                if mode == "bytes" {
-                    stream_conversion(&mut records, &[byte], byte.into(), profile, &pool, &cancel)?;
-                } else {
-                    for trail in 0..=u8::MAX {
-                        let index = u16::from_be_bytes([byte, trail]);
+            match mode {
+                Mode::Stream => stream_conversion(&mut records, input, 0, profile, &pool, &cancel)?,
+                Mode::Bytes => {
+                    for byte in 0..=u8::MAX {
                         stream_conversion(
                             &mut records,
-                            &[byte, trail],
+                            &[byte],
+                            byte.into(),
+                            profile,
+                            &pool,
+                            &cancel,
+                        )?;
+                    }
+                }
+                Mode::Pairs => {
+                    for index in 0..=u16::MAX {
+                        stream_conversion(
+                            &mut records,
+                            &index.to_be_bytes(),
                             index.into(),
                             profile,
                             &pool,
@@ -89,6 +98,12 @@ pub(super) fn operation<'a>(
     })
 }
 
+enum Mode {
+    Bytes,
+    Pairs,
+    Stream,
+}
+
 fn packet_conversion(
     input: &[u8],
     label: &[u8],
@@ -97,8 +112,14 @@ fn packet_conversion(
 ) -> triergon_core::Result<Option<Vec<u8>>> {
     let mut input = packet_input(Bytes::copy_from_slice(pool, input)?, Format::OpaqueAss);
     input.charset_label = Some(Bytes::copy_from_slice(pool, label)?);
-    let mut job = AssPacketJob::new(input, pool, Limits::default(), 0)?;
-    while job.poll(&mut WorkBudget::new(1024), cancel)? == PacketStatus::Yield {}
+    let mut job = AssPacketJob::new(pool, input, Limits::default(), 0)?;
+    loop {
+        match job.poll(&mut WorkBudget::new(1024), cancel)? {
+            PacketStatus::Yield => {}
+            PacketStatus::Ready => break,
+            PacketStatus::Backpressure(pressure) => return Err(pressure.into()),
+        }
+    }
     Ok(job.take_output(cancel)?.visible().map(<[u8]>::to_vec))
 }
 
@@ -112,8 +133,8 @@ fn stream_conversion(
 ) -> Result<(), String> {
     let convert = || -> triergon_core::Result<Bytes> {
         let source = Bytes::copy_from_slice(pool, input)?;
-        let mut job = CharsetJob::new(&source, None, charset, pool, Limits::default())?;
-        while job.poll(&mut WorkBudget::new(1024), cancel)? == CharsetStatus::Pending {}
+        let mut job = CharsetJob::new(pool, &source, None, charset, Limits::default())?;
+        while job.poll(&mut WorkBudget::new(1024), cancel)? == CharsetStatus::Yield {}
         Ok(job.take_output(cancel)?.utf8)
     };
     match convert() {
@@ -158,7 +179,7 @@ fn refused_offset(
     } else {
         for (offset, &byte) in input.iter().enumerate() {
             let one = Bytes::copy_from_slice(pool, &[byte]).map_err(|error| error.to_string())?;
-            let mut job = CharsetJob::new(&one, None, charset, pool, Limits::default())
+            let mut job = CharsetJob::new(pool, &one, None, charset, Limits::default())
                 .map_err(|error| error.to_string())?;
             if job.poll(&mut WorkBudget::new(16), cancel).is_err() {
                 return Ok(offset);

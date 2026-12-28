@@ -55,7 +55,7 @@ pub fn dispatch(worker: &str, runners: &[(&str, Run)], args: &[String]) -> Resul
 
 /// A worker's `main`: dispatch the command line to `runners` and print an error
 /// with the worker's name.
-// A separate startup frame preserves the measured instruction counts.
+// Inlining startup raises four MP4 forward workloads by 155 instructions each.
 #[inline(never)]
 pub fn main(worker: &str, runners: &[(&str, Run)]) -> ExitCode {
     command(Some(worker), 2, |args| dispatch(worker, runners, args))

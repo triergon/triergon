@@ -1,9 +1,9 @@
 //! Raw AC-3 and E-AC-3 syncframes (ATSC A/52).
 //!
-//! An access unit is an independent substream 0 frame with the dependent and further
-//! independent substream frames that follow it, as FFmpeg's parser combines them.
-//! Bytes between frames join the packet before them and a frame cut short by the end of
-//! the input is still delivered, also as FFmpeg does.
+//! An access unit starts with an AC-3 frame or an independent E-AC-3 substream 0
+//! frame. Further E-AC-3 substreams join it until the next access unit starts.
+//! The reader appends bytes between frames to the preceding packet and delivers
+//! a final frame cut short by the end of input.
 use crate::stream::Limits;
 use crate::syntax::{Gap, Length, Probe, Syntax, TrackFacts};
 use triergon_core::container::CodecId;
@@ -94,10 +94,4 @@ impl Syntax for Ac3 {
             duration: None,
         })
     }
-
-    fn reset(&mut self) {
-        self.first = None;
-    }
 }
-
-impl crate::Format for Ac3 {}

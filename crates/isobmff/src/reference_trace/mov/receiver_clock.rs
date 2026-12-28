@@ -6,10 +6,6 @@
 use crate::compat::mov::{clocks::ClockField, view::PacketView};
 use triergon_core::{Error, Result};
 
-/// Selects the API's timestamp form; pass it to [`ReceiverClock::from_demux`] or
-/// [`ReceiverPacketTimes::from_demux`].
-#[derive(Clone, Copy, Debug)]
-pub struct ReceiverClockProfile;
 /// Which form of the demuxer's field the API returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiverOrigin {
@@ -32,7 +28,7 @@ impl ReceiverClock {
     /// Works out the API's value for `demux`: a field less than 2^49 ticks below
     /// `i64::MAX` comes back with `i64::MAX - 2^48` subtracted, and any other field,
     /// `i64::MIN` included, unchanged.
-    pub fn from_demux(demux: ClockField, _profile: ReceiverClockProfile) -> Result<Self> {
+    pub fn from_demux(demux: ClockField) -> Result<Self> {
         let raw = demux.signed_ticks();
         let half_width = 1i128 << 48;
         let distance = i128::from(i64::MAX) - i128::from(raw);
@@ -59,11 +55,6 @@ impl ReceiverClock {
     pub fn public_raw_ticks(self) -> i64 {
         self.returned
     }
-    /// The value the API returns, in ticks of the stream time base; `None` for no
-    /// timestamp.
-    pub fn public_api_ticks(self) -> Option<i64> {
-        (self.returned != i64::MIN).then_some(self.returned)
-    }
     /// Which form of the demuxer's field the API returns.
     pub fn origin(self) -> ReceiverOrigin {
         self.origin
@@ -79,10 +70,10 @@ pub struct ReceiverPacketTimes {
 }
 impl ReceiverPacketTimes {
     /// Works out the API's values for `view`'s `pts_field` and `dts_field`.
-    pub fn from_demux(view: &PacketView, profile: ReceiverClockProfile) -> Result<Self> {
+    pub fn from_demux(view: &PacketView) -> Result<Self> {
         Ok(Self {
-            pts: ReceiverClock::from_demux(view.pts_field, profile)?,
-            dts: ReceiverClock::from_demux(view.dts_field, profile)?,
+            pts: ReceiverClock::from_demux(view.pts_field)?,
+            dts: ReceiverClock::from_demux(view.dts_field)?,
         })
     }
 }

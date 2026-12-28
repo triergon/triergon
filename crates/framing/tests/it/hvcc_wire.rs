@@ -334,7 +334,19 @@ fn record_array_nal_count_and_size_limits_reject_without_truncating_output() {
         },
     ] {
         let r = run(&pool, Bytes::copy_from_slice(&pool, &b).unwrap(), l, 31);
-        assert!(matches!(r, Err(Error::Limit { .. })));
+        if l.maximum_arrays == 3 {
+            assert!(matches!(
+                r,
+                Err(Error::Policy("HEVC configuration array count"))
+            ));
+        } else if l.maximum_nals == 3 {
+            assert!(matches!(
+                r,
+                Err(Error::Policy("HEVC configuration NAL unit count"))
+            ));
+        } else {
+            assert!(matches!(r, Err(Error::Limit { .. })));
+        }
     }
 }
 #[test]
@@ -503,7 +515,7 @@ fn zero_count_limits_allow_only_the_literal_empty_structure() {
     let raw = record(&[(32, true, vec![])], &[]);
     assert!(matches!(
         run(&pool, Bytes::copy_from_slice(&pool, &raw).unwrap(), none, 1),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("HEVC configuration array count"))
     ));
     let arrays = HvcConfigLimits {
         maximum_nals: 0,
@@ -527,7 +539,7 @@ fn zero_count_limits_allow_only_the_literal_empty_structure() {
             arrays,
             1
         ),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("HEVC configuration NAL unit count"))
     ));
 }
 

@@ -169,7 +169,7 @@ mod child_processes {
             ] {
                 let result = row(ours, reference);
                 assert_eq!(
-                    result.get("status").and_then(Value::as_str),
+                    json::string_field(&result, "status"),
                     Some(status),
                     "{result:?}"
                 );

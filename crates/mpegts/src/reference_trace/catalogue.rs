@@ -8,15 +8,17 @@
 //!
 //! The bounded catalogue preserves H.222.0 source validation. Compatibility
 //! observations carry their source status, and only accepted tables activate routes.
+use crate::compat::check_cancel;
+use crate::compat::input::ends_at_cursor;
 use crate::psi::{DESCRIPTOR_LENGTH, PMT_PROGRAM_IDENTITY, fields};
 use crate::psi::{
-    DescriptorNamespace, ElementaryStream, PatTable, ProgramMap, PsiCrc32, Section, descriptor_tag,
-    stream_type,
+    DescriptorNamespace, ElementaryStream, PatTable, ProgramAssociation, ProgramMap, PsiCrc32,
+    Section, SectionHeader, descriptor_tag, stream_type,
 };
 use crate::stream::{MediaEntityEnd, TraceEvent};
 use crate::transport::pid;
 use crate::{PacketFormat, ParseLimits, SourceRange};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, Bytes, Error, InputCursor, Result, SourceId, WorkBudget};
 
 /// A user-private descriptor tag the catalogue accepts and leaves uninterpreted.
@@ -148,6 +150,24 @@ pub struct Catalogue {
     format: PacketFormat,
     selected_carriage: bool,
 }
+
+/// The most sections, ranges and programs one PAT may bring, and streams a catalogue holds.
+const MAX_PAT_SECTIONS: usize = 256;
+const MAX_SOURCE_SPANS: usize = 4096;
+const MAX_PROGRAMS: usize = 64;
+const MAX_STREAMS: usize = 64;
+
+/// The header of a whole PSI section with table ID `id`: its length fields agree, it is at
+/// most 1024 bytes long and its CRC is valid.
+fn read_header(raw: &[u8], id: u8) -> Option<SectionHeader> {
+    ((12..=1024).contains(&raw.len())
+        && raw[0] == id
+        && raw[1] & 0xc0 == 0x80
+        && raw.len() == 3 + fields::length([raw[1], raw[2]])
+        && PsiCrc32::of(raw) == 0)
+        .then(|| fields::section_header(raw, id))
+}
+
 impl Catalogue {
     /// A catalogue of `program` for TS188 AVC and HEVC streams; see
     /// [`new_selected_carriage`](Self::new_selected_carriage) for audio and M2TS.
@@ -156,7 +176,10 @@ impl Catalogue {
     /// `limits` allow more than 64 programs, 64 streams or 4096 source spans.
     pub fn new(budget: Budget, limits: ParseLimits, program: u16) -> Result<Self> {
         limits.validate()?;
-        if limits.programs > 64 || limits.streams > 64 || limits.source_spans > 4096 {
+        if limits.programs > MAX_PROGRAMS
+            || limits.streams > MAX_STREAMS
+            || limits.source_spans > MAX_SOURCE_SPANS
+        {
             return Err(Error::Unsupported(
                 "demux catalogue limits exceed 64 programs, 64 streams or 4096 source spans",
             ));
@@ -231,7 +254,7 @@ impl Catalogue {
                 // identifying audio descriptor. The registered-carriage check
                 // validates that pair and rejects conflicting descriptors.
                 let observed = if kind == stream_type::PES_PRIVATE_DATA
-                    && matches!(stream.descriptor_namespace(), DescriptorNamespace::Dvb(_))
+                    && matches!(stream.descriptor_namespace(), DescriptorNamespace::Dvb)
                     && stream.descriptors().any(|item| {
                         item.is_ok_and(|descriptor| {
                             descriptor.registration().is_ok_and(|registration| {
@@ -280,7 +303,10 @@ impl Catalogue {
     /// Work units for atomically admitting one bounded source event.
     /// Returns `Unsupported` for an over-limit PAT or `Overflow` if the count exceeds `u64`.
     pub fn required_work(event: &TraceEvent) -> Result<u64> {
-        if matches!(event,TraceEvent::Pat(t) if t.source_sections.len()>256 || t.source_ranges.len()>4096 || t.programs.len()>64)
+        if matches!(event, TraceEvent::Pat(table)
+            if table.source_sections.len() > MAX_PAT_SECTIONS
+                || table.source_ranges.len() > MAX_SOURCE_SPANS
+                || table.programs.len() > MAX_PROGRAMS)
         {
             return Err(Error::Unsupported(
                 "demux catalogue PAT exceeds the section, range or program bound",
@@ -309,17 +335,15 @@ impl Catalogue {
     ///
     /// Fails with `Unsupported` for a source shape outside the catalogue's profile, such as a
     /// rejected PMT or an entity discontinuity, with `Invalid` for an inconsistent table or after
-    /// logical EOF, and with `Cancelled` when `cancel` is set. Errors are returned by every later
-    /// call.
+    /// logical EOF, with `Policy` at configured count bounds, and with `Cancelled` when `cancel`
+    /// is set. Errors are returned by every later call.
     pub fn observe(
         &mut self,
         event: &TraceEvent,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if let Some(e) = self.fault {
             return Err(e);
         }
@@ -372,22 +396,25 @@ impl Catalogue {
                 .map(|(_, index)| index),
             _ => None,
         };
-        index
-            .and_then(|index| self.evidence.as_slice().get(index))
+        index.is_some_and(|index| self.is_whole_evidence(index, raw))
+    }
+    /// Whether the evidence at `index` is the one section `raw`.
+    fn is_whole_evidence(&self, index: usize, raw: &[u8]) -> bool {
+        self.evidence
+            .as_slice()
+            .get(index)
             .is_some_and(|e| e.bytes.len() == 1 && e.bytes.as_slice()[0].as_ref() == raw)
     }
     fn retain(&mut self, backings: &[Bytes], ranges: &[SourceRange]) -> Result<usize> {
         if self.evidence.len() >= self.limits.source_spans {
-            return Err(Error::Unsupported(
-                "demux catalogue source record limit reached",
-            ));
+            return Err(Error::Policy("demux catalogue source record limit reached"));
         }
         let retained = self
             .retained_ranges
             .checked_add(ranges.len())
             .ok_or(Error::Overflow)?;
         if retained > self.limits.source_spans {
-            return Err(Error::Unsupported(
+            return Err(Error::Policy(
                 "demux catalogue retained source range limit exceeded",
             ));
         }
@@ -429,10 +456,10 @@ impl Catalogue {
                 let b = s.bytes().as_ref();
                 if s.crc_remainder() == Some(0) && b.len() >= 12 && b[5] & 1 != 0 {
                     let identity = (u16::from_be_bytes([b[3], b[4]]), (b[5] >> 1) & 31);
-                    if s.pid() == 0 && b[0] == 0 {
+                    if s.pid() == pid::PAT && b[0] == fields::PAT_TABLE_ID {
                         self.pending_pat = Some(identity);
                     }
-                    if b[0] == 2 {
+                    if b[0] == fields::PMT_TABLE_ID {
                         self.pending_pmt = Some(identity);
                     }
                 }
@@ -440,7 +467,9 @@ impl Catalogue {
             TraceEvent::Pat(t) => self.pat(t, cancel)?,
             TraceEvent::ProgramMap {
                 map, active: true, ..
-            } => self.pmt(map, cancel)?,
+            } => {
+                self.pmt(map, cancel)?;
+            }
             TraceEvent::Diagnostic(f)
                 if f.kind == crate::stream::FaultKind::Psi
                     && matches!(
@@ -463,37 +492,30 @@ impl Catalogue {
     }
     fn pat(&mut self, table: &PatTable, cancel: &AtomicBool) -> Result<()> {
         let h = table.header;
-        if h.table_id != 0
+        if h.table_id != fields::PAT_TABLE_ID
             || !h.current_next
             || table.source_sections.len() != usize::from(h.last_section_number) + 1
-            || table.programs.len() > self.limits.programs
         {
             return Err(Error::Invalid(
                 "demux catalogue requires a complete source PAT within its limits",
             ));
         }
+        if table.programs.len() > self.limits.programs {
+            return Err(Error::Policy("demux catalogue program limit reached"));
+        }
         let mut position = 0;
         let mut previous = None;
         for (section, b) in table.source_sections.as_slice().iter().enumerate() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if !b.belongs_to(&self.budget) {
                 return Err(Error::ForeignPool);
             }
             let raw = b.as_ref();
-            if raw.len() < 12
-                || raw.len() > 1024
-                || (raw.len() - 12) % 4 != 0
-                || raw.len() != 3 + usize::from(u16::from_be_bytes([raw[1] & 15, raw[2]]))
-                || raw[1] & 0xc0 != 0x80
-                || raw[0] != 0
-                || raw[6] != section as u8
-                || raw[7] != h.last_section_number
-                || u16::from_be_bytes([raw[3], raw[4]]) != h.extension
-                || (raw[5] >> 1) & 31 != h.version
-                || raw[5] & 1 == 0
-                || PsiCrc32::of(raw) != 0
+            let expected = SectionHeader {
+                section_number: section as u8,
+                ..h
+            };
+            if read_header(raw, fields::PAT_TABLE_ID) != Some(expected) || (raw.len() - 12) % 4 != 0
             {
                 return Err(Error::Invalid(
                     "demux catalogue PAT section disagrees with the source table",
@@ -556,71 +578,80 @@ impl Catalogue {
             self.accepted_pmt = None;
         }
         for e in table.programs.as_slice() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if e.is_network_pid() {
                 continue;
             }
-            if let Some(p) = self
-                .programs
-                .as_mut_slice()
-                .iter_mut()
-                .find(|p| p.program == e.program_number)
-            {
-                p.pmt_pid = e.pid;
-                p.evidence = evidence;
-            } else {
-                if self.programs.len() >= self.limits.programs {
-                    return Err(Error::Unsupported("demux catalogue program limit reached"));
-                }
-                self.programs
-                    .try_push(Program {
-                        program: e.program_number,
-                        pmt_pid: e.pid,
-                        pcr_pid: 0,
-                        evidence,
-                    })
-                    .map_err(|e| e.error)?;
-            }
+            self.admit_pat_program(*e, evidence, true)?;
         }
         if self.pending_pat == Some((h.extension, h.version)) {
             self.pending_pat = None;
         }
         Ok(())
     }
-    fn pmt(&mut self, map: &ProgramMap, cancel: &AtomicBool) -> Result<()> {
+    fn admit_pat_program(
+        &mut self,
+        entry: ProgramAssociation,
+        evidence: usize,
+        complete: bool,
+    ) -> Result<()> {
+        if let Some(program) = self
+            .programs
+            .as_mut_slice()
+            .iter_mut()
+            .find(|program| program.program == entry.program_number)
+        {
+            if !complete && program.pmt_pid != entry.pid {
+                return Err(Error::Unsupported(
+                    "PSI compatibility PAT route replacement unobserved",
+                ));
+            }
+            program.pmt_pid = entry.pid;
+            program.evidence = evidence;
+            return Ok(());
+        }
+        if self.programs.len() >= self.limits.programs {
+            return Err(Error::Policy(if complete {
+                "demux catalogue program limit reached"
+            } else {
+                "PSI compatibility program limit"
+            }));
+        }
+        self.programs
+            .try_push(Program {
+                program: entry.program_number,
+                pmt_pid: entry.pid,
+                pcr_pid: 0,
+                evidence,
+            })
+            .map_err(|error| error.error)
+    }
+
+    fn validate_pmt(&self, map: &ProgramMap, cancel: &AtomicBool) -> Result<()> {
         let h = map.header;
         let raw = map.source.as_ref();
         if !map.source.belongs_to(&self.budget) {
             return Err(Error::ForeignPool);
         }
-        if h.table_id != 2
+        if h.table_id != fields::PMT_TABLE_ID
             || !h.current_next
             || h.section_number != 0
             || h.last_section_number != 0
             || raw.len() < 16
-            || raw.len() > 1024
-            || raw.len() != 3 + usize::from(u16::from_be_bytes([raw[1] & 15, raw[2]]))
-            || raw[1] & 0xc0 != 0x80
-            || raw[0] != 2
-            || PsiCrc32::of(raw) != 0
-            || u16::from_be_bytes([raw[3], raw[4]]) != h.extension
-            || (raw[5] >> 1) & 31 != h.version
-            || raw[5] & 1 == 0
-            || raw[6] != 0
-            || raw[7] != 0
+            || read_header(raw, fields::PMT_TABLE_ID) != Some(h)
         {
             return Err(Error::Invalid(
                 "demux catalogue PMT disagrees with the source section",
             ));
         }
-        if map.streams.len() > self.limits.streams
-            || self
-                .programs
-                .as_slice()
-                .iter()
-                .all(|p| p.program != h.extension)
+        if map.streams.len() > self.limits.streams {
+            return Err(Error::Policy("demux catalogue stream limit reached"));
+        }
+        if self
+            .programs
+            .as_slice()
+            .iter()
+            .all(|p| p.program != h.extension)
         {
             return Err(Error::Invalid("demux catalogue PMT has no PAT route"));
         }
@@ -642,9 +673,7 @@ impl Catalogue {
         }
         let mut at = start;
         for stream in map.streams.as_slice() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             let encoded = raw.get(at..at + 5).ok_or(Error::Invalid(
                 "demux catalogue PMT stream header is truncated",
             ))?;
@@ -682,124 +711,19 @@ impl Catalogue {
                 "demux catalogue stream entries do not cover the encoded PMT",
             ));
         }
+        Ok(())
+    }
+    fn pmt(&mut self, map: &ProgramMap, cancel: &AtomicBool) -> Result<usize> {
+        self.validate_pmt(map, cancel)?;
+        let h = map.header;
         let evidence = self.retain(
             std::slice::from_ref(&map.source),
             map.source_ranges.as_slice(),
         )?;
         for stream in map.streams.as_slice() {
-            let codec = self.codec(stream, map.program_descriptors.as_ref())?;
-            let mut codec_tag = u32::from(stream.stream_type);
-            let mut language = BudgetVec::new(&self.budget);
-            let mut hearing_impaired = false;
-            let mut visual_impaired = false;
-            let mut dvb_initialization =
-                (codec == CatalogueCodec::DvbSubtitle).then(|| BudgetVec::new(&self.budget));
-            for descriptor in stream.descriptors() {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
-                }
-                let descriptor = descriptor?;
-                if descriptor.tag == descriptor_tag::DVB_SUBTITLING
-                    && let Some(pages) = &mut dvb_initialization
-                {
-                    let subtitles = descriptor.dvb_subtitling()?;
-                    for service in subtitles.services() {
-                        Self::append_language(&mut language, &service.language_code)?;
-                        pages.try_extend_from_slice(&service.composition_page_id.to_be_bytes())?;
-                        pages.try_extend_from_slice(&service.ancillary_page_id.to_be_bytes())?;
-                        pages
-                            .try_push(service.subtitling_type)
-                            .map_err(|e| e.error)?;
-                        hearing_impaired |= (0x20..=0x26).contains(&service.subtitling_type);
-                    }
-                    continue;
-                }
-                if descriptor.tag == descriptor_tag::REGISTRATION {
-                    let registration = descriptor.registration()?.format_identifier;
-                    if matches!(
-                        (&registration, codec),
-                        (b"HEVC", CatalogueCodec::Hevc) | (b"EAC3", CatalogueCodec::Eac3)
-                    ) {
-                        codec_tag = u32::from_le_bytes(registration);
-                        continue;
-                    }
-                }
-                if stream.descriptor_namespace() == DescriptorNamespace::Atsc
-                    && matches!(
-                        (stream.stream_type, codec, descriptor.tag),
-                        (
-                            stream_type::ATSC_AC3,
-                            CatalogueCodec::Ac3,
-                            descriptor_tag::ATSC_AC3
-                        ) | (
-                            stream_type::ATSC_EAC3,
-                            CatalogueCodec::Eac3,
-                            descriptor_tag::ATSC_EAC3
-                        )
-                    )
-                {
-                    continue;
-                }
-                if !(matches!(
-                    descriptor.tag,
-                    descriptor_tag::ISO_639_LANGUAGE | OPAQUE_PRIVATE_TAG
-                ) || self.selected_carriage
-                    && matches!(codec, CatalogueCodec::Ac3 | CatalogueCodec::Eac3)
-                    && matches!(
-                        descriptor.tag,
-                        descriptor_tag::DVB_AC3 | descriptor_tag::DVB_EAC3
-                    ))
-                {
-                    return Err(Error::Unsupported(
-                        "descriptor is unsupported for video in the demux catalogue",
-                    ));
-                }
-                if descriptor.tag == descriptor_tag::ISO_639_LANGUAGE
-                    && language.is_empty()
-                    && dvb_initialization.is_none()
-                {
-                    for e in descriptor.languages()? {
-                        Self::append_language(&mut language, &e.language_code)?;
-                        hearing_impaired |= e.audio_type == 2;
-                        visual_impaired |= e.audio_type == 3;
-                    }
-                }
-            }
-            if dvb_initialization.as_ref().is_some_and(BudgetVec::is_empty) {
-                return Err(Error::Invalid("DVB subtitle descriptor has no services"));
-            }
-            if let Some(old) = self
-                .streams
-                .as_mut_slice()
-                .iter_mut()
-                .find(|s| s.pid == stream.pid)
-            {
-                old.stream_type = stream.stream_type;
-                old.codec_tag = codec_tag;
-                old.codec = codec;
-                old.language = language;
-                old.hearing_impaired = hearing_impaired;
-                old.visual_impaired = visual_impaired;
-                old.dvb_initialization = dvb_initialization;
-                old.evidence = evidence;
-            } else {
-                if self.streams.len() >= self.limits.streams {
-                    return Err(Error::Unsupported("demux catalogue stream limit reached"));
-                }
-                self.streams
-                    .try_push(Stream {
-                        pid: stream.pid,
-                        stream_type: stream.stream_type,
-                        codec_tag,
-                        codec,
-                        language,
-                        hearing_impaired,
-                        visual_impaired,
-                        dvb_initialization,
-                        evidence,
-                    })
-                    .map_err(|e| e.error)?;
-            }
+            let stream =
+                self.read_stream(stream, map.program_descriptors.as_ref(), evidence, cancel)?;
+            self.publish_stream(stream, "demux catalogue stream limit reached")?;
         }
         let program = self
             .programs
@@ -814,7 +738,120 @@ impl Catalogue {
         if self.pending_pmt == Some((h.extension, h.version)) {
             self.pending_pmt = None;
         }
-        Ok(())
+        Ok(evidence)
+    }
+    fn read_stream(
+        &self,
+        stream: &ElementaryStream,
+        program_descriptors: &[u8],
+        evidence: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Stream> {
+        let codec = self.codec(stream, program_descriptors)?;
+        let mut codec_tag = u32::from(stream.stream_type);
+        let mut language = BudgetVec::new(&self.budget);
+        let mut hearing_impaired = false;
+        let mut visual_impaired = false;
+        let mut dvb_initialization =
+            (codec == CatalogueCodec::DvbSubtitle).then(|| BudgetVec::new(&self.budget));
+        for descriptor in stream.descriptors() {
+            check_cancel(cancel)?;
+            let descriptor = descriptor?;
+            if descriptor.tag == descriptor_tag::DVB_SUBTITLING
+                && let Some(pages) = &mut dvb_initialization
+            {
+                let subtitles = descriptor.dvb_subtitling()?;
+                for service in subtitles.services() {
+                    Self::append_language(&mut language, &service.language_code)?;
+                    pages.try_extend_from_slice(&service.composition_page_id.to_be_bytes())?;
+                    pages.try_extend_from_slice(&service.ancillary_page_id.to_be_bytes())?;
+                    pages
+                        .try_push(service.subtitling_type)
+                        .map_err(|e| e.error)?;
+                    hearing_impaired |= (0x20..=0x26).contains(&service.subtitling_type);
+                }
+                continue;
+            }
+            if descriptor.tag == descriptor_tag::REGISTRATION {
+                let registration = descriptor.registration()?.format_identifier;
+                if matches!(
+                    (&registration, codec),
+                    (b"HEVC", CatalogueCodec::Hevc) | (b"EAC3", CatalogueCodec::Eac3)
+                ) {
+                    codec_tag = u32::from_le_bytes(registration);
+                    continue;
+                }
+            }
+            if stream.descriptor_namespace() == DescriptorNamespace::Atsc
+                && matches!(
+                    (stream.stream_type, codec, descriptor.tag),
+                    (
+                        stream_type::ATSC_AC3,
+                        CatalogueCodec::Ac3,
+                        descriptor_tag::ATSC_AC3
+                    ) | (
+                        stream_type::ATSC_EAC3,
+                        CatalogueCodec::Eac3,
+                        descriptor_tag::ATSC_EAC3
+                    )
+                )
+            {
+                continue;
+            }
+            if !(matches!(
+                descriptor.tag,
+                descriptor_tag::ISO_639_LANGUAGE | OPAQUE_PRIVATE_TAG
+            ) || self.selected_carriage
+                && matches!(codec, CatalogueCodec::Ac3 | CatalogueCodec::Eac3)
+                && matches!(
+                    descriptor.tag,
+                    descriptor_tag::DVB_AC3 | descriptor_tag::DVB_EAC3
+                ))
+            {
+                return Err(Error::Unsupported(
+                    "descriptor is unsupported for video in the demux catalogue",
+                ));
+            }
+            if descriptor.tag == descriptor_tag::ISO_639_LANGUAGE
+                && language.is_empty()
+                && dvb_initialization.is_none()
+            {
+                for e in descriptor.languages()? {
+                    Self::append_language(&mut language, &e.language_code)?;
+                    hearing_impaired |= e.audio_type == 2;
+                    visual_impaired |= e.audio_type == 3;
+                }
+            }
+        }
+        if dvb_initialization.as_ref().is_some_and(BudgetVec::is_empty) {
+            return Err(Error::Invalid("DVB subtitle descriptor has no services"));
+        }
+        Ok(Stream {
+            pid: stream.pid,
+            stream_type: stream.stream_type,
+            codec_tag,
+            codec,
+            language,
+            hearing_impaired,
+            visual_impaired,
+            dvb_initialization,
+            evidence,
+        })
+    }
+    fn publish_stream(&mut self, stream: Stream, limit_text: &'static str) -> Result<()> {
+        if let Some(old) = self
+            .streams
+            .as_mut_slice()
+            .iter_mut()
+            .find(|old| old.pid == stream.pid)
+        {
+            *old = stream;
+            return Ok(());
+        }
+        if self.streams.len() >= self.limits.streams {
+            return Err(Error::Policy(limit_text));
+        }
+        self.streams.try_push(stream).map_err(|e| e.error)
     }
     fn append_language(language: &mut BudgetVec<u8>, code: &[u8; 3]) -> Result<()> {
         if code.contains(&0) {
@@ -841,10 +878,8 @@ impl Catalogue {
         }
         if end.program != self.program
             || end.format != self.format
-            || end.location.source != input.source()
             || self.entity.is_some_and(|s| s != input.source())
-            || end.location.offset != input.position()
-            || end.token != input.token()
+            || !ends_at_cursor(end, input)
         {
             return Err(Error::Invalid(
                 "demux catalogue entity end disagrees with the input cursor",
@@ -862,7 +897,8 @@ impl Catalogue {
         Ok(())
     }
     /// Seal completion using the parser’s physical end and the bound input cursor.
-    /// A missing table, incomplete current PAT or mismatched EOF witness is refused.
+    /// A current PAT or PMT that was started but never accepted, or an end from
+    /// a different input operation, is refused.
     pub fn finish(&mut self, end: &MediaEntityEnd, input: &InputCursor) -> Result<()> {
         self.validate_terminal_witness(end, input)?;
         if self.pending_pat.is_some() {
@@ -883,27 +919,12 @@ impl Catalogue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stream::TransportStream;
+    use crate::stream::test_source::new_source;
     use triergon_core::{InputWindow, SourceCapabilities, Step};
     fn fixture(budget: &Budget) -> (PatTable, MediaEntityEnd, InputCursor) {
         let data = include_bytes!("../../tests/data/ts188-basic.ts");
-        let mut input = InputCursor::new(
-            budget,
-            SourceId(1),
-            SourceCapabilities {
-                length: Some(data.len() as u64),
-                random_access: false,
-            },
-            4096,
-        )
-        .unwrap();
-        let mut demux = TransportStream::new(
-            budget.clone(),
-            PacketFormat::Ts188,
-            ParseLimits::default(),
-            1,
-        )
-        .unwrap();
+        let (mut demux, mut input) =
+            new_source(budget, PacketFormat::Ts188, Some(data.len() as u64));
         let cancel = AtomicBool::new(false);
         let mut pat = None;
         for _ in 0..10000 {
@@ -946,6 +967,14 @@ mod tests {
         }
         panic!("bounded fixture parser did not finish")
     }
+    fn observe(view: &mut Catalogue, pat: PatTable) -> Result<bool> {
+        view.observe(
+            &TraceEvent::Pat(pat),
+            &mut WorkBudget::new(4096),
+            &AtomicBool::new(false),
+        )
+    }
+
     #[test]
     fn empty_work_is_retryable_without_mutation() {
         let b = Budget::new(1024 * 1024).unwrap();
@@ -978,7 +1007,7 @@ mod tests {
             Err(Error::Cancelled)
         );
         assert!(view.evidence().is_empty());
-        cancel.store(false, Ordering::Relaxed);
+        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
         assert!(
             view.observe(&e, &mut WorkBudget::new(4096), &cancel)
                 .unwrap()
@@ -990,14 +1019,7 @@ mod tests {
         let (pat, _, _) = fixture(&b);
         let mut view =
             Catalogue::new(Budget::new(1024 * 1024).unwrap(), ParseLimits::default(), 1).unwrap();
-        assert_eq!(
-            view.observe(
-                &TraceEvent::Pat(pat),
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            ),
-            Err(Error::ForeignPool)
-        );
+        assert_eq!(observe(&mut view, pat), Err(Error::ForeignPool));
         assert!(view.evidence().is_empty());
     }
     #[test]
@@ -1006,14 +1028,7 @@ mod tests {
         let (mut pat, _, _) = fixture(&b);
         pat.programs.as_mut_slice()[0].pid += 1;
         let mut view = Catalogue::new(b, ParseLimits::default(), 1).unwrap();
-        assert!(
-            view.observe(
-                &TraceEvent::Pat(pat),
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            )
-            .is_err()
-        );
+        assert!(observe(&mut view, pat).is_err());
         assert!(view.fault().is_some());
         assert!(view.programs().is_empty());
     }
@@ -1023,14 +1038,7 @@ mod tests {
         let (mut pat, end, input) = fixture(&b);
         pat.source_ranges.as_mut_slice()[0].range.offset = end.location().offset + 1;
         let mut view = Catalogue::new(b, ParseLimits::default(), 1).unwrap();
-        assert!(
-            view.observe(
-                &TraceEvent::Pat(pat),
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            )
-            .unwrap()
-        );
+        assert!(observe(&mut view, pat).unwrap());
         assert!(view.finish(&end, &input).is_err());
         assert!(!view.is_ended());
     }
@@ -1049,14 +1057,7 @@ mod tests {
         )
         .unwrap();
         let mut view = Catalogue::new(b, ParseLimits::default(), 1).unwrap();
-        assert!(
-            view.observe(
-                &TraceEvent::Pat(pat),
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            )
-            .unwrap()
-        );
+        assert!(observe(&mut view, pat).unwrap());
         assert!(view.finish(&end, &input).is_err());
         assert!(!view.is_ended());
     }
@@ -1067,14 +1068,7 @@ mod tests {
         let before = b.used();
         let held = b.reserve(b.available() - 16).unwrap();
         let mut view = Catalogue::new(b.clone(), ParseLimits::default(), 1).unwrap();
-        assert!(
-            view.observe(
-                &TraceEvent::Pat(pat),
-                &mut WorkBudget::new(4096),
-                &AtomicBool::new(false)
-            )
-            .is_err()
-        );
+        assert!(observe(&mut view, pat).is_err());
         assert!(view.fault().is_some());
         drop(view);
         drop(held);

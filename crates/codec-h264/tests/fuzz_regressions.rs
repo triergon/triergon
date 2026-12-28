@@ -185,9 +185,6 @@ fn rebuild(seed: &[u8], edits: &[Edit]) -> Vec<u8> {
     data
 }
 
-/// Reports a check that did not run on the test run's own standard error, where it shows
-/// although the test passes: the check's input is kept outside the repository. One write,
-/// so the line stays whole beside the test harness's output.
 #[test]
 fn fuzz_findings_decode_to_typed_errors() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -3,6 +3,7 @@ use crate::support::*;
 use triergon_core::{SourceCapabilities, Time, WorkBudget};
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
+use triergon_playback::compat::DemuxEvent;
 use triergon_playback::mp4::Mp4Event;
 use triergon_playback::{mp4::PlanLimits, *};
 
@@ -81,7 +82,7 @@ fn track_views_report_each_format_s_own_tracks() {
 
     let raw = include_bytes!("../fixtures/mkv/observed-11.mkv");
     let (selected, b, _) = probe(raw, 7, true);
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         Engine::matroska(
             triergon_matroska::Reader::new(
                 &b,
@@ -177,7 +178,7 @@ fn packet_views_carry_the_source_clock_and_the_demux_clock_beside_it() {
             TrackId(u64::from(source.configuration.track.track_id))
         );
         assert_eq!(packet.payload(), source.source.payload.as_ref());
-        assert_eq!(packet.pts_time().unwrap(), o.event().source_pts().unwrap());
+        assert_eq!(packet.pts_time(), o.event().source_pts().unwrap());
         let demux = packet.demux_times().unwrap();
         let demux_pts = demux
             .pts
@@ -199,7 +200,7 @@ fn packet_views_carry_the_source_clock_and_the_demux_clock_beside_it() {
         )
         .unwrap(),
     );
-    let mut p = Player::new(
+    let mut p = QueuedPlayer::new_queued(
         engine,
         selected.source,
         Selection::All,
@@ -223,7 +224,7 @@ fn packet_views_carry_the_source_clock_and_the_demux_clock_beside_it() {
     }
     assert!(matroska_packets > 0);
     assert!(out.iter().all(|o| match o.event() {
-        Event::Ts(_) | Event::DemuxPes { .. } => o.packet().is_none(),
+        Event::Ts(_) | Event::Demux(DemuxEvent::Pes { .. }) => o.packet().is_none(),
         _ => true,
     }));
 }

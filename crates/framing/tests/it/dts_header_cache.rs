@@ -1,6 +1,6 @@
 //! New static resource regression + source-semantic equivalence controls.
 use triergon_framing::dts::{
-    self, DtsCoreField as F, DtsInspectionViews, DtsNormalSourceFrame, DtsPackedHeader,
+    self, DtsCoreField as F, DtsInspectionViews, DtsPackedFrame, DtsPackedHeader,
 };
 
 fn authored(cpf: bool) -> Vec<u8> {
@@ -55,9 +55,9 @@ fn retained_header_and_frame_metadata_fit_the_new_static_capacity_contract() {
         size_of::<DtsPackedHeader>()
     );
     assert!(
-        size_of::<DtsNormalSourceFrame>() <= 384,
-        "DtsNormalSourceFrame {} exceeds384",
-        size_of::<DtsNormalSourceFrame>()
+        size_of::<DtsPackedFrame>() <= 384,
+        "DtsPackedFrame {} exceeds384",
+        size_of::<DtsPackedFrame>()
     );
 }
 

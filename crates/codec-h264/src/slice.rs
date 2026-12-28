@@ -1,11 +1,12 @@
 //! Slice header (clause 7.3.3 / 7.4.3), reference list modification (7.3.3.1), prediction
 //! weight table (7.3.3.2) and decoded reference picture marking (7.3.3.3).
 
-use crate::DecodeError;
 use crate::nal::NalHeader;
 use crate::picture::Structure;
-use crate::ps::{PocType, Pps, R, Sps};
+use crate::ps::{PocType, Pps, R, Sps, inval};
+use crate::slicedec::WeightTable;
 use triergon_bitstream::BitReader;
+use triergon_framing::avc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SliceType {
@@ -70,61 +71,58 @@ pub(crate) enum ListModification {
     LongTerm(u32),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct WeightEntry {
-    pub(crate) luma: Option<(i32, i32)>,
-    pub(crate) chroma: [Option<(i32, i32)>; 2],
+#[derive(Clone, Debug)]
+pub(crate) struct PredictionWeights {
+    /// The weight and offset of every entry, the unit weight where the slice codes none.
+    pub(crate) entries: Box<WeightTable>,
+    pub(crate) log2_denom: [u32; 2],
 }
 
-type PredictionWeights = Box<[[WeightEntry; 32]; 2]>;
+/// Reference picture marking syntax (7.3.3.3).
+#[derive(Clone, Debug)]
+pub(crate) enum RefPicMarking {
+    NonReference,
+    Idr {
+        no_output_of_prior_pics: bool,
+        long_term: bool,
+    },
+    SlidingWindow,
+    Adaptive(Vec<Mmco>),
+}
 
 #[derive(Clone, Debug)]
+// Preserve the measured 168-byte slice header and field order on 64-bit targets.
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct SliceHeader {
-    pub(crate) nal: NalHeader,
-    pub(crate) idr: bool,
-    pub(crate) first_mb: u32,
-    pub(crate) slice_type: SliceType,
-    pub(crate) frame_num: u32,
-    pub(crate) field_pic: bool,
-    pub(crate) bottom_field: bool,
-    pub(crate) idr_pic_id: u32,
-    pub(crate) poc_lsb: u32,
-    pub(crate) delta_poc_bottom: i32,
-    pub(crate) delta_poc: [i32; 2],
-    pub(crate) redundant_pic_cnt: u32,
-    pub(crate) direct_spatial_mv_pred: bool,
-    pub(crate) num_ref_idx_active: [u32; 2],
     pub(crate) ref_mods: [Vec<ListModification>; 2],
-    pub(crate) luma_log2_wd: u32,
-    pub(crate) chroma_log2_wd: u32,
+    pub(crate) ref_marking: RefPicMarking,
+    pub(crate) delta_poc: [i32; 2],
+    pub(crate) num_ref_idx_active: [u32; 2],
     pub(crate) weights: Option<PredictionWeights>,
-    pub(crate) no_output_of_prior_pics: bool,
-    pub(crate) long_term_reference_flag: bool,
-    pub(crate) adaptive_ref_pic_marking: bool,
-    pub(crate) mmcos: Vec<Mmco>,
-    pub(crate) cabac_init_idc: u32,
-    pub(crate) slice_qp: i32,
-    pub(crate) disable_deblocking_filter_idc: u32,
-    pub(crate) slice_alpha_c0_offset: i32,
-    pub(crate) slice_beta_offset: i32,
-    pub(crate) mbaff: bool,
     /// Bit position of slice_data() in the RBSP.
     pub(crate) data_bit_pos: usize,
+    pub(crate) first_mb: u32,
+    pub(crate) frame_num: u32,
+    pub(crate) idr_pic_id: Option<u32>,
+    pub(crate) poc_lsb: u32,
+    pub(crate) delta_poc_bottom: i32,
+    pub(crate) redundant_pic_cnt: u32,
+    pub(crate) slice_qp: i32,
+    pub(crate) slice_alpha_c0_offset: i32,
+    pub(crate) slice_beta_offset: i32,
+    pub(crate) nal: NalHeader,
+    pub(crate) structure: Structure,
+    pub(crate) direct_spatial_mv_pred: bool,
+    pub(crate) mbaff: bool,
+    pub(crate) slice_type: SliceType,
+    pub(crate) cabac_init_idc: u8,
+    pub(crate) disable_deblocking_filter_idc: u8,
 }
 
 impl SliceHeader {
-    /// The coded picture the slice belongs to: a frame or one of its fields.
-    pub(crate) fn structure(&self) -> Structure {
-        match (self.field_pic, self.bottom_field) {
-            (false, _) => Structure::Frame,
-            (true, false) => Structure::Top,
-            (true, true) => Structure::Bottom,
-        }
+    pub(crate) fn is_idr(&self) -> bool {
+        self.idr_pic_id.is_some()
     }
-}
-
-fn inval(what: &'static str) -> DecodeError {
-    DecodeError::Invalid(what)
 }
 
 /// The slice header fields before the parameter sets are known.
@@ -141,8 +139,11 @@ impl Prefix {
         let first_mb = r.ue();
         let st = r.ue();
         let pps_id = r.ue();
-        if pps_id > 255 || st > 9 {
-            return Err(inval("slice header"));
+        if st > 9 {
+            return Err(inval("slice_type"));
+        }
+        if pps_id > 255 {
+            return Err(inval("pic_parameter_set_id"));
         }
         let slice_type = match st % 5 {
             0 => SliceType::P,
@@ -172,19 +173,21 @@ pub(crate) fn parse_slice_header(
         slice_type,
         ..
     } = prefix;
-    let idr = nal.nal_unit_type == 5;
+    let idr = nal.nal_unit_type == avc::IDR;
     if sps.separate_colour_plane {
         r.read(2);
     }
     let frame_num = r.read(sps.log2_max_frame_num);
-    let mut field_pic = false;
-    let mut bottom_field = false;
-    if !sps.frame_mbs_only {
-        field_pic = r.bit();
-        if field_pic {
-            bottom_field = r.bit();
+    let structure = if !sps.frame_mbs_only && r.bit() {
+        if r.bit() {
+            Structure::Bottom
+        } else {
+            Structure::Top
         }
-    }
+    } else {
+        Structure::Frame
+    };
+    let field_pic = structure.is_field();
     let mbaff = sps.mb_adaptive_frame_field && !field_pic;
     let pic_size_in_mbs = sps.pic_width_in_mbs * sps.frame_height_in_mbs() / (1 + field_pic as u32);
     if first_mb
@@ -193,10 +196,7 @@ pub(crate) fn parse_slice_header(
     {
         return Err(inval("first_mb_in_slice"));
     }
-    let mut idr_pic_id = 0;
-    if idr {
-        idr_pic_id = r.ue();
-    }
+    let idr_pic_id = idr.then(|| r.ue());
     let mut poc_lsb = 0;
     let mut delta_poc_bottom = 0;
     let mut delta_poc = [0; 2];
@@ -229,77 +229,36 @@ pub(crate) fn parse_slice_header(
     let mut num_ref_idx_active = pps.num_ref_idx_default;
     if matches!(slice_type, SliceType::P | SliceType::SP | SliceType::B) {
         if r.bit() {
-            num_ref_idx_active[0] = r.ue().wrapping_add(1);
+            num_ref_idx_active[0] = r.ue().saturating_add(1);
             if slice_type == SliceType::B {
-                num_ref_idx_active[1] = r.ue().wrapping_add(1);
+                num_ref_idx_active[1] = r.ue().saturating_add(1);
             }
+        }
+        // A P slice has no second list, whatever default the picture parameter set gives it.
+        if slice_type != SliceType::B {
+            num_ref_idx_active[1] = 0;
         }
         let max = if field_pic { 32 } else { 16 };
         if num_ref_idx_active[0] > max || num_ref_idx_active[1] > max {
             return Err(inval("num_ref_idx_active_minus1"));
         }
-    }
-    if slice_type != SliceType::B {
-        num_ref_idx_active[1] = 0;
-    }
-    if slice_type.is_intra() {
-        num_ref_idx_active[0] = 0;
-    }
-    if matches!(nal.nal_unit_type, 20 | 21) {
-        return Err(DecodeError::Unsupported("MVC/SVC slice extension"));
+    } else {
+        num_ref_idx_active = [0; 2];
     }
     let ref_mods = read_ref_list_modifications(r, slice_type)?;
-    let mut luma_log2_wd = 0;
-    let mut chroma_log2_wd = 0;
-    let mut weights = None;
-    if (pps.weighted_pred && matches!(slice_type, SliceType::P | SliceType::SP))
+    let weights = if (pps.weighted_pred && matches!(slice_type, SliceType::P | SliceType::SP))
         || (pps.weighted_bipred_idc == 1 && slice_type == SliceType::B)
     {
-        let (luma, chroma, table) =
-            read_prediction_weights(r, sps, slice_type, num_ref_idx_active)?;
-        (luma_log2_wd, chroma_log2_wd, weights) = (luma, chroma, Some(table));
-    }
-    let mut no_output_of_prior_pics = false;
-    let mut long_term_reference_flag = false;
-    let mut adaptive_ref_pic_marking = false;
-    let mut mmcos = Vec::new();
-    if nal.nal_ref_idc != 0 {
-        if idr {
-            no_output_of_prior_pics = r.bit();
-            long_term_reference_flag = r.bit();
-        } else {
-            adaptive_ref_pic_marking = r.bit();
-            if adaptive_ref_pic_marking {
-                loop {
-                    let op = r.ue();
-                    if op == 0 {
-                        break;
-                    }
-                    if mmcos.len() > 66 || r.overrun() {
-                        return Err(inval("memory_management_control_operation"));
-                    }
-                    mmcos.push(match op {
-                        1 => Mmco::ShortTermUnused {
-                            difference_minus1: r.ue(),
-                        },
-                        2 => Mmco::LongTermUnused {
-                            long_term_pic_num: r.ue(),
-                        },
-                        3 => Mmco::ShortTermToLongTerm {
-                            difference_minus1: r.ue(),
-                            long_term_frame_idx: r.ue(),
-                        },
-                        4 => Mmco::MaxLongTermIdx { plus1: r.ue() },
-                        5 => Mmco::AllUnused,
-                        6 => Mmco::CurrentToLongTerm {
-                            long_term_frame_idx: r.ue(),
-                        },
-                        _ => return Err(inval("memory_management_control_operation")),
-                    });
-                }
-            }
-        }
-    }
+        Some(read_prediction_weights(
+            r,
+            sps,
+            slice_type,
+            num_ref_idx_active,
+        )?)
+    } else {
+        None
+    };
+    let ref_marking = read_ref_pic_marking(r, nal.nal_ref_idc != 0, idr)?;
     let mut cabac_init_idc = 0;
     if pps.entropy_coding_mode && !slice_type.is_intra() {
         cabac_init_idc = r.ue();
@@ -327,13 +286,13 @@ pub(crate) fn parse_slice_header(
             return Err(inval("disable_deblocking_filter_idc"));
         }
         if disable_deblocking_filter_idc != 1 {
-            slice_alpha_c0_offset = r.se().wrapping_mul(2);
-            slice_beta_offset = r.se().wrapping_mul(2);
-            if !(-12..=12).contains(&slice_alpha_c0_offset)
-                || !(-12..=12).contains(&slice_beta_offset)
-            {
+            let alpha_div2 = r.se();
+            let beta_div2 = r.se();
+            if !(-6..=6).contains(&alpha_div2) || !(-6..=6).contains(&beta_div2) {
                 return Err(inval("slice_alpha/beta_offset_div2"));
             }
+            slice_alpha_c0_offset = alpha_div2 * 2;
+            slice_beta_offset = beta_div2 * 2;
         }
     }
     if r.overrun() {
@@ -341,12 +300,10 @@ pub(crate) fn parse_slice_header(
     }
     Ok(SliceHeader {
         nal,
-        idr,
         first_mb,
         slice_type,
         frame_num,
-        field_pic,
-        bottom_field,
+        structure,
         idr_pic_id,
         poc_lsb,
         delta_poc_bottom,
@@ -355,21 +312,60 @@ pub(crate) fn parse_slice_header(
         direct_spatial_mv_pred,
         num_ref_idx_active,
         ref_mods,
-        luma_log2_wd,
-        chroma_log2_wd,
         weights,
-        no_output_of_prior_pics,
-        long_term_reference_flag,
-        adaptive_ref_pic_marking,
-        mmcos,
-        cabac_init_idc,
+        ref_marking,
+        cabac_init_idc: cabac_init_idc as u8,
         slice_qp,
-        disable_deblocking_filter_idc,
+        disable_deblocking_filter_idc: disable_deblocking_filter_idc as u8,
         slice_alpha_c0_offset,
         slice_beta_offset,
         mbaff,
         data_bit_pos: r.position(),
     })
+}
+
+/// dec_ref_pic_marking() (7.3.3.3).
+fn read_ref_pic_marking(r: &mut BitReader<'_>, reference: bool, idr: bool) -> R<RefPicMarking> {
+    if !reference {
+        return Ok(RefPicMarking::NonReference);
+    }
+    if idr {
+        return Ok(RefPicMarking::Idr {
+            no_output_of_prior_pics: r.bit(),
+            long_term: r.bit(),
+        });
+    }
+    if !r.bit() {
+        return Ok(RefPicMarking::SlidingWindow);
+    }
+    let mut operations = Vec::new();
+    loop {
+        let op = r.ue();
+        if op == 0 {
+            return Ok(RefPicMarking::Adaptive(operations));
+        }
+        if operations.len() > 66 || r.overrun() {
+            return Err(inval("memory_management_control_operation"));
+        }
+        operations.push(match op {
+            1 => Mmco::ShortTermUnused {
+                difference_minus1: r.ue(),
+            },
+            2 => Mmco::LongTermUnused {
+                long_term_pic_num: r.ue(),
+            },
+            3 => Mmco::ShortTermToLongTerm {
+                difference_minus1: r.ue(),
+                long_term_frame_idx: r.ue(),
+            },
+            4 => Mmco::MaxLongTermIdx { plus1: r.ue() },
+            5 => Mmco::AllUnused,
+            6 => Mmco::CurrentToLongTerm {
+                long_term_frame_idx: r.ue(),
+            },
+            _ => return Err(inval("memory_management_control_operation")),
+        });
+    }
 }
 
 /// Reference list modification (7.3.3.1).
@@ -411,42 +407,138 @@ fn read_prediction_weights(
     sps: &Sps,
     slice_type: SliceType,
     num_ref_idx_active: [u32; 2],
-) -> R<(u32, u32, PredictionWeights)> {
-    let luma_log2_wd = r.ue();
-    if luma_log2_wd > 7 {
-        return Err(inval("luma_log2_weight_denom"));
-    }
+) -> R<PredictionWeights> {
+    let denominator =
+        |r: &mut BitReader<'_>, what| Some(r.ue()).filter(|&d| d <= 7).ok_or(inval(what));
+    // A weight and its offset, each in -128..=127.
+    let weight = |r: &mut BitReader<'_>, what| {
+        let pair = (r.se(), r.se());
+        let range = -128..=127;
+        (range.contains(&pair.0) && range.contains(&pair.1))
+            .then_some(pair)
+            .ok_or(inval(what))
+    };
+    let luma_log2_wd = denominator(r, "luma_log2_weight_denom")?;
     let chroma = sps.chroma_array_type() != 0;
-    let mut chroma_log2_wd = 0;
-    if chroma {
-        chroma_log2_wd = r.ue();
-        if chroma_log2_wd > 7 {
-            return Err(inval("chroma_log2_weight_denom"));
-        }
-    }
-    let mut w = Box::new([[WeightEntry::default(); 32]; 2]);
+    let chroma_log2_wd = if chroma {
+        denominator(r, "chroma_log2_weight_denom")?
+    } else {
+        0
+    };
+    let unit = [
+        (1 << luma_log2_wd, 0),
+        (1 << chroma_log2_wd, 0),
+        (1 << chroma_log2_wd, 0),
+    ];
+    let mut w: Box<WeightTable> = Box::new([[unit; 32]; 2]);
     let nlists = if slice_type == SliceType::B { 2 } else { 1 };
     for list in 0..nlists {
         for entry in w[list].iter_mut().take(num_ref_idx_active[list] as usize) {
             if r.bit() {
-                let lw = r.se();
-                let lo = r.se();
-                if !(-128..=127).contains(&lw) || !(-128..=127).contains(&lo) {
-                    return Err(inval("luma weight"));
-                }
-                entry.luma = Some((lw, lo));
+                entry[0] = weight(r, "luma weight")?;
             }
             if chroma && r.bit() {
-                for c in &mut entry.chroma {
-                    let cw = r.se();
-                    let co = r.se();
-                    if !(-128..=127).contains(&cw) || !(-128..=127).contains(&co) {
-                        return Err(inval("chroma weight"));
-                    }
-                    *c = Some((cw, co));
+                for c in &mut entry[1..] {
+                    *c = weight(r, "chroma weight")?;
                 }
             }
         }
     }
-    Ok((luma_log2_wd, chroma_log2_wd, w))
+    Ok(PredictionWeights {
+        entries: w,
+        log2_denom: [luma_log2_wd, chroma_log2_wd],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DecodeError;
+    use crate::ps::{parse_pps, parse_sps};
+
+    #[test]
+    fn a_p_slice_ignores_the_default_size_of_the_second_list() {
+        let sps = [66, 0, 30, 0xda, 0x79, 0, 0, 0, 0, 0, 0, 0, 0];
+        let sps = parse_sps(&mut BitReader::with_end(&sps, 40)).unwrap();
+        // num_ref_idx_l1_default_active_minus1 = 16: legal, and above what a frame slice may use.
+        let pps = [
+            0b1100_1100,
+            0b0010_0010,
+            0b0011_1000,
+            0x80,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let pps = parse_pps(&mut BitReader::with_end(&pps, 32), &[]).unwrap();
+        assert_eq!(pps.num_ref_idx_default, [1, 17]);
+        let prefix = Prefix {
+            first_mb: 0,
+            slice_type: SliceType::P,
+            pps_id: 0,
+        };
+        let nal = NalHeader {
+            nal_ref_idc: 0,
+            nal_unit_type: 1,
+        };
+        // frame_num, no override, no list modification, slice_qp_delta.
+        let data = [0b0000_0010, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let header =
+            parse_slice_header(&mut BitReader::with_end(&data, 8), prefix, nal, &sps, &pps);
+        assert_eq!(header.map(|h| h.num_ref_idx_active), Ok([1, 0]));
+    }
+
+    #[test]
+    fn deblocking_offsets_must_fit_before_scaling() {
+        // Each buffer carries the eight bytes of padding the reader's window loads.
+        let sps = [66, 0, 30, 0xda, 0x79, 0, 0, 0, 0, 0, 0, 0, 0];
+        let sps = parse_sps(&mut BitReader::with_end(&sps, 40)).unwrap();
+        // CAVLC, with deblocking_filter_control_present_flag set.
+        let pps = [0xce, 0x3c, 0x80, 0, 0, 0, 0, 0, 0, 0, 0];
+        let pps = parse_pps(&mut BitReader::with_end(&pps, 24), &[]).unwrap();
+        assert!(pps.deblocking_filter_control_present);
+        let prefix = Prefix {
+            first_mb: 0,
+            slice_type: SliceType::I,
+            pps_id: 0,
+        };
+        let nal = NalHeader {
+            nal_ref_idc: 0,
+            nal_unit_type: 1,
+        };
+
+        let parse = |alpha: i32, beta: i32| {
+            let mut bits = String::from("000011"); // frame_num, slice_qp_delta, filter idc
+            for value in [alpha, beta] {
+                let code = 2 * u64::from(value.unsigned_abs()) + u64::from(value <= 0);
+                bits.push_str(&"0".repeat(code.ilog2() as usize));
+                bits.push_str(&format!("{code:b}"));
+            }
+            let mut data = [0; 18];
+            for (i, bit) in bits.bytes().enumerate() {
+                data[i / 8] |= (bit - b'0') << (7 - i % 8);
+            }
+            parse_slice_header(
+                &mut BitReader::with_end(&data, bits.len()),
+                prefix,
+                nal,
+                &sps,
+                &pps,
+            )
+            .map(|h| (h.slice_alpha_c0_offset, h.slice_beta_offset))
+        };
+
+        assert_eq!(parse(-6, 6), Ok((-12, 12)));
+        for (alpha, beta) in [(i32::MAX, 0), (0, i32::MAX)] {
+            assert_eq!(
+                parse(alpha, beta),
+                Err(DecodeError::Invalid("slice_alpha/beta_offset_div2"))
+            );
+        }
+    }
 }

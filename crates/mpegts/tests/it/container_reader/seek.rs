@@ -1,5 +1,8 @@
 use super::*;
+use crate::support::seek_options;
+use std::num::NonZeroUsize;
 use triergon_core::container::{SeekMethod, SeekPolicy, SeekRequest};
+use triergon_mpegts::reader::SourceEventView;
 
 #[path = "seek_epochs.rs"]
 mod epochs;
@@ -40,9 +43,9 @@ fn reader(pool: &Budget, raw: &[u8], format: PacketFormat) -> Reader {
             length: Some(raw.len() as u64),
             random_access: true,
         },
-        ReaderLimits {
+        ReaderConfig {
             format,
-            ..ReaderLimits::default()
+            ..ReaderConfig::default()
         },
         4096,
     )
@@ -221,26 +224,28 @@ fn seek_refusals_do_not_masquerade_as_landings() {
         target: clock(1),
         policy: SeekPolicy::PreviousRandomAccess,
     };
-    let mut disabled = Reader::new(
-        &pool,
-        ID,
-        SourceCapabilities {
-            length: Some(ts.bytes.len() as u64),
-            random_access: true,
-        },
-        ReaderLimits {
-            maximum_seek_scan_bytes: 1024,
-            ..ReaderLimits::default()
-        },
-        4096,
-    )
-    .unwrap();
-    let old = disabled.request().unwrap().token;
-    assert!(matches!(
-        disabled.request_seek(request),
-        Err(Error::Policy("MPEG-TS seek scan bytes"))
-    ));
-    assert_eq!(disabled.request().unwrap().token, old);
+    for maximum_seek_scan_bytes in [None, std::num::NonZeroU64::new(1024)] {
+        let mut disabled = Reader::new(
+            &pool,
+            ID,
+            SourceCapabilities {
+                length: Some(ts.bytes.len() as u64),
+                random_access: true,
+            },
+            ReaderConfig {
+                maximum_seek_scan_bytes,
+                ..ReaderConfig::default()
+            },
+            4096,
+        )
+        .unwrap();
+        let old = disabled.request().unwrap().token;
+        assert!(matches!(
+            disabled.request_seek(request),
+            Err(Error::Policy("MPEG-TS seek scan bytes"))
+        ));
+        assert_eq!(disabled.request().unwrap().token, old);
+    }
 
     let mut reader = reader(&pool, &ts.bytes, PacketFormat::Ts188);
     reader.request_seek(request).unwrap();
@@ -300,7 +305,7 @@ fn retained_seek_matches_replay_packets_tables_and_carrier_order() {
                     length: Some(ts.bytes.len() as u64),
                     random_access: true,
                 },
-                ReaderLimits::default(),
+                ReaderConfig::default(),
                 4096,
                 &[TrackId(PID.into())],
             )
@@ -339,14 +344,14 @@ fn retained_seek_matches_replay_packets_tables_and_carrier_order() {
                     format!("continuity {pid} {outcome:?}")
                 }
                 Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                    TraceEvent::Pat(_) => format!("PAT {}", seeking.tracks().len()),
-                    TraceEvent::ProgramMap { active, .. } => {
+                    SourceEventView::Pat(_) => format!("PAT {}", seeking.tracks().len()),
+                    SourceEventView::ProgramMap { active, .. } => {
                         format!("PMT {active} {}", seeking.tracks().len())
                     }
-                    TraceEvent::Pes(pes) => {
+                    SourceEventView::Pes(pes) => {
                         format!("PES {} {}", pes.elementary_offset, pes.payload_len)
                     }
-                    TraceEvent::Finished => "end".into(),
+                    SourceEventView::Other(TraceEvent::Finished) => "end".into(),
                     _ => continue,
                 },
                 Event::Other(_) => continue,
@@ -480,7 +485,9 @@ fn repeated_seeks_use_the_index_and_land_on_the_last_tied_timestamp() {
         target: clock(92_000),
         policy: SeekPolicy::PlaybackPreroll,
     };
-    reader.request_seek_and_index(request, 3).unwrap();
+    reader
+        .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(3)))
+        .unwrap();
     for (method, time, packet_offset) in [
         (SeekMethod::BoundedScan, clock(90_000), 0),
         (SeekMethod::Index, clock(101_000), 2 * frame.len()),
@@ -543,7 +550,9 @@ fn a_full_or_nonmonotonic_index_falls_back_to_a_scan() {
             target: clock(105_000),
             policy: SeekPolicy::PreviousRandomAccess,
         };
-        reader.request_seek_and_index(request, cap).unwrap();
+        reader
+            .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(cap)))
+            .unwrap();
         for _ in 0..2 {
             loop {
                 match next(&mut reader, &pool, &ts.bytes, 4096, 8192)
@@ -647,7 +656,7 @@ fn seek_across_entities_replays_a_split_pes_and_continues_through_eof() {
                     length: Some(segments[0].len() as u64),
                     random_access: true,
                 },
-                ReaderLimits::default(),
+                ReaderConfig::default(),
                 4096,
                 &[TrackId(PID.into())],
             )
@@ -662,9 +671,13 @@ fn seek_across_entities_replays_a_split_pes_and_continues_through_eof() {
             (90_000, 90_000, 3, false, false, SeekMethod::Index),
         ] {
             let request = if collect_index {
-                reader.request_seek_in_entities_and_index(seek(target), &plan, 16)
+                reader.request_seek_with_options(
+                    seek(target),
+                    seek_options(None, Some(&plan), NonZeroUsize::new(16)),
+                )
             } else {
-                reader.request_seek_in_entities(seek(target), &plan)
+                reader
+                    .request_seek_with_options(seek(target), seek_options(None, Some(&plan), None))
             }
             .unwrap();
             assert_eq!((request.source, request.offset), (ID, 0));
@@ -690,7 +703,7 @@ fn seek_across_entities_replays_a_split_pes_and_continues_through_eof() {
                                 .provide(
                                     &InputWindow::new(
                                         request.source,
-                                        request.token.clone(),
+                                        request.token,
                                         request.offset,
                                         bytes,
                                     )
@@ -719,7 +732,7 @@ fn seek_across_entities_replays_a_split_pes_and_continues_through_eof() {
                         assert!(announced);
                         assert_eq!(packet.payload(), frame);
                         if packet.pts() == Some(105_000) {
-                            let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+                            let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                                 panic!("missing source PES");
                             };
                             assert!(pes.source_ranges().any(|range| range.entity == ID));
@@ -765,7 +778,9 @@ fn indexed_seek_recognises_landing_after_a_transport_byte_run_change() {
         target: clock(90_000),
         policy: SeekPolicy::PreviousRandomAccess,
     };
-    reader.request_seek_and_index(request, 16).unwrap();
+    reader
+        .request_seek_with_options(request, seek_options(None, None, NonZeroUsize::new(16)))
+        .unwrap();
     for method in [SeekMethod::BoundedScan, SeekMethod::Index] {
         let mut packets = 0;
         while let Some(event) = next(&mut reader, &pool, &ts.bytes, 127, 39).unwrap() {

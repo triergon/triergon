@@ -20,9 +20,7 @@ pub(super) trait Spline: Sized {
     /// Its inner control points, each with its offset in a fitted spline.
     type Controls: IntoIterator<Item = (Vector, DVector)>;
 
-    fn start(&self) -> Vector;
-
-    fn end(&self) -> Vector;
+    fn endpoints(&self) -> [Vector; 2];
 
     /// The normals at its start and end.
     fn normals(&self) -> [Normal; 2];
@@ -75,12 +73,13 @@ impl Stroker<'_> {
     pub(super) fn offset_spline<S: Spline>(&mut self, spline: &S, mut sides: Sides) -> Result<()> {
         charge(self.work, 1)?;
         let plan = spline.plan(&self.tolerances, sides);
+        let endpoints = spline.endpoints();
         if let Some((side, shortcut)) = plan.shortcut {
-            self.cut_short(side, [spline.start(), spline.end()], shortcut)?;
+            self.cut_short(side, endpoints, shortcut)?;
             sides = sides.without(side);
         }
         if let Some((fitted, controls)) = plan.fit {
-            self.resume(S::KIND, spline.start(), fitted)?;
+            self.resume(S::KIND, endpoints[0], fitted)?;
             for (at, offset) in controls {
                 self.control(at, offset, fitted)?;
             }

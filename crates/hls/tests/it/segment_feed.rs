@@ -1,27 +1,28 @@
 //! Application-boundary test for an independently muxed H.264/AAC segment.
 use std::fmt::Write;
 use std::sync::atomic::AtomicBool;
+use triergon_playback::compat::DemuxEvent;
 
+use triergon_core::source::{ByteSource, SourceOwner};
 use triergon_core::{
     Budget, Bytes, InputCursor, Rounding, SourceCapabilities, SourceId, Time, TimeBase, WorkBudget,
 };
 use triergon_hls::{
     aac::{HlsAac, HlsAacFrame},
-    avc::{AvcRaster, AvcTsAccessUnit, AvcTsLimits, AvcTsReader, AvcTsStep},
+    avc::{AvcRaster, AvcTsAccessUnit, AvcTsLimits, AvcTsReader},
     clock::{HlsAacClock, HlsAacPtsOrigin, resolve_hls_aac_clocks},
     segment::{
-        HlsFeedUnit, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader, HlsSegmentTracks,
+        HlsFeedUnit, HlsSegmentAudioUnit, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader,
+        HlsSegmentTracks,
     },
 };
+use triergon_mpegts::compat::pes::Carriage;
 use triergon_mpegts::{
     AssemblyStep, ParseLimits, clock::SourceTimePolicy, compat::pes::RegisteredCarriage,
     psi::DescriptorNamespace,
 };
-use triergon_playback::compat::pes::{self, Carriage};
-use triergon_playback::{
-    ByteSource, ClockChoice, Event, Player, PlayerPolicy, Progress, Selection, SourceOwner, State,
-    TrackKey,
-};
+use triergon_playback::compat::pes;
+use triergon_playback::{ClockChoice, Event, Player, PlayerPolicy, Progress, Selection, State};
 
 fn payload(out: &mut String, bytes: &[u8]) {
     for byte in bytes {
@@ -87,10 +88,10 @@ fn drain_video(
             .step(&mut WorkBudget::new(work), &AtomicBool::new(false))
             .unwrap()
         {
-            AvcTsStep::NeedInput if !end => return,
-            AvcTsStep::End if end => return,
-            AvcTsStep::Yield => {}
-            AvcTsStep::Ready(unit) => video_row(out, &unit, raster),
+            AssemblyStep::NeedPayload if !end => return,
+            AssemblyStep::Finished if end => return,
+            AssemblyStep::Yield => {}
+            AssemblyStep::Output(unit) => video_row(out, &unit, raster),
             other => panic!("unexpected AVC poll result {other:?}"),
         }
     }
@@ -168,7 +169,8 @@ fn check_segment(raw: &[u8], expected: &str, service: u16, raster: AvcRaster) {
             Selection::All,
             PlayerPolicy::default(),
         )
-        .unwrap();
+        .unwrap()
+        .into_queued();
         player.set_clock_view(ClockChoice::Demux).unwrap();
         let mut video = None;
         let mut audio = None;
@@ -179,10 +181,8 @@ fn check_segment(raw: &[u8], expected: &str, service: u16, raster: AvcRaster) {
             let progress = player.advance(&mut WorkBudget::new(work), &cancel).unwrap();
             while let Some(output) = player.pop() {
                 match output.into_event() {
-                    Event::PesCarriage(config) => {
-                        assert!(
-                            matches!(config.track, TrackKey::Ts { program, .. } if program == service)
-                        );
+                    Event::Demux(DemuxEvent::Carriage(config)) => {
+                        assert_eq!(config.track.program, service);
                         match config.carriage {
                             Carriage::Registered(RegisteredCarriage::Avc) => {
                                 assert!(video.is_none());
@@ -198,21 +198,21 @@ fn check_segment(raw: &[u8], expected: &str, service: u16, raster: AvcRaster) {
                             other => panic!("unexpected carriage {other:?}"),
                         }
                     }
-                    Event::DemuxPes { packet, clock } => {
+                    Event::Demux(DemuxEvent::Pes { packet, clock }) => {
                         let is_video = packet.stream_id == 0xe0;
                         let mut mailbox = Some(packet);
                         if is_video {
                             let reader = video.as_mut().expect("AVC announced before its PES");
-                            assert!(reader.push(&mut mailbox, clock).unwrap());
+                            assert!(reader.push(&mut mailbox, &clock).unwrap());
                             drain_video(reader, &mut video_rows, work, false, raster);
                         } else {
                             let reader = audio.as_mut().expect("AAC announced before its PES");
-                            assert!(reader.push(&mut mailbox, clock).unwrap());
+                            assert!(reader.push(&mut mailbox, &clock).unwrap());
                             drain_audio(reader, &mut audio_frames, work, false);
                         }
                         assert!(mailbox.is_none());
                     }
-                    Event::PesRefusal { error, .. } => {
+                    Event::Demux(DemuxEvent::Refusal { error, .. }) => {
                         panic!("unexpected PES refusal {error:?}")
                     }
                     _ => {}
@@ -320,12 +320,12 @@ fn complete_segment_preserves_ffmpeg_cross_track_feed_order() {
             for _ in 0..200_000 {
                 assert!(reader.take(&cancel).unwrap().is_none());
                 match reader.advance(&mut WorkBudget::new(work), &cancel).unwrap() {
-                    HlsSegmentProgress::Ready => {
+                    HlsSegmentProgress::Ready(()) => {
                         ready = true;
                         break;
                     }
                     HlsSegmentProgress::Yield | HlsSegmentProgress::NeedInput(_) => {}
-                    other @ HlsSegmentProgress::Backpressure { .. } => {
+                    other @ HlsSegmentProgress::Backpressure(_) => {
                         panic!("unexpected segment progress {other:?}")
                     }
                 }
@@ -342,15 +342,18 @@ fn complete_segment_preserves_ffmpeg_cross_track_feed_order() {
             for unit in segment.access_units() {
                 match unit {
                     HlsFeedUnit::Video(unit) => {
+                        let unit = unit.avc().unwrap();
                         video_tail = video_tail.max(unit.clock.unwrap().pts90.unwrap());
                         bytes += unit.source_bytes().len();
                         video_row(&mut actual, unit, raster);
                     }
-                    HlsFeedUnit::Audio(unit, clock) => {
+                    HlsFeedUnit::Audio(HlsSegmentAudioUnit::Aac(unit), clock) => {
+                        let clock = clock.aac().unwrap();
                         audio_tail = Some(clock.demux90.pts_and_dts);
                         bytes += unit.bytes.len();
                         audio_row(&mut actual, unit, clock);
                     }
+                    HlsFeedUnit::Audio(..) => panic!("expected AAC"),
                 }
             }
             let mut video = packets.lines().filter(|line| line.starts_with('v'));
@@ -411,6 +414,7 @@ fn segment_units_through_packet_views_keep_their_tracks_and_times() {
         let packet = segment.packet(&unit).unwrap();
         match unit {
             HlsFeedUnit::Video(unit) => {
+                let unit = unit.avc().unwrap();
                 assert_eq!(packet.payload(), unit.source_bytes().as_ref());
                 assert_eq!(packet.time_base(), TimeBase::new(1, 90_000).unwrap());
                 let clock = unit.clock.unwrap();
@@ -423,7 +427,8 @@ fn segment_units_through_packet_views_keep_their_tracks_and_times() {
                 );
                 video.push(packet.track());
             }
-            HlsFeedUnit::Audio(frame, clock) => {
+            HlsFeedUnit::Audio(HlsSegmentAudioUnit::Aac(frame), clock) => {
+                let clock = clock.aac().unwrap();
                 assert_eq!(packet.payload(), frame.bytes.as_ref());
                 let time = |ticks| Time::from_ticks(i128::from(ticks), packet.time_base()).unwrap();
                 assert_eq!(packet.pts().map(time), Some(clock.pts));
@@ -431,6 +436,7 @@ fn segment_units_through_packet_views_keep_their_tracks_and_times() {
                 assert_eq!(packet.duration().map(time), Some(frame.duration));
                 audio.push(packet.track());
             }
+            HlsFeedUnit::Audio(..) => panic!("expected AAC"),
         }
     }
     assert!(!video.is_empty() && !audio.is_empty());

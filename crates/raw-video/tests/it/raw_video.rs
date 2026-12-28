@@ -1,11 +1,11 @@
 use std::{cell::RefCell, rc::Rc, sync::atomic::AtomicBool};
+use triergon_core::source::{ByteSource, Source, SourceReply};
 use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceFailure, SourceId,
     Step, WorkBudget,
 };
 use triergon_framing::nal::{Codec, RawAnnexBLimits, RawAnnexBReader};
-use triergon_playback::{ByteSource, Source, SourceReply};
-use triergon_raw_video::RawVideoSource;
+use triergon_raw_video::{RawVideoSource, RawVideoTiming};
 
 const SOURCE: SourceId = SourceId(72);
 static OFF: AtomicBool = AtomicBool::new(false);
@@ -53,17 +53,17 @@ impl Source for Controlled {
             Tail::Pending => SourceReply::Pending,
             Tail::Empty => SourceReply::Data(InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 request.offset,
                 self.empty.clone(),
             )?),
             Tail::End => SourceReply::End {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
             },
             Tail::Failed => SourceReply::Failed {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
                 failure: SourceFailure::Transport,
             },
         })
@@ -351,10 +351,7 @@ fn raw_probe_refuses_mixed_evidence_and_uses_explicit_scan_bounds() {
                 maximum_bytes: 65536,
                 maximum_nals: 1,
             },
-            Error::Limit {
-                requested: 2,
-                maximum: 1,
-            },
+            Error::Policy("raw video probe NAL count"),
         ),
         (
             &[0, 0, 1, 0x09, 0x10][..],
@@ -440,7 +437,12 @@ fn auto_detected_raw_streams_resolve_exact_active_decoder_parameter_sets() {
                         time_scale: 16,
                         fixed_frame_rate_flag: false,
                     });
-                    assert_eq!(config.avc_timing, timing);
+                    let actual = config.timing().unwrap();
+                    let avc = match actual {
+                        Some(RawVideoTiming::Avc(value)) => Some(value),
+                        _ => None,
+                    };
+                    assert_eq!(avc, timing);
                     assert_eq!(config.parameter_sets().count(), kinds.len());
                     if count == 0 {
                         for (set, &kind) in config.parameter_sets().zip(kinds) {
@@ -504,11 +506,11 @@ fn raw_configuration_switches_on_reused_ids_and_old_owners_remain_valid() {
                     assert_eq!((active.width, active.height), (80, 48));
                     let first: &triergon_raw_video::RawVideoConfiguration = first.as_ref().unwrap();
                     assert_eq!((first.width, first.height), (64, 64));
-                    assert_ne!(first.sps.as_ref(), active.sps.as_ref());
+                    assert_ne!(first.sps().as_ref(), active.sps().as_ref());
                     assert!(
                         original
-                            .windows(first.sps.len())
-                            .any(|window| window == first.sps.as_ref())
+                            .windows(first.sps().len())
+                            .any(|window| window == first.sps().as_ref())
                     );
                 } else {
                     assert_eq!((active.width, active.height), (64, 64));
@@ -567,227 +569,6 @@ fn raw_probe_backpressure_retains_the_delivered_source_window() {
     assert_eq!(pool.used(), Budget::control_storage_bytes());
 }
 
-#[test]
-fn playback_probe_selects_containers_and_replays_the_exact_forward_prefix() {
-    use triergon_mpegts::PacketFormat;
-    use triergon_playback::Format;
-    use triergon_raw_video::{
-        PlaybackInput, PlaybackInputKind, PlaybackProbe, PlaybackProbeStep, RawVideoProbeLimits,
-    };
-    let inputs: [(Format, &[u8], u64); 4] = [
-        (
-            Format::Matroska,
-            include_bytes!("../../../playback/tests/fixtures/mkv-feed/three-tracks.mkv"),
-            4,
-        ),
-        (
-            Format::Mp4,
-            include_bytes!("../../../playback/tests/fixtures/mp4/encoded-avc-aac-front.mp4"),
-            8,
-        ),
-        (
-            Format::Ts(PacketFormat::Ts188),
-            include_bytes!("../../../playback/tests/fixtures/ts/ts188-basic.ts"),
-            389,
-        ),
-        (
-            Format::Ts(PacketFormat::M2ts192),
-            include_bytes!("../../../playback/tests/fixtures/ts/m2ts192-opaque-prefix.m2ts"),
-            389,
-        ),
-    ];
-    for (format, bytes, probe_end) in inputs {
-        for (quantum, work) in [(1, 1), (13, 19), (4096, 4096)] {
-            let pool = Budget::new(1 << 20).unwrap();
-            let cursor = Rc::new(RefCell::new(0));
-            let counts = Rc::new(RefCell::new(Calls::default()));
-            let source = Sequential {
-                bytes: ByteSource::new(
-                    SOURCE,
-                    Bytes::copy_from_slice(&pool, bytes).unwrap(),
-                    quantum,
-                )
-                .unwrap(),
-                cursor: cursor.clone(),
-                reads: Rc::new(RefCell::new(Vec::new())),
-                counts: counts.clone(),
-            };
-            let mut probe = PlaybackProbe::new(
-                &pool,
-                SOURCE,
-                SourceCapabilities {
-                    length: None,
-                    random_access: false,
-                },
-                4096,
-                source,
-                RawVideoProbeLimits::default(),
-            )
-            .unwrap();
-            let detected = (0..20_000).find_map(|_| {
-                match probe.advance(&mut WorkBudget::new(work), &OFF).unwrap() {
-                    PlaybackProbeStep::Detected(kind) => Some(kind),
-                    PlaybackProbeStep::NeedInput(_) | PlaybackProbeStep::Yield => None,
-                }
-            });
-            assert_eq!(detected, Some(PlaybackInputKind::Container(format)));
-            assert_eq!(*cursor.borrow(), probe_end);
-            let PlaybackInput::Container(mut selected) =
-                probe.finish(RawAnnexBLimits::default()).unwrap()
-            else {
-                panic!("container probe did not produce an opener input");
-            };
-            assert_eq!(selected.format, format);
-            assert_eq!(selected.input.position(), 0);
-            drop(probe);
-
-            let mut compared = 0;
-            for _ in 0..100_000 {
-                let mut work = WorkBudget::new(work);
-                match selected.input.read_span(4096, &mut work, &OFF).unwrap() {
-                    Step::Ready(span) => {
-                        let end = compared + span.len();
-                        assert_eq!(span.as_ref(), &bytes[compared..end]);
-                        compared = end;
-                    }
-                    Step::NeedInput(request) => {
-                        let reply = selected.source.poll(&request, &mut work, &OFF).unwrap();
-                        reply.provide_to(&mut selected.input).unwrap();
-                    }
-                    Step::Yield => {}
-                    Step::End(at) => {
-                        assert_eq!(at.offset, bytes.len() as u64);
-                        break;
-                    }
-                }
-            }
-            assert_eq!(compared, bytes.len());
-            assert_eq!(*cursor.borrow(), bytes.len() as u64);
-            assert_eq!(counts.borrow().ends, 1);
-            drop(selected);
-            assert_eq!((counts.borrow().abort, counts.borrow().close), (1, 1));
-            assert_eq!(pool.used(), Budget::control_storage_bytes());
-        }
-    }
-}
-
-#[test]
-fn playback_probe_hands_off_raw_video_and_preserves_already_observed_eof() {
-    use triergon_raw_video::{
-        PlaybackInput, PlaybackInputKind, PlaybackProbe, PlaybackProbeStep, RawVideoProbeLimits,
-    };
-    let short = include_bytes!("../../../playback/tests/fixtures/raw-video/avc-short.h264");
-    for (codec, bytes, eof_at_selection, expected_packets) in [
-        (Codec::Avc, short.as_slice(), true, 1),
-        (RAW_FIXTURES[0].0, RAW_FIXTURES[0].1, false, 12),
-        (RAW_FIXTURES[2].0, RAW_FIXTURES[2].1, false, 12),
-    ] {
-        let pool = Budget::new(1 << 20).unwrap();
-        let cursor = Rc::new(RefCell::new(0));
-        let counts = Rc::new(RefCell::new(Calls::default()));
-        let source = Sequential {
-            bytes: ByteSource::new(SOURCE, Bytes::copy_from_slice(&pool, bytes).unwrap(), 4096)
-                .unwrap(),
-            cursor: cursor.clone(),
-            reads: Rc::new(RefCell::new(Vec::new())),
-            counts: counts.clone(),
-        };
-        let mut probe = PlaybackProbe::new(
-            &pool,
-            SOURCE,
-            SourceCapabilities {
-                length: None,
-                random_access: false,
-            },
-            4096,
-            source,
-            RawVideoProbeLimits::default(),
-        )
-        .unwrap();
-        let detected =
-            (0..50_000).find_map(
-                |_| match probe.advance(&mut WorkBudget::new(1), &OFF).unwrap() {
-                    PlaybackProbeStep::Detected(kind) => Some(kind),
-                    PlaybackProbeStep::NeedInput(_) | PlaybackProbeStep::Yield => None,
-                },
-            );
-        assert_eq!(detected, Some(PlaybackInputKind::RawVideo(codec)));
-        assert_eq!(counts.borrow().ends, usize::from(eof_at_selection));
-        let PlaybackInput::RawVideo {
-            codec: selected,
-            mut source,
-        } = probe.finish(RawAnnexBLimits::default()).unwrap()
-        else {
-            panic!("raw source was not opened");
-        };
-        assert_eq!(selected, codec);
-        drop(probe);
-        let mut compared = 0;
-        let mut count = 0;
-        for _ in 0..100_000 {
-            match source.poll(&mut WorkBudget::new(31), &OFF).unwrap() {
-                Step::Ready(unit) => {
-                    assert_eq!(unit.range.start as usize, compared);
-                    let end = unit.range.end as usize;
-                    assert!(
-                        unit.segments()
-                            .flatten()
-                            .copied()
-                            .eq(bytes[compared..end].iter().copied())
-                    );
-                    compared = end;
-                    count += 1;
-                }
-                Step::End(at) => {
-                    assert_eq!(at.offset, bytes.len() as u64);
-                    break;
-                }
-                Step::NeedInput(_) | Step::Yield => {}
-            }
-        }
-        assert_eq!(compared, bytes.len());
-        assert_eq!(count, expected_packets);
-        assert_eq!(counts.borrow().ends, 1);
-        drop(source);
-        assert_eq!((counts.borrow().abort, counts.borrow().close), (1, 1));
-        assert_eq!(pool.used(), Budget::control_storage_bytes());
-    }
-}
-
-#[test]
-fn playback_probe_rejects_conflicting_transport_signatures() {
-    use triergon_raw_video::{PlaybackProbe, PlaybackProbeStep, RawVideoProbeLimits};
-    let mut bytes = [0; 389];
-    for at in [0, 188, 376, 4, 196, 388] {
-        bytes[at] = 0x47;
-    }
-    let pool = Budget::new(1 << 20).unwrap();
-    let source =
-        ByteSource::new(SOURCE, Bytes::copy_from_slice(&pool, &bytes).unwrap(), 17).unwrap();
-    let mut probe = PlaybackProbe::new(
-        &pool,
-        SOURCE,
-        SourceCapabilities {
-            length: None,
-            random_access: false,
-        },
-        64,
-        source,
-        RawVideoProbeLimits::default(),
-    )
-    .unwrap();
-    let err = (0..1000).find_map(|_| match probe.advance(&mut WorkBudget::new(43), &OFF) {
-        Err(error) => Some(error),
-        Ok(PlaybackProbeStep::NeedInput(_) | PlaybackProbeStep::Yield) => None,
-        other => panic!("unexpected ambiguous probe outcome {other:?}"),
-    });
-    assert_eq!(err, Some(Error::Invalid("ambiguous transport signature")));
-    assert!(matches!(
-        probe.advance(&mut WorkBudget::new(43), &OFF),
-        Err(Error::Closed)
-    ));
-}
-
 fn open_raw_feed(
     pool: &Budget,
     codec: Codec,
@@ -812,7 +593,7 @@ fn open_raw_feed(
 }
 
 #[test]
-fn raw_feed_delivers_annex_b_and_configuration_with_the_unstamped_queue_value() {
+fn raw_feed_delivers_annex_b_and_configuration_without_an_unassigned_timestamp() {
     use triergon_raw_video::RawFeedClock;
     for (codec, bytes) in RAW_FIXTURES {
         let pool = Budget::new(1 << 20).unwrap();
@@ -833,9 +614,12 @@ fn raw_feed_delivers_annex_b_and_configuration_with_the_unstamped_queue_value() 
                             .copied()
                             .eq(bytes[start..offset as usize].iter().copied())
                     );
-                    assert_eq!(packet.configuration_revision, Some(1));
+                    assert_eq!(
+                        packet.configuration.as_ref().map(|active| active.revision),
+                        Some(1)
+                    );
                     assert_eq!(packet.configuration_changed, count == 0);
-                    let config = packet.configuration.as_ref().unwrap();
+                    let config = &packet.configuration.as_ref().unwrap().value;
                     assert_eq!(config.codec, codec);
                     let expected_hevc =
                         (codec == Codec::Hevc).then_some(triergon_raw_video::HevcVuiTiming {
@@ -844,9 +628,13 @@ fn raw_feed_delivers_annex_b_and_configuration_with_the_unstamped_queue_value() 
                             poc_proportional_to_timing_flag: false,
                             num_ticks_poc_diff_one_minus1: None,
                         });
-                    assert_eq!(config.hevc_timing().unwrap(), expected_hevc);
+                    let hevc = match config.timing().unwrap() {
+                        Some(RawVideoTiming::Hevc(value)) => Some(value),
+                        _ => None,
+                    };
+                    assert_eq!(hevc, expected_hevc);
                     assert_eq!(packet.submission_time, None);
-                    assert_eq!(packet.queue_timestamp_ns(), 0);
+                    assert_eq!(packet.submission_timestamp_ns(), None);
                     count += 1;
                 }
                 Step::End(at) => {
@@ -893,13 +681,16 @@ fn raw_feed_fixed_submission_clock_and_reconfiguration_are_independent() {
                     Some(Time::new(seen * 1001, 24000).unwrap())
                 );
                 assert_eq!(
-                    i128::from(packet.queue_timestamp_ns()),
+                    i128::from(packet.submission_timestamp_ns().unwrap()),
                     (seen * 1001 * 1_000_000_000 + 12000) / 24000
                 );
                 let revision = if seen < 12 { 1 } else { 2 };
-                assert_eq!(packet.configuration_revision, Some(revision));
+                assert_eq!(
+                    packet.configuration.as_ref().map(|active| active.revision),
+                    Some(revision)
+                );
                 assert_eq!(packet.configuration_changed, seen == 0 || seen == 12);
-                let config = packet.configuration.as_ref().unwrap();
+                let config = &packet.configuration.as_ref().unwrap().value;
                 assert_eq!(
                     (config.width, config.height),
                     if seen < 12 { (64, 64) } else { (80, 48) }
@@ -914,7 +705,10 @@ fn raw_feed_fixed_submission_clock_and_reconfiguration_are_independent() {
                 seen_prefix = true;
                 assert_eq!(packet.submission_time, None);
                 assert!(!packet.configuration_changed);
-                assert_eq!(packet.configuration_revision, Some(2));
+                assert_eq!(
+                    packet.configuration.as_ref().map(|active| active.revision),
+                    Some(2)
+                );
                 assert!(packet.unit.segments().flatten().copied().eq(trailing_aud));
             }
             Step::End(at) => {
@@ -927,8 +721,10 @@ fn raw_feed_fixed_submission_clock_and_reconfiguration_are_independent() {
     assert_eq!(seen, 14);
     assert!(seen_prefix);
     let first_packet = first_packet.unwrap();
-    assert_eq!(first_packet.configuration.unwrap().width, 64);
-    assert_eq!(first_packet.configuration_revision, Some(1));
+    let active = first_packet.configuration.unwrap();
+    assert_eq!(active.value.width, 64);
+    assert_eq!(active.revision, 1);
+    drop(active);
     drop(feed);
     drop(first_packet.unit);
     assert_eq!(pool.used(), Budget::control_storage_bytes());

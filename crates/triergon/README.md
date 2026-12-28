@@ -12,10 +12,10 @@ reader feature:
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-use triergon::{Budget, PacketInfo, open_blocking};
+use triergon::{Budget, PacketInfo, open_seekable};
 
 let pool = Budget::new(64 << 20)?;
-let mut source = open_blocking(std::fs::File::open("movie.mkv")?, &pool)?;
+let mut source = open_seekable(std::fs::File::open("movie.mkv")?, &pool)?;
 while let Some(packet) = source.next_packet()? {
     let (track, pts, bytes) = (packet.track(), packet.pts(), packet.payload().len());
     # let _ = (track, pts, bytes);
@@ -29,67 +29,111 @@ opening events, `source.reader().track_count()` can be zero. ISO BMFF publishes
 its tracks with `ReaderEvent::Movie`. `next_event` lets you inspect the opening
 events before pulling packets.
 
-Use `triergon::access::AccessUnits` with `framing` or `codecs` when you have
-track metadata and packets from a container reader.
-
-To decode and render as well, with `playback,codecs,render`, open the source with
-`playback::probe::Probe` and
-read outputs from a `playback::Player`. Look up the packet's track with
-`Engine::track`, load the audio and video sessions with the matching decoders,
-and step `AccessUnits::for_track` once per selected track to obtain its framer.
-For indexed MP4, finish `PreparedMp4::identify_tracks` before selecting tracks
-or creating framers so their codec identities and sample descriptions are available.
-Use `run_build` to drive a framing job to its next output with a fresh work
-budget each time it yields.
+With `codecs`, `MediaDecoder` turns the opened source into pictures and PCM. It
+decodes the first video and the first audio track that have a software decoder
+and returns `None` once the source has ended and both decoders are drained:
 
 ```rust,no_run
-# #[cfg(all(feature = "playback", feature = "codecs", feature = "render"))]
-# fn play_one(
-#     track: &dyn triergon::TrackInfo, packet: &impl triergon::PacketInfo,
-#     units: &mut triergon::access::AccessUnits,
-#     cancel: &std::sync::atomic::AtomicBool, video: &mut triergon::session::VideoSession,
-#     audio: &mut triergon::session::AudioSession, pcm: &mut triergon::session::PcmBlock,
-#     renderer: &mut triergon::render::ass::Renderer, script: &mut triergon::render::ass::Script,
-#     time_ms: i64,
-# ) -> Result<(), Box<dyn std::error::Error>> {
-use triergon::{Error, MediaKind, run_build};
+# #[cfg(all(feature = "matroska", feature = "codecs"))]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use triergon::{Budget, MediaDecoder, Output, open_seekable};
 
-let mut job = units.packet(packet)?;
-let unit = run_build(|work| job.step(work, cancel))?
-    .ok_or(Error::Invalid("missing access unit"))?;
-match track.kind() {
-    MediaKind::Video => { video.feed_packet(&unit)?; while video.step(None) {} }
-    MediaKind::Audio => { audio.feed_packet(&unit)?; audio.pull(None, 0, pcm); }
-    _ => {}
+let pool = Budget::new(128 << 20)?;
+let source = open_seekable(std::fs::File::open("movie.mkv")?, &pool)?;
+let mut media = MediaDecoder::new(source, &pool);
+while let Some(output) = media.next_output()? {
+    match output {
+        // RGBA rows of the session's canvas, with the picture's PTS in nanoseconds.
+        Output::Picture(picture) => { let _ = (&picture.rgba, picture.pts); }
+        // Interleaved stereo s16 at `block.sample_rate`.
+        Output::Pcm(block) => { let _ = (&block.samples, block.pts); }
+    }
 }
-let images = renderer.render(script, time_ms)?.images;
-# let _ = images;
+# Ok(())
+# }
+# #[cfg(not(all(feature = "matroska", feature = "codecs")))]
+# fn main() {}
+```
+
+`MediaDecoder::with_sessions` takes a `session::VideoSession` and
+`session::AudioSession` you configured, for another canvas size or queue limits.
+`seek` moves the source and restarts both decoders at the landing point.
+Outputs are not paced. To follow a clock or choose tracks, drive the parts
+yourself: a `TrackFeed` binds one track to the session that decodes it. It loads
+the track's software decoder into the session, frames each of the track's
+packets as that decoder takes it, and queues the result. A packet of another
+track is left alone, and a video feed cannot be handed an audio session.
+
+```rust,no_run
+# #[cfg(all(feature = "matroska", feature = "codecs"))]
+# fn play(pool: &triergon::Budget, file: std::fs::File) -> triergon::Result<()> {
+use triergon::session::{QueueLimits, VideoSession};
+use triergon::{TrackFeed, open_seekable};
+
+let mut source = open_seekable(file, pool)?;
+let mut video = VideoSession::new(QueueLimits::VIDEO);
+// The track list of a file is complete once its first packet arrives.
+let mut packet = source.next_packet()?;
+let mut feed = TrackFeed::first_video(pool, source.reader(), &mut video)?;
+while let Some(current) = packet {
+    if let Some(feed) = &mut feed && feed.feed(&current, &mut video)? {
+        // `step(clock)` publishes the picture due at `clock`; `None` takes each as decoded.
+        while video.step(None) {}
+    }
+    packet = source.next_packet()?;
+}
+video.finish();
 # Ok(())
 # }
 ```
 
-The [play example](examples/play/main.rs) uses `open_blocking` to read a Matroska file.
-It shows track selection,
-decoder configuration, draining both sessions at EOF, and rendering an ASS
-script at a requested time. From the workspace root:
+An `AudioSession` takes a feed the same way and hands out PCM with
+`pull(clock, lead_ns, &mut block)`. After `finish`, keep calling `step` and `pull`
+until each session leaves `SessionState::Running`. With `render`,
+`render::ass::Renderer::render` draws a script at a time on the same pool.
+
+A feed runs each framing job to its end. To bound or cancel that work, or to
+frame packets for a decoder of your own, drive
+`triergon::framing::compat::nal::access::AccessUnits`
+(`framing` or `codecs`) yourself: `AccessUnits::for_track` reads the track's
+configuration record, `packet` frames one packet, and `framing::run_build` supplies a
+fresh work budget whenever a job yields. For AAC it supplies ADTS to
+`session::audio_decoder` or `session::audio_decoder_in`; a configured
+`session::TrackDecoder` for raw AAC-LC takes the original container packets.
+
+`open` or `open_seekable`, the `AnyReader` behind them and the sessions are the
+path to start with. The `playback` feature adds a second, advanced stack with its
+own source model for what that path does not do: segment feeds, progressive
+transport, raw Annex B video and packet delivery on a player's schedule. See
+[triergon-playback](../playback/README.md).
+
+The [play example](examples/play/main.rs) decodes a Matroska file this way,
+drains both sessions at the end and renders an ASS script at a requested time.
+From the workspace root:
 
 ```sh
-cargo run -p triergon --features playback,codecs,render --example play -- \
+cargo run -p triergon --features codecs,render --example play -- \
   crates/playback/tests/fixtures/mkv-feed/three-tracks.mkv \
   harness/fixtures/ass-render/decorations-orientation.ass 500
 ```
 
 For caller-driven input, use `AnyReader::open` with the source prefix and
 capabilities, or `AnyReader::of` with a format already selected by `probe`.
-Supply the ranges requested by `ContainerReader::step`. After
+Use `source::InputReceiver` to answer the ranges requested by `ContainerReader::step`. After
 `reader.request_seek(SeekRequest { track, target, policy })`, the reader delivers
 `Event::Seek(SeekReceipt)` before the next packet.
 
-`open_blocking(source, &pool)` does the probing and input handling for a
+Wrap the reader in `source::SourceReader` to poll a non-blocking `source::Source`
+within the same work budget. Its `NeedInput` step means the source has no reply
+yet. Use `source::ByteSource` to serve ranges from existing pooled bytes.
+
+`open_seekable(source, &pool)` does the probing and input handling for a
 `std::io::Read + Seek` source and returns a `Blocking` driver with `next_event`,
 `next_packet` and `seek`. `reader()` gives access to tracks and format-specific
 metadata. `into_inner()` returns the source at its current read position.
-`open_sequential` supports pipes without random access or a known length. Its
+Use `next_packet_or_cancel` and `seek_or_cancel` to check a cancellation flag
+between blocking calls.
+`open` supports pipes without random access or a known length. Its
 `Replayed` source serves the unread prefix before the rest of the pipe. Calling
 `Replayed::into_inner()` yields the pipe at its current position and discards the
 unread prefix. Both adapters stop
@@ -101,10 +145,16 @@ After the first 4 KiB of an elementary stream, the seekable adapter uses the rep
 file length to size its next read. It follows the bytes available through EOF or the
 probe limit if the file length changes, then rewinds the source. Before reading a pipe, the
 sequential adapter reserves room for the largest replay the pool can admit, up to 64 KiB
-with elementary readers or 389 bytes without them. A caller holding that room
-can release it and retry the same pipe. Fixed signatures allocate only the bytes
+with elementary readers, 580 bytes with MPEG-TS and no elementary readers, or 389 bytes
+otherwise. A caller holding that room can release it and retry the same pipe.
+Fixed signatures allocate only the bytes
 consumed. Longer elementary probes use one buffer. The sequential adapter
 releases its retained capacity after replaying the last byte.
+
+`Blocking::next_event` and `next_packet` may return `Error::Backpressure` when
+the pool has too little free space. Drop retained packets that share the pool
+and retry after space becomes available. The pool also counts the reader's own
+working set, which may require opening the reader with a larger pool.
 
 The [facade probe comparison](../../harness/features/facade-probe/contract.json)
 checks prefix verdicts and the format selected by both adapters. For admitted inputs the
@@ -112,6 +162,15 @@ comparison checks every supplied byte through EOF after a rewind or sequential r
 and for ISO BMFF on a sequential source it reads the movie: the tracks, every packet's
 track, size, times and bytes, and how the read ended, against FFmpeg's MOV demuxer on
 the same pipe.
+
+### Audio concealment
+
+`session::TrackDecoder::decode` fills the presented PCM and returns
+`codec::Decoded` for the packet. Inspect `decoded.concealment` before using
+the samples. A player can play the output and log conditions such as missing
+coded data. A caller that requires verified checksums can reject output
+flagged as failed or unverified. A clocked `session::AudioSession` combines
+reports from the contributing packets in `session::PcmBlock::concealment`.
 
 ## Features and lower-level crates
 
@@ -126,7 +185,7 @@ the same pipe.
 | `subtitles` | no | `triergon::subtitles` ([triergon-subtitles](../subtitles/README.md)) | not a reader |
 | `playback` | no | `playback` ([engine and player](../playback/README.md)), `hls` ([segments and progressive feeds](../hls/README.md)), `raw_video` ([Annex B feeds and probing](../raw-video/README.md)), `bridge` ([decoder access units](../bridge/README.md)). Also enables `framing`. | independent |
 | `session` | no | `session` ([decode queues](../session/README.md)), `codec` ([decoder traits](../codec/README.md)) and `codec::pixel` ([picture and colour types](../pixel/README.md)) | independent |
-| `codecs` | no | Enables `session` and adds the built-in decoders under `codec` | independent |
+| `codecs` | no | Enables `session` and `framing`, and adds the built-in decoders under `codec`, `MediaDecoder` and `TrackFeed` | independent |
 | `render` | no | `render::ass` ([scripts and images](../ass/README.md)), `render::font` ([font faces](../font/README.md)), `render::shape` ([shaping](../shape/README.md)), `render::raster` ([rasterising](../raster/README.md)) | independent |
 
 The decoder crates can also be selected individually.
@@ -154,6 +213,8 @@ The meaning of each type is documented in
 
 - **Probing.** `probe(prefix)` answers `Probed::Format(SourceFormat::…)`,
   `Probed::Need(n)` (wait for at least `n` bytes) or `Probed::Unrecognised`.
+  `SourceFormat` accepts the core container kind and, with their corresponding
+  features, the playback format and elementary stream kind through `From`.
   `Matroska` is an EBML header (`1A 45 DF A3`, four bytes); `Isobmff` a first box whose
   type, bytes 4–8, is `ftyp`, `styp`, `moov`, `moof`, `mdat`, `free`, `skip`, `sidx` or
   `wide`; `Ogg` an `OggS` page with its version byte (five bytes); `Ts` sync bytes `0x47`
@@ -167,13 +228,18 @@ The meaning of each type is documented in
   stream that ends before its third sync byte is selected by the first two (one packet
   and all or part of a second). The openers and `AnyReader::open` with a prefix of the
   source's known length decide the same way at the end of the input.
+  With the `mpegts` feature, the facade also checks the first 580 bytes for a
+  displaced transport grid after the aligned and elementary signatures. The
+  first packet must begin within one packet width. The grid needs three sync
+  bytes, or two if the source ends before the third. The openers hand the
+  reader the entire source, including any bytes before that packet.
 - **Opening.** MPEG-TS opens through `AnyReader::MpegTs` with its `mpegts`
   feature. Its default program selection requires a single PAT media program;
-  use `mpegts::ReaderLimits` for an explicit selection. An unrecognised source (`source
+  use `mpegts::ReaderConfig` for an explicit selection. An unrecognised source (`source
   format not recognised`) and a format without its feature (`reader feature not
   enabled`) are `Error::Unsupported`.
 - **ISO BMFF from a sequential source.** With random access the ISO BMFF reader reads
-  the movie index where it lies. Without it, a pipe through `open_sequential`
+  the movie index where it lies. Without it, a pipe through `open`
   included, the reader only moves forward: `moov` must precede the first `mdat`, each
   later `moof` is indexed as it arrives, and nothing is kept for the length of the
   source. An `mdat` before `moov` fails with `Error::Unsupported("progressive MP4
@@ -182,7 +248,7 @@ The meaning of each type is documented in
   random access")`. See [the reader's limits](../isobmff/README.md#container-reader).
 - **Defaults.** `open` builds each reader with its default limits
   (`triergon_matroska::Limits`, `triergon_isobmff::ReaderLimits`,
-  `triergon_mpegts::ReaderLimits`) and asks for at most
+  `triergon_mpegts::ReaderConfig`) and asks for at most
   64 KiB per `NeedInput`. For other limits or windows, construct
   `matroska::Reader` or `isobmff::Reader` directly and wrap it as
   `AnyReader::Matroska` or `AnyReader::Isobmff`.
@@ -201,8 +267,8 @@ The meaning of each type is documented in
   never becomes a neutral packet. See the MPEG-TS README for admitted carriages.
 - **Seeking.** `Blocking::seek` returns the receipt before packet delivery resumes.
   Decode from `receipt.landing` and present from `receipt.discard_until`. Flush
-  the sessions and rebuild track framers before feeding packets from the landing
-  point. Use `Blocking::begin_seek` to read the format events and `Event::Seek`
+  the sessions and call `AccessUnits::reset` on the track framers before feeding
+  packets from the landing point. Use `Blocking::begin_seek` to read the format events and `Event::Seek`
   yourself with `next_event`. For Matroska the
   `TrackId` is the TrackNumber, the target is floored to nanoseconds, and only
   video tracks can be seek targets. For ISO BMFF the `TrackId` is the `track_ID`, the
@@ -222,7 +288,19 @@ restarts and sticky failures through `AnyReader`
 MPEG-TS access units and transport events through `AnyOther::MpegTs`
 ([facade-mpegts](../../harness/features/facade-mpegts/contract.json),
 [facade-mpegts-controls](../../harness/features/facade-mpegts-controls/contract.json)),
-seeking ([facade-seek](../../harness/features/facade-seek/contract.json)), and the play
-example's decoded pictures, PCM and rendered subtitle images
-([play corpus](../../harness/codecs/play-manifest.json)). The gates are in
-[docs/quality.md](../../docs/quality.md).
+and seeking ([facade-seek](../../harness/features/facade-seek/contract.json)).
+The [play corpus](../../harness/codecs/play-manifest.json) compares decoded
+pictures and PCM through the playback engine for Matroska and MP4 and through
+the facade's source access-unit reader for MPEG-TS. It also compares rendered
+subtitle images for an authored ASS script.
+The play example's [integration test](tests/play.rs) compares its eight 640×360
+RGBA pictures and presentation timestamps against the media reference. It
+compares stereo s16 PCM at 48 kHz within one LSB, starting at time zero on
+the Matroska source clock. It compares subtitle image order, kind, position,
+extent, colour and every alpha row at 500 and 1,000 ms using only the script's
+embedded font.
+
+With the two reference workers built, set `TRIERGON_PLAY_MEDIA_REFERENCE` and
+`TRIERGON_PLAY_SUBTITLE_REFERENCE` to their executable paths and run
+`cargo test -p triergon --test play -- --include-ignored`.
+The gates are in [docs/quality.md](../../docs/quality.md).

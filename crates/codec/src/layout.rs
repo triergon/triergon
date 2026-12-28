@@ -7,155 +7,99 @@
 //! order. An AAC program configuration without a recognized layout keeps its element
 //! order.
 
-/// A loudspeaker position. Its discriminant is the position in the channel mask.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u8)]
-pub enum Speaker {
-    /// Front left (`FL`).
-    FrontLeft = 0,
-    /// Front right (`FR`).
-    FrontRight = 1,
-    /// Front centre (`FC`).
-    FrontCenter = 2,
-    /// Low-frequency effects (`LFE`).
-    LowFrequency = 3,
-    /// Back left (`BL`).
-    BackLeft = 4,
-    /// Back right (`BR`).
-    BackRight = 5,
-    /// Front left of centre (`FLC`).
-    FrontLeftOfCenter = 6,
-    /// Front right of centre (`FRC`).
-    FrontRightOfCenter = 7,
-    /// Back centre (`BC`).
-    BackCenter = 8,
-    /// Side left (`SL`).
-    SideLeft = 9,
-    /// Side right (`SR`).
-    SideRight = 10,
-    /// Top centre, above the listener (`TC`).
-    TopCenter = 11,
-    /// Top front left (`TFL`).
-    TopFrontLeft = 12,
-    /// Top front centre (`TFC`).
-    TopFrontCenter = 13,
-    /// Top front right (`TFR`).
-    TopFrontRight = 14,
-    /// Top back left (`TBL`).
-    TopBackLeft = 15,
-    /// Top back centre (`TBC`).
-    TopBackCenter = 16,
-    /// Top back right (`TBR`).
-    TopBackRight = 17,
-    /// Wide left, between front left and side left (`WL`).
-    WideLeft = 31,
-    /// Wide right, between front right and side right (`WR`).
-    WideRight = 32,
-    /// Surround direct left (`SDL`).
-    SurroundDirectLeft = 33,
-    /// Surround direct right (`SDR`).
-    SurroundDirectRight = 34,
-    /// Second low-frequency effects (`LFE2`).
-    LowFrequency2 = 35,
-    /// Top side left (`TSL`).
-    TopSideLeft = 36,
-    /// Top side right (`TSR`).
-    TopSideRight = 37,
-    /// Bottom front centre (`BFC`).
-    BottomFrontCenter = 38,
-    /// Bottom front left (`BFL`).
-    BottomFrontLeft = 39,
-    /// Bottom front right (`BFR`).
-    BottomFrontRight = 40,
+macro_rules! speakers {
+    ($($(#[$doc:meta])* $name:ident = $bit:literal => $label:literal),+ $(,)?) => {
+        /// A loudspeaker position. Its discriminant is the position in the channel mask.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[repr(u8)]
+        pub enum Speaker {
+            $($(#[$doc])* $name = $bit),+
+        }
+
+        impl Speaker {
+            /// Short speaker label in comparison traces, such as `FL` or `FR`.
+            #[cfg(feature = "reference-trace")]
+            pub fn name(self) -> &'static str {
+                self.abbreviation()
+            }
+
+            fn abbreviation(self) -> &'static str {
+                match self {
+                    $(Self::$name => $label),+
+                }
+            }
+
+            /// The speaker for WAVEFORMATEXTENSIBLE mask bit `bit`, including extended positions.
+            pub fn from_bit(bit: u8) -> Option<Speaker> {
+                const ALL: [Speaker; 28] = [$(Speaker::$name),+];
+                ALL.into_iter().find(|speaker| *speaker as u8 == bit)
+            }
+
+            /// The WAVEFORMATEXTENSIBLE mask bit or its extension for this position.
+            pub fn mask(self) -> u64 {
+                1u64 << (self as u8)
+            }
+        }
+    };
 }
 
-impl Speaker {
-    /// Short speaker label in comparison traces, such as `FL` or `FR`.
-    #[cfg(feature = "reference-trace")]
-    pub fn name(self) -> &'static str {
-        self.abbreviation()
-    }
-
-    fn abbreviation(self) -> &'static str {
-        use Speaker::{
-            BackCenter, BackLeft, BackRight, BottomFrontCenter, BottomFrontLeft, BottomFrontRight,
-            FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight, FrontRightOfCenter,
-            LowFrequency, LowFrequency2, SideLeft, SideRight, SurroundDirectLeft,
-            SurroundDirectRight, TopBackCenter, TopBackLeft, TopBackRight, TopCenter,
-            TopFrontCenter, TopFrontLeft, TopFrontRight, TopSideLeft, TopSideRight, WideLeft,
-            WideRight,
-        };
-        match self {
-            FrontLeft => "FL",
-            FrontRight => "FR",
-            FrontCenter => "FC",
-            LowFrequency => "LFE",
-            BackLeft => "BL",
-            BackRight => "BR",
-            FrontLeftOfCenter => "FLC",
-            FrontRightOfCenter => "FRC",
-            BackCenter => "BC",
-            SideLeft => "SL",
-            SideRight => "SR",
-            TopCenter => "TC",
-            TopFrontLeft => "TFL",
-            TopFrontCenter => "TFC",
-            TopFrontRight => "TFR",
-            TopBackLeft => "TBL",
-            TopBackCenter => "TBC",
-            TopBackRight => "TBR",
-            WideLeft => "WL",
-            WideRight => "WR",
-            SurroundDirectLeft => "SDL",
-            SurroundDirectRight => "SDR",
-            LowFrequency2 => "LFE2",
-            TopSideLeft => "TSL",
-            TopSideRight => "TSR",
-            BottomFrontCenter => "BFC",
-            BottomFrontLeft => "BFL",
-            BottomFrontRight => "BFR",
-        }
-    }
-
-    /// The speaker for WAVEFORMATEXTENSIBLE mask bit `bit`, including extended positions.
-    pub fn from_bit(bit: u8) -> Option<Speaker> {
-        const ALL: [Speaker; 28] = [
-            Speaker::FrontLeft,
-            Speaker::FrontRight,
-            Speaker::FrontCenter,
-            Speaker::LowFrequency,
-            Speaker::BackLeft,
-            Speaker::BackRight,
-            Speaker::FrontLeftOfCenter,
-            Speaker::FrontRightOfCenter,
-            Speaker::BackCenter,
-            Speaker::SideLeft,
-            Speaker::SideRight,
-            Speaker::TopCenter,
-            Speaker::TopFrontLeft,
-            Speaker::TopFrontCenter,
-            Speaker::TopFrontRight,
-            Speaker::TopBackLeft,
-            Speaker::TopBackCenter,
-            Speaker::TopBackRight,
-            Speaker::WideLeft,
-            Speaker::WideRight,
-            Speaker::SurroundDirectLeft,
-            Speaker::SurroundDirectRight,
-            Speaker::LowFrequency2,
-            Speaker::TopSideLeft,
-            Speaker::TopSideRight,
-            Speaker::BottomFrontCenter,
-            Speaker::BottomFrontLeft,
-            Speaker::BottomFrontRight,
-        ];
-        ALL.into_iter().find(|speaker| *speaker as u8 == bit)
-    }
-
-    /// The WAVEFORMATEXTENSIBLE mask bit or its extension for this position.
-    pub fn mask(self) -> u64 {
-        1u64 << (self as u8)
-    }
+speakers! {
+    /// Front left (`FL`).
+    FrontLeft = 0 => "FL",
+    /// Front right (`FR`).
+    FrontRight = 1 => "FR",
+    /// Front centre (`FC`).
+    FrontCenter = 2 => "FC",
+    /// Low-frequency effects (`LFE`).
+    LowFrequency = 3 => "LFE",
+    /// Back left (`BL`).
+    BackLeft = 4 => "BL",
+    /// Back right (`BR`).
+    BackRight = 5 => "BR",
+    /// Front left of centre (`FLC`).
+    FrontLeftOfCenter = 6 => "FLC",
+    /// Front right of centre (`FRC`).
+    FrontRightOfCenter = 7 => "FRC",
+    /// Back centre (`BC`).
+    BackCenter = 8 => "BC",
+    /// Side left (`SL`).
+    SideLeft = 9 => "SL",
+    /// Side right (`SR`).
+    SideRight = 10 => "SR",
+    /// Top centre, above the listener (`TC`).
+    TopCenter = 11 => "TC",
+    /// Top front left (`TFL`).
+    TopFrontLeft = 12 => "TFL",
+    /// Top front centre (`TFC`).
+    TopFrontCenter = 13 => "TFC",
+    /// Top front right (`TFR`).
+    TopFrontRight = 14 => "TFR",
+    /// Top back left (`TBL`).
+    TopBackLeft = 15 => "TBL",
+    /// Top back centre (`TBC`).
+    TopBackCenter = 16 => "TBC",
+    /// Top back right (`TBR`).
+    TopBackRight = 17 => "TBR",
+    /// Wide left, between front left and side left (`WL`).
+    WideLeft = 31 => "WL",
+    /// Wide right, between front right and side right (`WR`).
+    WideRight = 32 => "WR",
+    /// Surround direct left (`SDL`).
+    SurroundDirectLeft = 33 => "SDL",
+    /// Surround direct right (`SDR`).
+    SurroundDirectRight = 34 => "SDR",
+    /// Second low-frequency effects (`LFE2`).
+    LowFrequency2 = 35 => "LFE2",
+    /// Top side left (`TSL`).
+    TopSideLeft = 36 => "TSL",
+    /// Top side right (`TSR`).
+    TopSideRight = 37 => "TSR",
+    /// Bottom front centre (`BFC`).
+    BottomFrontCenter = 38 => "BFC",
+    /// Bottom front left (`BFL`).
+    BottomFrontLeft = 39 => "BFL",
+    /// Bottom front right (`BFR`).
+    BottomFrontRight = 40 => "BFR",
 }
 
 /// Speaker position of each output plane, in plane order.
@@ -435,6 +379,24 @@ pub fn native_order(coded: &[Speaker]) -> Option<(ChannelLayout, [u8; ChannelLay
     Some((sorted, plane))
 }
 
+/// Default speaker assignments matching FFmpeg 9.0.2.
+pub mod ffmpeg {
+    use super::{ChannelLayout, STANDARD, Speaker};
+
+    /// The first standard layout with this channel count, for example stereo for
+    /// two channels. Returns `None` if no standard layout has that count.
+    pub fn default_layout(channels: usize) -> Option<ChannelLayout> {
+        let (mask, _) = STANDARD
+            .iter()
+            .find(|(mask, _)| mask.count_ones() as usize == channels)?;
+        ChannelLayout::new(
+            (0..64u8)
+                .filter(|bit| mask & (1 << bit) != 0)
+                .filter_map(Speaker::from_bit),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,23 +464,5 @@ mod tests {
             "3 channels"
         );
         assert!(native_order(&[FrontLeft, FrontLeft]).is_none());
-    }
-}
-
-/// Default speaker assignments matching FFmpeg 9.0.2.
-pub mod ffmpeg {
-    use super::{ChannelLayout, STANDARD, Speaker};
-
-    /// The first standard layout with this channel count, for example stereo for
-    /// two channels. Returns `None` if no standard layout has that count.
-    pub fn default_layout(channels: usize) -> Option<ChannelLayout> {
-        let (mask, _) = STANDARD
-            .iter()
-            .find(|(mask, _)| mask.count_ones() as usize == channels)?;
-        ChannelLayout::new(
-            (0..64u8)
-                .filter(|bit| mask & (1 << bit) != 0)
-                .filter_map(Speaker::from_bit),
-        )
     }
 }

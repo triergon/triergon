@@ -17,7 +17,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use crate::{fetch, sha256};
+use crate::{
+    fetch,
+    rust_tables::{array, rows},
+    sha256,
+};
 
 const USAGE: &str = "usage: cargo xtask fonts tables [--check]
 
@@ -73,8 +77,6 @@ const AUTOFIT_SOURCES: [(&str, &str); 7] = [
 
 /// The largest source, `pstables.h`, is under 300 KiB.
 const SOURCE_LIMIT: usize = 1 << 20;
-
-const WIDTH: usize = 100;
 
 /// The configuration macros FreeType's default `ftoption.h` defines that the
 /// auto-hinter sources test.
@@ -186,6 +188,7 @@ fn generate(pstables: &str, cffload: &str) -> Result<String, String> {
         .collect::<Result<Vec<u8>, String>>()?;
     array(
         &mut out,
+        "pub(crate)",
         "`ft_adobe_glyph_list`: the Adobe Glyph List as FreeType compresses it, a\n\
          trie of glyph-name letters ending in 16-bit Unicode values.",
         "ADOBE_GLYPH_LIST",
@@ -219,6 +222,7 @@ fn generate(pstables: &str, cffload: &str) -> Result<String, String> {
     }
     array(
         &mut out,
+        "pub(crate)",
         "The CFF standard strings (`ft_sid_names` into `ft_standard_glyph_names`):\n\
          the glyph names of SIDs 0 to 390.",
         "STANDARD_STRINGS",
@@ -261,6 +265,7 @@ fn generate(pstables: &str, cffload: &str) -> Result<String, String> {
         let constant = name.trim_start_matches("cff_").to_uppercase();
         array(
             &mut out,
+            "pub(crate)",
             &format!("`{name}`. {doc}"),
             &constant,
             "u16",
@@ -313,51 +318,6 @@ fn numbers(text: &str, declaration: &str, length: usize) -> Result<Vec<i64>, Str
         ));
     }
     Ok(values)
-}
-
-/// A static array of `items`, laid out in rows of 100 columns.
-fn array(out: &mut String, doc: &str, name: &str, ty: &str, items: impl Iterator<Item = String>) {
-    let items: Vec<String> = items.collect();
-    out.push('\n');
-    doc_comment(out, doc, "");
-    out.push_str(&format!(
-        "pub(crate) static {name}: [{ty}; {}] = [\n",
-        items.len()
-    ));
-    rows(out, &items, "    ");
-    out.push_str("];\n");
-}
-
-/// `doc` as `///` lines indented by `indent`.
-fn doc_comment(out: &mut String, doc: &str, indent: &str) {
-    for line in doc.lines() {
-        out.push_str(indent);
-        out.push_str("///");
-        if !line.is_empty() {
-            out.push(' ');
-            out.push_str(line);
-        }
-        out.push('\n');
-    }
-}
-
-/// `items`, each followed by a comma, in rows that fit 100 columns.
-fn rows(out: &mut String, items: &[String], indent: &str) {
-    let mut row = String::new();
-    for item in items {
-        if !row.is_empty() && indent.len() + row.len() + item.len() + 2 > WIDTH {
-            out.push_str(&format!("{indent}{row}\n"));
-            row.clear();
-        }
-        if !row.is_empty() {
-            row.push(' ');
-        }
-        row.push_str(item);
-        row.push(',');
-    }
-    if !row.is_empty() {
-        out.push_str(&format!("{indent}{row}\n"));
-    }
 }
 
 /// A C source with its comments removed, its conditional blocks resolved for

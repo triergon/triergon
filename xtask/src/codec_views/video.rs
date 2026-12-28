@@ -4,22 +4,19 @@ use std::fs;
 
 use std::path::Path;
 
-use crate::json::{self, Value};
+use crate::json;
 
-use super::blocks::{Cases, string};
+use super::blocks::Cases;
 
 pub(super) fn fixtures(root: &Path, id: &str, write: bool) -> Result<(), String> {
     let mut cases = Cases::new(root, id);
     let grade = json::read(&root.join("harness/codecs/correctness-manifest.json"))?;
-    let vectors = grade
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("missing correctness vectors")?;
+    let vectors = grade.list("vectors")?;
     for row in vectors {
-        let codec = string(row, "lane")?;
-        let name = string(row, "name")?;
-        let path = string(row, "path")?;
-        let pin = string(row, "sha256")?;
+        let codec = row.text("lane")?;
+        let name = row.text("name")?;
+        let path = row.text("path")?;
+        let pin = row.text("sha256")?;
         if matches!(codec, "h264" | "hevc") && path.starts_with(".research/fate-samples/") {
             add(
                 &mut cases,
@@ -33,12 +30,8 @@ pub(super) fn fixtures(root: &Path, id: &str, write: bool) -> Result<(), String>
         }
     }
     let list = json::read(&root.join("harness/codecs/workloads.json"))?;
-    for row in list
-        .get("workloads")
-        .and_then(Value::as_array)
-        .ok_or("missing workload list")?
-    {
-        if let Some(codec @ ("h264" | "hevc")) = string(row, "operation")?.strip_prefix("video-")
+    for row in list.list("workloads")? {
+        if let Some(codec @ ("h264" | "hevc")) = row.text("operation")?.strip_prefix("video-")
             && matches!(
                 id,
                 "hevc-access-units" | "picture-properties" | "video-nal-input"
@@ -47,10 +40,10 @@ pub(super) fn fixtures(root: &Path, id: &str, write: bool) -> Result<(), String>
             add(
                 &mut cases,
                 id,
-                string(row, "id")?,
+                row.text("id")?,
                 codec,
-                string(row, "path")?,
-                string(row, "sha256")?,
+                row.text("path")?,
+                row.text("sha256")?,
                 "authored-synthetic",
             );
         }

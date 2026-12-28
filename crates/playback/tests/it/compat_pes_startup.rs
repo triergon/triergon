@@ -5,6 +5,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use triergon_core::{Budget, Bytes, Error as C, InputCursor, SourceCapabilities, Time, WorkBudget};
+use triergon_playback::ProgramOptions;
+use triergon_playback::compat::DemuxEvent;
 use triergon_playback::compat::pes::startup;
 use triergon_playback::{ByteSource, Source, SourceReply};
 use triergon_playback::{SourceOwner, probe::SelectedInput, *};
@@ -43,7 +45,7 @@ impl Source for StartupSource {
     }
 }
 
-fn native_setup(
+fn finite_startup(
     quantum: usize,
     known: bool,
 ) -> (
@@ -85,8 +87,8 @@ fn native_setup(
     )
 }
 
-fn prepared_native() -> (startup::BoundInput<StartupSource>, Budget) {
-    let (mut setup, b, _, _) = native_setup(16 << 10, true);
+fn bound_finite_input() -> (startup::BoundInput<StartupSource>, Budget) {
+    let (mut setup, b, _, _) = finite_startup(16 << 10, true);
     for _ in 0..10_000 {
         if setup.advance(&mut WorkBudget::new(1), &off()).unwrap() == startup::StartupStep::Ready {
             return (setup.finish().unwrap(), b);
@@ -96,26 +98,63 @@ fn prepared_native() -> (startup::BoundInput<StartupSource>, Budget) {
 }
 
 #[test]
-fn native_m2ts_context_uses_real_complete_window_and_positive_eof_reply() {
-    let (prepared, b) = prepared_native();
+fn bound_program_refuses_reserved_pids_before_playback() {
+    use compat::pes::PidSelection;
+    use triergon_mpegts::{
+        ParseLimits, clock::SourceTimePolicy, compat::pes::RegisteredCarriage,
+        psi::DescriptorNamespace, transport::pid,
+    };
+
+    let options = ProgramOptions {
+        program: 1,
+        limits: ParseLimits::default(),
+        clock: SourceTimePolicy::Unanchored,
+        namespace: DescriptorNamespace::Unspecified,
+    };
+    for pid in [pid::PAT, pid::NULL] {
+        let (input, budget) = bound_finite_input();
+        assert!(matches!(
+            input.into_player(
+                options,
+                &[PidSelection::registered(pid, RegisteredCarriage::Avc)],
+                Selection::All,
+                PlayerPolicy::default(),
+            ),
+            Err(Error::Invalid(
+                "selected PES PID must be between 1 and 8190"
+            ))
+        ));
+        assert_eq!(budget.used(), Budget::control_storage_bytes());
+    }
+}
+
+#[test]
+fn m2ts_context_needs_a_complete_window_and_positive_eof_reply() {
+    let (prepared, b) = bound_finite_input();
     assert_eq!(prepared.context().inspected_bytes(), 576);
     let mut p = prepared
         .into_player(
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            triergon_mpegts::clock::SourceTimePolicy::Unanchored,
-            256,
-            triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: triergon_mpegts::clock::SourceTimePolicy::Unanchored,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
+            &[compat::pes::PidSelection::registered(
+                256,
+                triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+            )],
             Selection::All,
             PlayerPolicy::default(),
         )
-        .unwrap();
+        .unwrap()
+        .into_queued();
     p.set_clock_view(ClockChoice::Demux).unwrap();
     let out = collect(&mut p, 1).unwrap();
     let native: Vec<_> = out
         .iter()
         .filter_map(|o| {
-            if let Event::DemuxPes { packet, clock } = o.event() {
+            if let Event::Demux(DemuxEvent::Pes { packet, clock }) = o.event() {
                 Some((packet, clock))
             } else {
                 None
@@ -141,8 +180,8 @@ fn native_m2ts_context_uses_real_complete_window_and_positive_eof_reply() {
 }
 
 #[test]
-fn native_startup_pending_eof_is_never_completed_from_declared_length() {
-    let (mut s, _, allow, reads) = native_setup(16 << 10, true);
+fn demux_startup_pending_eof_is_never_completed_from_declared_length() {
+    let (mut s, _, allow, reads) = finite_startup(16 << 10, true);
     allow.store(false, Ordering::Relaxed);
     assert_eq!(
         s.advance(&mut WorkBudget::new(1), &off()).unwrap(),
@@ -166,9 +205,9 @@ fn native_startup_pending_eof_is_never_completed_from_declared_length() {
 }
 
 #[test]
-fn native_startup_short_read_is_refusal_and_not_quantum_as_eof() {
+fn finite_startup_refuses_a_short_initial_read() {
     for known in [false, true] {
-        let (mut s, b, _, _) = native_setup(7, known);
+        let (mut s, b, _, _) = finite_startup(7, known);
         let mut refused = false;
         for _ in 0..100 {
             match s.advance(&mut WorkBudget::new(1), &off()) {
@@ -188,8 +227,8 @@ fn native_startup_short_read_is_refusal_and_not_quantum_as_eof() {
 }
 
 #[test]
-fn native_startup_work_zero_and_cancel_do_not_perform_source_reads() {
-    let (mut s, b, _, reads) = native_setup(16 << 10, true);
+fn demux_startup_work_zero_and_cancel_do_not_perform_source_reads() {
+    let (mut s, b, _, reads) = finite_startup(16 << 10, true);
     let before = b.used();
     for _ in 0..10 {
         assert_eq!(
@@ -208,19 +247,25 @@ fn native_startup_work_zero_and_cancel_do_not_perform_source_reads() {
 }
 
 #[test]
-fn native_m2ts_seek_requires_new_context_and_keeps_old_output_scope() {
-    let (prepared, _) = prepared_native();
+fn demux_m2ts_seek_requires_new_context_and_keeps_old_output_scope() {
+    let (prepared, _) = bound_finite_input();
     let mut p = prepared
         .into_player(
-            1,
-            triergon_mpegts::ParseLimits::default(),
-            triergon_mpegts::clock::SourceTimePolicy::RelativeEpochZero,
-            256,
-            triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+            ProgramOptions {
+                program: 1,
+                limits: triergon_mpegts::ParseLimits::default(),
+                clock: triergon_mpegts::clock::SourceTimePolicy::RelativeEpochZero,
+                namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+            },
+            &[compat::pes::PidSelection::registered(
+                256,
+                triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+            )],
             Selection::All,
             PlayerPolicy::default(),
         )
-        .unwrap();
+        .unwrap()
+        .into_queued();
     let old = loop {
         p.advance(&mut WorkBudget::new(1), &off()).unwrap();
         if let Some(o) = p.pop()
@@ -329,7 +374,9 @@ fn prefix_setup(
     (startup, budget, next)
 }
 
-fn open_prefix(mut startup: startup::Startup<SequentialStartup>) -> Player<SequentialStartup> {
+fn open_prefix(
+    mut startup: startup::Startup<SequentialStartup>,
+) -> QueuedPlayer<SequentialStartup> {
     for _ in 0..30_000 {
         if startup.advance(&mut WorkBudget::new(31), &off()).unwrap() == startup::StartupStep::Ready
         {
@@ -338,15 +385,21 @@ fn open_prefix(mut startup: startup::Startup<SequentialStartup>) -> Player<Seque
             assert_eq!(prepared.context().inspected_bytes(), 8192);
             let mut player = prepared
                 .into_player(
-                    1,
-                    triergon_mpegts::ParseLimits::default(),
-                    triergon_mpegts::clock::SourceTimePolicy::Unanchored,
-                    256,
-                    triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+                    ProgramOptions {
+                        program: 1,
+                        limits: triergon_mpegts::ParseLimits::default(),
+                        clock: triergon_mpegts::clock::SourceTimePolicy::Unanchored,
+                        namespace: triergon_mpegts::psi::DescriptorNamespace::Unspecified,
+                    },
+                    &[compat::pes::PidSelection::registered(
+                        256,
+                        triergon_mpegts::compat::pes::RegisteredCarriage::Avc,
+                    )],
                     Selection::All,
                     PlayerPolicy::default(),
                 )
-                .unwrap();
+                .unwrap()
+                .into_queued();
             player.set_clock_view(ClockChoice::Demux).unwrap();
             return player;
         }
@@ -355,7 +408,7 @@ fn open_prefix(mut startup: startup::Startup<SequentialStartup>) -> Player<Seque
 }
 
 #[test]
-fn native_m2ts_prefix_preserves_the_same_sequential_source_through_late_pes() {
+fn demux_m2ts_prefix_preserves_the_same_sequential_source_through_late_pes() {
     let raw = long_m2ts();
     for (known, quantum) in [(true, 16384), (false, 13)] {
         let (startup, budget, next) = prefix_setup(&raw, known, quantum);
@@ -365,10 +418,10 @@ fn native_m2ts_prefix_preserves_the_same_sequential_source_through_late_pes() {
         let positions: Vec<_> = output
             .iter()
             .filter_map(|item| match item.event() {
-                Event::DemuxPes { packet, .. } => {
+                Event::Demux(DemuxEvent::Pes { packet, .. }) => {
                     Some((packet.position, packet.source_origin.offset))
                 }
-                Event::PesRefusal { error, .. } => {
+                Event::Demux(DemuxEvent::Refusal { error, .. }) => {
                     panic!("unexpected PES refusal {error:?}")
                 }
                 _ => None,
@@ -383,7 +436,7 @@ fn native_m2ts_prefix_preserves_the_same_sequential_source_through_late_pes() {
 }
 
 #[test]
-fn native_m2ts_prefix_pressure_keeps_the_completed_reply() {
+fn demux_m2ts_prefix_pressure_keeps_the_completed_reply() {
     let raw = long_m2ts();
     let (mut startup, budget, next) = prefix_setup(&raw, false, 13);
     let lease = budget.reserve(budget.available() - 32).unwrap();
@@ -406,7 +459,7 @@ fn native_m2ts_prefix_pressure_keeps_the_completed_reply() {
 }
 
 #[test]
-fn native_m2ts_prefix_requires_the_actual_complete_unambiguous_window() {
+fn demux_m2ts_prefix_requires_the_actual_complete_unambiguous_window() {
     let mut ambiguous = long_m2ts();
     for i in 1..=7 {
         ambiguous[188 * i] = 0x47;
@@ -433,7 +486,7 @@ fn native_m2ts_prefix_requires_the_actual_complete_unambiguous_window() {
 }
 
 #[test]
-fn native_m2ts_prefix_grid_loss_preserves_source_and_refuses_native_tail() {
+fn demux_m2ts_prefix_grid_loss_preserves_source_and_refuses_demux_tail() {
     let mut raw = long_m2ts();
     raw[50 * 192 + 4] = 0x46;
     let (startup, _, _) = prefix_setup(&raw, false, 512);
@@ -442,7 +495,7 @@ fn native_m2ts_prefix_grid_loss_preserves_source_and_refuses_native_tail() {
     assert_eq!(
         output
             .iter()
-            .filter(|o| matches!(o.event(), Event::DemuxPes { .. }))
+            .filter(|o| matches!(o.event(), Event::Demux(DemuxEvent::Pes { .. })))
             .count(),
         1
     );
@@ -451,10 +504,10 @@ fn native_m2ts_prefix_grid_loss_preserves_source_and_refuses_native_tail() {
             .iter()
             .filter(|o| matches!(
                 o.event(),
-                Event::PesRefusal {
+                Event::Demux(DemuxEvent::Refusal {
                     error: C::Unsupported("M2TS carrier grid lost during PES playback"),
                     ..
-                }
+                })
             ))
             .count(),
         1

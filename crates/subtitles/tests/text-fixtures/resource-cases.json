@@ -36,7 +36,7 @@
       "overrides_or_extra_source": {
         "reserve_all_available_after_provide": true
       },
-      "expected": "NeedOutput; release reservation; identical original cue"
+      "expected": "Backpressure; release reservation; identical original cue"
     },
     {
       "test": "cancellation_during_utf16_work_resumes_without_skipping_scalar",

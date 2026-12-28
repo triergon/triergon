@@ -1,13 +1,13 @@
 //! The reader of Annex B byte streams: NAL units between start codes.
 
 use super::{AnnexBPrefix, NalFacts, NalUnit, ReaderLimits};
-use crate::nal::{Codec, NalHeader};
-use crate::{freeze_whole, retryable};
+use crate::nal::{ANNEX_B_LEADING_BYTES, Codec, NalHeader};
+use crate::{ReaderInput, freeze_whole, retryable};
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_bitstream::nonzero_prefix_len;
 use triergon_core::{
-    Budget, BudgetVec, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
+    Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
     SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
-    nonzero_prefix_len,
 };
 
 /// The prefix fields before a start code is read.
@@ -34,7 +34,12 @@ enum Phase {
 /// `Payload` and taken over at `Finish`.
 #[derive(Debug)]
 pub(crate) struct AnnexBNalReader {
-    cursor: InputCursor,
+    input: ReaderInput,
+    parser: Parser,
+}
+
+#[derive(Debug)]
+struct Parser {
     codec: Codec,
     limits: ReaderLimits,
     // The buffer grows with the unit instead of reserving `maximum_nal_bytes`.
@@ -49,7 +54,6 @@ pub(crate) struct AnnexBNalReader {
     trailing_zero_bytes: usize,
     end_after_nal: bool,
     completed: usize,
-    failure: Option<Error>,
 }
 
 impl AnnexBNalReader {
@@ -65,99 +69,105 @@ impl AnnexBNalReader {
     ) -> Result<Self> {
         limits.validate()?;
         Ok(Self {
-            cursor: InputCursor::new(pool, source, capabilities, limits.maximum_input_window)?,
-            codec,
-            limits,
-            compact,
-            phase: Phase::Leading,
-            buffer: BudgetVec::new(pool),
-            prefix: UNREAD,
-            next: UNREAD,
-            zeroes: 0,
-            pending_byte: None,
-            append_finishes: false,
-            trailing_zero_bytes: 0,
-            end_after_nal: false,
-            completed: 0,
-            failure: None,
+            input: ReaderInput::Open(InputCursor::new(
+                pool,
+                source,
+                capabilities,
+                limits.maximum_input_window,
+            )?),
+            parser: Parser {
+                codec,
+                limits,
+                compact,
+                phase: Phase::Leading,
+                buffer: BudgetVec::new(pool),
+                prefix: UNREAD,
+                next: UNREAD,
+                zeroes: 0,
+                pending_byte: None,
+                append_finishes: false,
+                trailing_zero_bytes: 0,
+                end_after_nal: false,
+                completed: 0,
+            },
         })
     }
 
     pub(crate) fn resume(&mut self, offset: u64, completed: usize) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        if !matches!(self.phase, Phase::Leading)
-            || self.cursor.position() != 0
-            || self.cursor.buffered_owner().is_some()
-            || self.zeroes != 0
-            || self.completed != 0
-            || completed >= self.limits.maximum_nal_units
+        let cursor = self.input.cursor()?;
+        if !matches!(self.parser.phase, Phase::Leading)
+            || cursor.position() != 0
+            || cursor.buffered_owner().is_some()
+            || self.parser.zeroes != 0
+            || self.parser.completed != 0
+            || completed >= self.parser.limits.maximum_nal_units
         {
             return Err(Error::SourceMismatch);
         }
-        let mut cursor = InputCursor::new(
-            self.cursor.budget(),
-            self.cursor.source(),
+        let mut next = InputCursor::new(
+            cursor.budget(),
+            cursor.source(),
             SourceCapabilities {
                 random_access: true,
-                ..self.cursor.capabilities()
+                ..cursor.capabilities()
             },
-            self.limits.maximum_input_window,
+            self.parser.limits.maximum_input_window,
         )?;
-        cursor.request_range(offset)?;
-        self.cursor = cursor;
-        self.completed = completed;
+        next.request_range(offset)?;
+        *cursor = next;
+        self.parser.completed = completed;
         Ok(())
     }
 
     pub(crate) fn request(&self) -> InputRequest {
-        self.cursor.request()
+        self.input.request()
     }
     pub(crate) fn token(&self) -> InputToken {
-        self.cursor.token()
+        self.input.token()
     }
     pub(crate) fn position(&self) -> u64 {
-        self.cursor.position()
+        self.input.position()
     }
     /// True once the source ended after the last NAL unit read: that unit is
     /// the final one.
     pub(crate) const fn ended(&self) -> bool {
-        self.end_after_nal
+        self.parser.end_after_nal
     }
     pub(crate) const fn limits(&self) -> ReaderLimits {
-        self.limits
+        self.parser.limits
     }
     /// The error that ended the reader, if any.
-    pub(crate) const fn failure(&self) -> Option<Error> {
-        self.failure
+    pub(crate) fn failure(&self) -> Option<Error> {
+        self.input.failure()
     }
     pub(crate) fn source(&self) -> SourceId {
-        self.cursor.source()
+        self.input.source()
     }
     pub(crate) fn budget(&self) -> &Budget {
-        self.cursor.budget()
+        self.parser.buffer.budget()
     }
 
     pub(crate) fn input_wait_buffer_capacity(&self) -> Result<usize> {
-        if self.cursor.buffered_owner().is_some() {
+        if matches!(&self.input, ReaderInput::Open(cursor) if cursor.buffered_owner().is_some()) {
             return Err(Error::Invalid("NAL reader has buffered input"));
         }
-        Ok(self.buffer.capacity())
+        Ok(self.parser.buffer.capacity())
+    }
+
+    pub(crate) fn live_storage(&self) -> (usize, Option<&Bytes>) {
+        let input = match &self.input {
+            ReaderInput::Open(cursor) => cursor.buffered_owner(),
+            ReaderInput::Failed { .. } => None,
+        };
+        (self.parser.buffer.capacity(), input)
     }
 
     pub(crate) fn provide(&mut self, window: &InputWindow) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        self.cursor.provide(window)
+        self.input.provide(window)
     }
 
     pub(crate) fn provide_owned(&mut self, window: InputWindow) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        self.cursor.provide_owned(window)
+        self.input.provide_owned(window)
     }
 
     /// Takes `bytes` as the answer to `request` when they lie wholly inside the unit
@@ -169,12 +179,10 @@ impl AnnexBNalReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        if !self.compact
-            || self.phase != Phase::Payload
-            || self.zeroes != 0
+        let cursor = self.input.cursor()?;
+        if !self.parser.compact
+            || self.parser.phase != Phase::Payload
+            || self.parser.zeroes != 0
             || bytes.len() < 32
             || bytes.len() > 4096
             || bytes.last() == Some(&0)
@@ -190,28 +198,19 @@ impl AnnexBNalReader {
         if contains_zero_pair(bytes) {
             return Ok(false);
         }
-        let maximum = self.limits.maximum_nal_bytes;
-        let buffer = &mut self.buffer;
-        match self
-            .cursor
-            .consume_response(request, bytes.len(), work, cancel, || {
-                reserve_nal_bytes(buffer, maximum, bytes.len())?;
-                buffer.try_extend_from_slice(bytes)
-            }) {
+        let maximum = self.parser.limits.maximum_nal_bytes;
+        let buffer = &mut self.parser.buffer;
+        match cursor.consume_response(request, bytes.len(), work, cancel, || {
+            reserve_nal_bytes(buffer, maximum, bytes.len())?;
+            buffer.try_extend_from_slice(bytes)
+        }) {
             Err(Error::Backpressure { .. } | Error::Allocation | Error::Limit { .. }) => Ok(false),
             result => result,
         }
     }
 
     pub(crate) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let result = self.cursor.finish(source, token);
-        if matches!(result, Err(Error::Truncated)) {
-            self.stop(Error::Truncated);
-        }
-        result
+        self.input.finish(source, token, || self.parser.release())
     }
 
     pub(crate) fn fail(
@@ -220,28 +219,12 @@ impl AnnexBNalReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        self.cursor.fail(source, token, failure)?;
-        self.stop(match failure {
-            SourceFailure::Transport => Error::Transport,
-            SourceFailure::Cancelled => Error::Cancelled,
-        });
-        Ok(())
+        self.input
+            .fail(source, token, failure, || self.parser.release())
     }
 
     pub(crate) fn stop(&mut self, error: Error) {
-        if error == Error::Cancelled {
-            let _ = self.cursor.fail(
-                self.cursor.source(),
-                self.cursor.token(),
-                SourceFailure::Cancelled,
-            );
-        }
-        self.failure = Some(error);
-        self.buffer = BudgetVec::new(self.cursor.budget());
-        self.pending_byte = None;
+        self.input.stop(error, || self.parser.release());
     }
 
     /// Reads towards the next NAL unit, as [`NalReader::step`](super::NalReader::step)
@@ -251,20 +234,22 @@ impl AnnexBNalReader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<NalUnit<AnnexBPrefix>>> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        if cancel.load(Ordering::Relaxed) {
-            self.stop(Error::Cancelled);
-            return Err(Error::Cancelled);
-        }
-        let result = self.step_inner(work, cancel);
+        let cursor = self.input.cursor()?;
+        let result = self.parser.step_inner(cursor, work, cancel);
         if let Err(error) = result
             && !retryable(error)
         {
             self.stop(error);
         }
         result
+    }
+}
+
+impl Parser {
+    /// Gives the partial unit back to the pool.
+    fn release(&mut self) {
+        self.buffer = BudgetVec::new(self.buffer.budget());
+        self.pending_byte = None;
     }
 
     fn check_padding(&self, count: usize) -> Result<()> {
@@ -316,10 +301,13 @@ impl AnnexBNalReader {
         reserve_nal_bytes(&mut self.buffer, maximum, count)
     }
 
-    fn observed_prefix(&self, leading_zero_bytes: usize) -> Result<AnnexBPrefix> {
+    fn observed_prefix(
+        &self,
+        cursor: &InputCursor,
+        leading_zero_bytes: usize,
+    ) -> Result<AnnexBPrefix> {
         let width = if self.zeroes >= 3 { 4_u8 } else { 3_u8 };
-        let offset = self
-            .cursor
+        let offset = cursor
             .position()
             .checked_sub(u64::from(width))
             .ok_or(Error::Overflow)?;
@@ -330,8 +318,10 @@ impl AnnexBNalReader {
         })
     }
 
+    // One loop over every phase keeps the transport, playback and raw video per-byte path together.
     fn step_inner(
         &mut self,
+        cursor: &mut InputCursor,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<NalUnit<AnnexBPrefix>>> {
@@ -342,16 +332,16 @@ impl AnnexBNalReader {
             match self.phase {
                 Phase::Leading => {
                     let mut byte = [0];
-                    match self.cursor.read_into(&mut byte, work, cancel)? {
+                    match cursor.read_into(&mut byte, work, cancel)? {
                         Step::Ready(_) if byte[0] == 0 => self.add_zero()?,
                         Step::Ready(_) if byte[0] == 1 && self.zeroes >= 2 => {
                             let leading = self.zeroes - if self.zeroes >= 3 { 3 } else { 2 };
                             self.check_padding(leading)?;
-                            self.prefix = self.observed_prefix(leading)?;
+                            self.prefix = self.observed_prefix(cursor, leading)?;
                             self.zeroes = 0;
                             self.phase = Phase::Reserve;
                         }
-                        Step::Ready(_) => return Err(Error::Invalid("Annex B leading bytes")),
+                        Step::Ready(_) => return Err(ANNEX_B_LEADING_BYTES),
                         Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                         Step::Yield => return Ok(Step::Yield),
                         Step::End(location) => {
@@ -365,10 +355,7 @@ impl AnnexBNalReader {
                 }
                 Phase::Reserve => {
                     if self.completed >= self.limits.maximum_nal_units {
-                        return Err(Error::Limit {
-                            requested: self.completed.checked_add(1).ok_or(Error::Overflow)?,
-                            maximum: self.limits.maximum_nal_units,
-                        });
+                        return Err(Error::Policy("Annex B NAL unit count"));
                     }
                     if !work.try_charge(1) {
                         return Ok(Step::Yield);
@@ -383,15 +370,12 @@ impl AnnexBNalReader {
                 }
                 Phase::Payload => {
                     if self.compact && self.zeroes == 0 {
-                        let window = self.cursor.buffered();
+                        let window = cursor.buffered();
                         let maximum = window.len().min(work.remaining().min(4096) as usize);
                         let count = nonzero_prefix_len(&window[..maximum]);
                         if count != 0 {
                             self.reserve_compact_payload(count)?;
-                            match self
-                                .cursor
-                                .read_append(&mut self.buffer, count, work, cancel)?
-                            {
+                            match cursor.read_append(&mut self.buffer, count, work, cancel)? {
                                 Step::Ready(_) => continue,
                                 Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                                 Step::Yield => return Ok(Step::Yield),
@@ -400,13 +384,13 @@ impl AnnexBNalReader {
                         }
                     }
                     let mut byte = [0];
-                    match self.cursor.read_into(&mut byte, work, cancel)? {
+                    match cursor.read_into(&mut byte, work, cancel)? {
                         Step::Ready(_) if byte[0] == 0 => self.add_zero()?,
                         Step::Ready(_) if byte[0] == 1 && self.zeroes >= 2 => {
                             let prefix_zeroes = if self.zeroes >= 3 { 3 } else { 2 };
                             self.trailing_zero_bytes = self.zeroes - prefix_zeroes;
                             self.check_padding(self.trailing_zero_bytes)?;
-                            self.next = self.observed_prefix(0)?;
+                            self.next = self.observed_prefix(cursor, 0)?;
                             self.zeroes = 0;
                             if self.buffer.is_empty() {
                                 return Err(Error::Invalid("empty Annex B NAL"));
@@ -475,7 +459,7 @@ impl AnnexBNalReader {
                         .ok_or(Error::Overflow)?;
                     let bytes = freeze_whole(&mut self.buffer)?;
                     let facts = NalFacts {
-                        source: self.cursor.source(),
+                        source: cursor.source(),
                         framing,
                         payload_offset,
                         payload_length: bytes.len(),
@@ -494,8 +478,8 @@ impl AnnexBNalReader {
                 }
                 Phase::End => {
                     return Ok(Step::End(SourceLocation {
-                        source: self.cursor.source(),
-                        offset: self.cursor.position(),
+                        source: cursor.source(),
+                        offset: cursor.position(),
                     }));
                 }
             }

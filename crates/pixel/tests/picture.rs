@@ -66,3 +66,18 @@ fn row_accessors_reject_end_and_overflow_indices() {
     assert!(p.cb_row(17).is_none());
     assert!(p.cr_row(usize::MAX).is_none());
 }
+
+#[test]
+fn canvas_fits_the_full_dimension_range() {
+    let canvas = triergon_pixel::letterbox::Canvas::new(401, 301).unwrap();
+    let square = canvas.fit(usize::MAX, usize::MAX);
+    assert_eq!(
+        (square.width, square.height, square.x, square.y),
+        (301, 301, 50, 0)
+    );
+    let strip = canvas.fit(usize::MAX, 1);
+    assert_eq!(
+        (strip.width, strip.height, strip.x, strip.y),
+        (401, 1, 0, 150)
+    );
+}

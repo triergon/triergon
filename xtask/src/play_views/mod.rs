@@ -2,13 +2,6 @@
 
 mod seek;
 
-use std::path::Path;
-
-pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
-    if let [command, args @ ..] = args
-        && command == "seek"
-    {
-        return seek::main(root, args);
-    }
-    crate::framing_views::command(root, args, "play-views")
+pub(crate) fn seek(root: &std::path::Path, args: &[String]) -> Result<(), String> {
+    seek::main(root, args)
 }

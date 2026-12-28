@@ -1,9 +1,9 @@
 //! Reading a whole in-memory file through `AnyReader`.
 #![allow(dead_code, reason = "each test crate uses the helpers it needs")]
 use std::sync::atomic::AtomicBool;
+use triergon::source::{ByteSource, SourceReader};
 use triergon::{
-    AnyPacket, AnyReader, Budget, Bytes, ContainerReader, Event, InputRequest, InputWindow,
-    SourceCapabilities, SourceId, Step, WorkBudget,
+    AnyPacket, AnyReader, Budget, Bytes, Event, SourceCapabilities, SourceId, Step, WorkBudget,
 };
 
 /// Open `file` from its first bytes and read every packet.
@@ -14,36 +14,25 @@ pub fn read(file: &[u8]) -> (AnyReader, Vec<AnyPacket>) {
         random_access: true,
     };
     let prefix = &file[..file.len().min(4096)];
-    let mut reader = AnyReader::open(prefix, &pool, SourceId(1), capabilities).unwrap();
+    let reader = AnyReader::open(prefix, &pool, SourceId(1), capabilities).unwrap();
+    let source = byte_source(&pool, SourceId(1), file, 4096);
+    let mut source = SourceReader::new(reader, source);
     let cancel = AtomicBool::new(false);
     let mut packets = Vec::new();
     loop {
-        match reader.step(&mut WorkBudget::new(4096), &cancel).unwrap() {
+        match source.step(&mut WorkBudget::new(4096), &cancel).unwrap() {
             Step::Ready(Event::Packet(packet)) => packets.push(packet),
             Step::Ready(_) | Step::Yield => {}
-            Step::NeedInput(request) => answer(&mut reader, &pool, file, request, usize::MAX),
+            Step::NeedInput(request) => panic!("unexpected pending input: {request:?}"),
             Step::Backpressure(pressure) => panic!("{pressure:?}"),
-            Step::End(_) => return (reader, packets),
+            Step::End(_) => break,
         }
     }
+    // The caller inspects the reader's final track metadata.
+    (source.into_reader(), packets)
 }
 
-/// Answer `request` from `file` in a window of at most `window` bytes; at the end of the
-/// file, finish the source.
-pub fn answer(
-    reader: &mut AnyReader,
-    pool: &Budget,
-    file: &[u8],
-    request: InputRequest,
-    window: usize,
-) {
-    let at = request.offset as usize;
-    if at >= file.len() {
-        reader.finish(request.source, request.token).unwrap();
-    } else {
-        let end = file.len().min(at + request.maximum.min(window));
-        let bytes = Bytes::copy_from_slice(pool, &file[at..end]).unwrap();
-        let window = InputWindow::new(request.source, request.token, request.offset, bytes);
-        reader.provide(&window.unwrap()).unwrap();
-    }
+/// Serve `file` in windows of at most `quantum` bytes.
+pub fn byte_source(pool: &Budget, id: SourceId, file: &[u8], quantum: usize) -> ByteSource {
+    ByteSource::new(id, Bytes::copy_from_slice(pool, file).unwrap(), quantum).unwrap()
 }

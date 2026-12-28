@@ -7,7 +7,7 @@
 //! ARMv7 NEON flushes subnormal operands and results to zero, so there the results can
 //! differ from the scalar code's for subnormal values.
 
-use super::{Covariance, XL_LEN, predictor};
+use super::{Covariance, Prediction, XL_LEN, predictor};
 use crate::fft::Cpx;
 use std::simd::{f32x4, simd_swizzle};
 
@@ -119,7 +119,7 @@ pub(super) fn synthesis_window(v: &[f32; 1280], w: &[f32; 640], scale: f32, out:
 
 /// The prediction coefficients of each band of `xl`, into `alpha`: the covariances of four
 /// bands at a time.
-pub(super) fn predictors(xl: &[[Cpx; XL_LEN]], alpha: &mut [(Cpx, Cpx)]) {
+pub(super) fn predictors(xl: &[[Cpx; XL_LEN]], alpha: &mut [Prediction]) {
     for (rows, alpha) in xl.chunks(4).zip(alpha.chunks_mut(4)) {
         // a short last group repeats its last band in the spare lanes
         let lanes: [&[Cpx; XL_LEN]; 4] = std::array::from_fn(|j| &rows[j.min(rows.len() - 1)]);
@@ -294,14 +294,16 @@ mod tests {
             assert_eq!(parts(&sums), parts(&scalar));
         }
         // five bands: the second group repeats its one band in the spare lanes
-        let (mut alpha, mut scalar_alpha) = (
-            [(Cpx::default(), Cpx::default()); 5],
-            [(Cpx::default(), Cpx::default()); 5],
-        );
+        let (mut alpha, mut scalar_alpha) =
+            ([Prediction::default(); 5], [Prediction::default(); 5]);
         predictors(&bands, &mut alpha);
         scalar::predictors(&bands, &mut scalar_alpha);
-        let flat = |a: &[(Cpx, Cpx)]| {
-            cpx_bits(&a.iter().flat_map(|&(a0, a1)| [a0, a1]).collect::<Vec<_>>())
+        let flat = |a: &[Prediction]| {
+            cpx_bits(
+                &a.iter()
+                    .flat_map(|p| [p.first, p.second])
+                    .collect::<Vec<_>>(),
+            )
         };
         assert_eq!(flat(&alpha), flat(&scalar_alpha));
     }

@@ -3,6 +3,7 @@
 
 use super::tables::{MID_ONLY, STEREO_WEIGHT_STAGE1, STEREO_WEIGHTS_Q13, UNIFORM3, UNIFORM5};
 use super::{Bandwidth, MAX_FRAME};
+use crate::compat::ffmpeg::Policy;
 use crate::range::RangeDecoder;
 
 /// The side-channel prediction weights of one SILK frame, Q13.
@@ -57,20 +58,22 @@ impl StereoState {
 
     /// Unmix one frame into `left` and `right`, interpolating from the previous weights
     /// over the first 8 ms. The output is delayed by one sample. `side` is `None` for a
-    /// mid-only frame; its side signal is zero, and so (as in FFmpeg) is the delayed side
-    /// sample carried over from the previous frame.
+    /// mid-only frame; its side signal is zero. Reference mode also clears the delayed
+    /// side sample from the previous frame.
     pub(super) fn unmix(
         &mut self,
         weights: Weights,
         bandwidth: Bandwidth,
         mid: &[f32],
         side: Option<&[f32]>,
-        left: &mut [f32],
-        right: &mut [f32],
+        [left, right]: [&mut [f32]; 2],
+        policy: Policy,
     ) {
         const SILENCE: [f32; MAX_FRAME] = [0.0; MAX_FRAME];
         let side = side.unwrap_or_else(|| {
-            self.side = 0.0;
+            if policy == Policy::Reference {
+                self.side = 0.0;
+            }
             &SILENCE[..mid.len()]
         });
         let n1 = 8 * bandwidth.khz();
@@ -100,14 +103,53 @@ impl StereoState {
         self.prev = weights;
     }
 
-    /// Pass a mono frame through, delayed by two samples. RFC 6716 delays mono by one
-    /// sample like stereo; FFmpeg delays it by two, which the decoded output follows.
-    pub(super) fn mono(&mut self, mid: &[f32], out: &mut [f32]) {
-        let [mut m0, mut m1] = self.mid;
-        for (o, &m2) in out.iter_mut().zip(mid) {
-            *o = m0;
-            (m0, m1) = (m1, m2);
+    /// Delays mono by one sample in specification mode and by two in reference mode.
+    pub(super) fn mono(&mut self, mid: &[f32], out: &mut [f32], policy: Policy) {
+        let delay = if policy == Policy::Reference { 2 } else { 1 };
+        let from_history = mid.len().min(delay);
+        let from_frame = mid.len() - from_history;
+        out[..from_history].copy_from_slice(&self.mid[2 - delay..][..from_history]);
+        out[from_history..].copy_from_slice(&mid[..from_frame]);
+        match mid {
+            [.., older, newer] => self.mid = [*older, *newer],
+            [only] => self.mid = [self.mid[1], *only],
+            [] => {}
         }
-        self.mid = [m0, m1];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mono_delay_preserves_the_two_sample_history() {
+        let mut state = StereoState::default();
+        let mut out = [0.0; 3];
+        state.mono(&[1.0, 2.0, 3.0], &mut out, Policy::Specification);
+        assert_eq!(out, [0.0, 1.0, 2.0]);
+        state.mono(&[4.0, 5.0, 6.0], &mut out, Policy::Reference);
+        assert_eq!(out, [2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn a_mid_only_frame_carries_the_delayed_side_sample_in_specification_mode() {
+        for (policy, result) in [(Policy::Specification, 0.25), (Policy::Reference, 0.0)] {
+            let mut state = StereoState {
+                side: 0.25,
+                ..StereoState::default()
+            };
+            let (mut left, mut right) = ([0.0], [0.0]);
+            state.unmix(
+                Weights::default(),
+                Bandwidth::Narrow,
+                &[0.0],
+                None,
+                [&mut left, &mut right],
+                policy,
+            );
+            assert_eq!(left, [result]);
+            assert_eq!(right, [-result]);
+        }
     }
 }

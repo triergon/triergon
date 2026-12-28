@@ -18,8 +18,8 @@ fn seek_window_fragmented_packets_and_retained_parent_lifetimes() {
             let pool = Budget::new(512 * 1024).unwrap();
             let base = pool.used();
             let cancel = Arc::new(AtomicBool::new(false));
-            let (source, log, _) = source(fixture(), chunk, &pool, &cancel);
-            let mut reader = BlockingReader::open_source_in(
+            let (source, _, _) = source(fixture(), chunk, &pool, &cancel);
+            let mut reader = BlockingReader::open_in(
                 BlockingSource::from(source).with_payload_ownership(policy),
                 Limits::default(),
                 &pool,
@@ -38,13 +38,11 @@ fn seek_window_fragmented_packets_and_retained_parent_lifetimes() {
                     b"exact-private".to_vec()
                 ))
             );
-            let calls = log.lock().unwrap().clone();
             drop(reader);
             assert!(pool.used() > base);
             assert_eq!(held.iter().map(facts).collect::<Vec<_>>(), actual);
             drop(held);
             assert_eq!(pool.used(), base);
-            println!("SEEK_WINDOW_CONTROL plain-{policy:?}-{chunk} {calls:?} {actual:?}");
         }
     }
 }
@@ -57,15 +55,15 @@ fn seek_window_reentrant_seeks_keep_complete_receipts_and_provider_order() {
             let base = pool.used();
             let cancel = Arc::new(AtomicBool::new(false));
             let (source, log, _) = source(fixture(), chunk, &pool, &cancel);
-            let mut reader = BlockingReader::open_source_in(
+            let mut reader = BlockingReader::open_in(
                 BlockingSource::from(source).with_payload_ownership(policy),
                 Limits::default(),
                 &pool,
             )
             .unwrap();
             let held = reader.next_typed_packet(&cancel).unwrap().unwrap();
-            let mut observations = Vec::new();
             for target in [40_000_000, 0, 80_000_000] {
+                let before_seek = log.lock().unwrap().len();
                 let receipt = reader.seek_for_playback(0, target, &cancel).unwrap();
                 assert_eq!(receipt.actual_ns, target);
                 let mut packets = Vec::new();
@@ -74,15 +72,19 @@ fn seek_window_reentrant_seeks_keep_complete_receipts_and_provider_order() {
                 }
                 assert_eq!(packets.first().unwrap().0, Some(target));
                 assert_eq!(packets.last().unwrap().0, Some(80_000_000));
-                observations.push(format!("{receipt:?}:{packets:?}:used={}", pool.used()));
+                let calls = log.lock().unwrap();
+                assert!(matches!(calls[before_seek], Call::Seek { .. }));
+                assert!(
+                    calls[before_seek..]
+                        .iter()
+                        .any(|call| matches!(call, Call::Read { .. }))
+                );
             }
-            let calls = log.lock().unwrap().clone();
             drop(reader);
             assert_eq!(held.packet.data.as_ref(), &[b'a'; 32]);
             assert!(pool.used() > base);
             drop(held);
             assert_eq!(pool.used(), base);
-            println!("SEEK_WINDOW_CONTROL seek-{policy:?}-{chunk} {calls:?} {observations:?}");
         }
     }
 }
@@ -95,7 +97,7 @@ fn seek_window_late_transport_and_cancellation_priorities() {
             let base = pool.used();
             let cancel = Arc::new(AtomicBool::new(false));
             let (source, log, mode) = source(fixture(), 7, &pool, &cancel);
-            let mut reader = BlockingReader::open_source_in(
+            let mut reader = BlockingReader::open_in(
                 BlockingSource::from(source).with_payload_ownership(policy),
                 Limits::default(),
                 &pool,
@@ -110,11 +112,16 @@ fn seek_window_late_transport_and_cancellation_priorities() {
             } else {
                 assert!(matches!(error, Error::Io(_)));
             }
-            let observed = format!("{error:?}");
-            let calls = log.lock().unwrap().clone();
+            let calls = log.lock().unwrap();
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|call| matches!(call, Call::Fault { .. }))
+                    .count(),
+                usize::from(kind != 1)
+            );
             drop(reader);
             assert_eq!(pool.used(), base);
-            println!("SEEK_WINDOW_CONTROL failure-{policy:?}-{kind} {calls:?} {observed}");
         }
     }
 }
@@ -126,7 +133,7 @@ fn seek_window_whole_core_response_reduces_physical_callback_bounces() {
         let base = pool.used();
         let cancel = Arc::new(AtomicBool::new(false));
         let (input, log, _) = source(fixture(), 8192, &pool, &cancel);
-        let mut reader = BlockingReader::open_source_in(
+        let mut reader = BlockingReader::open_in(
             BlockingSource::from(input).with_payload_ownership(policy),
             Limits::default(),
             &pool,
@@ -155,9 +162,6 @@ fn seek_window_whole_core_response_reduces_physical_callback_bounces() {
         );
         drop(reader);
         assert_eq!(pool.used(), base);
-        println!(
-            "SEEK_WINDOW_COUNTER {policy:?} reads={reads} calls={calls:?} {receipt:?} {packets:?}"
-        );
         assert!(
             reads <= 12,
             "checked whole input window must remove callback bounces; observed {reads}"
@@ -174,8 +178,8 @@ fn seek_window_truncated_seek_keeps_error_and_old_output_owner() {
             let pool = Budget::new(512 * 1024).unwrap();
             let base = pool.used();
             let cancel = Arc::new(AtomicBool::new(false));
-            let (input, log, _mode) = source(raw, chunk, &pool, &cancel);
-            let mut reader = BlockingReader::open_source_in(
+            let (input, _, _) = source(raw, chunk, &pool, &cancel);
+            let mut reader = BlockingReader::open_in(
                 BlockingSource::from(input).with_payload_ownership(policy),
                 Limits::default(),
                 &pool,
@@ -190,13 +194,11 @@ fn seek_window_truncated_seek_keeps_error_and_old_output_owner() {
                 matches!(error, Error::Truncated),
                 "{policy:?}/{chunk}: {error:?}"
             );
-            let calls = log.lock().unwrap().clone();
             drop(reader);
             assert_eq!(facts(&held), before);
             assert!(pool.used() > base);
             drop(held);
             assert_eq!(pool.used(), base);
-            println!("SEEK_WINDOW_EXTRA truncated-seek-{policy:?}-{chunk} {error:?} {calls:?}");
         }
     }
 }
@@ -212,14 +214,14 @@ fn seek_window_scan_limit_keeps_refusal_and_retained_output() {
             let pool = Budget::new(512 * 1024).unwrap();
             let base = pool.used();
             let cancel = Arc::new(AtomicBool::new(false));
-            let (input, log, _mode) = source(raw.to_vec(), chunk, &pool, &cancel);
+            let (input, _, _) = source(raw.to_vec(), chunk, &pool, &cancel);
             // This fixture opens within 4KiB; reaching the selected later
             // replay boundary requires more than 4KiB of seek validation/state.
             let limits = Limits {
                 scan_bytes: 4096,
                 ..Limits::default()
             };
-            let mut reader = BlockingReader::open_source_in(
+            let mut reader = BlockingReader::open_in(
                 BlockingSource::from(input).with_payload_ownership(policy),
                 limits,
                 &pool,
@@ -230,17 +232,19 @@ fn seek_window_scan_limit_keeps_refusal_and_retained_output() {
             let error = reader
                 .seek_for_playback(0, 7_500_000_000, &cancel)
                 .unwrap_err();
-            assert!(
-                matches!(error, Error::Policy(_)),
-                "{policy:?}/{chunk}: {error:?}"
+            assert_eq!(
+                error,
+                Error::Limit {
+                    requested: 3084,
+                    maximum: 911,
+                },
+                "{policy:?}/{chunk}"
             );
-            let calls = log.lock().unwrap().clone();
             drop(reader);
             assert_eq!(facts(&held), before);
             assert!(pool.used() > base);
             drop(held);
             assert_eq!(pool.used(), base);
-            println!("SEEK_WINDOW_EXTRA limited-seek-{policy:?}-{chunk} {error:?} {calls:?}");
         }
     }
 }
@@ -256,8 +260,8 @@ fn scan_projection_group_fallback_keeps_typed_facts_and_owner_lifetimes() {
             let pool = Budget::new(4 * 1024 * 1024).unwrap();
             let base = pool.used();
             let cancel = Arc::new(AtomicBool::new(false));
-            let (input, log, _) = source(raw.to_vec(), chunk, &pool, &cancel);
-            let mut reader = BlockingReader::open_source_in(
+            let (input, _, _) = source(raw.to_vec(), chunk, &pool, &cancel);
+            let mut reader = BlockingReader::open_in(
                 BlockingSource::from(input).with_payload_ownership(policy),
                 Limits::default(),
                 &pool,
@@ -304,21 +308,11 @@ fn scan_projection_group_fallback_keeps_typed_facts_and_owner_lifetimes() {
                 (None, Err(Error::Unsupported("no previous random-access block"))) => (),
                 (_, other) => panic!("typed scan fallback changed: {other:?}"),
             }
-            let observed = format!(
-                "{result:?}:{:?}:{:?}:{}",
-                held.iter().map(facts).collect::<Vec<_>>(),
-                held.iter()
-                    .map(|p| format!("{:?}", p.group))
-                    .collect::<Vec<_>>(),
-                pool.used()
-            );
-            let calls = log.lock().unwrap().clone();
             drop(reader);
             assert!(pool.used() > base);
             assert!(held.iter().all(|p| !p.packet.data.is_empty()));
             drop(held);
             assert_eq!(pool.used(), base);
-            println!("SCAN_PROJECTION_GROUP {policy:?}/{chunk} {observed} {calls:?}");
         }
     }
 }
@@ -330,8 +324,8 @@ fn scan_projection_late_transport_cancel_and_reentrant_reset_keep_priority() {
             let pool = Budget::new(512 * 1024).unwrap();
             let base = pool.used();
             let cancel = Arc::new(AtomicBool::new(false));
-            let (input, log, flag) = source(fixture(), 7, &pool, &cancel);
-            let mut reader = BlockingReader::open_source_in(
+            let (input, _, flag) = source(fixture(), 7, &pool, &cancel);
+            let mut reader = BlockingReader::open_in(
                 BlockingSource::from(input).with_payload_ownership(policy),
                 Limits::default(),
                 &pool,
@@ -346,19 +340,16 @@ fn scan_projection_late_transport_cancel_and_reentrant_reset_keep_priority() {
                 1 => assert!(matches!(error, Error::Cancelled)),
                 _ => assert!(matches!(error, Error::Io(_))),
             }
-            let initial = format!("{error:?}:{}", pool.used());
             cancel.store(false, Ordering::Relaxed);
             let receipt = reader.seek_for_playback(0, 0, &cancel).unwrap();
             assert_eq!(receipt.actual_ns, 0);
             let packet = reader.next_typed_packet(&cancel).unwrap().unwrap();
             assert_eq!(facts(&packet), facts(&held));
-            let calls = log.lock().unwrap().clone();
             drop(reader);
             assert_eq!(held.packet.data.as_ref(), &[b'a'; 32]);
             drop(packet);
             drop(held);
             assert_eq!(pool.used(), base);
-            println!("SCAN_PROJECTION_FAILURE {policy:?}/{mode} {initial} {receipt:?} {calls:?}");
         }
     }
 }

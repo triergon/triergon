@@ -150,7 +150,7 @@ fn ts_source(input: &[u8]) -> triergon::Result<Source> {
 
 fn mkv_source(input: &[u8]) -> triergon::Result<Source> {
     let pool = Budget::new(256 * 1024 * 1024)?;
-    let mut reader = triergon::open_blocking(Cursor::new(input), &pool)?;
+    let mut reader = triergon::open_seekable(Cursor::new(input), &pool)?;
     let mut pending = reader.next_packet()?;
     let AnyReader::Matroska(mkv) = reader.reader() else {
         return Err(Error::Invalid("DVB source requires Matroska"));

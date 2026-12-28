@@ -67,7 +67,8 @@ pub struct Metadata {
     pub position: Option<SourceLocation>,
 }
 
-/// Resource bounds of one context. Exceeding one is `Error::Limit`.
+/// Resource bounds of one context. Exceeded record counts give
+/// `Error::Policy`, and exceeded byte limits give `Error::Limit`.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Attachments per context; 128 by default.
@@ -152,6 +153,15 @@ impl Context {
     }
 }
 
+/// A record of a track's context.
+#[derive(Debug)]
+pub enum Record {
+    /// An attached file.
+    Attachment(Attachment),
+    /// A metadata tag.
+    Metadata(Metadata),
+}
+
 /// Every owner a builder held, from
 /// [`Builder::recover`](crate::context::Builder::recover); recovering
 /// allocates nothing.
@@ -163,10 +173,8 @@ pub struct Recovery {
     pub attachments: BudgetVec<Attachment>,
     /// The metadata records a poll committed, unless they were published.
     pub metadata: BudgetVec<Metadata>,
-    /// An attachment provided and not yet committed.
-    pub pending_attachment: Option<Attachment>,
-    /// A metadata record provided and not yet committed.
-    pub pending_metadata: Option<Metadata>,
+    /// The record provided and not yet committed.
+    pub pending: Option<Record>,
     /// A published context that was not taken.
     pub output: Option<Context>,
 }
@@ -178,10 +186,8 @@ pub enum Status {
     NeedInput,
     /// The work budget ran out; poll again.
     Yield,
-    /// The context is published; take it with `take_output`.
+    /// The context is published and is waiting for `take_output`.
     Ready,
-    /// The published context has not been taken.
-    NeedOutput,
     /// The context was taken; a new header starts another.
     End,
 }

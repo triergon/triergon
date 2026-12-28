@@ -1,5 +1,5 @@
 use crate::support::golds::progressive as art;
-use crate::support::{collect, off, packets, run_open};
+use crate::support::{bounded, collect, off, packets, run_open};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -52,7 +52,7 @@ type Calls = Arc<Mutex<Vec<&'static str>>>;
 fn make(
     raw: &[u8],
     limits: ProgressiveLimits,
-) -> (Player<Transport>, Budget, Arc<AtomicUsize>, Calls) {
+) -> (QueuedPlayer<Transport>, Budget, Arc<AtomicUsize>, Calls) {
     let b = Budget::new(64 << 20).unwrap();
     let gate = Arc::new(AtomicUsize::new(usize::MAX));
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -83,11 +83,11 @@ fn make(
     run_open(&mut open, 1).unwrap();
     let opened = open.finish().unwrap();
     let mut j = Mp4IndexJob::new(&opened.movie, PlanLimits::default()).unwrap();
-    while !j.poll(&mut WorkBudget::new(1), &off()).unwrap() {}
+    bounded("MP4 plan", || j.poll(&mut WorkBudget::new(1), &off())).unwrap();
     let plan = j.finish().unwrap();
     let engine = Engine::mp4_progressive(opened.input, plan, 1 << 20, limits).unwrap();
     (
-        Player::new(
+        QueuedPlayer::new_queued(
             engine,
             opened.source,
             Selection::All,
@@ -163,10 +163,7 @@ fn pending_moofs_limit_is_explicit_and_retained_prefix_remains_readable() {
     }
     assert!(matches!(
         failure,
-        Some(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Some(Error::Policy("progressive MP4 pending fragment count"))
     ));
     assert_eq!(packets(&out).len(), 3);
     assert_eq!(packets(&out)[0].source.payload.len(), 12);
@@ -176,7 +173,7 @@ fn pending_moofs_limit_is_explicit_and_retained_prefix_remains_readable() {
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
 fn parked() -> (
-    Player<Transport>,
+    QueuedPlayer<Transport>,
     Budget,
     Arc<AtomicUsize>,
     Calls,

@@ -12,7 +12,7 @@
 use super::lines::{Line, Span};
 use super::timestamp;
 use super::{Entries, Entry, TimestampFieldWidth};
-use triergon_core::{Budget, BudgetVec, Bytes, Error, Result};
+use triergon_core::{Budget, BudgetVec, Bytes, Result};
 
 /// The cue being read; its text runs from `text_start` to the end of the
 /// parser's text.
@@ -81,12 +81,7 @@ impl Parser {
         let separator = self.text.len();
         let first = separator == cue.text_start;
         let length = separator + usize::from(!first) + (span.end - span.start);
-        if length > self.maximum {
-            return Err(Error::Limit {
-                requested: length,
-                maximum: self.maximum,
-            });
-        }
+        crate::bound_bytes(length, self.maximum)?;
         self.text.try_reserve(length - separator)?;
         if !first {
             self.text.try_extend_from_slice(b"\n")?;
@@ -97,33 +92,45 @@ impl Parser {
 
     /// Ends the open cue; `numbered` when a timing line follows, whose
     /// number its last line may be.
+    // Outlining cue publication adds 88 instructions per document on wide SubRip times.
+    #[inline(always)]
     fn close(&mut self, numbered: bool, entries: &mut Entries) -> Result<()> {
-        let Some(cue) = self.cue.take() else {
+        let Some(cue) = self.cue.as_ref() else {
             return Ok(());
         };
-        if numbered
+        let end = if numbered
             && let Some((separator, line)) = cue.last_line
             && timestamp::cue_number(&self.text.as_slice()[line..], line == cue.text_start)
         {
-            self.text.truncate(separator);
+            separator
+        } else {
+            self.text.len()
+        };
+        if end > cue.text_start {
+            entries.push(Entry {
+                start_ms: cue.start_ms,
+                duration_ms: cue.duration_ms,
+                text: cue.text_start..end,
+                identifier: None,
+                settings: None,
+                #[cfg(feature = "reference-trace")]
+                offset: cue.offset,
+            })?;
         }
-        if self.text.len() == cue.text_start {
-            return Ok(());
-        }
-        entries.push(Entry {
-            start_ms: cue.start_ms,
-            duration_ms: cue.duration_ms,
-            order: 0,
-            text: cue.text_start..self.text.len(),
-            identifier: None,
-            settings: None,
-            #[cfg(feature = "reference-trace")]
-            offset: cue.offset,
-        })
+        self.text.truncate(end);
+        self.cue = None;
+        Ok(())
     }
 
     /// The text every cue's range points into.
-    pub(super) fn finish(self) -> Result<Bytes> {
-        self.text.freeze().map_err(|error| error.error)
+    pub(super) fn finish(&mut self) -> Result<Bytes> {
+        let empty = BudgetVec::new(self.text.budget());
+        match std::mem::replace(&mut self.text, empty).freeze() {
+            Ok(bytes) => Ok(bytes),
+            Err(refused) => {
+                self.text = refused.value;
+                Err(refused.error)
+            }
+        }
     }
 }

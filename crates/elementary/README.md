@@ -37,11 +37,13 @@ and retained metadata follow the format syntax.
 
 All four formats run one frame-stream engine: leading ID3v2 tags, the format's
 opening, a sync confirmed by the frames after it, then access units until a trailing
-ID3v1 or APEv2 tag or the end. Packet times are samples (`1/sample_rate`). The native
+ID3v1 or APEv2 tag or the end. Packet times normally count coded samples. The native
 view leaves DTS absent. Every frame is a random-access point. Tags are kept as bounded
 opaque bytes (`Reader::tags`).
-Tags above the retention limit are kept by offset and length. Every tag entry
-uses the reader's pool, and a full pool pauses the reader until it can retain the entry.
+Tags above the retention limit are kept by offset and length. When the source
+length is unknown, a trailing tag above the limit is recorded at end of input,
+once its length is known. Tag entries use the reader's pool, and a full pool
+pauses the reader until it can retain the entry.
 
 | Format | Frame end | Bytes between frames | Configuration | Codec tag |
 |---|---|---|---|---|
@@ -52,29 +54,46 @@ uses the reader's pool, and a full pool pauses the reader until it can retain th
 
 A frame cut short by the end of the input is delivered with `Packet::is_complete`
 false, and so are MPEG audio bytes after the last frame, as FFmpeg 9.0.2 delivers them.
-An ADTS stream that goes on with another sampling frequency or ID, a new sequence
-(ISO/IEC 13818-7 section 6.2.1), is read up to its last frame before the change and
-then refused with `Unsupported`: the reader reads one sequence.
+A FLAC or free-format frame states no length, so it counts as cut short only without
+room for a frame after its header.
+A protected ADTS frame has room for its header CRC and any raw block positions.
+ADTS can carry consecutive sequences (ISO/IEC 13818-7 section 6.2.1). A change
+in coded sampling frequency, MPEG ID, profile or channel configuration produces
+`ReaderEvent::SequenceChanged` before the first packet of the new sequence.
+The same track ID now describes the new coded configuration. After the first
+rate change, a 28,224,000 Hz packet clock preserves exact sample times at every
+coded rate. Use each packet's own time base when converting its timestamps.
 
-FLAC metadata blocks are kept up to the retention limit (PADDING by length only), and
-SEEKTABLE and STREAMINFO are read; a stream whose first block is not STREAMINFO is
-refused, as FFmpeg refuses it. A stream without the `fLaC` marker (joined mid-way)
-starts at the first frame header that a CRC-16-confirmed frame follows, after any bytes
-before it; its track comes from that header and its configuration is empty.
+FLAC metadata blocks are kept up to the retention limit (PADDING by length only). A
+paused metadata read resumes at the same block when the pool has room for it.
+SEEKTABLE and STREAMINFO are read. A stream beginning with `fLaC` needs exactly
+one STREAMINFO block before other metadata, with a 34-byte body. Any other length
+and metadata block type 127 are invalid.
+Without the `fLaC` marker, the stream starts at the first frame header that a
+CRC-16-confirmed frame follows. Its track comes from that header and its configuration
+is empty.
 A frame number counts frames of the first frame's block size (RFC 9639 section 9.1.5). A
 stream whose STREAMINFO declares a range of block sizes while its frames leave the
 blocking strategy bit clear was written before that bit existed, and numbers its frames
 by their first sample, as RFC 9639 Appendix B.1 describes; its frames are timed so.
+If damage obscures the end of a frame and the numbers skip, the reader
+drops the unverified bytes before a later frame. Its header and footer checks
+confirm the new start. When STREAMINFO gives a maximum frame size, two validated
+headers that number on within that size can also locate a damaged frame for
+the decoder to assess.
 
 MPEG audio follows FFmpeg 9.0.2 where the specification leaves room: a first Layer III
 frame with a Xing, Info or VBRI description is not delivered; a LAME tag written by
 LAME or FFmpeg trims `delay + 529` samples from the first packet and `padding - 529`
-from frame `frames - 1`, unless the source holds more than a sixteenth more bytes than
-the Info frame states; the reserved emphasis value is accepted.
+from frame `frames - 1`; when the source holds more than a sixteenth more bytes than
+the information frame states, its end trim, duration and table of contents are not used;
+the reserved emphasis value is accepted.
 
 Seeking reports a receipt and, through `Reader::last_seek`, whether the landing is
 exact. FLAC bisects by frame header timestamps within the SEEKTABLE interval (or the
-whole file) and reads forward to the frame holding the target. MPEG audio estimates
+whole file) and reads forward to the frame holding the target. FLAC seek points
+outside the source or its offset range are ignored when choosing the interval, and so
+is a point with no frame starting by the target at its offset. MPEG audio estimates
 from the Xing table of contents or the bit rate (`SeekBasis::Toc`, `SeekBasis::Bitrate`)
 and counts from the start when the jump passes the last frame. After a bit-rate jump,
 if the next confirmed frame estimates past the target, the reader counts from the
@@ -83,24 +102,30 @@ was at that packet's start and its estimated time agrees with the count. ADTS an
 frames from the start (`SeekMethod::Restart`). A playback seek lands
 `Format::PREROLL` frames early (two for MPEG audio, one for ADTS and AC-3, none for
 FLAC). The receipt sets `replays_from_start` when delivery starts at the first
-audio packet.
+audio packet. `BlockingReader::tracks()` is empty until the track is known. Blocking
+seeks preserve the stream-opening event for `next_event`, reject a packet before the
+receipt and report an end before the receipt as `Error::Truncated`. A seek cancelled
+before it starts leaves the source at its current position.
 
 `Limits` bounds the largest access unit (4 MiB: a verbatim FLAC frame of 65535 samples
 of eight 32-bit channels is about 2.2 MB), retained tags and metadata (4 MiB in all),
 sync search (1 MiB), SEEKTABLE points (65536) and bisection jumps (64); `Reader::new`
-takes the largest input window (`BlockingReader` reads 64 KiB). Every input-dependent
-allocation is charged to the reader's `Budget`; exceeding a limit is a typed error. A
-full pool is `Step::Backpressure`, and the step resumes once output is released.
-`BlockingReader` returns it as `Error::Backpressure`. Other step errors persist until reset.
+takes the largest input window (`BlockingReader` reads 64 KiB). The sync
+search caps candidate start offsets even in a larger input window. Frame
+confirmation grows its probe in chunks and accepts any nonzero frame limit. Every
+input-dependent allocation is charged to the reader's `Budget`; exceeding a limit is a
+typed error. A full pool is `Step::Backpressure`. The step resumes once output is
+released. `BlockingReader` returns it as `Error::Backpressure`. Other step errors
+persist until reset.
 
 `probe` names the format a prefix starts, after any ID3v2 tag: native FLAC by its
 marker, MPEG audio, ADTS and AC-3 by two frames from the first byte (the second needs
 only its header), FLAC without its marker by a frame header the next one numbers on
 from. After other bytes, MPEG audio, ADTS and AC-3 need three frames that agree on the
-stream, and FLAC a first frame its CRC-16 confirms. The end of the prefix is never
-taken as the end of the stream: one frame, or one and a second header cut short, is
-`None`, and the readers, which confirm a first frame by the frame after it, do not
-read such a source either.
+stream, and FLAC a first frame its CRC-16 confirms at the next header. The end of the
+prefix is never taken as the end of the stream: one frame, or one and a second header
+cut short, is `None`, and the readers, which confirm a first frame by the frame after
+it, do not read such a source either.
 
 ## Conformance
 
@@ -119,8 +144,9 @@ where FFmpeg:
 - rejects free-format MPEG audio;
 - refuses to open a FLAC stream whose STREAMINFO declares a maximum block size below 16
   (a decoder decision; this reader still delivers the frames);
-- declares the stream STREAMINFO describes when a metadata block runs past the end of the
-  file, where this reader reports the stream as truncated.
+- declares the stream STREAMINFO describes on some inputs with an incorrect metadata
+  length. The reader stops on a forbidden block type or truncated metadata before
+  declaring the track.
 
 The reviewed differences are in
 [reader-differences.json](../../harness/codecs/reader-differences.json). The

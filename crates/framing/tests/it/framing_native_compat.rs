@@ -8,8 +8,11 @@ use triergon_framing::{
     BuildStep,
     aac::{
         self, AacAdtsCarrier, AacAdtsCarrierBoundary, AacAdtsCarrierLimits, AacAdtsCarrierReader,
-        AacAscParser, AacAscScopeParser, AacDecoderChannelReason, AacDecoderConfigDecision,
-        AacDecoderConfigPolicy, AacDecoderConfigRefusal, AacSource,
+        AacAscParser, AacAscScopeParser, AacSource,
+    },
+    compat::aac::{
+        AacDecoderChannelReason, AacDecoderConfigDecision, AacDecoderConfigPolicy,
+        AacDecoderConfigRefusal, decoder_channel_view, decoder_configuration_view,
     },
     hevc::{
         HvcConfigLimits, HvcConfigParser, HvcConfigSource, HvcConfiguration,
@@ -316,7 +319,7 @@ fn failure_never_flushes_pending_fragment_and_reset_invalidates_old_callbacks() 
     let pool = Budget::new(10000).unwrap();
     let mut r = reader(&pool, None, 1000);
     let old = r.token();
-    r.provide_inline(SourceId(73), old.clone(), 0, &[0xff, 0xf1, 0x4c])
+    r.provide_inline(SourceId(73), old, 0, &[0xff, 0xf1, 0x4c])
         .unwrap();
     loop {
         match r
@@ -424,7 +427,7 @@ fn carrier_capacity_tracks_actual_progress_and_retained_output_releases() {
 #[test]
 fn parser_packet_view_preserves_recovery_prefix_separately_before_incomplete_body() {
     let pool = Budget::new(10000).unwrap();
-    let mut r = AacAdtsCarrierReader::for_parser_packets(
+    let mut r = triergon_framing::compat::adts::for_parser_packets(
         &pool,
         SourceId(73),
         SourceCapabilities {
@@ -520,6 +523,38 @@ fn dual_scope_keeps_all_truncated_declared_bits_and_parses_real_physical_bytes()
     assert_eq!(pool.used(), Budget::control_storage_bytes());
 }
 #[test]
+fn publishing_both_scopes_costs_one_unit_after_their_parses() {
+    let cancel = AtomicBool::new(false);
+    let pool = Budget::new(100000).unwrap();
+    let raw = || Bytes::copy_from_slice(&pool, &[0x12, 0x10]).unwrap();
+    let parse_units = |bits| {
+        let mut parser =
+            AacAscParser::with_bit_length(&pool, source(), raw(), bits, limits()).unwrap();
+        let mut work = WorkBudget::new(1 << 16);
+        let _ = parser.step(&mut work, &cancel);
+        work.spent()
+    };
+    for (bits, parses) in [(16, parse_units(16)), (8, parse_units(8) + parse_units(16))] {
+        let mut parser = AacAscScopeParser::new(&pool, source(), raw(), bits, limits()).unwrap();
+        let mut work = WorkBudget::new(parses);
+        assert!(matches!(
+            parser.step(&mut work, &cancel),
+            Ok(BuildStep::Yield)
+        ));
+        assert_eq!(work.remaining(), 0);
+        let mut work = WorkBudget::new(1);
+        let BuildStep::Ready(views) = parser.step(&mut work, &cancel).unwrap() else {
+            panic!("the views were not published")
+        };
+        assert_eq!(work.remaining(), 0);
+        assert!(views.physical().parsed().is_some());
+        assert!(matches!(
+            parser.step(&mut WorkBudget::new(1), &cancel),
+            Ok(BuildStep::Complete)
+        ));
+    }
+}
+#[test]
 fn equal_scope_does_not_duplicate_pce_or_invent_an_unknown_bit_extent() {
     let pool = Budget::new(100000).unwrap();
     let mut p = AacAscScopeParser::new(
@@ -575,7 +610,7 @@ fn decoder_channel_choice_keeps_signalled_mono_and_raw_bytes_unchanged() {
                 let f = o.facts();
                 assert_eq!(f.core_channels, 1);
                 assert_eq!(f.signalled_render_channels(), 1);
-                let view = aac::decoder_channel_view(f);
+                let view = decoder_channel_view(f);
                 assert_eq!(view.channels, 2);
                 assert_eq!(view.reason, AacDecoderChannelReason::SbrMonoDecoderChoice);
                 assert_eq!(o.source_bytes().as_ref(), raw);
@@ -621,7 +656,7 @@ fn carrier_cancel_after_real_finish_does_not_publish_pending_bytes() {
     let pool = Budget::new(10000).unwrap();
     let mut r = reader(&pool, None, 1000);
     let q = r.request();
-    r.provide_inline(q.source, q.token.clone(), 0, &[0xff, 0xf1, 0x4c])
+    r.provide_inline(q.source, q.token, 0, &[0xff, 0xf1, 0x4c])
         .unwrap();
     r.finish(q.source, q.token).unwrap();
     assert!(matches!(
@@ -689,7 +724,7 @@ fn carrier_known_length_mismatch_is_failure_not_a_final_fragment() {
     let pool = Budget::new(10000).unwrap();
     let mut r = reader(&pool, Some(20), 1000);
     let q = r.request();
-    r.provide_inline(q.source, q.token.clone(), 0, &[0xff, 0xf1, 0x4c])
+    r.provide_inline(q.source, q.token, 0, &[0xff, 0xf1, 0x4c])
         .unwrap();
     assert_eq!(r.finish(q.source, q.token), Err(Error::Truncated));
     assert!(matches!(
@@ -726,11 +761,11 @@ fn explicit_decoder_limits_do_not_reject_or_rewrite_source_frequency_and_pce() {
     let f = parse_asc(&pool, &[0x17, 0x80, 0x5d, 0xc0, 0x38]);
     assert_eq!(f.facts().core_frequency.hz, 48000);
     assert_eq!(
-        aac::decoder_configuration_view(&f, p).unwrap(),
+        decoder_configuration_view(&f, p).unwrap(),
         AacDecoderConfigDecision::Refused(AacDecoderConfigRefusal::ExplicitFrequency)
     );
     assert!(matches!(
-        aac::decoder_configuration_view(
+        decoder_configuration_view(
             &f,
             AacDecoderConfigPolicy {
                 allow_explicit_core_frequency: true,
@@ -742,14 +777,14 @@ fn explicit_decoder_limits_do_not_reject_or_rewrite_source_frequency_and_pce() {
     let c = parse_asc(&pool, include_bytes!("../aac-fixtures/compat-pce-93.bin"));
     assert_eq!(c.facts().core_channels, 93);
     assert_eq!(
-        aac::decoder_configuration_view(&c, p).unwrap(),
+        decoder_configuration_view(&c, p).unwrap(),
         AacDecoderConfigDecision::Refused(AacDecoderConfigRefusal::Channels {
             declared: 93,
             maximum: 64
         })
     );
     assert!(matches!(
-        aac::decoder_configuration_view(
+        decoder_configuration_view(
             &c,
             AacDecoderConfigPolicy {
                 maximum_channels: 93,
@@ -767,7 +802,7 @@ fn explicit_ps_false_and_lc_mono_do_not_acquire_the_sbr_decoder_choice() {
         &[0x11, 0x88, 0x56, 0xe5, 0x85, 0x48, 0x00][..],
     ] {
         let o = parse_asc(&pool, raw);
-        let v = aac::decoder_channel_view(o.facts());
+        let v = decoder_channel_view(o.facts());
         assert_eq!(v.channels, 1);
         assert_eq!(v.reason, AacDecoderChannelReason::Signalled);
     }
@@ -835,7 +870,7 @@ fn reserved_frequency_with_following_frame() -> Vec<u8> {
     [bad, adts(&[1, 2, 3], 0)].concat()
 }
 fn parser_reader(pool: &Budget, packets: usize) -> AacAdtsCarrierReader {
-    AacAdtsCarrierReader::for_parser_packets(
+    triergon_framing::compat::adts::for_parser_packets(
         pool,
         SourceId(73),
         SourceCapabilities {
@@ -970,10 +1005,7 @@ fn parser_packet_count_limit_preserves_the_published_prefix() {
                 prefix = Some(o);
             }
             Ok(Step::Yield) => {}
-            Err(Error::Limit {
-                requested: 2,
-                maximum: 1,
-            }) => {
+            Err(Error::Policy("ADTS frame count")) => {
                 assert!(prefix.is_some());
                 assert_eq!(r.completed_packets(), 1);
                 return;

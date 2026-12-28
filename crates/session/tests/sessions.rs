@@ -1,12 +1,11 @@
 //! Lifecycle tests for both session lanes with scripted decoders.
 use std::collections::VecDeque;
 use triergon_codec::{
-    AudioDecoder, AudioFrame, ChannelLayout, Colour, DownmixLevels, Error, PictureView, Plane,
-    SampleAspectRatio, Speaker, VideoDecoder,
+    AudioDecoder, AudioFrame, ChannelLayout, Colour, Concealment, Decoded, Error, PictureView,
+    Plane, SampleAspectRatio, Speaker, VideoDecoder,
 };
 use triergon_session::{
-    AudioSession, Canvas, FeedError, OnRefusal, PcmBlock, Planar, QueueLimits, SessionState,
-    VideoSession,
+    AudioSession, Canvas, OnRefusal, PcmBlock, Planar, QueueLimits, SessionState, VideoSession,
 };
 
 /// A reordering decoder: access unit `[luma, display_order]`, delay of two.
@@ -86,7 +85,7 @@ fn centre(rgba: &[u8]) -> u8 {
 fn pictures_keep_their_own_timestamps_through_reordering_and_wait_for_the_clock() {
     let mut video = VideoSession::new(QueueLimits::VIDEO);
     assert_eq!(video.state(), SessionState::Idle);
-    assert_eq!(video.feed(&[1, 0], Some(0)), Err(FeedError::Idle));
+    assert_eq!(video.feed(&[1, 0], Some(0)), Err(Error::Closed));
     video.load(Some(Box::<Script>::default()));
     // Decode order I0 P3 B1 B2 with display PTS 0, 30, 10, 20.
     for (luma, order, pts) in [(10, 0, 0), (40, 3, 30), (20, 1, 10), (30, 2, 20)] {
@@ -106,7 +105,7 @@ fn pictures_keep_their_own_timestamps_through_reordering_and_wait_for_the_clock(
         ),
         (Some(10), 20)
     );
-    video.end_of_stream();
+    video.finish();
     assert!(video.step(Some(20)));
     assert!(video.step(Some(30)));
     assert_eq!(video.latest().unwrap().pts, Some(30));
@@ -118,7 +117,7 @@ fn pictures_keep_their_own_timestamps_through_reordering_and_wait_for_the_clock(
     );
     assert_eq!(
         video.feed(&[1, 4], Some(40)),
-        Err(FeedError::Invalid),
+        Err(Error::Invalid("decode lane has ended")),
         "no input after end of stream"
     );
 }
@@ -133,12 +132,12 @@ fn flush_keeps_the_picture_unload_clears_it_and_generations_advance() {
     }
     assert!(video.step(None));
     let shown = video.latest().unwrap().clone();
-    video.flush();
+    video.reset();
     assert!(video.generation() > first);
     assert_eq!(
         video.latest().unwrap().sequence,
         shown.sequence,
-        "flush keeps the picture on screen"
+        "reset keeps the picture on screen"
     );
     assert_eq!(
         video.state(),
@@ -161,17 +160,20 @@ fn decoder_failure_is_explicit_and_backpressure_bounds_input() {
     for i in 0..3 {
         video.feed(&[1, i], None).unwrap();
     }
-    assert_eq!(video.feed(&[1, 9], None), Err(FeedError::Backpressure));
-    video.flush();
+    assert!(matches!(
+        video.feed(&[1, 9], None),
+        Err(Error::Backpressure(_))
+    ));
+    video.reset();
     video.feed(&[0xff, 0], None).unwrap();
     assert!(!video.step(None));
     assert_eq!(
         video.state(),
         SessionState::Failed(Error::Invalid("not an H.264 Annex-B access unit"))
     );
-    assert_eq!(video.feed(&[1, 0], None), Err(FeedError::Idle));
+    assert_eq!(video.feed(&[1, 0], None), Err(Error::Closed));
     assert_eq!(video.refusals(), 1);
-    video.flush();
+    video.reset();
     assert_eq!((video.refusals(), video.last_refusal()), (0, None));
     video.feed(&[1, 0], None).unwrap();
 }
@@ -183,7 +185,7 @@ fn a_video_lane_letterboxes_into_its_own_canvas() {
     assert_eq!(video.canvas(), canvas);
     video.load(Some(Box::<Script>::default()));
     video.feed(&[20, 0], None).unwrap();
-    video.end_of_stream();
+    video.finish();
     assert!(video.step(None));
     let rgba = &video.latest().unwrap().rgba;
     assert_eq!(rgba.len(), canvas.bytes());
@@ -200,14 +202,14 @@ fn a_skipping_video_lane_drops_a_refused_unit_and_counts_it() {
     video.feed(&[10, 0], Some(0)).unwrap();
     video.feed(&[0xff, 0], Some(5)).unwrap();
     video.feed(&[20, 1], Some(10)).unwrap();
-    video.end_of_stream();
+    video.finish();
     assert!(video.step(None));
     assert!(video.step(None));
     assert_eq!(video.latest().unwrap().pts, Some(10));
     assert!(!video.step(None));
     assert_eq!(video.state(), SessionState::Ended);
     assert_eq!((video.refusals(), video.last_refusal()), (1, Some(refusal)));
-    video.flush();
+    video.reset();
     assert_eq!((video.refusals(), video.last_refusal()), (0, None));
 }
 
@@ -226,7 +228,7 @@ impl Tones {
 impl AudioDecoder for Tones {
     type Error = Error;
 
-    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Option<DownmixLevels>, Error> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, Error> {
         out.clear();
         if au[0] == 0 {
             return Err(Error::Invalid("bad sync"));
@@ -235,7 +237,14 @@ impl AudioDecoder for Tones {
         out.layout = self.layout;
         out.samples_per_channel = 4;
         out.planes = vec![vec![f32::from(au[1]) / 100.0; 4]; self.layout.channels()];
-        Ok(None)
+        Ok(Decoded {
+            downmix: None,
+            concealment: match au[1] {
+                1 => Concealment::DATA_MISSING,
+                2 => Concealment::CHECKSUM_FAILED,
+                _ => Concealment::default(),
+            },
+        })
     }
     fn reset(&mut self) {}
 }
@@ -249,7 +258,7 @@ fn audio_is_paced_by_clock_minus_lead_and_flush_discards_it() {
             .feed(&[48, 10 + i as u8], Some(pts * 1_000_000))
             .unwrap();
     }
-    let lead = triergon_session::audio::DEFAULT_LEAD_NS;
+    let lead = triergon_session::DEFAULT_LEAD_NS;
     assert_eq!(lead, 120_000_000);
     let mut block = PcmBlock::default();
     assert_eq!(
@@ -272,13 +281,13 @@ fn audio_is_paced_by_clock_minus_lead_and_flush_discards_it() {
         audio.pull(Some(-20_000_000), lead, &mut PcmBlock::default()),
         0
     );
-    audio.flush();
+    audio.reset();
     assert_eq!(
         audio.state(),
         SessionState::Starved,
-        "flush discarded the queued frame"
+        "reset discarded the queued frame"
     );
-    audio.end_of_stream();
+    audio.finish();
     assert_eq!(audio.state(), SessionState::Ended);
 }
 
@@ -302,9 +311,9 @@ impl Holding {
 impl AudioDecoder for Holding {
     type Error = Error;
 
-    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Option<DownmixLevels>, Error> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, Error> {
         Self::stereo(out, 4, f32::from(au[0]) / 100.0);
-        Ok(None)
+        Ok(Decoded::default())
     }
     fn flush(&mut self, out: &mut AudioFrame) -> Result<(), Error> {
         self.flush?;
@@ -315,14 +324,14 @@ impl AudioDecoder for Holding {
 }
 
 #[test]
-fn end_of_stream_delivers_the_samples_the_decoder_holds_back() {
+fn finish_delivers_the_samples_the_decoder_holds_back() {
     let held = [16384_i16; 6];
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
     audio.load(Some(Holding::new(Ok(()))));
     // Ended with units queued: the held samples follow the last unit's in its block.
     audio.feed(&[10], Some(0)).unwrap();
     audio.feed(&[20], Some(1)).unwrap();
-    audio.end_of_stream();
+    audio.finish();
     assert_eq!(audio.state(), SessionState::Running);
     let mut block = PcmBlock::default();
     assert_eq!(audio.pull(None, 0, &mut block), 2);
@@ -333,11 +342,11 @@ fn end_of_stream_delivers_the_samples_the_decoder_holds_back() {
     audio.pull(None, 0, &mut block);
     assert!(block.samples.is_empty(), "the decoder drains once");
     // Ended with the queue already empty: the held samples wait for the next pull.
-    audio.flush();
+    audio.reset();
     audio.feed(&[10], Some(0)).unwrap();
     audio.pull(None, 0, &mut PcmBlock::default());
     assert_eq!(audio.state(), SessionState::Starved);
-    audio.end_of_stream();
+    audio.finish();
     assert_eq!(audio.state(), SessionState::Running);
     let mut block = PcmBlock::default();
     assert_eq!(audio.pull(None, 0, &mut block), 0);
@@ -351,13 +360,13 @@ fn a_refused_flush_fails_the_lane() {
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
     audio.load(Some(Holding::new(Err(refusal))));
     audio.feed(&[10], None).unwrap();
-    audio.end_of_stream();
+    audio.finish();
     let mut block = PcmBlock::default();
     assert_eq!(audio.pull(None, 0, &mut block), 1);
     assert_eq!(block.samples.len(), 8);
     assert_eq!(audio.state(), SessionState::Failed(refusal));
-    audio.flush();
-    audio.end_of_stream();
+    audio.reset();
+    audio.finish();
     assert_eq!(audio.state(), SessionState::Failed(refusal));
 }
 
@@ -379,14 +388,14 @@ fn a_skipping_audio_lane_drops_refused_units_and_ends_after_a_refused_flush() {
     assert_eq!(audio.state(), SessionState::Starved);
     assert_eq!((audio.refusals(), audio.last_refusal()), (1, Some(refusal)));
     audio.feed(&[48, 30], None).unwrap();
-    audio.flush();
+    audio.reset();
     assert_eq!((audio.refusals(), audio.last_refusal()), (0, None));
 
     let held = Error::Invalid("held samples");
     let mut audio = AudioSession::new(QueueLimits::AUDIO).on_refusal(OnRefusal::Skip);
     audio.load(Some(Holding::new(Err(held))));
     audio.feed(&[10], None).unwrap();
-    audio.end_of_stream();
+    audio.finish();
     assert_eq!(audio.pull(None, 0, &mut PcmBlock::default()), 1);
     assert_eq!(audio.state(), SessionState::Ended);
     assert_eq!((audio.refusals(), audio.last_refusal()), (1, Some(held)));
@@ -400,7 +409,7 @@ fn a_selection_starts_the_lanes_it_names() {
     let mut video = VideoSession::new(QueueLimits::VIDEO);
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
     let selection = StreamSelection {
-        video: VideoCodec::Hevc,
+        video: Some(VideoCodec::Hevc),
         audio: Some(AudioCodec::Dts),
     };
     selection.load(&mut video, &mut audio, &[]).unwrap();
@@ -413,7 +422,14 @@ fn a_selection_starts_the_lanes_it_names() {
     silent.load(&mut video, &mut audio, &[]).unwrap();
     assert_eq!(video.state(), SessionState::Starved);
     assert_eq!(audio.state(), SessionState::Idle);
-    assert_eq!(audio.feed(&[1], None), Err(FeedError::Idle));
+    assert_eq!(audio.feed(&[1], None), Err(Error::Closed));
+    let sound_only = StreamSelection {
+        video: None,
+        ..selection
+    };
+    sound_only.load(&mut video, &mut audio, &[]).unwrap();
+    assert_eq!(video.state(), SessionState::Idle);
+    assert_eq!(audio.state(), SessionState::Starved);
 }
 
 #[test]
@@ -452,7 +468,7 @@ fn a_sample_rate_change_starts_a_new_block_and_surround_is_downmixed() {
     audio.load(None);
     assert_eq!(
         audio.feed(&[48, 1], None),
-        Err(FeedError::Idle),
+        Err(Error::Closed),
         "no audio lane for unknown codecs"
     );
 }
@@ -462,7 +478,7 @@ struct Channels;
 impl AudioDecoder for Channels {
     type Error = Error;
 
-    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Option<DownmixLevels>, Error> {
+    fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, Error> {
         let speakers: &[Speaker] = match au[0] {
             1 => &[Speaker::FrontCenter],
             _ => &[Speaker::FrontLeft, Speaker::FrontRight],
@@ -471,7 +487,7 @@ impl AudioDecoder for Channels {
         out.layout = ChannelLayout::new(speakers.iter().copied()).unwrap();
         out.samples_per_channel = 4;
         out.planes = vec![vec![f32::from(au[1]) / 100.0; 4]; speakers.len()];
-        Ok(None)
+        Ok(Decoded::default())
     }
     fn reset(&mut self) {}
 }
@@ -527,4 +543,28 @@ fn a_video_decoder_charges_the_callers_budget() {
         .send(&stream, None)
         .unwrap_err();
     assert!(matches!(error, Error::Limit { .. }), "{error:?}");
+}
+
+#[test]
+fn audio_blocks_combine_reports_and_keep_the_carried_frames_report_separate() {
+    let mut audio = AudioSession::new(QueueLimits::AUDIO);
+    audio.load(Some(Tones::new([Speaker::FrontLeft, Speaker::FrontRight])));
+    for unit in [[48, 1], [48, 2], [44, 2]] {
+        audio.feed(&unit, None).unwrap();
+    }
+    let mut block = PcmBlock::default();
+    assert_eq!(audio.pull(None, 0, &mut block), 3);
+    assert_eq!(block.samples.len(), 16);
+    assert!(block.concealment.contains(Concealment::DATA_MISSING));
+    assert!(block.concealment.contains(Concealment::CHECKSUM_FAILED));
+
+    block.samples.clear();
+    assert_eq!(audio.pull(None, 0, &mut block), 0);
+    assert_eq!(block.sample_rate, 44_000);
+    assert_eq!(block.concealment, Concealment::CHECKSUM_FAILED);
+
+    block.samples.clear();
+    audio.feed(&[44, 3], None).unwrap();
+    assert_eq!(audio.pull(None, 0, &mut block), 1);
+    assert!(block.concealment.is_clean());
 }

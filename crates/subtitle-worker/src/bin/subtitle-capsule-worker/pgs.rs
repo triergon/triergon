@@ -232,11 +232,7 @@ fn decode(
             decoder = open(pool, case)?;
             continue;
         }
-        let clock = Clock {
-            pts: record.pts,
-            dts: record.dts,
-            timebase,
-        };
+        let clock = Clock::timestamps(record.pts, record.dts, timebase);
         decoder
             .push(record.payload.clone(), &clock, cancel)
             .map_err(drop)?;

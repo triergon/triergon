@@ -1,21 +1,51 @@
 //! The face-wide tables: `head`, `hhea` and `vhea`, `maxp`, `OS/2`, and `hmtx`
 //! and `vmtx` (OpenType).
 
-use crate::Bounds;
 use crate::read::{Reader, u16_at, u32_at};
 use crate::sfnt::Table;
 use triergon_core::{Error, Result};
 
+/// A box in font units as a table stores it: the `head` box of all glyphs, or
+/// one glyph's `glyf` header box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bounds {
+    /// The left edge.
+    pub x_min: i16,
+    /// The bottom edge.
+    pub y_min: i16,
+    /// The right edge.
+    pub x_max: i16,
+    /// The top edge.
+    pub y_max: i16,
+}
+
+impl Bounds {
+    /// Reads a box as the tables store it: `xMin`, `yMin`, `xMax`, `yMax`.
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            x_min: r.i16()?,
+            y_min: r.i16()?,
+            x_max: r.i16()?,
+            y_max: r.i16()?,
+        })
+    }
+}
+
 /// The `head` fields a face needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Head {
-    /// Bit 3: scale by integer pixels per em.
-    pub(crate) flags: u16,
+    flags: u16,
     pub(crate) units_per_em: u16,
     pub(crate) bounds: Bounds,
     pub(crate) mac_style: MacStyle,
     /// `indexToLocFormat` is not 0: 32-bit `loca` offsets.
     pub(crate) long_offsets: bool,
+}
+
+impl Head {
+    pub(crate) const fn integer_ppem(self) -> bool {
+        self.flags & (1 << 3) != 0
+    }
 }
 
 pub(crate) fn head(data: &[u8]) -> Result<Head> {
@@ -39,6 +69,19 @@ pub(crate) fn head(data: &[u8]) -> Result<Head> {
         mac_style,
         long_offsets,
     })
+}
+
+/// The `hhea` line metrics, in font units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HorizontalHeader {
+    /// `ascender`.
+    pub ascender: i16,
+    /// `descender`.
+    pub descender: i16,
+    /// `lineGap`.
+    pub line_gap: i16,
+    /// `advanceWidthMax`.
+    pub advance_max: u16,
 }
 
 /// The `hhea` fields a face needs, or those of `vhea`, which has the same
@@ -80,22 +123,15 @@ pub(crate) fn header_and_records(
     let mut r = Reader::at(file, table.offset).map_err(short)?;
     let mut read = || -> Result<Hhea> {
         r.skip(4)?; // version
-        let ascender = r.i16()?;
-        let descender = r.i16()?;
-        let line_gap = r.i16()?;
-        let advance_max = r.u16()?;
-        r.skip(22)?; // minLeftSideBearing .. metricDataFormat
-        let metrics = if extended {
-            r.u32()?
-        } else {
-            u32::from(r.u16()?)
-        };
         Ok(Hhea {
-            ascender,
-            descender,
-            line_gap,
-            advance_max,
-            metrics,
+            ascender: r.i16()?,
+            descender: r.i16()?,
+            line_gap: r.i16()?,
+            advance_max: r.u16()?,
+            metrics: {
+                r.skip(22)?; // minLeftSideBearing .. metricDataFormat
+                if extended { r.u32()? } else { r.u16()?.into() }
+            },
         })
     };
     let header = read().map_err(short)?;
@@ -117,7 +153,7 @@ pub(crate) fn glyph_count(data: &[u8]) -> Result<u16> {
 pub struct Os2 {
     /// The table version.
     pub version: u16,
-    /// `usWeightClass`: 1 to 1000, 400 regular and 700 bold.
+    /// `usWeightClass` as stored: 400 is regular and 700 bold.
     pub weight_class: u16,
     /// `usWidthClass`: 1 (ultra-condensed) to 9 (ultra-expanded).
     pub width_class: u16,
@@ -183,12 +219,12 @@ impl FsSelection {
     }
 
     /// Bit 7, USE_TYPO_METRICS: line spacing comes from the typographic metrics.
-    pub const fn use_typo_metrics(self) -> bool {
+    pub(crate) const fn use_typo_metrics(self) -> bool {
         self.0 & 1 << 7 != 0
     }
 
     /// Bit 8, WWS: the family name already separates weight, width and slope.
-    pub const fn wws(self) -> bool {
+    pub(crate) const fn wws(self) -> bool {
         self.0 & 1 << 8 != 0
     }
 
@@ -205,45 +241,40 @@ impl FsSelection {
 
 /// The `OS/2` table, or `None` when it is shorter than version 0's 78 bytes.
 pub(crate) fn os2(data: &[u8]) -> Option<Os2> {
-    let at = |offset| u16_at(data, offset);
-    if data.len() < 78 {
-        return None;
-    }
+    let (words, _) = data.first_chunk::<78>()?.as_chunks::<2>();
+    let at = |offset: usize| u16::from_be_bytes(words[offset / 2]);
     Some(Os2 {
-        version: at(0)?,
-        weight_class: at(4)?,
-        width_class: at(6)?,
-        fs_type: at(8)?,
-        strikeout_size: at(26)?.cast_signed(),
-        strikeout_position: at(28)?.cast_signed(),
-        selection: FsSelection(at(62)?),
-        typo_ascender: at(68)?.cast_signed(),
-        typo_descender: at(70)?.cast_signed(),
-        typo_line_gap: at(72)?.cast_signed(),
-        win_ascent: at(74)?,
-        win_descent: at(76)?,
+        version: at(0),
+        weight_class: at(4),
+        width_class: at(6),
+        fs_type: at(8),
+        strikeout_size: at(26).cast_signed(),
+        strikeout_position: at(28).cast_signed(),
+        selection: FsSelection(at(62)),
+        typo_ascender: at(68).cast_signed(),
+        typo_descender: at(70).cast_signed(),
+        typo_line_gap: at(72).cast_signed(),
+        win_ascent: at(74),
+        win_descent: at(76),
     })
 }
 
 /// The `post` underline position and thickness, both zero when the table is
 /// absent or shorter than its 32-byte header, as FreeType reports them.
 pub(crate) fn underline(data: Option<&[u8]>) -> (i16, i16) {
-    match data {
-        Some(post) if post.len() >= 32 => (
-            u16_at(post, 8).map_or(0, u16::cast_signed),
-            u16_at(post, 10).map_or(0, u16::cast_signed),
-        ),
-        _ => (0, 0),
-    }
+    let Some(post) = data.filter(|post| post.len() >= 32) else {
+        return (0, 0);
+    };
+    let at = |offset| u16_at(post, offset).map_or(0, u16::cast_signed);
+    (at(8), at(10))
 }
 
 /// Whether `post` declares the face fixed pitch (`isFixedPitch`); false when
 /// the table is absent or shorter than its 32-byte header.
 pub(crate) fn fixed_pitch(data: Option<&[u8]>) -> bool {
-    match data {
-        Some(post) if post.len() >= 32 => u32_at(post, 12).is_some_and(|v| v != 0),
-        _ => false,
-    }
+    data.filter(|post| post.len() >= 32)
+        .and_then(|post| u32_at(post, 12))
+        .is_some_and(|pitch| pitch != 0)
 }
 
 /// `hmtx` or `vmtx`: long records of an advance (width or height) and a side

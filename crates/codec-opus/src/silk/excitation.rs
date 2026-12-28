@@ -4,7 +4,10 @@
 
 use super::MAX_FRAME;
 use super::frame::FrameType;
-use super::tables::*;
+use super::tables::{
+    EXCITATION_LSB, PULSE_COUNT, QUANTIZATION_OFFSETS_Q23, RATE_LEVEL, SHELL_SPLIT_2,
+    SHELL_SPLIT_4, SHELL_SPLIT_8, SHELL_SPLIT_16, SIGN,
+};
 use crate::range::RangeDecoder;
 
 /// Samples per shell block.
@@ -80,7 +83,12 @@ fn decode_partition(rc: &mut RangeDecoder<'_>, out: &mut [i32], count: u32) {
         4 => &SHELL_SPLIT_4,
         _ => &SHELL_SPLIT_2,
     };
-    let left = rc.icdf(table[count as usize - 1], 8) as u32;
+    // A partition with p pulses has p + 1 possible splits. The tables concatenate
+    // their inverse CDFs in pulse-count order, starting with one pulse.
+    let pulses = count as usize;
+    let start = pulses * (pulses + 1) / 2 - 1;
+    // Each inverse CDF ends with zero before the next row.
+    let left = rc.icdf(&table[start..], 8) as u32;
     let (first, second) = out.split_at_mut(out.len() / 2);
     decode_partition(rc, first, left);
     decode_partition(rc, second, count - left);

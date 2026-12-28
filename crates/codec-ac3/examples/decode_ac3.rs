@@ -1,11 +1,12 @@
 //! Decode an AC-3 / E-AC-3 elementary stream to interleaved f32le (plane order).
 //!
-//! usage: decode <input.ac3|eac3> <output.f32|-> [--reject-crc] [--no-noise] [--quiet]
+//! usage: decode <input.ac3|eac3> <output.f32|-> [--specification] [--reject-crc] [--no-noise] [--quiet]
 //!
 //! Prints one JSON line to stderr: sample rate, channels, layout, frames, samples, ...
 
 use std::io::Write;
 
+use triergon_codec_ac3::compat::ffmpeg::Policy;
 use triergon_codec_ac3::{
     AudioFrame, CrcPolicy, DecodeError, Decoder, DecoderOptions, FrameFeatures, NoiseMode,
     access_unit_len,
@@ -14,13 +15,19 @@ use triergon_codec_ac3::{
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: decode <input> <output.f32|-> [--reject-crc] [--no-noise]");
+        eprintln!(
+            "usage: decode <input> <output.f32|-> [--specification] [--reject-crc] [--no-noise]"
+        );
         std::process::exit(2);
     }
     let data = std::fs::read(&args[1]).expect("read input");
-    let mut opts = DecoderOptions::default();
+    let mut opts = DecoderOptions {
+        compat: Policy::Reference,
+        ..DecoderOptions::default()
+    };
     for a in &args[3..] {
         match a.as_str() {
+            "--specification" => opts.compat = Policy::Specification,
             "--reject-crc" => opts.crc = CrcPolicy::Reject,
             "--no-noise" => opts.noise = NoiseMode::Off,
             _ => {}
@@ -43,6 +50,8 @@ fn main() {
     let mut pos = 0usize;
     let mut last_err: Option<DecodeError> = None;
     let mut third_downmix = None;
+    let print_downmix_codes = std::env::var_os("DMXCODES").is_some();
+    let print_all_downmix = std::env::var_os("DMXALL").is_some();
     while pos + 8 <= data.len() {
         let Ok(len) = access_unit_len(&data[pos..]) else {
             // Resynchronise on the next syncword.
@@ -63,13 +72,13 @@ fn main() {
                     crc_fail += 1;
                 }
                 merge(&mut feats, &info.features);
-                if frames == 3 && std::env::var_os("DMXCODES").is_some() {
-                    eprintln!("{:?}", info.downmix_codes);
-                }
                 if frames == 3 {
+                    if print_downmix_codes {
+                        eprintln!("{:?}", info.downmix_codes);
+                    }
                     third_downmix = info.downmix;
                 }
-                if std::env::var_os("DMXALL").is_some() {
+                if print_all_downmix {
                     eprintln!("DMX {}", fmt_downmix(info.downmix));
                 }
                 if first.is_none() {
@@ -81,15 +90,14 @@ fn main() {
                     ));
                 }
                 let n = frame.samples_per_channel;
-                let ch = frame.planes.len();
-                interleaved.clear();
-                interleaved.reserve(n * ch * 4);
-                for i in 0..n {
-                    for p in &frame.planes {
-                        interleaved.extend_from_slice(&p[i].to_le_bytes());
-                    }
-                }
-                out.write_all(&interleaved).expect("write");
+                interleaved.reserve((n * frame.planes.len() * 4).saturating_sub(interleaved.len()));
+                triergon_harness_protocol::pcm::write_f32le(
+                    &frame.planes,
+                    n,
+                    &mut interleaved,
+                    &mut out,
+                )
+                .expect("write");
             }
             Err(e) => {
                 errors += 1;
@@ -112,16 +120,14 @@ fn main() {
 
 fn fmt_downmix(d: Option<triergon_codec_ac3::DownmixInfo>) -> String {
     let Some(d) = d else { return "none".into() };
-    let f = |v: Option<f64>| v.map_or_else(|| "-".into(), |x| format!("{x:.6}"));
     format!(
-        "pref={:?} center={} center_ltrt={} surround={} surround_ltrt={} lfe={}",
-        d.preferred_downmix_type
-            .unwrap_or(triergon_codec_ac3::DownmixType::Unknown),
-        f(d.center_mix_level),
-        f(d.center_mix_level_ltrt),
-        f(d.surround_mix_level),
-        f(d.surround_mix_level_ltrt),
-        f(d.lfe_mix_level)
+        "pref={:?} center={:.6} center_ltrt={:.6} surround={:.6} surround_ltrt={:.6} lfe={:.6}",
+        d.preferred_downmix_type,
+        d.center_mix_level,
+        d.center_mix_level_ltrt,
+        d.surround_mix_level,
+        d.surround_mix_level_ltrt,
+        d.lfe_mix_level
     )
 }
 

@@ -6,17 +6,16 @@
 //! ([`PesParser`]) and decodes it. Matroska tracks feed the same decoder
 //! through [`MatroskaDvbPacket`](crate::subtitles::matroska::MatroskaDvbPacket).
 use crate::subtitles::ts::{PesBinding, PesData, Taken, TakenPes};
+use crate::subtitles::{BitmapQueueAction, BitmapQueueLimits};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, Rounding, TimeBase, WorkBudget};
 use triergon_mpegts::psi::{CodecIdentification, ElementaryStream, descriptor_tag};
 use triergon_playback::Output;
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{
     Decoder, Options, PesPacket, PesParser, PesProgress, Rect, Status, Subtitle,
 };
 use triergon_subtitles::dvb::{PacketEnvelope, Size, SourceConfiguration};
-
-/// The most rectangles a queued picture carries.
-const MAX_RECTANGLES: usize = 8;
 
 /// One selected service from one active PMT. A new playback generation, PMT
 /// epoch or TS clock discontinuity needs a new bridge.
@@ -34,10 +33,6 @@ pub struct DvbTsBridge {
 }
 
 /// What a pushed output left for the next poll.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one pending PES per bridge, stepped in place; a box would be an allocation the pool does not charge"
-)]
 #[derive(Debug)]
 enum Pending {
     /// An accepted PES on its way to the decoder.
@@ -53,8 +48,14 @@ struct PesWork {
     /// The PES time in 90 kHz ticks, on the player's timeline when it has
     /// one, else as coded: the parser groups segments by it.
     pts: Option<i128>,
-    parser_input: bool,
-    codec: Option<PesPacket>,
+    cut: Cut,
+}
+
+#[derive(Debug)]
+enum Cut {
+    Gathering,
+    Parsing,
+    Ready(PesPacket),
 }
 
 /// A service in the active elementary stream's descriptor loop, in wire order.
@@ -67,16 +68,7 @@ pub struct DvbServiceSelection {
 }
 
 /// What a decoded subtitle asks of the bitmap queue.
-#[derive(Clone, Copy, Debug)]
-pub enum DvbQueueAction<'a> {
-    /// A subtitle without rectangles clears the screen.
-    Clear {
-        /// The packet-clock time of the clear, in nanoseconds.
-        at_ns: i64,
-    },
-    /// Show a subtitle.
-    Show(DvbQueuePicture<'a>),
-}
+pub type DvbQueueAction<'a> = BitmapQueueAction<DvbQueuePicture<'a>>;
 
 /// A subtitle with rectangles, borrowed from the decoder until its next call.
 #[derive(Clone, Copy, Debug)]
@@ -86,27 +78,29 @@ pub struct DvbQueuePicture<'a> {
     /// The display size the rectangles are placed on, when plausible.
     pub canvas: Option<Size>,
     subtitle: Subtitle<'a>,
+    maximum_rectangles: usize,
 }
 
 impl<'a> DvbQueuePicture<'a> {
     /// Indexed rectangles and their ARGB palettes, in the decoder's order.
     pub fn rectangles(self) -> impl Iterator<Item = Rect<'a>> {
-        self.subtitle.rects().take(MAX_RECTANGLES)
+        self.subtitle.rects().take(self.maximum_rectangles)
     }
 }
 
-impl<'a> DvbQueueAction<'a> {
-    pub(crate) fn from_subtitle(subtitle: Subtitle<'a>) -> Self {
+impl<'a> BitmapQueueAction<DvbQueuePicture<'a>> {
+    pub(crate) fn from_subtitle(subtitle: Subtitle<'a>, limits: BitmapQueueLimits) -> Self {
         let start_ns = subtitle.pts.map_or(0, |us| us.saturating_mul(1000));
         if subtitle.rects().len() == 0 {
             return Self::Clear { at_ns: start_ns };
         }
         Self::Show(DvbQueuePicture {
             start_ns,
-            canvas: subtitle.display_size.filter(|size| {
-                (160..=8192).contains(&size.width) && (160..=8192).contains(&size.height)
-            }),
+            canvas: subtitle
+                .display_size
+                .filter(|size| limits.accepts_canvas(size.width, size.height)),
             subtitle,
+            maximum_rectangles: limits.maximum_rectangles.get(),
         })
     }
 }
@@ -114,7 +108,7 @@ impl<'a> DvbQueueAction<'a> {
 /// `ticks` of `clock` in microseconds, the decoder's clock.
 pub(crate) fn microseconds(ticks: i128, clock: TimeBase) -> Result<i64> {
     let ticks = i64::try_from(ticks).map_err(|_| Error::Overflow)?;
-    clock.rescale(ticks, TimeBase::new(1, 1_000_000)?, Rounding::NearestAway)
+    clock.rescale(ticks, TimeBase::MICROSECONDS, Rounding::NearestAway)
 }
 
 /// What a poll did.
@@ -219,20 +213,19 @@ impl DvbTsBridge {
     /// player reported for the PID in place of one, which the next poll returns
     /// as [`DvbStep::Discarded`]. A busy bridge returns `false`, and validation
     /// errors leave the caller's output intact.
-    pub fn push(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
+    pub fn provide(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
         if mailbox.is_some() && self.eof {
             return Err(Error::Invalid("DVB bridge input after EOF"));
         }
         if self.pending.is_some() {
             return Ok(false);
         }
-        self.pending = match self.binding.take(mailbox)? {
+        self.pending = match self.binding.take(mailbox, |_, pts, _| Ok(pts))? {
             None => return Ok(false),
             Some(Taken::Discarded(error)) => Some(Pending::Discarded(error)),
             Some(Taken::Pes(TakenPes {
                 pes,
-                pts: source_pts,
-                ..
+                timing: source_pts,
             })) => {
                 if let Some(timestamp) =
                     source_pts.filter(|t| t.raw33.is_some() || t.ticks90.is_some())
@@ -244,8 +237,7 @@ impl DvbTsBridge {
                     pts: source_pts.and_then(|timestamp| {
                         timestamp.ticks90.or(timestamp.raw33.map(i128::from))
                     }),
-                    parser_input: false,
-                    codec: None,
+                    cut: Cut::Gathering,
                 }))
             }
         };
@@ -253,7 +245,7 @@ impl DvbTsBridge {
     }
 
     /// Marks the end of the PID's PES.
-    pub fn finish_input(&mut self) {
+    pub fn finish(&mut self) {
         self.eof = true;
     }
 
@@ -261,8 +253,14 @@ impl DvbTsBridge {
     /// presents nothing asks for the next, as does one the decoder refuses as
     /// malformed, after [`DvbStep::Refused`]. A PES too large for the pool
     /// (`Limit`) is dropped with its error; one refused for memory
-    /// (`Backpressure`) stays pending.
-    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<DvbStep<'_>> {
+    /// (`Backpressure`) stays pending. Cancellation ends the bridge and drops
+    /// the pending PES.
+    pub fn step(
+        &mut self,
+        limits: BitmapQueueLimits,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<DvbStep<'_>> {
         if cancel.load(Ordering::Relaxed) {
             self.decoder.abandon();
             self.pending = None;
@@ -302,12 +300,19 @@ impl DvbTsBridge {
         let status = if self.decoder.has_kept_packet() {
             self.decoder.resume(work, cancel)
         } else {
-            self.decoder.decode(codec.codec(), pts, work, cancel)
+            self.decoder.decode(
+                codec.codec(),
+                PacketClock::from_microseconds(pts),
+                work,
+                cancel,
+            )
         };
         match status {
             Ok(Status::Ready(subtitle)) => {
                 self.pending = None;
-                Ok(DvbStep::Action(DvbQueueAction::from_subtitle(subtitle)))
+                Ok(DvbStep::Action(DvbQueueAction::from_subtitle(
+                    subtitle, limits,
+                )))
             }
             Ok(Status::Yield) => Ok(DvbStep::Yield),
             Ok(Status::Nothing) => {
@@ -321,8 +326,8 @@ impl DvbTsBridge {
             // The decoder keeps the packet, or refused all of it for want of
             // memory: either way the next poll tries it again. A cancelled
             // packet is dropped by the poll that sees the cancellation.
-            Ok(Status::NeedOutput(error))
-            | Err(error @ (Error::Backpressure { .. } | Error::Cancelled)) => Err(error),
+            Ok(Status::Backpressure(pressure)) => Err(pressure.into()),
+            Err(error @ Error::Cancelled) => Err(error),
             Err(error) => {
                 self.pending = None;
                 Err(error)
@@ -384,21 +389,25 @@ impl PesWork {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<&PesPacket>> {
-        if self.codec.is_some() {
-            return Ok(self.codec.as_ref());
-        }
-        if !self.parser_input {
+        if matches!(self.cut, Cut::Gathering) {
             let Some(raw) = self.data.poll(pool, work)? else {
                 return Ok(None);
             };
             parser.provide(raw, self.pts)?;
-            self.parser_input = true;
+            self.cut = Cut::Parsing;
         }
-        match parser.step(work, cancel)? {
-            PesProgress::Yield => Ok(None),
-            PesProgress::Ready(packet) => Ok(Some(self.codec.insert(packet))),
-            // The parser has this PES until it reports completion.
-            PesProgress::NeedInput => Err(Error::Invalid("DVB parser input disappeared")),
+        if matches!(self.cut, Cut::Parsing) {
+            self.cut = match parser.step(work, cancel)? {
+                PesProgress::Yield => return Ok(None),
+                PesProgress::Ready(packet) => Cut::Ready(packet),
+                PesProgress::NeedInput => {
+                    return Err(Error::Internal("DVB parser input disappeared"));
+                }
+            };
         }
+        Ok(match &self.cut {
+            Cut::Ready(packet) => Some(packet),
+            Cut::Gathering | Cut::Parsing => None,
+        })
     }
 }

@@ -1,7 +1,7 @@
 //! Continuations appended without allocation: single carriers and payload runs.
 use super::{
-    Arena, DEFAULT_PACKET_CAP, DemuxObserver, DemuxSpan, Growth, ListGrowth, ReadyContinuation,
-    SourceContext,
+    Arena, DEFAULT_PACKET_CAP, DemuxObserver, DemuxSpan, Growth, ListGrowth, NO_PAYLOAD,
+    ReadyContinuation, SourceContext,
 };
 use crate::SourceRange;
 use crate::transport::TransportPacket;
@@ -12,18 +12,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Bytes, Error, Result, SourceId, SourceLocation, WorkBudget};
 
 impl DemuxObserver {
-    fn body_fits(&self, counter: u8, next: usize) -> bool {
+    fn body_fits(&self, counter: u8, count: usize) -> bool {
+        let next = self.payload_len() + count;
         self.active
             && self.header.is_some()
-            && self.body_limit.is_none_or(|limit| next <= limit)
+            && self
+                .body_remaining
+                .is_none_or(|remaining| count <= remaining)
             && next < DEFAULT_PACKET_CAP
-            && self.header_used + next <= self.limits.pes_bytes
+            && self.raw_header.used + next <= self.limits.pes_bytes
             && self.previous_counter.map(|value| (value + 1) & 15) == Some(counter)
     }
 
-    fn ready_body(&self, counter: u8, next: usize) -> bool {
+    fn ready_body(&self, counter: u8, count: usize) -> bool {
         self.span_count() < self.spans.capacity().min(self.limits.source_spans)
-            && self.body_fits(counter, next)
+            && self.body_fits(counter, count)
     }
 
     /// Append an ordinary TS188 continuation when it fits the existing arena.
@@ -36,14 +39,11 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ReadyContinuation> {
-        let Some(next) = self.ready_continuation(packet, context, None, work, cancel)? else {
+        if !self.ready_continuation(packet, context, None, work, cancel)? {
             return Ok(ReadyContinuation::Unhandled);
-        };
-        let bytes = packet
-            .payload
-            .take()
-            .ok_or(Error::Invalid("PES observer payload missing"))?;
-        self.append_carrier_payload(packet, context, bytes, next)
+        }
+        let bytes = packet.payload.take().ok_or(NO_PAYLOAD)?;
+        self.append_carrier_payload(packet, context, bytes)
     }
 
     /// Append from a carrier whose full transport event is still needed.
@@ -57,16 +57,11 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ReadyContinuation> {
-        let Some(next) = self.ready_continuation(packet, context, Some(input), work, cancel)?
-        else {
+        if !self.ready_continuation(packet, context, Some(input), work, cancel)? {
             return Ok(ReadyContinuation::Unhandled);
-        };
-        let bytes = packet
-            .payload
-            .as_ref()
-            .ok_or(Error::Invalid("PES observer payload missing"))?
-            .clone();
-        self.append_carrier_payload(packet, context, bytes, next)
+        }
+        let bytes = packet.payload.as_ref().ok_or(NO_PAYLOAD)?.clone();
+        self.append_carrier_payload(packet, context, bytes)
     }
 
     fn ready_continuation(
@@ -76,29 +71,28 @@ impl DemuxObserver {
         input: Option<&triergon_core::InputCursor>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Option<usize>> {
+    ) -> Result<bool> {
         let Some(payload) = packet.payload.as_ref() else {
-            return Ok(None);
+            return Ok(false);
         };
         let count = payload.len();
-        let next = self
-            .payload_len()
+        self.payload_len()
             .checked_add(count)
             .ok_or(Error::Overflow)?;
         if packet.payload_unit_start
             || packet.discontinuity_indicator()
             || (packet.prefix.is_some() && (input.is_none() || self.demux_input.is_none()))
             || count == 0
-            || !self.ready_body(packet.continuity_counter, next)
+            || !self.ready_body(packet.continuity_counter, count)
             || self
-                .input_error(packet, context, false, input, false)
-                .is_some()
+                .check_input(packet, context, false, input, false)
+                .is_err()
             || cancel.load(Ordering::Relaxed)
             || !work.try_charge(2)
         {
-            return Ok(None);
+            return Ok(false);
         }
-        Ok(Some(next))
+        Ok(true)
     }
 
     fn append_carrier_payload(
@@ -106,7 +100,6 @@ impl DemuxObserver {
         packet: &TransportPacket,
         context: SourceContext,
         bytes: Bytes,
-        next: usize,
     ) -> Result<ReadyContinuation> {
         let count = bytes.len();
         self.append_ready_span(
@@ -125,7 +118,6 @@ impl DemuxObserver {
                 context,
             },
             packet.continuity_counter,
-            next,
         )
     }
 
@@ -163,13 +155,9 @@ impl DemuxObserver {
         let start = packet.payload_start();
         let count = source.len() - start;
         let counter = packet.counter();
-        let next = self
-            .payload_len()
-            .checked_add(count)
-            .ok_or(Error::Overflow)?;
         // Framing proved the layout, clear transport and nonempty payload.
         // The observer still checks its own binding, order and arena capacity.
-        if !self.ready_body(counter, next)
+        if !self.ready_body(counter, count)
             || !self.accepts_plain_source(
                 source,
                 packet.pid(),
@@ -188,7 +176,7 @@ impl DemuxObserver {
         let bytes = packet
             .source
             .take()
-            .ok_or(Error::Invalid("missing continuation source"))?
+            .ok_or(Error::Internal("missing continuation source"))?
             .into_slice(start..width)?;
         self.append_ready_span(
             DemuxSpan {
@@ -206,7 +194,6 @@ impl DemuxObserver {
                 context,
             },
             counter,
-            next,
         )
     }
 
@@ -220,17 +207,16 @@ impl DemuxObserver {
         start: SourceLocation,
         context: SourceContext,
     ) -> (usize, Option<Growth>) {
-        if !self.body_fits(counter, self.payload_len() + PLAIN_PAYLOAD_BYTES)
+        if !self.body_fits(counter, PLAIN_PAYLOAD_BYTES)
             || !self.accepts_plain_source(source, pid, Some(start.source), start.offset, context)
         {
             return (0, None);
         }
-        let limit = self
-            .body_limit
-            .map_or(DEFAULT_PACKET_CAP - 1, |end| {
-                end.saturating_sub(1).min(DEFAULT_PACKET_CAP - 1)
-            })
-            .min(self.limits.pes_bytes - self.header_used);
+        let limit = (DEFAULT_PACKET_CAP - 1).min(self.limits.pes_bytes - self.raw_header.used);
+        let capacity = limit.saturating_sub(self.payload_len());
+        let capacity = self.body_remaining.map_or(capacity, |remaining| {
+            remaining.saturating_sub(1).min(capacity)
+        });
         let len = self.span_count();
         let slots = self.spans.capacity().min(self.limits.source_spans) - len;
         let growth = if slots == 0 && len < self.limits.source_spans && self.growth.is_none() {
@@ -245,10 +231,7 @@ impl DemuxObserver {
             None
         };
         let slots = growth.as_ref().map_or(slots, |plan| plan.target - len);
-        (
-            (limit.saturating_sub(self.payload_len()) / PLAIN_PAYLOAD_BYTES).min(slots),
-            growth,
-        )
+        ((capacity / PLAIN_PAYLOAD_BYTES).min(slots), growth)
     }
 
     /// Keep the old arena intact until the cursor commits the run.
@@ -333,32 +316,28 @@ impl DemuxObserver {
                 start.offset + last * TS188_BYTES as u64,
             ),
             first_counter.wrapping_add(last as u8) & 15,
-            self.payload_len() + count * PLAIN_PAYLOAD_BYTES,
+            count * PLAIN_PAYLOAD_BYTES,
         );
         Ok(())
     }
 
-    fn append_ready_span(
-        &mut self,
-        span: DemuxSpan,
-        counter: u8,
-        next: usize,
-    ) -> Result<ReadyContinuation> {
+    fn append_ready_span(&mut self, span: DemuxSpan, counter: u8) -> Result<ReadyContinuation> {
+        let count = span.source.bytes;
         let position = (span.context.source_event_ordinal, span.transport.offset);
         self.spans.try_push(span).map_err(|error| error.error)?;
         self.add_spans(1);
-        self.record_ready_body(position, counter, next);
-        Ok(if self.body_limit == Some(next) {
+        self.record_ready_body(position, counter, count);
+        Ok(if self.body_remaining == Some(0) {
             ReadyContinuation::Complete
         } else {
             ReadyContinuation::Buffered
         })
     }
 
-    fn record_ready_body(&mut self, position: (u64, u64), counter: u8, next: usize) {
+    fn record_ready_body(&mut self, position: (u64, u64), counter: u8, count: usize) {
         self.last_input = Some(position);
         self.entity_first = false;
         self.previous_counter = Some(counter);
-        self.set_payload_len(next);
+        self.append_payload_bytes(count);
     }
 }

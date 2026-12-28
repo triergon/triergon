@@ -179,26 +179,14 @@ impl FontMatrix {
         (wrap(x + self.dx), wrap(y + self.dy))
     }
 
-    /// The horizontal advance through the matrix: scaled by `xx`, then moved by
-    /// the horizontal offset.
-    pub(super) const fn advance(&self, advance: i64) -> i64 {
-        let advance = if self.is_linear_identity() {
-            advance
+    /// The advances through the diagonal factors and offsets.
+    pub(super) const fn advances(&self, x: i64, y: i64) -> (i64, i64) {
+        let (x, y) = if self.is_linear_identity() {
+            (x, y)
         } else {
-            mul_fix(advance, self.xx)
+            (mul_fix(x, self.xx), mul_fix(y, self.yy))
         };
-        wrap(advance + self.dx)
-    }
-
-    /// The vertical advance through the matrix: scaled by `yy`, then moved by
-    /// the vertical offset.
-    pub(super) const fn vertical_advance(&self, advance: i64) -> i64 {
-        let advance = if self.is_linear_identity() {
-            advance
-        } else {
-            mul_fix(advance, self.yy)
-        };
-        wrap(advance + self.dy)
+        (wrap(x + self.dx), wrap(y + self.dy))
     }
 }
 
@@ -260,7 +248,7 @@ mod tests {
         assert_eq!((m.xx, m.xy, m.yx, m.yy), (ONE, 13107, 0, ONE));
         assert_eq!(m.units_per_em(), 2000);
         assert_eq!(m.point((100, 1000)), (100 + 200, 1000));
-        assert_eq!(m.advance(500), 500);
+        assert_eq!(m.advances(500, 1000), (500, 1000));
     }
 
     #[test]

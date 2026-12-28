@@ -76,7 +76,7 @@ Run the source-only program reader controls with the hash-pinned originals in
 `.research/fate-samples/mpegts`:
 
 ```sh
-CARGO_INCREMENTAL=0 cargo test -p triergon-mpegts --test original_program -- --ignored
+CARGO_INCREMENTAL=0 cargo test -p triergon-mpegts --test it original_program -- --ignored
 ```
 
 The controls assert the same source events for one-byte and 32 KiB delivery.

@@ -17,7 +17,7 @@ use triergon_matroska::{BlockingReader, Error, Event, Limits, Reader};
 fn packet_track_and_catalogue_aliases_keep_one_live_pool_after_reader_drop() {
     let pool = Budget::new(1024 * 1024).unwrap();
     let baseline = pool.used();
-    let mut demux = BlockingReader::open_source_in(
+    let mut demux = BlockingReader::open_in(
         BlockingSource::stream(Cursor::new(ebml_kit::avc_file_with_attachment())),
         Limits::default(),
         &pool,
@@ -55,7 +55,7 @@ fn packet_track_and_catalogue_aliases_keep_one_live_pool_after_reader_drop() {
 #[test]
 fn packet_output_backpressure_retries_the_same_event_without_reading_ahead() {
     let pool = Budget::new(1024 * 1024).unwrap();
-    let mut demux = BlockingReader::open_source_in(
+    let mut demux = BlockingReader::open_in(
         BlockingSource::stream(Cursor::new(ebml_kit::avc_file_with_attachment())),
         Limits::default(),
         &pool,
@@ -76,8 +76,8 @@ fn packet_output_backpressure_retries_the_same_event_without_reading_ahead() {
 fn earlier_packets_remain_charged_through_seek_and_cross_thread_release() {
     let pool = Budget::new(1024 * 1024).unwrap();
     let baseline = pool.used();
-    let mut demux = BlockingReader::open_seekable_in(
-        Cursor::new(ebml_kit::avc_file_with_attachment()),
+    let mut demux = BlockingReader::open_in(
+        Cursor::new(ebml_kit::avc_file_with_attachment()).into(),
         Limits::default(),
         &pool,
     )
@@ -100,7 +100,7 @@ fn earlier_packets_remain_charged_through_seek_and_cross_thread_release() {
 }
 
 #[test]
-fn small_stored_zlib_laces_keep_the_existing_decoded_capacity_policy() {
+fn small_stored_zlib_laces_obey_the_decoded_capacity_limit() {
     // RFC-authored final stored block: "abc", with LEN/NLEN and Adler-32.
     // The encoded SimpleBlock occupies 33 bytes. Both decoded frames together
     // require 6 bytes; speculative output capacity must not exhaust this policy.
@@ -123,7 +123,7 @@ fn small_stored_zlib_laces_keep_the_existing_decoded_capacity_policy() {
     assert_eq!(block.len(), 33);
     let cluster = e(0x1f43b675, &[e(0xe7, &[0]), e(0xa3, &block)].concat());
     let bytes = mkv(&[e(0x1654ae6b, &e(0xae, &track)), cluster].concat());
-    let mut reader = BlockingReader::open_source(
+    let mut reader = BlockingReader::open(
         BlockingSource::stream(Cursor::new(bytes)),
         Limits {
             block_bytes: 33,
@@ -169,7 +169,7 @@ fn direct_destination_reads_handle_short_reads_and_interruptions_without_zero_pa
         calls: 0,
     };
     let mut reader =
-        BlockingReader::open_source(BlockingSource::stream(source), Limits::default()).unwrap();
+        BlockingReader::open(BlockingSource::stream(source), Limits::default()).unwrap();
     let mut payloads = Vec::new();
     while let Some(packet) = reader.next_packet(&AtomicBool::new(false)).unwrap() {
         payloads.push(packet.data.as_ref().to_vec());
@@ -184,7 +184,7 @@ fn opaque_document_handles_keep_the_charge_through_cross_thread_last_release() {
     let pool = Budget::new(1024 * 1024).unwrap();
     let baseline = pool.used();
     for _ in 0..16 {
-        let demux = BlockingReader::open_source_in(
+        let demux = BlockingReader::open_in(
             BlockingSource::stream(Cursor::new(ebml_kit::avc_file_with_attachment())),
             Limits::default(),
             &pool,
@@ -234,68 +234,42 @@ fn fixture() -> Vec<u8> {
     .concat();
     mkv(&[e(0x1654ae6b, &e(0xae, &track)), e(0x1f43b675, &[])].concat())
 }
-fn tracks() -> (triergon_matroska::Track, triergon_matroska::Track) {
-    let reader = BlockingReader::open_source(
+fn track() -> triergon_matroska::Track {
+    let reader = BlockingReader::open(
         BlockingSource::stream(Cursor::new(fixture())),
         Limits::default(),
     )
     .unwrap();
-    let a = reader.tracks()[0].clone();
-    let b = a.clone();
-    drop(reader);
-    (a, b)
+    reader.tracks()[0].clone()
 }
 
 #[test]
-fn codec_private_clones_share_storage_after_reader_destruction() {
-    let (a, b) = tracks();
-    assert_eq!(&a.codec_private[..], b"private");
-    assert_eq!(
-        a.codec_private.as_ptr(),
-        b.codec_private.as_ptr(),
-        "retained Track::clone must not allocate an uncharged CodecPrivate copy"
-    );
-}
-
-#[test]
-fn source_metadata_clones_share_storage_after_reader_destruction() {
-    let (a, b) = tracks();
-    assert!(!a.source_metadata.is_empty());
-    assert_eq!(
-        a.source_metadata.as_ptr(),
-        b.source_metadata.as_ptr(),
-        "retained Track::clone must share the complete immutable source payload"
-    );
-}
-
-#[test]
-fn non_static_track_strings_share_storage_after_reader_destruction() {
-    let (a, b) = tracks();
-    assert_eq!(
-        a.name.as_ptr(),
-        b.name.as_ptr(),
-        "track name was deep-cloned"
-    );
-    assert_eq!(
-        a.codec.as_ptr(),
-        b.codec.as_ptr(),
-        "unknown codec ID was deep-cloned"
-    );
-    assert_eq!(
-        a.language.as_ptr(),
-        b.language.as_ptr(),
-        "source language was deep-cloned"
-    );
-    assert_eq!(
-        a.language_bcp47.as_ref().unwrap().as_ptr(),
-        b.language_bcp47.as_ref().unwrap().as_ptr(),
-        "BCP47 value was deep-cloned"
-    );
+fn cloned_tracks_share_private_bytes_and_text_after_reader_drop() {
+    let track = track();
+    let clone = track.clone();
+    assert_eq!(track.codec_private.as_ref(), b"private");
+    assert!(!track.source_metadata.is_empty());
+    for (original, alias) in [
+        (track.codec_private.as_ref(), clone.codec_private.as_ref()),
+        (
+            track.source_metadata.as_ref(),
+            clone.source_metadata.as_ref(),
+        ),
+        (track.name.as_bytes(), clone.name.as_bytes()),
+        (track.codec.as_bytes(), clone.codec.as_bytes()),
+        (track.language.as_bytes(), clone.language.as_bytes()),
+        (
+            track.language_bcp47.as_ref().unwrap().as_bytes(),
+            clone.language_bcp47.as_ref().unwrap().as_bytes(),
+        ),
+    ] {
+        assert_eq!(original.as_ptr(), alias.as_ptr());
+    }
 }
 
 #[test]
 fn encoded_private_and_owned_text_are_checked_views_of_the_complete_source_entry() {
-    let (track, _) = tracks();
+    let track = track();
     assert!(
         track
             .codec_private
@@ -335,7 +309,7 @@ fn sibling_source_views_keep_one_charged_tracks_owner_after_teardown() {
     let bytes = mkv(&[e(0x1654ae6b, &raw), e(0x1f43b675, &[])].concat());
     let pool = Budget::new(64 * 1024).unwrap();
     let baseline = pool.used();
-    let reader = BlockingReader::open_source_in(
+    let reader = BlockingReader::open_in(
         BlockingSource::stream(Cursor::new(bytes)),
         Limits::default(),
         &pool,
@@ -421,17 +395,16 @@ fn an_atomic_frame_larger_than_its_own_pool_minimum_is_a_permanent_limit_not_an_
                 }
             }
             Ok(Step::Backpressure(_)) => pressure += 1,
-            Err(Error::Policy(message)) => {
-                limit = Some(message);
+            Err(Error::Limit { requested, maximum }) => {
+                limit = Some((requested, maximum));
                 break;
             }
             other => panic!("valid compressed source must retain failure distinctions: {other:?}"),
         }
         assert!(work.spent() <= 64);
     }
-    assert_eq!(
-        limit,
-        Some("operation retained storage"),
+    assert!(
+        matches!(limit, Some((requested, maximum)) if maximum == pool.limit() && requested > maximum),
         "no caller retains a packet/configuration or reservation; repeated own-storage pressure ({pressure} polls) must be permanent"
     );
 }
@@ -445,16 +418,4 @@ fn oversized_growth_reports_the_pool_limit_not_overflow() {
         vec.try_reserve_exact(usize::MAX - 16),
         Err(Error::Limit { .. })
     ));
-}
-
-// Fixed workspace guards target the observed Mac host RSS/large-move failure.
-// They are not heap policy exceptions or a proof of physical stack-frame size.
-#[cfg(target_pointer_width = "64")]
-#[test]
-fn performance_reader_workspace_fits_one_16_kib_object_without_heap_indirection() {
-    assert!(
-        size_of::<Reader>() <= 16 * 1024,
-        "the reader must not reserve two exclusive packet workspaces: {} bytes",
-        size_of::<Reader>()
-    );
 }

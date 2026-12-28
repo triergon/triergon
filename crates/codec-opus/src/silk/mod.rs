@@ -16,6 +16,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
+use crate::compat::ffmpeg::Policy;
 use crate::packet::{self, FrameDuration, Mode, Toc};
 use crate::range::RangeDecoder;
 use frame::{Coding, SideInfo};
@@ -223,18 +224,28 @@ pub(crate) struct SilkDecoder {
     stereo: StereoState,
     /// Whether the previous SILK frame coded only the mid channel.
     prev_mid_only: bool,
-    /// The right output channel replays the left resampler's input for one frame after
-    /// a stereo to mono switch, so its history stays continuous.
-    right_follows_mono: bool,
+    policy: Policy,
     resamplers: [Resampler; 2],
-    /// Scratch: reconstructed excitation of one SILK frame.
+}
+
+/// Reused by the elementary streams, one SILK frame at a time.
+#[derive(Debug)]
+pub(crate) struct Scratch {
     excitation: [f32; MAX_FRAME],
-    /// Scratch: decoded mid and side signal of one SILK frame.
     decoded: [[f32; MAX_FRAME]; 2],
-    /// Scratch: the whole Opus frame at the internal rate, after stereo unmixing.
     internal: [[f32; MAX_PACKET]; 2],
-    /// Samples per channel in `internal`.
-    internal_len: usize,
+    residual: [f32; MAX_FRAME],
+}
+
+impl Scratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            excitation: [0.0; MAX_FRAME],
+            decoded: [[0.0; MAX_FRAME]; 2],
+            internal: [[0.0; MAX_PACKET]; 2],
+            residual: [0.0; MAX_FRAME],
+        }
+    }
 }
 
 impl SilkDecoder {
@@ -246,12 +257,15 @@ impl SilkDecoder {
             channels: [ChannelState::new(), ChannelState::new()],
             stereo: StereoState::default(),
             prev_mid_only: false,
-            right_follows_mono: false,
+            policy: Policy::Specification,
             resamplers: [Resampler::new(), Resampler::new()],
-            excitation: [0.0; MAX_FRAME],
-            decoded: [[0.0; MAX_FRAME]; 2],
-            internal: [[0.0; MAX_PACKET]; 2],
-            internal_len: 0,
+        }
+    }
+
+    pub(crate) fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
+        for channel in &mut self.channels {
+            channel.policy = policy;
         }
     }
 
@@ -265,7 +279,6 @@ impl SilkDecoder {
         }
         self.stereo = StereoState::default();
         self.prev_mid_only = false;
-        self.right_follows_mono = false;
         for resampler in &mut self.resamplers {
             resampler.reset();
         }
@@ -276,35 +289,57 @@ impl SilkDecoder {
     /// channel (1 or 2), each [`SilkConfig::duration_48k`] samples, filled at 48 kHz with
     /// full scale 1.0 from the front. Returns the samples written per channel: the
     /// duration, except [`SilkConfig::start_latency`] fewer for the first frame after a
-    /// start (FFmpeg's resampler latency; see [`SilkDecoder::flush`]).
+    /// start (the resampler's latency; see [`SilkDecoder::flush`]).
     pub(crate) fn decode(
         &mut self,
         config: SilkConfig,
         layer: &SilkLayer,
         pulses: &[i32],
         out: &mut [&mut [f32]],
+        scratch: &mut Scratch,
     ) -> usize {
         debug_assert!(matches!(out.len(), 1 | 2));
         debug_assert!(out.iter().all(|plane| plane.len() == config.duration_48k()));
-        self.configure(config.bandwidth, config.coded_channels);
-        let len = self.decode_frames(config, layer, pulses, out.len());
-        self.internal_len = len;
+        let right_follows_mono = self.configure(config.bandwidth, config.coded_channels);
+        let len = self.decode_frames(config, layer, pulses, out.len(), scratch);
 
-        let [left, right] = &self.internal;
+        let [left, right] = &scratch.internal;
+        self.resample(
+            [&left[..len], &right[..len]],
+            out,
+            config,
+            right_follows_mono,
+        )
+    }
+
+    /// Feeds silence to the resampler for the duration of an uncoded SILK layer.
+    pub(crate) fn conceal(&mut self, config: SilkConfig, mut out: [&mut [f32]; 2]) -> usize {
+        const SILENCE: [f32; MAX_PACKET] = [0.0; MAX_PACKET];
+        let follows_mono = self.configure(config.bandwidth, config.coded_channels);
+        let len = config.frame_len() * config.layout.frames;
+        self.resample([&SILENCE[..len]; 2], &mut out, config, follows_mono)
+    }
+
+    fn resample(
+        &mut self,
+        [left, right]: [&[f32]; 2],
+        out: &mut [&mut [f32]],
+        config: SilkConfig,
+        right_follows_mono: bool,
+    ) -> usize {
         let [r0, r1] = &mut self.resamplers;
         let (first, rest) = out.split_at_mut(1);
-        let out_left = &mut *first[0];
-        let produced = r0.process(&left[..len], out_left);
-        if let Some(out_right) = rest.first_mut() {
+        let left_out = &mut *first[0];
+        let produced = r0.process(left, left_out);
+        if let Some(right_out) = rest.first_mut() {
             if config.coded_channels == 2 {
-                r1.process(&right[..len], out_right);
-            } else if self.right_follows_mono {
-                r1.process(&left[..len], out_right);
+                r1.process(right, right_out);
+            } else if right_follows_mono {
+                r1.process(left, right_out);
             } else {
-                out_right[..produced].copy_from_slice(&out_left[..produced]);
+                right_out[..produced].copy_from_slice(&left_out[..produced]);
             }
         }
-        self.right_follows_mono = false;
         produced
     }
 
@@ -329,17 +364,23 @@ impl SilkDecoder {
         produced
     }
 
-    /// Apply the state changes a new internal rate or channel count implies. A new rate
-    /// restarts the resamplers but, as in FFmpeg, keeps the channel state (RFC 6716's
-    /// reference decoder resets it); the caller flushes the resamplers first.
-    fn configure(&mut self, bandwidth: Bandwidth, coded_channels: usize) {
-        if self.bandwidth != Some(bandwidth) {
+    /// Update state for the current internal rate and coded channel count.
+    /// A new rate restarts the resamplers after the caller flushes them.
+    fn configure(&mut self, bandwidth: Bandwidth, coded_channels: usize) -> bool {
+        let same_rate = self.bandwidth == Some(bandwidth);
+        let right_follows_mono = same_rate && coded_channels == 1 && self.coded_channels == 2;
+        if !same_rate {
+            if self.bandwidth.is_some() && self.policy == Policy::Specification {
+                for channel in &mut self.channels {
+                    channel.reset();
+                }
+                self.stereo = StereoState::default();
+                self.prev_mid_only = false;
+            }
             for resampler in &mut self.resamplers {
                 resampler.set_bandwidth(bandwidth);
             }
             self.bandwidth = Some(bandwidth);
-        } else if coded_channels == 1 && self.coded_channels == 2 {
-            self.right_follows_mono = true;
         }
         if coded_channels == 2 && self.coded_channels == 1 {
             // A new side channel starts from silence, with the left resampler's history.
@@ -348,9 +389,10 @@ impl SilkDecoder {
             self.resamplers[1] = self.resamplers[0].clone();
         }
         self.coded_channels = coded_channels;
+        right_follows_mono
     }
 
-    /// Synthesize the regular SILK frames into `self.internal`; returns the samples per
+    /// Synthesize the regular SILK frames into `scratch.internal`; returns the samples per
     /// channel.
     fn decode_frames(
         &mut self,
@@ -358,6 +400,7 @@ impl SilkDecoder {
         layer: &SilkLayer,
         pulses: &[i32],
         out_channels: usize,
+        scratch: &mut Scratch,
     ) -> usize {
         let SilkConfig {
             bandwidth, layout, ..
@@ -378,19 +421,20 @@ impl SilkDecoder {
                     &pulses[..len],
                     info.frame_type,
                     info.seed,
-                    &mut self.excitation[..len],
+                    &mut scratch.excitation[..len],
                 );
                 self.channels[channel].decode(
                     info,
-                    &self.excitation[..len],
+                    &scratch.excitation[..len],
                     bandwidth,
                     layout.subframes,
-                    &mut self.decoded[channel][..len],
+                    &mut scratch.decoded[channel][..len],
+                    &mut scratch.residual,
                 );
             }
             let range = frame * len..(frame + 1) * len;
-            let [left, right] = &mut self.internal;
-            let [mid, side] = &self.decoded;
+            let [left, right] = &mut scratch.internal;
+            let [mid, side] = &scratch.decoded;
             if stereo && out_channels == 2 {
                 let side = (!symbols.mid_only).then(|| &side[..len]);
                 self.stereo.unmix(
@@ -398,11 +442,11 @@ impl SilkDecoder {
                     bandwidth,
                     &mid[..len],
                     side,
-                    &mut left[range.clone()],
-                    &mut right[range],
+                    [&mut left[range.clone()], &mut right[range]],
+                    self.policy,
                 );
             } else {
-                self.stereo.mono(&mid[..len], &mut left[range]);
+                self.stereo.mono(&mid[..len], &mut left[range], self.policy);
             }
             self.prev_mid_only = symbols.mid_only;
         }

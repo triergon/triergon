@@ -17,7 +17,7 @@ The crate exposes two views:
   fact: raw 33-bit PTS/DTS, raw PCR, descriptor bytes, source byte ranges.
   Unknown DTS stays unknown.
 - **FFmpeg-compatible view** (`compat::pes`, `compat::stream`, `compat::input` and
-  the opt-in policies in `ReaderLimits`). It reproduces the packets, positions,
+  the opt-in policies in `ReaderConfig`). It reproduces the packets, positions,
   flags and timestamps of FFmpeg's MPEG-TS demuxer, including its handling of
   damaged and headerless PES. It is fed from the same transport packets and never
   rewrites source facts.
@@ -28,6 +28,12 @@ projections (`recovery`, `catalogue`, `dvb`).
 The `compat::pes` packet types expose feed ownership and admission facts for
 owned spans and compact carrier runs. Use `is_corrupt()` to identify damage or
 an incomplete payload.
+
+Complete PAT collection checks program numbers in section order. Versions with
+more than 64 program entries use a pool-charged, resumable uniqueness check.
+
+The compatible program reader retains a complete PAT or PMT after a retryable
+storage refusal. Poll it again after freeing space to resume the same section.
 
 ## Usage
 
@@ -74,44 +80,63 @@ assert!(pes_count > 0);
 ```
 
 `examples/mpegts_packets.rs FILE [PROGRAM]` prints the streams and PES packets of a
-file.
+file. It retains at most three transport access hints per PID.
 
 | Task | Entry points |
 | --- | --- |
-| Complete source access units | `Reader`, `ReaderLimits`, `ContainerReader` |
+| Complete source access units | `Reader`, `ReaderConfig`, `ContainerReader` |
 | Whole stream, one program | `TransportStream::{new, new_with_namespace}` |
-| One HLS segment (TS188, in-band PAT/PMT) | `TransportStream::new_single_program_segment`, `new_single_program_feed` |
-| Sequential TS188 playback input | `TransportStream::new_single_program_progressive_feed` |
-| Packets only | `transport::{parse_transport, TransportFramer, TransportInspector}` |
+| One HLS segment (TS188, in-band PAT/PMT) | `TransportStream::new_single_program_segment`, `compat::pes::TransportFeed::segment` |
+| Sequential TS188 playback input | `compat::pes::TransportFeed::progressive` |
+| Packets only | `transport::{parse_transport, TransportFramer, SliceTransportFramer, TransportInspector}` |
 | Continuity | `transport::Continuity::observe` → `ContinuityOutcome` |
 | PSI | `psi::{SectionAssembler, PatReader, PmtReader, PatCollector}` |
 | Track classification | `psi::ElementaryStream` implements `triergon_core::container::TrackInfo` |
 | Descriptors | `psi::Descriptor::{registration, languages, avc_video, hevc_video, dvb_ac3, dvb_eac3, dvb_subtitling, dvb_dts_hd}` |
 | Stream codec | `psi::ElementaryStream::{codec, dvb_descriptor_codec}` → `triergon_core::CodecId` |
 | PES | `pes::PesAssembler` → `Pes`, `PesHeader::{raw_pts_time, raw_dts_time}` |
-| Timestamps | `clock::source_timestamp` with `clock::SourceTimePolicy` |
+| Timestamps | `clock::source_timestamp` with `clock::SourceTimePolicy`, or `transport::Pcr::raw_time` for raw PCR time |
 | FFmpeg-compatible PES | `compat::pes::DemuxObserver::{new_registered, new_private_audio, new_hls_private_audio, new_dvb_subtitles}`; `compat::pes::PesCutter` → `CutPes` for one PID of any stream type |
+| One selected program with source-confirmed PES faults | `compat::pes::SelectedProgramRecovery`, with physical entity and logical EOF confirmations |
 | FFmpeg-compatible streams | `compat::stream::{ProgramReader, codec, configuration, is_video}`: programs, stream codecs (adds 0x81, 0x87, 0x90 and DVB tags outside a DVB namespace) and subtitle configuration |
 | FFmpeg-compatible clock | `compat::pes::DemuxClock::{project_header, place}`, `compat::pes::pcr_bounded_pts` (teletext PTS) |
 | FFmpeg-compatible start position | `compat::input::InputBootstrap` → `InputContext::basis` (`PositionBasis`) |
 
-A PMT track reports the codec named by its stream type or, for private PES data in
-a DVB namespace, by the first descriptor that names one; others stay
-`CodecId::Other` with their tag. `poll_compact` coalesces null-packet runs; the feed
-polls (`poll_feed`, `poll_feed_carriers`, `poll_feed_with_payload_runs`) hand PES
-continuations directly to a `compat::pes::DemuxObserver`.
+`TransportStream::selected_program()` returns the selected program number.
+When the stream discovers its program, the value is `None` until a complete
+PAT establishes the selection.
 
-The [PSI gate](../../harness/features/ts-psi-readers/contract.json) compares the
-standalone section and table readers with FFmpeg on TS188 and M2TS192, including
-current table versions, program membership, language flags and DVB services.
+`DemuxObserver::for_program_map` binds a requested carriage against an active PMT.
+`ProgramAudio` chooses the descriptor rules for private audio.
+
+A PMT track reports the codec named by its stream type. For private PES data in a
+transport identified as `DescriptorNamespace::Dvb`, the first descriptor that names
+a codec identifies the track. Unidentified tracks retain their tag in `CodecId::Other`.
+`poll_compact` coalesces null-packet runs; the feed
+polls on `TransportFeed` hand PES
+continuations directly to a `compat::pes::DemuxObserver`.
+The owned `DemuxPacket` and
+`CompactDemuxPacket` share the same PES boundaries, timestamps and source facts.
+`spans` holds the owned span table or the compact payload in the respective form.
+`DemuxClock::project_feed` places either feed packet on the same program clock.
+
+The PAT collector publishes only after accounting for every numbered section.
+
 In the active program, `ProgramStream::language` returns the first well-formed
 ISO 639 code from the PMT in source order. The descriptor iterator preserves
 every coded language and its role.
 
+`psi::PrivateAudioCarriage` identifies AC-3 and E-AC-3 from the supplied PMT
+descriptor loops. `transport::PcrPolicy` selects how the transport checks
+PCR reserved bits. Its default checks the wire syntax.
+
+`TransportFramer` reads an `InputCursor`. `SliceTransportFramer` accepts
+successive slices and checks the final packet boundary at logical EOF.
+
 ## Access units
 
-`Reader::new(&pool, source, capabilities, ReaderLimits::default(), input_window)`
-opens a sequential TS188 source. Set `ReaderLimits::format` for M2TS192, and
+`Reader::new(&pool, source, capabilities, ReaderConfig::default(), input_window)`
+opens a sequential TS188 source. Set `ReaderConfig::format` for M2TS192, and
 `program` to select a program explicitly. Without a selection, the PAT must
 contain exactly one media program. `ContainerReader` supplies the normal
 input-window, work, cancellation, backpressure and reset protocol.
@@ -128,7 +153,7 @@ every stream.
 | LATM in LOAS | stream type `0x11`, PES IDs `0xc0`–`0xdf` | `LoasFrame` (multiplex element opaque) |
 | AC-3, E-AC-3 (DVB) | `0x06` with descriptor `0x6a` / `0x7a` | `Ac3AccessUnit` |
 | AC-3, E-AC-3 (ATSC) | `0x81` / `0x87` under `DescriptorNamespace::Atsc`, PES ID `0xbd` | `Ac3AccessUnit` |
-| DTS core | `0x06` with DVB descriptor `0x7b`, or `ReaderLimits::unlabelled_dts_core` | `DtsAudioFrame` |
+| DTS core | `0x06` with DVB descriptor `0x7b`, or `ReaderConfig::unlabelled_dts_core` | `DtsAudioFrame` |
 | DTS-HD | `0x06` with DVB DTS-HD descriptor | `DtsAudioFrame` or `DtsExtensionFrame` |
 | DVB subtitles | `0x06` with descriptor `0x59`, PES ID `0xbd` | `AccessUnit::DvbSubtitle` |
 
@@ -141,11 +166,12 @@ every stream.
   PES, or one to four extension substreams without a core, checking substream
   order, extents and header CRC; asset payloads stay opaque.
 - **DVB subtitles**: one finite, aligned PES with PTS is one unit; the wrapper and
-  end marker are validated, segments are not decoded.
+  end marker are validated, segments are not decoded. A PES with no segment
+  before its end marker is read and yields no unit.
 
 Other streams emit `ReaderEvent::Unsupported`; their PMTs and PES remain source events.
 
-Set `ReaderLimits::probe_unlabelled_dts_core` to admit one descriptor-free
+Set `ReaderConfig::probe_unlabelled_dts_core` to admit one descriptor-free
 private-data route in a program with empty program descriptors. The first
 `private_stream_1` PES must start with two complete canonical big-endian DTS
 core frames whose sample-rate, channel-mode and block-count fields agree.
@@ -165,16 +191,23 @@ source and header ranges). Cloning a packet shares its charged storage.
 `Packet::sample_duration` gives the exact audio sample span; the neutral 90 kHz
 duration stays absent when it cannot represent that span exactly.
 
+Framed observations carry a `FramedSource` with the bytes, track, source ranges
+and clock. Its `ObservationKind` identifies what the reader found. Complete
+access units expose the same provenance through `Packet`. An Annex B
+`AccessUnit::Video` carries the original NAL facts and the complete source
+envelope through `VideoAccessUnit::bytes()`.
+
+The raw PTS and DTS accessors return exact times in the 90 kHz clock when
+the fields are present. The raw PCR accessor returns exact time in the 27 MHz
+clock. Raw time accessors do not unwrap the source clock.
+
 A PES time anchor applies once, to the first access unit whose start code or sync
 byte is at or after that PES start. `PacketClock` retains raw timestamps, the
-source clock key and lifting status. The default `time_policy` lifts timestamps in
-period zero (`RelativeEpochZero`); `Unanchored` and bounded policies are available.
+source clock key and lifting status. `SourceTimestamp::exact()` exposes the
+resolved time. The default `time_policy` lifts timestamps in period zero
+(`RelativeEpochZero`). `Unanchored` and bounded policies are available.
 Missing DTS and unanchored per-frame timestamps stay absent; quarantined source
 clocks keep their raw fields with lifted values unresolved.
-
-The [PES assembler comparison](../../harness/features/ts-pes-assembler/contract.json)
-checks retained partial headers against transport payload bytes and compares
-the assembled packets, timestamps and payload with the demux reference.
 
 Source events arrive in order: `ReaderEvent::Transport` (each complete carrier),
 `Continuity`, `Source` (other trace events) and track catalogue changes with the
@@ -184,14 +217,15 @@ PMT event that publishes them. Other events a caller handles:
 | --- | --- |
 | `Interrupted` | a table, clock or byte-run boundary cut unpublished elementary bytes |
 | `InterruptedPes` | a completed PES whose header predates a program boundary |
-| `VideoHeaders` | an Annex B group without an admitted picture |
+| `FramedObservation` with `ObservationKind::VideoHeaders` | an Annex B group without an admitted picture |
 | `Unsupported` | no framer for this stream |
-| `IncompleteAudio`, `DvbSubtitlePrefix` | EOF reports, only under the opt-in policies below |
-| `IncompleteVideo`, `UnframedAudio` | an unframed byte run that the source ended, only under the opt-in policies below |
-| `AdtsFragment`, `RecoveredAdts`, `LatmPes` | FFmpeg-compatible packet boundaries, only under the opt-in policies below |
+| `FramedObservation` with `ObservationKind::IncompleteAudio`, `DvbSubtitlePrefix` | EOF reports, only under the opt-in policies below |
+| `UnframedVideo`, `UnframedAudio` | an unframed byte run that the source ended, only under the opt-in policies below |
+| `FramedObservation` with `ObservationKind::AdtsFragment`, `RecoveredAdts`, `LatmPes` | FFmpeg-compatible packet boundaries, only under the opt-in policies below |
 
 Logical EOF drains the framers before the original `Finished` event and the final
-`Step::End`. Packets and events remain usable after close or reset.
+`Step::End`. Closing the reader releases its storage and packet selection
+permanently. Packets and events remain usable after close or reset.
 
 `Reader::step_with_carriers` additionally passes each transport and continuity
 observation to a borrowed callback in source order. `TransportObservation::to_packet`
@@ -220,22 +254,23 @@ decoding delay or smoothing buffer and a valid common-header CRC.
 An `Event::Seek` precedes the landing and carries the discard time for
 `PlaybackPreroll`; dependent frames follow as preroll with their original bytes,
 clocks and source ranges. The caller supplies decoder setup. The scan is bounded by
-`ReaderLimits::maximum_seek_scan_bytes` (64 MiB by default; zero disables seeking).
+`ReaderConfig::maximum_seek_scan_bytes` (64 MiB by default). Set it to
+`None` to disable seeking.
 Seeks across selected-track source epochs and ambiguous clock wraps are refused.
 An unindexed LOAS seek checks the envelope layout for potential landings through
 the target time. The scan still observes later clocks and preserves later
 packets in the output suffix.
 
-| Method | Adds |
+Use `request_seek_with_options` to set the scope of a seek.
+
+| Option | Effect |
 | --- | --- |
-| `request_seek_in_epoch` | land only within one clock/configuration pair from `Packet::epochs()` |
-| `request_seek_in_entities` | an ordered `SeekEntity` plan of contiguous entities; the scan bound covers their total, and short single-track suffixes can be retained through the cuts |
-| `request_seek_and_index` | a bounded landing index for later seeks to the same track |
-| `request_seek_in_epoch_and_index` | the same, keyed by the epoch pair |
-| `request_seek_in_entities_in_epoch`, `request_seek_in_entities_in_epoch_and_index` | both |
+| `epochs` | Select one clock and configuration pair from `Packet::epochs()`. |
+| `entities` | Scan an ordered `SeekEntity` plan. The byte bound covers all entities. |
+| `index_entries` | Cache a nonzero, bounded number of distinct landing times. |
 
 Explicit-epoch seeks replay from the start, publishing the original tables, clock
-transitions and selected-epoch `VideoHeaders` before the landing. An index is reused
+transitions and selected-epoch video header observations before the landing. An index is reused
 only for the same track, epoch pair and ordered source IDs and lengths; otherwise,
 or when its limits are exhausted, the reader scans. Reset or close discards it.
 Sources must remain stable between requests. For one clear entity with a single
@@ -253,20 +288,15 @@ Construction-14 DTS-HD seeking also accepts a complete core and aligned XLL
 asset with static mode-zero navigation and component mask `0x201`. The core
 must have clear predictor history and the XLL recovery header must validate.
 
-The picture seek corpus includes an AVC to HEVC change on one TS188 PID.
-Playback preroll retains the in-band HEVC parameter sets and emits all
-twelve pictures through EOF. The [case](../../harness/features/mpegts-previous-picture/corpus.json)
-records its clocks, source positions and packet digest.
-
 ### Opt-in policies
 
-| `ReaderLimits` field | Non-default choice |
+| `ReaderConfig` field | Non-default choice |
 | --- | --- |
-| `audio_eof_policy` | `ReportIncomplete`: unfinished audio at logical EOF becomes `IncompleteAudio` instead of `Truncated` |
-| `unframed_video_policy` | `Report`: an AVC/HEVC byte run without an Annex B start code becomes `IncompleteVideo` when the source ends it, at logical EOF or at a fault, signalled discontinuity, clock epoch or table change (`IncompleteVideo::ended_by`) |
-| `dvb_subtitle_tail_policy` | `ReportCompletePrefix`: a PES with an unfinished final segment yields its complete segments as `DvbSubtitlePrefix` |
+| `audio_eof_policy` | `Report`: unfinished audio at logical EOF is reported as `ObservationKind::IncompleteAudio` |
+| `unframed_video_policy` | `Report`: an AVC/HEVC byte run without an Annex B start code becomes `UnframedVideo` when the source ends it, at logical EOF or at a fault, signalled discontinuity, clock epoch or table change (`UnframedVideo::ended_by`) |
+| `dvb_subtitle_tail_policy` | `Report`: a PES with an unfinished final segment yields its complete segments as `ObservationKind::DvbSubtitlePrefix` |
 | `unframed_audio_policy` | `Report`: one opaque private-audio PES without a syncword becomes `UnframedAudio` when the source ends its byte run |
-| `adts_packet_policy` | `ReportFragments`: FFmpeg's parser framing, with opaque bytes as `AdtsFragment` |
+| `adts_packet_policy` | `ReportFragments`: FFmpeg's parser framing, with opaque bytes as `ObservationKind::AdtsFragment` |
 | `adts_pes_policy` | `ReportUnbounded`: assemble zero-length ADTS PES (a H.222.0 §2.4.3.7 violation) |
 | `latm_packet_policy` | `PreservePes`: one `LatmPes` per validated PES |
 | `pcr_policy` | `IgnoreReservedBits`: accept PCRs with incorrect reserved bits |
@@ -277,22 +307,26 @@ records its clocks, source positions and packet digest.
 `compat::pes::DemuxObserver` cuts the transport packets of one selected PID
 (`DemuxScope`: program, PID, stream type and stream ID) into the packets FFmpeg's
 demuxer emits, beside the strict source view. A `DemuxPacket` may be partial and
-says why it ended. Carriages: `RegisteredCarriage` (AVC, HEVC, AAC ADTS and LATM),
+says why it ended. Convert a fresh registered observer with
+`into_compact()` to poll `CompactDemuxPacket` carrier runs. A feed that
+admits either representation uses `FeedObserver` and receives `FeedPacket`.
+Carriages: `RegisteredCarriage` (AVC, HEVC, AAC ADTS and LATM),
 `PrivateAudioCarriage` (AC-3, E-AC-3; `is_signalled_by_dvb_descriptor` tells the PES
 private data entries a DVB AC-3 or enhanced AC-3 descriptor signals) and
 `DvbSubtitlesDescriptors`. `PesCutter`
 cuts any stream type, including PGS (`0x90`), teletext and caption-carrying video.
-The [observer comparison](../../harness/features/ts-observer-forms/contract.json)
-checks each owned and borrowed span against its input carrier and checks the
-source context and ordering returned by the compact cursor.
-The [catalogue comparison](../../harness/features/ts-catalogue/contract.json)
-checks retained section and carrier bytes and the source evidence for each
-PSI compatibility policy alongside the strict program and stream rows.
+A refused publication at a new unit start or during `PesCutter::finish` leaves
+the pending PES available after storage is released. Finite PES charge the shared payload owner
+with their declared payload capacity before the first payload bytes. A body
+reservation refusal leaves a split-header carrier available for retry.
+`pcr_bounded_pts` saturates its upper tick at `u64::MAX`.
 `DemuxClock` places timestamps in the demuxer's 33-bit interval beside the raw
 values. Contexts outside the observed profile return `Error::Unsupported`.
-The [recovery comparison](../../harness/features/ts-recovery-trace/contract.json)
-checks the raw fields and interval origin for encoded and diagnostic headers,
-and compares their projected packet clocks with the demux reference.
+
+A finite input binding requires a unique packet grid. A bound observer can
+continue into an entity whose declared byte length exceeds the target's
+pointer width. The declared length bounds byte positions without retaining
+the entity in memory.
 
 Opt-in fault handling, each requiring the actual source diagnostic before output
 and never reconstructing source clocks or validated PES:
@@ -301,33 +335,25 @@ and never reconstructing source clocks or validated PES:
   from TS188 carriers with one TEI or scrambling fault, isolated timing-header
   faults, checked PCR/OPCR rejections, a signalled PCR discontinuity
   (`confirm_source_timeline`) or a final partial carrier (`TransportTailConfirmation`).
+  `RecoveredPes::Faulted` carries the source fault, original carrier, encoded PES
+  header and charged payload ranges. `DemuxClock::project_pes_fault` places its encoded PTS.
+  `TransportFaultRecovery::for_selected_program` binds a drained observer
+  to the only supported stream in an active PMT and enables these isolated
+  recoveries. A PMT outside that scope returns `PROGRAM_LEVEL_READER_REQUIRED`.
+- With `reference-trace`, `RecoveryObserver` also reports `PesFaultPacket` for a
+  checked AVC carrier rejected solely for an OPCR without a PCR.
 - `MalformedInputCompletion` reports AVC carriers with reserved adaptation control,
   an adaptation overrun, an invalid PES start code or an overlong PES header.
 - `PacketCompletion` confirms that an input held only control traffic: PAT, PMT,
   null and no-payload carriers (`NoMediaConfirmation`: the entity, its length, its
-  carrier count and the source context at its end).
+  carrier count and the source context at its end). Configured counts of carriers,
+  PAT facts, PMT routes and diagnostics return `Policy` at their bounds.
 - `compat::annex_b::ContinuityReader` and `compat::opaque_video::OpaqueRecovery`
   report unframed video runs through continuity changes or a replayed fault.
 
-The [continuity reader comparison](../../harness/features/ts-reader-container/contract.json)
-checks the pending request and closure, then grades the residue's physical
-source end and typed confirming events alongside its paired packet result.
-
-The [source polling comparison](../../harness/features/ts-source-poll/contract.json)
-checks the five poll forms against original PSI, continuity counters, null
-carriers, selected PCR clock boundaries and physical entity ends.
-
-The [reader view comparison](../../harness/features/ts-reader-views/contract.json)
-checks track signalling against PMT carrier bytes and reconstructs the reported
-opaque or incomplete elementary ranges from the retained PES payload.
-
-The [fault and completion comparison](../../harness/features/ts-fault-facts/contract.json)
-checks physical ends, discarded carrier syntax and recovered source spans
-alongside the paired packet and terminal results.
-
-The [recovery comparison](../../harness/features/ts-recovery-trace/contract.json)
-checks selected PAT associations, initial and replacement PMT bindings, and
-diagnostic carrier and PES fields alongside recovered packet output.
+`SelectedProgramRecovery` routes ordered source events into the bound recovery
+and owns the independent PES clock across source discontinuities. It also
+classifies issued malformed-input events through its own bound observer.
 
 ## Writing TS
 
@@ -340,7 +366,7 @@ use triergon_mpegts::mux::{MuxConfig, Muxer};
 let picture: &[u8] = &[0, 0, 1, 0xb3, 1, 2, 3]; // one coded picture
 let mut muxer = Muxer::new(&MuxConfig::default())?;
 let mut out = Vec::new();
-muxer.write_picture(picture, 3000, 0, true, &mut out); // 90 kHz pts, dts, key; appends to `out`
+muxer.write_picture(picture, 3000, 0, true, &mut out)?; // 90 kHz PTS and DTS.
 assert_eq!(out.len() % 188, 0);
 # Ok::<(), triergon_core::Error>(())
 ```
@@ -360,14 +386,14 @@ assert_eq!(out.len() % 188, 0);
   "Triergon", service "Service01".
 - Names: printable ASCII is written as it is; other text as UTF-8 behind the 0x15
   selector of EN 300 468 Annex A.
-- `Muxer::new` returns `Error::Unsupported` for names with control characters,
+- `Muxer::new` returns `Error::Invalid` for names with control characters,
   encoded names longer than 252 bytes together (one service descriptor), program
   number 0, a PMT or video PID outside 0x0020–0x1FFE, equal PMT and video PIDs, and
   stream types other than 0x01, 0x02 and 0x1b.
-
-The [mux read-back comparison](../../harness/features/ts-mux-readback/contract.json)
-checks the table cadence, continuity, PCR and PES headers, stuffing and coded
-picture bytes on the original transport stream before the reference demuxes it.
+- `write_picture` accepts signed 90 kHz timestamps and wraps them to 33 bits
+  on the wire. DTS must be within `i64::MIN / 300..=i64::MAX / 300`. A DTS
+  outside that range returns `Invalid` before the muxer or output advances.
+  The tables and output allocate outside a `Budget`.
 
 | Item | FFmpeg 9.0.2 | `mux` | Reason |
 |---|---|---|---|
@@ -378,10 +404,19 @@ picture bytes on the original transport stream before the reference demuxes it.
 
 `ParseLimits` (transport) defaults: section bytes 4096 (3–4096), PES bytes 16 MiB,
 source spans 4096, programs 64, streams 64, descriptors 256.
+The PAT collector retains the active table and one unfinished version. A section
+of another version replaces the unfinished one. A padding-stream PES (stream ID 0xBE) on an
+elementary PID is skipped. A new PMT version keeps the continuity counter of an
+unchanged PCR PID. Configured count bounds return
+`Error::Policy`. Byte bounds return `Error::Limit`, with the requested and maximum byte counts.
+A section length beyond H.222.0's own bound (1021 bytes for PAT and PMT, 4093 for other
+sections) is `Error::Invalid`; `section_bytes` set below that bound returns `Limit`.
 
-`ReaderLimits` adds: audio syncframe 8192 bytes, DTS-HD PES 65,535 bytes, video NAL
-4 MiB and access unit 8 MiB (1024 NALs), 4096 PES per access unit, 32,000,000
-access units, a 64 KiB elementary input window and the 64 MiB seek scan.
+`ReaderConfig` adds: audio syncframe 8192 bytes, DTS-HD PES 65,535 bytes, video NAL
+4 MiB and access unit 8 MiB (1024 NALs), 4096 PES per access unit, a
+64 KiB elementary input window and the 64 MiB seek scan. The reader has no
+default track-wide access unit count. Set `ReaderConfig::maximum_access_units` to
+cap individual track lanes. Codec-specific framing limits remain in effect.
 
 `compat::input::InputBootstrap` inspects at most 16 KiB of a finite input's initial
 window (`MAX_BORROWED_BYTES`) and exactly 8192 bytes for an M2TS prefix
@@ -400,7 +435,7 @@ and where it resumes is fixed per fault:
 |---|---|---|---|
 | A packet position without a sync byte (`0x47`) | `Transport`, `TS sync byte` | that carrier, every partial section and PES | the next position of the original 188/192-byte grid; the reader never searches for a new sync position |
 | A final partial carrier | `Transport`, `Truncated` | the partial carrier | — |
-| Reserved `adaptation_field_control`, an adaptation field longer than the packet, invalid PCR reserved bits or extension (unless `ReaderLimits::pcr_policy` ignores the reserved bits), an OPCR without a PCR | `Transport` | that carrier, every partial section and PES | the next carrier |
+| Reserved `adaptation_field_control`, an adaptation field longer than the packet, invalid PCR reserved bits or extension (unless `ReaderConfig::pcr_policy` ignores the reserved bits), an OPCR without a PCR | `Transport` | that carrier, every partial section and PES | the next carrier |
 | A set transport error indicator, a scrambled payload | `Transport` on the PID | that carrier and the PID's partial PES or section | the next payload unit start of the PID |
 | A continuity counter gap, or a repeated counter on a packet that is not a copy of the one before it (H.222.0 §2.4.3.3: byte for byte, its PCR apart; a changed OPCR is a change) | `Continuity` on the PID | the PID's partial PES or section | that packet when it starts a payload unit, else the next payload unit start |
 | A third copy of a packet | `Continuity` on the PID | the copy and the PID's partial PES or section | the next payload unit start |
@@ -425,9 +460,9 @@ opt-in policies above, a PES whose payload is not the track's framing syntax
 (for example AVC bytes before the first start code) fails the reader with
 `Invalid`.
 
-With `UnframedVideo::Report`, a run of complete PES that holds no start
+With `UnframedVideoPolicy::Report`, a run of complete PES that holds no start
 code at all is not a cut access unit. The reader reports it whole as
-`IncompleteVideo` before the event that ends the run, which `ended_by` names: a
+`UnframedVideo` before the event that ends the run, which `ended_by` names: a
 fault on the PID or on the carrier grid, a signalled discontinuity, a new clock
 epoch, a table change, or the first PES of another byte run. Only what the
 source view delivered as complete PES is in it; the faulted carrier and a
@@ -449,7 +484,15 @@ packets emitted from then on carry it. One in a carrier that continues a PES ret
 `Unsupported` (a PES does not span a change of time base); inside a
 `TransportFaultRecovery` every clock boundary waits for `confirm_source_timeline`.
 
+A shared source event lends a `SourceEventView`, preserving its PAT, program map,
+validated PES or reported length-zero ADTS classification. Packet payload and
+clock provenance use `PesSource` and borrow their original packet with `pes()`.
+This shares the original charged storage even after reset.
+
 ## Errors
+
+An `Internal` error identifies an inconsistent parser state. Source syntax
+faults retain their input error classes.
 
 - **Assemblers.** The standalone section and PES assemblers keep a fault sticky until
   `discard`.
@@ -457,11 +500,11 @@ packets emitted from then on carry it. One in a carrier that continues a PES ret
   `Backpressure` means caller-held output must be released; retry after releasing,
   not in a loop. A request that cannot fit the pool by itself returns `Limit`. The
   reader also counts what it holds itself when a PES of the stream grows, at the end
-  of the source and for an unframed run inside the stream, and returns `Limit` when
-  the request can never fit beside that. Its other copies inside the stream (an
-  access unit's bytes, a shared source event) report the pool's `Backpressure` as
-  it is: `Backpressure` while the caller holds no output means the pool is too small
-  for the stream.
+  of the source, for an unframed run and when an Annex B access unit cannot be
+  copied. The audit returns `Limit` when the request can never fit beside those
+  owners. It also includes the full charged capacity of the retained PES tables when
+  materializing a PES-backed MPEG video or DVB subtitle unit. Shared source event
+  allocations report the pool's current backpressure.
 - **Cancellation.** Cancellation and backpressure preserve pending input.
 - **Clocks.** Invalid PCR signalling sets `clock_is_quarantined()` until an
   explicit `discontinuity()`. A signalled PCR discontinuity with a new PCR starts a
@@ -472,7 +515,7 @@ packets emitted from then on carry it. One in a carrier that continues a PES ret
 - **Truncation.** Unfinished audio at EOF and an overlong final DVB subtitle
   segment return `Truncated` unless the matching policy is selected.
 
-## Not supported
+## Scope limits
 
 - Resynchronisation and packet-size auto-detection in the source view.
 - PES output for more than one program; SI tables beyond PAT/PMT (packets are
@@ -480,7 +523,7 @@ packets emitted from then on carry it. One in a carrier that continues a PES ret
 - MPEG-1/2 pictures outside the aligned short-PES profile, MPEG-2.5 audio,
   other DTS-HD seek layouts.
 
-## Standards
+## Conformance
 
 - ITU-T H.222.0 (08/2023): §2.4.3 (transport packet, adaptation field, PES), §2.4.4
   and §2.6 (PSI and descriptors), Annex A (CRC-32); epochs per §2.4.3.5, §2.4.4.9–10.
@@ -489,24 +532,8 @@ packets emitted from then on carry it. One in a carrier that continues a PES ret
 - ETSI TS 102 114 V1.6.1 (DTS, DTS-HD; seek recovery per §7.5.3.4, §8.3.1, §8.5 and
   Annex G.3.1); ISO/IEC 14496-3 §1.7.2 (LOAS); RFC 8216 (entity boundaries).
 
-The [original-input controls](../../harness/fate/README.md) check source
-program discovery events, PMT replacement, encoded clocks, PES payload ranges
-and diagnostics for unaligned input.
+`Pcr::ticks_27mhz` gives the exact raw clock count in a `u128`.
+The full public range of base and extension fields fits in that count.
 
-## Verification
-
-Integration tests use independently authored streams in `tests/data/` (listed in
-`tests/data/manifest.json`). The DTS seek inputs are authored with
-`cargo xtask fixture transport-dts-seek --record REFERENCE`. The comparison
-contracts are `harness/features/mpegts-*/contract.json`; results are in
-[docs/status.md](../../docs/status.md).
-
-The [six-block ATSC E-AC-3 comparison](../../harness/eac3-proof.md) checks the
-complete grouped operation with a separate public-parser adapter. All ten
-authored inputs match every packet field and payload through EOF. Fold and proof
-verify parser byte identity and source-header digests; timed and memory modes
-check parser coverage and source clocks without those extra passes, parsing fixed
-headers and only the opening short primary BSI. The ordinary
-parser operation differs on all ten inputs. Both comparisons are available
-through `cargo xtask worker-tests transport::eac3-experiment`. Native timing
-and memory results are in [status](../../docs/status.md).
+The comparison catalogue reports configured counts of programs, streams,
+descriptors and retained source records as `Policy`.

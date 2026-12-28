@@ -20,10 +20,16 @@ struct Target {
 enum Phase {
     /// Taking the next target.
     Next,
-    /// Comparing the target with loaded element `lookup`; a loaded one is passed over.
-    Cache(Target),
-    /// Comparing it with the positions already visited; a repeated one is passed over.
-    Seen(Target),
+    /// Comparing the target with loaded element `next`; a loaded one is passed over.
+    Cache {
+        target: Target,
+        next: usize,
+    },
+    /// Comparing it with visited target `next`; a repeated one is passed over.
+    Seen {
+        target: Target,
+        next: usize,
+    },
     WaitSeen(Target),
     /// Reserving the slot that records the element as loaded.
     Reserve(Target),
@@ -32,6 +38,7 @@ enum Phase {
     Catalogue {
         target: Target,
         maximum: usize,
+        job: CataloguePrepareJob,
     },
     /// Requesting the range. `maximum` bounds the payload; `None` reads the header
     /// alone, of a Tracks element when the tracks are already known.
@@ -46,6 +53,7 @@ enum Phase {
     /// The stream's transaction holds the element's job.
     Metadata,
     Finish,
+    Done,
 }
 /// Reads the metadata elements the SeekHead points at that sequential reading has
 /// not reached: Tracks behind the Clusters, Cues, Attachments, Chapters and Tags.
@@ -53,11 +61,9 @@ enum Phase {
 pub(super) struct Resolver {
     phase: Phase,
     at: usize,
-    lookup: usize,
-    seen_at: usize,
+    // Indices into the stream's SeekHead targets, including header-only visits.
+    // Native-width indices retain 204 of 215 trained media symbols.
     seen: CopyVec<u64>,
-    // The job the Catalogue phase steps; new whenever that phase is not running.
-    prepare: CataloguePrepareJob,
     scanned: u64,
 }
 impl Resolver {
@@ -69,10 +75,7 @@ impl Resolver {
         Self {
             phase: Phase::Next,
             at: 0,
-            lookup: 0,
-            seen_at: 0,
             seen: CopyVec::new(pool),
-            prepare: CataloguePrepareJob::new(),
             scanned: 0,
         }
     }
@@ -86,6 +89,40 @@ impl Resolver {
             _ => None,
         }
     }
+    /// Goes on to the next target.
+    fn pass(&mut self) {
+        self.at += 1;
+        self.phase = Phase::Next;
+    }
+    #[inline]
+    fn begin_range(
+        &mut self,
+        stream: &mut Stream,
+        target: Target,
+        maximum: Option<usize>,
+    ) -> Result<()> {
+        let range = match maximum {
+            None => RangeLeafJob::begin_header_only(
+                stream.envelope.range_input(),
+                target.position,
+                target.id,
+                stream.segment_end,
+            )?,
+            Some(maximum) => RangeLeafJob::begin(
+                stream.envelope.range_input(),
+                target.position,
+                target.id,
+                stream.segment_end,
+                maximum,
+            )?,
+        };
+        self.phase = Phase::Read {
+            range,
+            header_only: maximum.is_none(),
+        };
+        Ok(())
+    }
+
     /// One step of reading the targets; `None` once every target is read.
     pub(super) fn step(
         &mut self,
@@ -105,52 +142,56 @@ impl Resolver {
                         return Ok(Some(Step::Yield));
                     }
                     let (id, position) = stream.seek_targets.as_slice()[self.at];
-                    self.lookup = 0;
-                    self.seen_at = 0;
-                    self.phase = Phase::Cache(Target { id, position });
+                    self.phase = Phase::Cache {
+                        target: Target { id, position },
+                        next: 0,
+                    };
                 }
-                Phase::Cache(target) => {
-                    let target = *target;
-                    if self.lookup == stream.loaded.len() {
-                        self.phase = Phase::Seen(target);
+                Phase::Cache { target, next } => {
+                    let Some(&(position, id)) = stream.loaded.as_slice().get(*next) else {
+                        self.phase = Phase::Seen {
+                            target: *target,
+                            next: 0,
+                        };
                         continue;
-                    }
+                    };
                     if !work.try_charge(1) {
                         return Ok(Some(Step::Yield));
                     }
-                    let (old_position, old_id) = stream.loaded.as_slice()[self.lookup];
-                    self.lookup += 1;
-                    if old_position == target.position {
-                        if old_id != target.id {
+                    *next += 1;
+                    if position == target.position {
+                        if id != target.id {
                             return Err(Error::Invalid("SeekID disagrees with cached target"));
                         }
-                        self.at += 1;
-                        self.phase = Phase::Next;
+                        self.pass();
                     }
                 }
-                Phase::Seen(target) => {
-                    let target = *target;
-                    if self.seen_at == self.seen.len() {
-                        self.seen.push(target.position)?;
-                        self.phase = Phase::WaitSeen(target);
+                Phase::Seen { target, next } => {
+                    let Some(&visited) = self.seen.as_slice().get(*next) else {
+                        self.seen.push(self.at as u64)?;
+                        self.phase = Phase::WaitSeen(*target);
                         continue;
-                    }
+                    };
                     if !work.try_charge(1) {
                         return Ok(Some(Step::Yield));
                     }
-                    let old = self.seen.as_slice()[self.seen_at];
-                    self.seen_at += 1;
-                    if old == target.position {
-                        self.at += 1;
-                        self.phase = Phase::Next;
+                    *next += 1;
+                    let (id, position) = stream.seek_targets.as_slice()[visited as usize];
+                    if position == target.position {
+                        if id != target.id {
+                            return Err(Error::Invalid("SeekID disagrees with visited target"));
+                        }
+                        self.pass();
                     }
                 }
                 Phase::WaitSeen(target) => {
                     let target = *target;
                     match self.seen.step(work, cancel)? {
                         ParseStep::Event(()) => {
+                            // A stale entry past the Segment's end points at nothing.
                             if stream.segment_end.is_some_and(|end| target.position >= end) {
-                                return Err(Error::Invalid("metadata seek outside Segment"));
+                                self.pass();
+                                continue;
                             }
                             self.phase = if target.id == TRACKS && !stream.tracks().is_empty() {
                                 Phase::Begin {
@@ -173,25 +214,18 @@ impl Resolver {
                     let target = *target;
                     match stream.loaded.step(work, cancel)? {
                         ParseStep::Event(()) => {
-                            let left = stream
-                                .limits
-                                .metadata_bytes
-                                .checked_sub(stream.metadata_used)
-                                .ok_or(Error::Policy("metadata"))?;
-                            let maximum = if target.id == crate::metadata::ATTACHMENTS {
-                                left.checked_add(
-                                    stream
-                                        .limits
-                                        .attachment_bytes
-                                        .checked_sub(stream.catalogue.attachment_bytes())
-                                        .ok_or(Error::Policy("attachment payload bytes"))?,
-                                )
-                                .ok_or(Error::Overflow)?
-                            } else {
-                                left
-                            };
+                            let left = crate::step::byte_allowance(
+                                stream.limits.metadata_bytes,
+                                stream.metadata_used,
+                            )?;
+                            let maximum =
+                                leaf_allowance(&stream.limits, &stream.catalogue, target.id, left)?;
                             self.phase = if document(target.id) {
-                                Phase::Catalogue { target, maximum }
+                                Phase::Catalogue {
+                                    target,
+                                    maximum,
+                                    job: CataloguePrepareJob::new(),
+                                }
                             } else {
                                 Phase::Begin {
                                     target,
@@ -202,53 +236,28 @@ impl Resolver {
                         other => return other.waiting().map(Some),
                     }
                 }
-                Phase::Catalogue { target, maximum } => {
-                    match self
-                        .prepare
-                        .step(&mut stream.catalogue, stream.limits, work, cancel)?
-                    {
-                        ParseStep::Event(available) => {
-                            let (target, maximum) = (*target, (*maximum).min(available));
-                            self.prepare = CataloguePrepareJob::new();
-                            self.phase = Phase::Begin {
-                                target,
-                                maximum: Some(maximum),
-                            };
-                        }
-                        other => return other.waiting().map(Some),
+                Phase::Catalogue {
+                    target,
+                    maximum,
+                    job,
+                } => match job.step(&mut stream.catalogue, stream.limits, work, cancel)? {
+                    ParseStep::Event(available) => {
+                        self.phase = Phase::Begin {
+                            target: *target,
+                            maximum: Some((*maximum).min(available)),
+                        };
                     }
-                }
+                    other => return other.waiting().map(Some),
+                },
                 Phase::Begin { target, maximum } => {
                     if !work.try_charge(1) {
                         return Ok(Some(Step::Yield));
                     }
                     let (target, maximum) = (*target, *maximum);
-                    let range = match maximum {
-                        None => RangeLeafJob::begin_header_only(
-                            stream.envelope.range_input(),
-                            target.position,
-                            target.id,
-                            stream.segment_end,
-                        )?,
-                        Some(maximum) => RangeLeafJob::begin(
-                            stream.envelope.range_input(),
-                            target.position,
-                            target.id,
-                            stream.segment_end,
-                            maximum,
-                        )?,
-                    };
-                    self.phase = Phase::Read {
-                        range,
-                        header_only: maximum.is_none(),
-                    };
+                    self.begin_range(stream, target, maximum)?;
                 }
                 Phase::Read { range, header_only } => {
-                    let remaining = stream
-                        .limits
-                        .scan_bytes
-                        .checked_sub(self.scanned)
-                        .ok_or(Error::Policy("operation read bytes"))?;
+                    let remaining = crate::step::scan_left(stream.limits.scan_bytes, self.scanned)?;
                     range.set_read_limit(remaining);
                     let before = stream.position();
                     let step = range.step(stream.envelope.range_input(), work, cancel);
@@ -262,8 +271,7 @@ impl Resolver {
                         ParseStep::Event(leaf) => {
                             // The range job goes before the element's own job starts.
                             if *header_only {
-                                self.at += 1;
-                                self.phase = Phase::Next;
+                                self.pass();
                             } else {
                                 self.phase = Phase::Metadata;
                                 stream.start_leaf(leaf.header, leaf.data)?;
@@ -274,14 +282,12 @@ impl Resolver {
                 }
                 Phase::Metadata => {
                     if matches!(stream.state, State::Envelope) {
-                        self.at += 1;
-                        self.phase = Phase::Next;
+                        self.pass();
                         continue;
                     }
                     let step = stream.step_demux(work, cancel, None)?;
                     if matches!(stream.state, State::Envelope) {
-                        self.at += 1;
-                        self.phase = Phase::Next;
+                        self.pass();
                     }
                     return Ok(Some(step));
                 }
@@ -289,8 +295,10 @@ impl Resolver {
                     if !work.try_charge(1) {
                         return Ok(Some(Step::Yield));
                     }
+                    self.phase = Phase::Done;
                     return Ok(None);
                 }
+                Phase::Done => return Ok(None),
             }
         }
     }
@@ -329,7 +337,8 @@ impl Opening {
         loop {
             check(cancel)?;
             let random_access = stream.envelope.input_capabilities().random_access;
-            if stream.tracks().is_empty() {
+            let missing_tracks = stream.tracks().is_empty();
+            if missing_tracks && !stream.copies.has_fallback(TRACKS) {
                 if !random_access {
                     return Err(Error::Unsupported(
                         "Tracks must precede first Cluster on sequential input",
@@ -344,10 +353,12 @@ impl Opening {
                 return Ok(Opened::Pending);
             }
             let (id, position) = stream.seek_targets.as_slice()[self.at];
-            if !matches!(
+            if !(matches!(
                 id,
                 crate::metadata::ATTACHMENTS | crate::metadata::CHAPTERS | crate::metadata::TAGS
-            ) {
+            ) || id == INFO && stream.copies.has_fallback(INFO)
+                || id == TRACKS && missing_tracks)
+            {
                 self.at += 1;
                 continue;
             }
@@ -373,20 +384,26 @@ pub(super) fn begin_blocks(stream: &mut Stream, first: &ClusterCheckpoint) -> Re
     if stream.tracks().is_empty() {
         return Err(Error::Invalid("missing Tracks"));
     }
-    stream
-        .envelope
-        .begin_internal_cluster_range(first, first.offset())?;
-    stream.state = State::Envelope;
-    stream.cluster_time = None;
-    stream.last_location = None;
-    Ok(())
+    stream.restart_cluster(first, first.offset())
 }
 
-impl Storage for Resolver {
-    fn storage_slots(&self) -> Result<usize> {
-        crate::storage::usage::slots(&[&self.seen, &self.prepare, &self.range()])
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        crate::storage::usage::owner(&[&self.seen, &self.prepare, &self.range()], index)
+impl Stream {
+    /// Restart the envelope and clear the packet state of its previous range.
+    #[inline(always)]
+    pub(super) fn restart_cluster(&mut self, first: &ClusterCheckpoint, offset: u64) -> Result<()> {
+        self.envelope.begin_internal_cluster_range(first, offset)?;
+        self.state = State::Envelope;
+        self.cluster_time = None;
+        self.last_location = None;
+        Ok(())
     }
 }
+
+crate::storage::usage::storage!(Resolver, |s| [
+    s.seen,
+    match &s.phase {
+        Phase::Catalogue { job, .. } => Some(job),
+        _ => None,
+    },
+    s.range()
+]);

@@ -1,7 +1,7 @@
 //! Slice segment header (clause 7.3.6, semantics 7.4.7).
 
 use crate::bits::BitCursor;
-use crate::ps::{Pps, ShortTermRps, Sps, parse_st_rps};
+use crate::ps::{Active, Pps, ShortTermRps, Sps, parse_st_rps};
 use crate::{DecodeError, Result};
 use triergon_framing::hevc;
 
@@ -41,11 +41,7 @@ pub(crate) struct PredWeightTable {
 
 #[derive(Clone, Debug)]
 pub(crate) struct SliceHeader {
-    pub(crate) nal_unit_type: u8,
-    pub(crate) temporal_id: u8,
-    pub(crate) first_slice_segment_in_pic: bool,
     pub(crate) no_output_of_prior_pics: bool,
-    pub(crate) pps_id: u8,
     pub(crate) dependent_slice_segment: bool,
     pub(crate) segment_address: u32,
     pub(crate) slice_type: SliceType,
@@ -55,13 +51,11 @@ pub(crate) struct SliceHeader {
     /// The num_long_term_sps + num_long_term_pics entries (at most 32).
     pub(crate) long_term: [LongTermEntry; 32],
     pub(crate) num_long_term: usize,
-    pub(crate) num_long_term_sps: u32,
     pub(crate) temporal_mvp: bool,
     pub(crate) sao_luma: bool,
     pub(crate) sao_chroma: bool,
     pub(crate) num_ref_idx: [u32; 2],
-    pub(crate) rpl_mod: [bool; 2],
-    pub(crate) list_entry: [[u8; 16]; 2],
+    pub(crate) list_entry: [Option<[u8; 16]>; 2],
     pub(crate) mvd_l1_zero: bool,
     pub(crate) cabac_init: bool,
     pub(crate) collocated_from_l0: bool,
@@ -121,12 +115,12 @@ pub(crate) fn peek_pps_id(rbsp: &[u8], nal_unit_type: u8) -> Result<(bool, u8)> 
 
 fn parse_pwt(r: &mut BitCursor<'_>, sh: &SliceHeader) -> Result<PredWeightTable> {
     let luma_log2_denom = r.ue_max(7, "luma_log2_weight_denom")?;
-    let dc = r.se()?;
-    let chroma_log2_denom = luma_log2_denom as i32 + dc;
-    if !(0..=7).contains(&chroma_log2_denom) {
-        return Err(DecodeError::Invalid("ChromaLog2WeightDenom"));
-    }
-    let chroma_log2_denom = chroma_log2_denom as u32;
+    let chroma_log2_denom = offset_within(
+        luma_log2_denom as i32,
+        r.se()?,
+        0..=7,
+        "ChromaLog2WeightDenom",
+    )? as u32;
     let mut t = PredWeightTable {
         luma_log2_denom,
         chroma_log2_denom,
@@ -172,23 +166,21 @@ fn parse_pwt(r: &mut BitCursor<'_>, sh: &SliceHeader) -> Result<PredWeightTable>
     Ok(t)
 }
 
-/// Parse a slice segment header. `prev` is the header of the preceding independent slice
-/// segment of the same picture (required for dependent slice segments).
+/// Parse a slice segment header with its picture's parameter sets. `prev` is the header
+/// of the preceding independent slice segment of the same picture (required for
+/// dependent slice segments).
 pub(crate) fn parse_slice_header(
     rbsp: &[u8],
     nal_unit_type: u8,
-    temporal_id: u8,
-    sps: &Sps,
-    pps: &Pps,
+    active: &Active,
     prev: Option<&SliceHeader>,
 ) -> Result<SliceHeader> {
+    let sps: &Sps = active.sps();
+    let pps: &Pps = active.pps();
     let mut r = BitCursor::new(rbsp);
     let first_slice_segment_in_pic = r.flag()?;
-    let mut no_output_of_prior_pics = false;
-    if hevc::is_irap(nal_unit_type) {
-        no_output_of_prior_pics = r.flag()?;
-    }
-    let pps_id = r.ue_max(63, "slice_pic_parameter_set_id")? as u8;
+    let no_output_of_prior_pics = hevc::is_irap(nal_unit_type) && r.flag()?;
+    r.ue_max(63, "slice_pic_parameter_set_id")?;
     let mut dependent = false;
     let mut segment_address = 0;
     if !first_slice_segment_in_pic {
@@ -205,20 +197,13 @@ pub(crate) fn parse_slice_header(
             "dependent slice segment without independent segment",
         ))?;
         let mut s = p.clone();
-        s.nal_unit_type = nal_unit_type;
-        s.temporal_id = temporal_id;
-        s.first_slice_segment_in_pic = false;
         s.no_output_of_prior_pics = no_output_of_prior_pics;
         s.dependent_slice_segment = true;
         s.segment_address = segment_address;
         s
     } else {
         SliceHeader {
-            nal_unit_type,
-            temporal_id,
-            first_slice_segment_in_pic,
             no_output_of_prior_pics,
-            pps_id,
             dependent_slice_segment: false,
             segment_address,
             slice_type: SliceType::I,
@@ -227,13 +212,11 @@ pub(crate) fn parse_slice_header(
             st_rps: ShortTermRps::default(),
             long_term: [LongTermEntry::default(); 32],
             num_long_term: 0,
-            num_long_term_sps: 0,
             temporal_mvp: false,
             sao_luma: false,
             sao_chroma: false,
             num_ref_idx: [0, 0],
-            rpl_mod: [false, false],
-            list_entry: [[0; 16]; 2],
+            list_entry: [None; 2],
             mvd_l1_zero: false,
             cabac_init: false,
             collocated_from_l0: true,
@@ -251,7 +234,6 @@ pub(crate) fn parse_slice_header(
             slice_addr_rs: segment_address,
         }
     };
-    sh.pps_id = pps_id;
     if !dependent {
         r.skip(pps.num_extra_slice_header_bits as usize)?;
         let st = match r.ue_max(2, "slice_type")? {
@@ -268,8 +250,7 @@ pub(crate) fn parse_slice_header(
             let st_sps = r.flag()?;
             let num_st = sps.num_short_term_ref_pic_sets;
             if !st_sps {
-                let mdpb = sps.max_dec_pic_buffering[sps.max_sub_layers_minus1 as usize] - 1;
-                sh.st_rps = parse_st_rps(&mut r, num_st, num_st, &sps.st_rps[..num_st], mdpb)?;
+                sh.st_rps = parse_st_rps(&mut r, num_st, num_st, &sps.st_rps[..num_st])?;
             } else {
                 if num_st == 0 {
                     return Err(DecodeError::Invalid(
@@ -298,12 +279,8 @@ pub(crate) fn parse_slice_header(
         if sh.slice_type != SliceType::I {
             parse_inter_slice(&mut r, pps, &mut sh)?;
         }
-        let qd = r.se()?;
-        sh.slice_qp = pps.init_qp + qd;
         let bd_off = 6 * (sps.bit_depth_luma as i32 - 8);
-        if sh.slice_qp < -bd_off || sh.slice_qp > 51 {
-            return Err(DecodeError::Invalid("SliceQpY"));
-        }
+        sh.slice_qp = offset_within(pps.init_qp, r.se()?, -bd_off..=51, "SliceQpY")?;
         if pps.slice_chroma_qp_offsets_present {
             sh.cb_qp_offset = r.se_range(-12, 12, "slice_cb_qp_offset")?;
             sh.cr_qp_offset = r.se_range(-12, 12, "slice_cr_qp_offset")?;
@@ -363,7 +340,6 @@ fn parse_long_term_refs(r: &mut BitCursor<'_>, sps: &Sps, sh: &mut SliceHeader) 
         if num_lt_sps + num_lt_pics > 32 {
             return Err(DecodeError::Invalid("too many long-term pictures"));
         }
-        sh.num_long_term_sps = num_lt_sps;
         for i in 0..num_lt_sps + num_lt_pics {
             let mut e = LongTermEntry::default();
             if i < num_lt_sps {
@@ -383,7 +359,8 @@ fn parse_long_term_refs(r: &mut BitCursor<'_>, sps: &Sps, sh: &mut SliceHeader) 
             }
             e.msb_present = r.flag()?;
             if e.msb_present {
-                e.delta_poc_msb_cycle = r.ue()?;
+                let max = 1 << (32 - sps.log2_max_poc_lsb);
+                e.delta_poc_msb_cycle = r.ue_max(max, "delta_poc_msb_cycle_lt")?;
             }
             sh.long_term[sh.num_long_term] = e;
             sh.num_long_term += 1;
@@ -392,8 +369,10 @@ fn parse_long_term_refs(r: &mut BitCursor<'_>, sps: &Sps, sh: &mut SliceHeader) 
         for i in 0..sh.num_long_term {
             if i != 0 && i as u32 != num_lt_sps {
                 let p = sh.long_term[i - 1].delta_poc_msb_cycle;
-                sh.long_term[i].delta_poc_msb_cycle =
-                    sh.long_term[i].delta_poc_msb_cycle.wrapping_add(p);
+                let cycle = &mut sh.long_term[i].delta_poc_msb_cycle;
+                *cycle = cycle
+                    .checked_add(p)
+                    .ok_or(DecodeError::Invalid("DeltaPocMsbCycleLt"))?;
             }
         }
     }
@@ -423,26 +402,18 @@ fn parse_inter_slice(r: &mut BitCursor<'_>, pps: &Pps, sh: &mut SliceHeader) -> 
     }
     if pps.lists_modification_present && total > 1 {
         let bits = ceil_log2(total);
-        sh.rpl_mod[0] = r.flag()?;
-        if sh.rpl_mod[0] {
-            for i in 0..sh.num_ref_idx[0] as usize {
-                let v = r.read(bits)?;
-                if v >= total {
-                    return Err(DecodeError::Invalid("list_entry_l0"));
-                }
-                sh.list_entry[0][i] = v as u8;
-            }
-        }
-        if st == SliceType::B {
-            sh.rpl_mod[1] = r.flag()?;
-            if sh.rpl_mod[1] {
-                for i in 0..sh.num_ref_idx[1] as usize {
+        let count = if sh.slice_type == SliceType::B { 2 } else { 1 };
+        for l in 0..count {
+            if r.flag()? {
+                let mut entries = [0; 16];
+                for entry in entries.iter_mut().take(sh.num_ref_idx[l] as usize) {
                     let v = r.read(bits)?;
                     if v >= total {
-                        return Err(DecodeError::Invalid("list_entry_l1"));
+                        return Err(DecodeError::Invalid(["list_entry_l0", "list_entry_l1"][l]));
                     }
-                    sh.list_entry[1][i] = v as u8;
+                    *entry = v as u8;
                 }
+                sh.list_entry[l] = Some(entries);
             }
         }
     }
@@ -473,4 +444,38 @@ fn parse_inter_slice(r: &mut BitCursor<'_>, pps: &Pps, sh: &mut SliceHeader) -> 
     let five_minus = r.ue_max(4, "five_minus_max_num_merge_cand")?;
     sh.max_num_merge_cand = 5 - five_minus;
     Ok(())
+}
+
+/// `base + delta` when it lies in `range`. The delta is any se(v) value, so the sum is
+/// checked before it is formed.
+fn offset_within(
+    base: i32,
+    delta: i32,
+    range: core::ops::RangeInclusive<i32>,
+    what: &'static str,
+) -> Result<i32> {
+    base.checked_add(delta)
+        .filter(|value| range.contains(value))
+        .ok_or(DecodeError::Invalid(what))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_deltas_must_fit_before_they_are_added() {
+        assert_eq!(offset_within(7, -7, 0..=7, "d"), Ok(0));
+        assert_eq!(offset_within(26, 25, -12..=51, "q"), Ok(51));
+        for delta in [i32::MAX, i32::MIN] {
+            assert_eq!(
+                offset_within(7, delta, 0..=7, "ChromaLog2WeightDenom"),
+                Err(DecodeError::Invalid("ChromaLog2WeightDenom"))
+            );
+            assert_eq!(
+                offset_within(-12, delta, -12..=51, "SliceQpY"),
+                Err(DecodeError::Invalid("SliceQpY"))
+            );
+        }
+    }
 }

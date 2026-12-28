@@ -6,10 +6,10 @@
 //! out, and later user data that fits is still kept. Its H.264 and HEVC
 //! decoders have no such limit.
 
-use crate::cc::text::Text;
 use crate::cc::user_data::{
     Scte20Captions, atsc_captions, dvd_captions, scte20_captions, t35_atsc_user_data,
 };
+use crate::text_buffer::TextBuffer as Text;
 use triergon_core::{Budget, Result};
 
 /// The caption bytes FFmpeg's MPEG-2 decoder keeps for one frame (`3 *

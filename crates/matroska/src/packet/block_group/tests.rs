@@ -39,7 +39,7 @@ fn group_alias_graph_equals_actual_charges_and_can_outlive_source_and_reader_sta
     );
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
     let group =
-        finish_group(GroupJob::new(source.clone(), 0, None, Limits::default(), &pool).unwrap());
+        finish_group(GroupJob::new(source.clone(), None, Limits::default(), &pool).unwrap());
     assert_eq!(group.references(), [-1]);
     let used = pool.used();
     let alias = group.clone();
@@ -104,7 +104,7 @@ fn group_and_state_batch_work_zero_is_inert_and_cancellation_precedes_publicatio
         false,
         None,
         3,
-        1_000_000,
+        std::num::NonZeroU64::new(1_000_000).unwrap(),
         configuration.clone(),
         Limits::default(),
         &pool,
@@ -139,7 +139,7 @@ fn retained_external_pressure_keeps_a_real_group_job_pending_and_retries_same_ba
         false,
         None,
         3,
-        1_000_000,
+        std::num::NonZeroU64::new(1_000_000).unwrap(),
         configuration,
         Limits::default(),
         &pool,
@@ -154,7 +154,7 @@ fn retained_external_pressure_keeps_a_real_group_job_pending_and_retries_same_ba
         assert!(work.spent() <= 1);
         match result {
             ParseStep::Yield => (),
-            ParseStep::Backpressure { .. } => {
+            ParseStep::Backpressure(_) => {
                 blocked = true;
                 break;
             }
@@ -202,7 +202,7 @@ fn group_own_storage_is_a_permanent_limit_not_an_infinite_backpressure_facade() 
     let peak = {
         let pool = Budget::new(1 << 16).unwrap();
         let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-        let mut job = GroupJob::new(source, 0, None, Limits::default(), &pool).unwrap();
+        let mut job = GroupJob::new(source, None, Limits::default(), &pool).unwrap();
         let mut peak = pool.used();
         loop {
             match job.step(&mut WorkBudget::new(1), &cancel) {
@@ -215,18 +215,22 @@ fn group_own_storage_is_a_permanent_limit_not_an_infinite_backpressure_facade() 
     };
     let pool = Budget::new(peak - 1).unwrap();
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = GroupJob::new(source, 0, None, Limits::default(), &pool).unwrap();
+    let mut job = GroupJob::new(source, None, Limits::default(), &pool).unwrap();
     let mut requested = None;
     for _ in 0..100_000 {
         match job.step(&mut WorkBudget::new(1), &cancel) {
             Ok(ParseStep::Yield) => (),
-            Ok(ParseStep::Backpressure {
+            Ok(ParseStep::Backpressure(triergon_core::Backpressure {
                 requested: amount, ..
-            }) => {
+            })) => {
                 requested = Some(amount);
                 break;
             }
-            Err(Error::Policy(_)) => return,
+            Err(Error::Limit { requested, maximum })
+                if maximum == pool.limit() && requested > maximum =>
+            {
+                return;
+            }
             other => panic!("tight owned pool must fail, got {other:?}"),
         }
     }
@@ -234,7 +238,11 @@ fn group_own_storage_is_a_permanent_limit_not_an_infinite_backpressure_facade() 
         Pressure::new(requested.expect("tight owned job must reach its allocation boundary"));
     for _ in 0..100_000 {
         match proof.step(&job, &pool, &mut WorkBudget::new(1), &cancel) {
-            Err(Error::Policy("operation retained storage")) => return,
+            Err(Error::Limit { requested, maximum })
+                if maximum == pool.limit() && requested > maximum =>
+            {
+                return;
+            }
             Ok(ParseStep::Yield) => (),
             other => panic!("operation-owned shortage is permanent: {other:?}"),
         }

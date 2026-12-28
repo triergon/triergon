@@ -1,5 +1,6 @@
 use std::{cell::Cell, rc::Rc, sync::atomic::AtomicBool};
 
+use triergon_core::source::{ByteSource, Source, SourceReply};
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities,
     SourceFailure, SourceId, WorkBudget,
@@ -8,7 +9,6 @@ use triergon_hls::segment::{
     HlsFeedUnit, HlsSegmentAudio, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader,
     HlsSegmentTracks,
 };
-use triergon_playback::{ByteSource, Source, SourceReply};
 
 const RAW: &[u8] = include_bytes!("../../../playback/tests/fixtures/hls/bframes-multislice.ts");
 
@@ -39,7 +39,7 @@ impl Source for ObservedSource {
         if self.fail_at.is_some_and(|offset| request.offset >= offset) && work.try_charge(1) {
             return Ok(SourceReply::Failed {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
                 failure: SourceFailure::Transport,
             });
         }
@@ -90,7 +90,7 @@ fn input(
 
 fn poll(
     reader: &mut HlsSegmentReader<ObservedSource>,
-) -> triergon_playback::Result<HlsSegmentProgress> {
+) -> triergon_core::Result<HlsSegmentProgress> {
     reader.advance(&mut WorkBudget::new(4096), &AtomicBool::new(false))
 }
 
@@ -105,12 +105,12 @@ fn request(reader: &mut HlsSegmentReader<ObservedSource>) -> InputRequest {
     panic!("missing source request");
 }
 
-fn ready(reader: &mut HlsSegmentReader<ObservedSource>) -> triergon_playback::Result<()> {
+fn ready(reader: &mut HlsSegmentReader<ObservedSource>) -> triergon_core::Result<()> {
     for _ in 0..30_000 {
         match poll(reader)? {
-            HlsSegmentProgress::Ready => return Ok(()),
+            HlsSegmentProgress::Ready(()) => return Ok(()),
             HlsSegmentProgress::Yield | HlsSegmentProgress::NeedInput(_) => {}
-            other @ HlsSegmentProgress::Backpressure { .. } => {
+            other @ HlsSegmentProgress::Backpressure(_) => {
                 panic!("unexpected segment progress {other:?}")
             }
         }
@@ -199,10 +199,16 @@ fn partial_entity_and_source_feed_limits_cannot_publish_a_segment() {
                 maximum_access_units: 4,
                 ..default
             },
-            Error::Limit {
-                requested: 5,
-                maximum: 4,
+            Error::Policy("HLS access unit count"),
+        ),
+        (
+            RAW,
+            None,
+            HlsSegmentLimits {
+                maximum_source_events: 1,
+                ..default
             },
+            Error::Policy("HLS segment source event count"),
         ),
         (
             RAW,
@@ -263,14 +269,14 @@ fn adjacent_segments_keep_distinct_clocks_and_the_previous_feed_owner() {
         let Some(HlsFeedUnit::Video(first)) = output.access_units().next() else {
             panic!("missing first video access unit");
         };
-        assert!(first.idr);
-        assert_eq!(first.clock.unwrap().pts90, Some(expected_pts));
+        assert!(first.random_access());
+        assert_eq!(first.clock().unwrap().pts90, Some(expected_pts));
         if let Some(previous) = previous.replace(output) {
             assert_eq!(previous.access_units().len(), 145);
             let Some(HlsFeedUnit::Video(first)) = previous.access_units().next() else {
                 panic!("missing retained video access unit");
             };
-            assert_eq!(first.clock.unwrap().pts90, Some(132006));
+            assert_eq!(first.clock().unwrap().pts90, Some(132006));
         }
     }
     drop(previous);
@@ -351,12 +357,11 @@ fn parser_only_output_uses_the_queue_clock_and_preserves_the_pes_facts() {
         HlsFeedUnit::Video(_) => None,
     });
     let (first, clock) = audio.next().unwrap();
-    assert!(first.pts.is_some());
-    assert_eq!(clock.pts_ns, 1_458_666_667);
-    assert_eq!(clock.duration_ns, 21_333_333);
+    assert!(first.clock_facts().0.is_some());
+    assert_eq!(clock.nanoseconds(), Some((1_458_666_667, 21_333_333)));
     let (second, clock) = audio.next().unwrap();
-    assert!(second.pts.is_none());
-    assert_eq!(clock.pts_ns, 1_480_000_000);
+    assert!(second.clock_facts().0.is_none());
+    assert_eq!(clock.nanoseconds().unwrap().0, 1_480_000_000);
     assert_eq!(audio.count(), 29);
     assert_eq!(output.audio_tail_ns(), Some(2_098_666_662));
     drop(output);

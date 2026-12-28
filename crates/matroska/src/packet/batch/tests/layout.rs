@@ -3,15 +3,6 @@ use super::*;
 use crate::packet::lace::LaceJob;
 
 #[test]
-fn packet_batch_dormant_workspace_stays_within_four_kibibytes() {
-    assert!(
-        size_of::<PacketBatchJob>() <= 4096,
-        "ordinary packets cannot carry all exclusive metadata jobs: {} bytes",
-        size_of::<PacketBatchJob>()
-    );
-}
-
-#[test]
 fn all_lace_modes_keep_empty_frames_and_last_frame_bounds_under_work_one() {
     for quantum in [1, 7, 8192] {
         // Xiph: 256 frames, alternating sizes 0/1; final size is inferred.
@@ -66,12 +57,11 @@ fn all_lace_modes_keep_empty_frames_and_last_frame_bounds_under_work_one() {
             assert_eq!(job.frame_count(), Some(sizes.len()));
             let mut at = 6 + data_at;
             for (index, size) in sizes.into_iter().enumerate() {
+                assert_eq!(job.frame(), index);
                 let mut range = None;
                 for _ in 0..4096 {
                     let mut work = WorkBudget::new(quantum);
-                    let step = job
-                        .frame_range(index, &mut work, &AtomicBool::new(false))
-                        .unwrap();
+                    let step = job.frame_range(&mut work, &AtomicBool::new(false)).unwrap();
                     assert!(work.spent() <= quantum);
                     assert_eq!(pool.used(), before);
                     if let Some(value) = step {
@@ -82,20 +72,18 @@ fn all_lace_modes_keep_empty_frames_and_last_frame_bounds_under_work_one() {
                 assert_eq!(range, Some(at..at + size));
                 let mut exhausted = WorkBudget::new(0);
                 assert!(matches!(
-                    job.frame_range(index, &mut exhausted, &AtomicBool::new(false)).unwrap(),
+                    job.frame_range(&mut exhausted, &AtomicBool::new(false)).unwrap(),
                     Some(cached) if cached == (at..at + size)
                 ));
                 assert_eq!(exhausted.spent(), 0);
                 at += size;
+                assert_eq!(job.advance_frame(), index + 1 < job.frame_count().unwrap());
             }
             assert_eq!(at, 6 + bytes.len());
+            assert_eq!(job.frame(), job.frame_count().unwrap());
             assert!(
-                job.frame_range(
-                    job.frame_count().unwrap(),
-                    &mut WorkBudget::new(1),
-                    &AtomicBool::new(false)
-                )
-                .is_err()
+                job.frame_range(&mut WorkBudget::new(1), &AtomicBool::new(false))
+                    .is_err()
             );
             drop(source);
             assert_eq!(
@@ -159,17 +147,7 @@ fn group_retry_keeps_owned_source_and_needs_work_before_parse() {
     let raw = element(0xa1, &[0x81, 0, 0, 0, b'V']);
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
     let before = pool.used();
-    let mut job = PacketBatchJob::new(
-        source,
-        false,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, false, 0, config, &pool);
     assert_eq!(
         pool.used(),
         before,
@@ -189,9 +167,9 @@ fn group_retry_keeps_owned_source_and_needs_work_before_parse() {
         assert!(work.spent() <= 1);
         match step {
             ParseStep::Yield => (),
-            ParseStep::Backpressure {
+            ParseStep::Backpressure(triergon_core::Backpressure {
                 requested: bytes, ..
-            } => {
+            }) => {
                 requested = Some(bytes);
                 break;
             }
@@ -240,17 +218,7 @@ fn exclusive_metadata_transitions_keep_owner_graph_and_configuration_atomic() {
     ]
     .concat();
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = PacketBatchJob::new(
-        source,
-        false,
-        None,
-        0,
-        1_000_000,
-        config,
-        Limits::default(),
-        &pool,
-    )
-    .unwrap();
+    let mut job = batch(source, false, 0, config, &pool);
     let mut changed = None;
     let mut result = None;
     for _ in 0..20_000 {
@@ -287,13 +255,7 @@ fn exclusive_metadata_transitions_keep_owner_graph_and_configuration_atomic() {
 }
 
 #[test]
-fn simple_direct_layout() {
-    eprintln!(
-        "SIMPLE_DIRECT_LAYOUT small={} batch={} reader={}",
-        size_of::<SimplePacketJob>(),
-        size_of::<PacketBatchJob>(),
-        size_of::<crate::Reader>()
-    );
+fn packet_jobs_and_reader_have_bounded_inline_storage() {
     assert!(size_of::<SimplePacketJob>() <= 768);
     assert!(size_of::<PacketBatchJob>() <= 3408);
     assert!(size_of::<crate::Reader>() <= 10048);
@@ -302,9 +264,4 @@ fn simple_direct_layout() {
 #[test]
 fn simple_progress_is_bounded_without_input_owner_or_request() {
     assert!(size_of::<SimpleProgress>() <= 24);
-    eprintln!(
-        "SIMPLE_PROGRESS_LAYOUT progress={} result={}",
-        size_of::<SimpleProgress>(),
-        size_of::<Result<SimpleProgress>>()
-    );
 }

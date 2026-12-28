@@ -8,6 +8,7 @@ use super::lpc;
 use super::ltp::Ltp;
 use super::nlsf::{self, Nlsf};
 use super::{Bandwidth, MAX_FRAME, MAX_ORDER};
+use crate::compat::ffmpeg::Policy;
 
 /// Output history kept for rewhitening: 20 ms at 16 kHz, more than the longest pitch lag
 /// (18 ms) plus the filter orders need.
@@ -23,14 +24,11 @@ pub(super) struct ChannelState {
     out: [f32; HISTORY + MAX_FRAME],
     /// Unclamped LPC synthesis output of the last `MAX_ORDER` samples, oldest first. All
     /// of them are kept whatever the current order, so that a switch to wideband
-    /// continues from the true signal history (as FFmpeg does).
+    /// continues from the full signal history.
     lpc: [f32; MAX_ORDER],
-    /// LPC residual of the frame being decoded, scaled by its subframe gain.
-    residual: [f32; MAX_FRAME],
-    prev_nlsf: Nlsf,
+    prev_nlsf: Option<Nlsf>,
     prev_log_gain: i32,
-    /// No previous frame to interpolate LSFs from.
-    after_reset: bool,
+    pub(super) policy: Policy,
 }
 
 impl ChannelState {
@@ -38,18 +36,18 @@ impl ChannelState {
         ChannelState {
             out: [0.0; HISTORY + MAX_FRAME],
             lpc: [0.0; MAX_ORDER],
-            residual: [0.0; MAX_FRAME],
-            prev_nlsf: [0; MAX_ORDER],
+            prev_nlsf: None,
             prev_log_gain: RESET_LOG_GAIN,
-            after_reset: true,
+            policy: Policy::default(),
         }
     }
 
-    /// Return to silence: after a decoder reset, for a new side channel, or when the side
-    /// channel resumes after uncoded frames. (A change of internal rate keeps the state, as
-    /// FFmpeg does.)
+    /// Returns the channel to silence, clearing prediction and gain history.
     pub(super) fn reset(&mut self) {
-        *self = ChannelState::new();
+        *self = ChannelState {
+            policy: self.policy,
+            ..ChannelState::new()
+        };
     }
 
     /// Decode one SILK frame of `subframes` subframes from its side information and
@@ -61,6 +59,7 @@ impl ChannelState {
         bandwidth: Bandwidth,
         subframes: usize,
         out: &mut [f32],
+        frame_residual: &mut [f32; MAX_FRAME],
     ) {
         let order = bandwidth.order();
         let n = bandwidth.subframe_len();
@@ -75,19 +74,28 @@ impl ChannelState {
         );
 
         let nlsf = info.nlsf.decode(codebook);
-        let interpolate = subframes == 4 && info.interpolation_q2 < 4 && !self.after_reset;
+        let previous = self
+            .prev_nlsf
+            .as_ref()
+            .filter(|_| subframes == 4 && info.interpolation_q2 < 4);
+        let interpolate = previous.is_some();
         let filters = {
-            let second = Predictor::new(&lpc::from_nlsf(&nlsf[..order], codebook.ordering), order);
-            let first = if interpolate {
-                let lsf = nlsf::interpolate(&self.prev_nlsf, &nlsf, info.interpolation_q2, order);
-                Predictor::new(&lpc::from_nlsf(&lsf[..order], codebook.ordering), order)
+            let second = Predictor::new(
+                &lpc::from_nlsf(&nlsf[..order], codebook.ordering, self.policy),
+                order,
+            );
+            let first = if let Some(previous) = previous {
+                let lsf = nlsf::interpolate(previous, &nlsf, info.interpolation_q2, order);
+                Predictor::new(
+                    &lpc::from_nlsf(&lsf[..order], codebook.ordering, self.policy),
+                    order,
+                )
             } else {
                 second
             };
             [first, second]
         };
-        self.prev_nlsf = nlsf;
-        self.after_reset = false;
+        self.prev_nlsf = Some(nlsf);
         let ltp = info
             .pitch
             .map(|pitch| Ltp::new(&pitch, bandwidth, subframes));
@@ -112,6 +120,7 @@ impl ChannelState {
                         (0, ltp.scale_q14)
                     };
                     let history = LtpHistory {
+                        samples: frame_residual,
                         start: j,
                         rewhiten_end,
                         out_scale: 4.0 * scale_q14 as f32 / gain_q16,
@@ -130,7 +139,7 @@ impl ChannelState {
                 let at = MAX_ORDER + i;
                 let value = residual + filter.predict(&lpc[at - order..at]);
                 lpc[at] = value;
-                self.residual[i] = residual;
+                frame_residual[i] = residual;
                 self.out[HISTORY + i] = value.clamp(-1.0, 1.0);
             }
         }
@@ -146,7 +155,7 @@ impl ChannelState {
         filter: &Predictor,
         lag: usize,
         taps: &[f32; 5],
-        history: &LtpHistory,
+        history: &LtpHistory<'_>,
         excitation: &[f32],
         res: &mut [f32],
     ) {
@@ -156,6 +165,7 @@ impl ChannelState {
             rewhiten_end,
             out_scale,
             residual_scale,
+            samples,
         } = *history;
         // buf[t] is the residual at frame offset j - lag - 2 + t.
         let span = lag + 2;
@@ -168,7 +178,7 @@ impl ChannelState {
                 let whitened = self.out[at] - filter.predict(&self.out[at - order..at]);
                 out_scale * whitened.clamp(-1.0, 1.0)
             } else {
-                residual_scale * self.residual[i as usize]
+                residual_scale * samples[i as usize]
             };
         }
         for (t, (r, &e)) in res.iter_mut().zip(excitation).enumerate() {
@@ -183,7 +193,8 @@ impl ChannelState {
 
 /// Where the residual history of a voiced subframe comes from.
 #[derive(Clone, Copy, Debug)]
-struct LtpHistory {
+struct LtpHistory<'a> {
+    samples: &'a [f32; MAX_FRAME],
     /// Frame offset of the subframe.
     start: usize,
     /// History before this frame offset is rewhitened from the clamped output and scaled
@@ -220,5 +231,54 @@ impl Predictor {
             .zip(&self.reversed[..self.order])
             .map(|(x, a)| x * a)
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::range::RangeDecoder;
+    use crate::silk::frame::Coding;
+    use crate::silk::gain::GainIndex;
+
+    #[test]
+    fn synthesis_clips_pcm_and_carries_unclipped_prediction() {
+        let bandwidth = Bandwidth::Narrow;
+        let subframes = 2;
+        let len = bandwidth.subframe_len() * subframes;
+        let mut state = ChannelState::new();
+        let mut info = SideInfo::parse(
+            &mut RangeDecoder::new(&[0; 64]),
+            bandwidth,
+            subframes,
+            false,
+            Coding::Independent { ltp_scaling: false },
+            None,
+        );
+        info.gains = [GainIndex::Absolute(0); 4];
+        let mut residual = [0.0; MAX_FRAME];
+        let mut excitation = [0.0; MAX_FRAME];
+        let mut out = [0.0; MAX_FRAME];
+        excitation[len - 1] = 1.0;
+        let pcm = &mut out[..len];
+        state.decode(&info, &excitation, bandwidth, subframes, pcm, &mut residual);
+        assert!(pcm[..len - 1].iter().all(|&sample| sample == 0.0));
+        assert_eq!(pcm[len - 1], 1.0);
+        assert_eq!(residual[len - 1], 1.25);
+        assert_eq!(state.lpc[MAX_ORDER - 1], 1.25);
+
+        let book = bandwidth.codebook();
+        let nlsf = info.nlsf.decode(book);
+        let coefficient =
+            lpc::from_nlsf(&nlsf[..bandwidth.order()], book.ordering, state.policy)[0];
+        excitation.fill(0.0);
+        state.decode(&info, &excitation, bandwidth, subframes, pcm, &mut residual);
+        assert_eq!(
+            pcm[0],
+            (1.25 * f32::from(coefficient) / 4096.0).clamp(-1.0, 1.0)
+        );
+        state.reset();
+        state.decode(&info, &excitation, bandwidth, subframes, pcm, &mut residual);
+        assert!(pcm.iter().all(|&sample| sample == 0.0));
     }
 }

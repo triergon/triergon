@@ -92,11 +92,7 @@ pub(super) fn payload(
     for source in sources {
         let payload = &source.payload_range;
         let len = payload.len();
-        let pes = source
-            .pes
-            .event()
-            .pes_source()
-            .ok_or("payload range has no PES")?;
+        let pes = source.pes.pes();
         let (span, remaining) = bytes
             .split_at_checked(len)
             .ok_or("payload source exceeds the published bytes")?;
