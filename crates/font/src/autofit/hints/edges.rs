@@ -15,7 +15,7 @@ impl EdgeFlags {
     pub(in crate::autofit) const EMPTY: Self = Self(0);
     pub(in crate::autofit) const ROUND: Self = Self(1 << 0);
     pub(in crate::autofit) const SERIF: Self = Self(1 << 1);
-    pub(in crate::autofit) const DONE: Self = Self(1 << 2);
+    const DONE: Self = Self(1 << 2);
     /// Aligned to a neutral blue zone.
     pub(in crate::autofit) const NEUTRAL: Self = Self(1 << 3);
     /// Not to be aligned to a blue zone.
@@ -132,7 +132,7 @@ pub(in crate::autofit) fn place_blue<const CJK: bool>(
     edges: &mut EdgeSlice<'_>,
     edge: EdgeId,
 ) -> Option<(EdgeId, Option<EdgeId>)> {
-    if edges[edge].flags.contains(EdgeFlags::DONE) {
+    if edges[edge].is_done() {
         return None;
     }
     let link = edges[edge].link;
@@ -157,7 +157,7 @@ pub(in crate::autofit) fn place_blue<const CJK: bool>(
         (link, edges[link].blue_edge?, Some(edge))
     };
     edges[blued].pos = blue;
-    edges[blued].flags.insert(EdgeFlags::DONE);
+    edges[blued].finish();
     Some((blued, opposite.filter(|&id| edges[id].blue_edge.is_none())))
 }
 
@@ -201,9 +201,9 @@ pub(in crate::autofit) fn balance_three_stems<const CJK: bool>(
         shift(EdgeId(8));
         shift(EdgeId(11));
     }
-    edges[last].flags.insert(EdgeFlags::DONE);
+    edges[last].finish();
     if let Some(linked) = linked {
-        edges[linked].flags.insert(EdgeFlags::DONE);
+        edges[linked].finish();
     }
 }
 
@@ -274,6 +274,19 @@ pub(in crate::autofit) struct Edge {
     pub(in crate::autofit) serif: Option<EdgeId>,
     pub(in crate::autofit) first: SegmentId,
     pub(in crate::autofit) last: SegmentId,
+}
+
+impl Edge {
+    /// Whether it has its hinted position.
+    #[inline]
+    pub(in crate::autofit) const fn is_done(&self) -> bool {
+        self.flags.contains(EdgeFlags::DONE)
+    }
+
+    #[inline]
+    pub(in crate::autofit) fn finish(&mut self) {
+        self.flags.insert(EdgeFlags::DONE);
+    }
 }
 
 #[derive(Debug)]

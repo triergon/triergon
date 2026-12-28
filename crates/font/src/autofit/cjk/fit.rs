@@ -4,8 +4,8 @@
 //! variations. Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PixelPosition,
-    balance_three_stems, place_blue,
+    Dimension, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PixelPosition, balance_three_stems,
+    place_blue,
 };
 use super::{Axis, Metrics, analysis};
 use crate::fixed::wrap32::{abs, mul_div, wrap};
@@ -167,7 +167,7 @@ impl Fitter<'_> {
             };
             if let Some(other) = opposite {
                 self.align_linked(blued, other);
-                self.edges[other].flags.insert(EdgeFlags::DONE);
+                self.edges[other].finish();
             }
             anchored = true;
         }
@@ -179,7 +179,7 @@ impl Fitter<'_> {
         let mut last_stem: Option<PixelPosition> = None;
         let mut delta = 0;
         for e in (0..self.edges.len()).map(EdgeId) {
-            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+            if self.edges[e].is_done() {
                 continue;
             }
             let Some(link) = self.edges[e].link else {
@@ -196,12 +196,12 @@ impl Fitter<'_> {
             if self.edges[link].blue_edge.is_some() {
                 // The linked edge sits on a blue zone: this one follows it.
                 self.align_linked(link, e);
-                self.edges[e].flags.insert(EdgeFlags::DONE);
+                self.edges[e].finish();
                 continue;
             }
             if link < e {
                 self.align_linked(link, e);
-                self.edges[e].flags.insert(EdgeFlags::DONE);
+                self.edges[e].finish();
                 last_stem = Some(self.edges[e].pos);
                 continue;
             }
@@ -211,8 +211,8 @@ impl Fitter<'_> {
                 self.normal_stem(e, link, delta);
             }
             anchored = true;
-            self.edges[e].flags.insert(EdgeFlags::DONE);
-            self.edges[link].flags.insert(EdgeFlags::DONE);
+            self.edges[e].finish();
+            self.edges[link].finish();
             last_stem = Some(self.edges[link].pos);
         }
     }
@@ -221,12 +221,12 @@ impl Fitter<'_> {
     fn align_serifs(&mut self) {
         // Serifs follow their base.
         for e in (0..self.edges.len()).map(EdgeId) {
-            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+            if self.edges[e].is_done() {
                 continue;
             }
             if let Some(serif) = self.edges[e].serif {
                 self.align_serif(serif, e);
-                self.edges[e].flags.insert(EdgeFlags::DONE);
+                self.edges[e].finish();
             }
         }
     }
@@ -235,10 +235,8 @@ impl Fitter<'_> {
     #[inline]
     fn interpolate_remaining(&mut self) {
         let end = EdgeId(self.edges.len());
-        let fitted = |edges: &EdgeSlice<'_>, from: EdgeId| {
-            from.until(end)
-                .find(|&i| edges[i].flags.contains(EdgeFlags::DONE))
-        };
+        let fitted =
+            |edges: &EdgeSlice<'_>, from: EdgeId| from.until(end).find(|&i| edges[i].is_done());
         let (mut before, mut after) = (None, fitted(&self.edges, EdgeId(0)));
         for e in EdgeId(0).until(end) {
             if Some(e) == after {
