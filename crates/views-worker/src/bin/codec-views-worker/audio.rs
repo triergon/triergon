@@ -167,7 +167,7 @@ fn dts_layouts(input: &[u8], rows: &mut Rows<'_>) -> Result {
         }
     };
     unit_layouts(input, rows, extent, |unit, frame| {
-        decoder.decode(unit, frame)
+        decoder.decode(unit, frame).map(drop)
     })
 }
 
