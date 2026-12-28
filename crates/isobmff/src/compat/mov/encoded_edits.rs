@@ -10,7 +10,7 @@ use crate::{
         encoded_recovery::{RecoveryResult, RecoveryWalk},
         encoded_stream::{EncodedEntryKind, EncodedStream},
     },
-    movie::EditList,
+    movie::{EditEntry, EditList},
     table::{SampleCursor, SampleTable},
 };
 use std::sync::atomic::AtomicBool;
@@ -127,6 +127,98 @@ pub struct EncodedEditJob<'a> {
     dolby_config: Option<Ac3ConfigParser>,
     recovery_walk: Option<RecoveryWalk>,
     recovery: Option<RecoveryResult>,
+}
+
+/// The one media edit of a track and the empty edit before it.
+struct MediaEdit {
+    /// 0-based position of the media edit in the edit list.
+    ordinal: u32,
+    /// Length of the empty edit before it in media ticks; 0 without one.
+    leading_ticks: i64,
+    entry: EditEntry,
+}
+impl MediaEdit {
+    /// Finds the media edit. `delayed_video` admits a leading empty edit, as a DTS core
+    /// track does; `Error::Unsupported` for any other edit list.
+    fn find(context: &EncodedEditContext<'_>, delayed_video: bool) -> Result<Self> {
+        let (ordinal, leading_ticks) = match context.edits.len() {
+            1 => (0, 0),
+            2 if context.stream.dts.is_some() || delayed_video => {
+                let leading = context.edits.entry(0)?;
+                if !leading.is_empty()
+                    || leading.segment_duration == 0
+                    || leading.rate_integer != 1
+                    || leading.rate_fraction != 0
+                {
+                    let reason = if delayed_video {
+                        "AVC leading empty rate-one edit required"
+                    } else {
+                        "DTS leading empty rate-one edit required"
+                    };
+                    return Err(Error::Unsupported(reason));
+                }
+                (
+                    1,
+                    leading
+                        .duration(context.movie_base)?
+                        .to_i64_ticks(context.media_base, Rounding::NearestAway)?,
+                )
+            }
+            _ => {
+                return Err(Error::Unsupported(
+                    "encoded single nonempty rate-one edit required",
+                ));
+            }
+        };
+        let entry = context.edits.entry(ordinal)?;
+        if entry.media_time < 0
+            || entry.segment_duration == 0
+            || entry.rate_integer != 1
+            || entry.rate_fraction != 0
+        {
+            return Err(Error::Unsupported(
+                "encoded single nonempty rate-one edit required",
+            ));
+        }
+        Ok(Self {
+            ordinal,
+            leading_ticks,
+            entry,
+        })
+    }
+}
+/// The frame clock an edit is trimmed by, and for DTS the media tick where the
+/// presentation starts.
+fn frame_clock(
+    context: &EncodedEditContext<'_>,
+    media_time: i64,
+    leading_ticks: i64,
+) -> Result<(FrameClock, Option<i128>)> {
+    if let Some(dts) = context.stream.dts {
+        let (scale, frame) = dts.media_clock(context.media_base)?;
+        if frame.is_none() && context.table.sample_count() < 2 {
+            return Err(Error::Unsupported("DTS edit needs a coded frame clock"));
+        }
+        let anchor = i128::from(media_time)
+            .checked_sub(i128::from(leading_ticks))
+            .ok_or(Error::Overflow)?;
+        let clock = FrameClock::Dts {
+            scale,
+            duration: frame.and_then(std::num::NonZeroU32::new),
+        };
+        return Ok((clock, Some(anchor)));
+    }
+    let clock = match context.stream.kind() {
+        EncodedEntryKind::Aac => FrameClock::Aac,
+        EncodedEntryKind::Ac3 | EncodedEntryKind::Eac3 => FrameClock::Dolby,
+        EncodedEntryKind::Opus => FrameClock::Opus {
+            preroll_boundary: 0,
+            first: 1,
+            first_tick: 0,
+        },
+        _ => FrameClock::Video,
+    };
+    Ok((clock, None))
 }
 
 impl<'a> EncodedEditJob<'a> {
@@ -255,47 +347,12 @@ impl<'a> EncodedEditJob<'a> {
         {
             return Err(Error::ForeignPool);
         }
-        let dts = context.stream.dts;
         let delayed_video = range_playback && kind == EncodedEntryKind::Avc;
-        let (edit_ordinal, leading_ticks) = match context.edits.len() {
-            1 => (0, 0),
-            2 if dts.is_some() || delayed_video => {
-                let leading = context.edits.entry(0)?;
-                if !leading.is_empty()
-                    || leading.segment_duration == 0
-                    || leading.rate_integer != 1
-                    || leading.rate_fraction != 0
-                {
-                    let reason = if delayed_video {
-                        "AVC leading empty rate-one edit required"
-                    } else {
-                        "DTS leading empty rate-one edit required"
-                    };
-                    return Err(Error::Unsupported(reason));
-                }
-                (
-                    1,
-                    leading
-                        .duration(context.movie_base)?
-                        .to_i64_ticks(context.media_base, Rounding::NearestAway)?,
-                )
-            }
-            _ => {
-                return Err(Error::Unsupported(
-                    "encoded single nonempty rate-one edit required",
-                ));
-            }
-        };
-        let entry = context.edits.entry(edit_ordinal)?;
-        if entry.media_time < 0
-            || entry.segment_duration == 0
-            || entry.rate_integer != 1
-            || entry.rate_fraction != 0
-        {
-            return Err(Error::Unsupported(
-                "encoded single nonempty rate-one edit required",
-            ));
-        }
+        let MediaEdit {
+            ordinal: edit_ordinal,
+            leading_ticks,
+            entry,
+        } = MediaEdit::find(&context, delayed_video)?;
         if context.table.descriptions().len() != descriptions as usize
             || context.table.sample_count() == 0
             || context.media_base != context.stream.demux().time_base
@@ -311,34 +368,7 @@ impl<'a> EncodedEditJob<'a> {
         {
             return Err(Error::Invalid("encoded edit configuration association"));
         }
-        let (clock, anchor) = if let Some(dts) = dts {
-            let (scale, frame) = dts.media_clock(context.media_base)?;
-            if frame.is_none() && context.table.sample_count() < 2 {
-                return Err(Error::Unsupported("DTS edit needs a coded frame clock"));
-            }
-            let anchor = i128::from(entry.media_time)
-                .checked_sub(i128::from(leading_ticks))
-                .ok_or(Error::Overflow)?;
-            (
-                FrameClock::Dts {
-                    scale,
-                    duration: frame.and_then(std::num::NonZeroU32::new),
-                },
-                Some(anchor),
-            )
-        } else {
-            let clock = match kind {
-                EncodedEntryKind::Aac => FrameClock::Aac,
-                EncodedEntryKind::Ac3 | EncodedEntryKind::Eac3 => FrameClock::Dolby,
-                EncodedEntryKind::Opus => FrameClock::Opus {
-                    preroll_boundary: 0,
-                    first: 1,
-                    first_tick: 0,
-                },
-                _ => FrameClock::Video,
-            };
-            (clock, None)
-        };
+        let (clock, anchor) = frame_clock(&context, entry.media_time, leading_ticks)?;
         let table = context.table;
         Ok(Self {
             context,
