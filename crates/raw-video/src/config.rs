@@ -319,45 +319,31 @@ mod tests {
     use crate::fixture_source;
     use std::sync::atomic::AtomicBool;
     use triergon_core::{Step, WorkBudget};
+    use triergon_harness_test_support::bits::BitWriter;
 
     const SOURCE: SourceId = SourceId(77);
     static NO: AtomicBool = AtomicBool::new(false);
 
     #[derive(Default)]
-    struct Bits(Vec<bool>);
+    struct Bits(BitWriter);
 
     impl Bits {
         fn fixed(&mut self, value: u32, width: u8) {
-            self.0
-                .extend((0..width).rev().map(|bit| value & (1 << bit) != 0));
+            self.0.put(u64::from(value), u32::from(width));
         }
 
         fn zeroes(&mut self, count: usize) {
-            self.0.extend(std::iter::repeat_n(false, count));
+            for _ in 0..count {
+                self.0.flag(false);
+            }
         }
 
         fn ue(&mut self, value: u32) {
-            let code = value + 1;
-            let zeros = code.ilog2();
-            self.zeroes(zeros as usize);
-            self.fixed(code, zeros as u8 + 1);
+            self.0.ue(value);
         }
 
-        fn nal(mut self, header: &[u8]) -> Vec<u8> {
-            self.0.push(true);
-            self.0.resize(self.0.len().next_multiple_of(8), false);
-            let mut n = header.to_vec();
-            let mut zeroes = 0;
-            for octet in self.0.chunks(8) {
-                let byte = octet.iter().fold(0, |n, &bit| n * 2 + u8::from(bit));
-                if zeroes == 2 && byte <= 3 {
-                    n.push(3);
-                    zeroes = 0;
-                }
-                n.push(byte);
-                zeroes = if byte == 0 { zeroes + 1 } else { 0 };
-            }
-            n
+        fn nal(self, header: &[u8]) -> Vec<u8> {
+            self.0.nal(header)
         }
     }
 

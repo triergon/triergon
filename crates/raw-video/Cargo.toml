@@ -12,5 +12,9 @@ publish.workspace = true
 triergon-bitstream = { path = "../bitstream" }
 triergon-core = { path = "../core" }
 triergon-framing = { path = "../framing" }
+
+[dev-dependencies]
+triergon-harness-test-support = { path = "../harness-protocol/test-support" }
+
 [lints]
 workspace = true
