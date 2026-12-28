@@ -21,14 +21,6 @@
         "needs": "Recover the underlying pipe after partial prefix replay and compare its exact position and remaining bytes."
       },
       {
-        "name": "framing-build-driver",
-        "entry_points": [
-          "framing::run_build"
-        ],
-        "degree": "unit-tests",
-        "needs": "Drive a framing job through yield, output, completion and refusal. Compare the output and error with direct stepping."
-      },
-      {
         "name": "consumer-play",
         "entry_points": [
           "examples/play"
@@ -121,7 +113,16 @@
     ],
     "triergon-elementary": [],
     "triergon-font": [],
-    "triergon-framing": [],
+    "triergon-framing": [
+      {
+        "name": "framing-build-driver",
+        "entry_points": [
+          "run_build"
+        ],
+        "degree": "unit-tests",
+        "needs": "Drive a framing job through yield, output, completion and refusal. Compare the output and error with direct stepping."
+      }
+    ],
     "triergon-harness-protocol": [],
     "triergon-harness-runner": [],
     "triergon-hls": [],

@@ -200,7 +200,7 @@
     "not_compared": {
       "codec-worker": 0,
       "playback-worker": 0,
-      "triergon": 4,
+      "triergon": 3,
       "triergon-ass": 0,
       "triergon-bitstream": 0,
       "triergon-bridge": 1,
@@ -219,7 +219,7 @@
       "triergon-core": 2,
       "triergon-elementary": 0,
       "triergon-font": 0,
-      "triergon-framing": 0,
+      "triergon-framing": 1,
       "triergon-harness-protocol": 0,
       "triergon-harness-runner": 0,
       "triergon-hls": 0,

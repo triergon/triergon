@@ -44,7 +44,7 @@ fn worker_main() -> ExitCode {
 /// C's entry point, the one exception to the worker's `deny(unsafe_code)`
 /// (`triergon-worker-entry`).
 #[cfg(not(test))]
-#[expect(unsafe_code, reason = "C calls the entry point by its name")]
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn main(
     _argc: std::ffi::c_int,

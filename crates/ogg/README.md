@@ -72,6 +72,7 @@ headers included, with a caller-supplied packet size limit.
   configuration empty and records the error. Where a FLAC block marked last contradicts
   the header count, the headers end at the first packet that is no metadata block.
   Other mappings are `CodecId::Other`; their packets carry no time.
+  Vorbis chapter comments stay in the track's comment list.
 
 ## Timing
 
