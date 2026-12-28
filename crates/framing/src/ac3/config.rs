@@ -369,6 +369,10 @@ pub struct Ac3ConfigParser {
 }
 
 /// Where a parse stands. The record and cursor are dropped when parsing ends.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one per parser, which holds it for its whole life"
+)]
 enum State {
     Reading(Read),
     Complete,
