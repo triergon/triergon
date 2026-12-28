@@ -285,7 +285,7 @@
         "xxch_71_24_48_2046",
         "core-plus-exss"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
@@ -505,7 +505,7 @@
         "xxch_71_24_48_2046",
         "core-plus-exss"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
@@ -725,7 +725,7 @@
         "xxch_71_24_48_2046",
         "core-plus-exss"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "runtime",

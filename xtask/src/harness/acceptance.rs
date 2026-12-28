@@ -450,6 +450,51 @@ pub(crate) fn parity_passes(row: &Value) -> bool {
     })
 }
 
+/// The cases of `report`, a comparison of `contract` that exited 0, whose parity it
+/// leaves open. A case is resolved when it passes, its source timing included where
+/// the comparison has one; when it differs as the registry lists it; when it lacks an
+/// input only the gate image holds; or when it has no pin for this target because the
+/// target is not a gate target or the contract says why. A report without cases
+/// resolves nothing.
+pub(crate) fn unresolved_parity(contract: &Value, report: &Value) -> Result<Vec<String>, String> {
+    let target = s(report, "target").ok_or("the report names no target")?;
+    let cases = report
+        .get("cases")
+        .and_then(Value::as_array)
+        .filter(|cases| !cases.is_empty())
+        .ok_or("the report holds no case")?;
+    let oracle = contract.get("oracle").is_some();
+    let resolved = |case: &&Value| {
+        let status = case.get("parity").and_then(|proof| s(proof, "status"));
+        match status {
+            // An oracle comparison has no source timing.
+            Some("pass") => oracle || parity_passes(case),
+            Some(super::report::LISTED | super::report::LISTED_UNPINNED | "skipped") => true,
+            Some("unpinned") => {
+                !crate::gate::TARGETS.contains(&target)
+                    || s(case, "id").is_some_and(|id| {
+                        crate::generators::unpinned(contract, id)
+                            .iter()
+                            .any(|(unpinned, _)| *unpinned == target)
+                    })
+            }
+            _ => false,
+        }
+    };
+    Ok(cases
+        .iter()
+        .filter(|case| !resolved(case))
+        .map(|case| {
+            let status = case.get("parity").and_then(|proof| s(proof, "status"));
+            format!(
+                "{} ({})",
+                s(case, "id").unwrap_or("a case without an id"),
+                status.unwrap_or("no parity")
+            )
+        })
+        .collect())
+}
+
 struct Refusal<'a> {
     profile: &'a str,
     sha256: &'a str,
@@ -782,3 +827,6 @@ mod refusal_tests;
 
 #[cfg(test)]
 mod policy_tests;
+
+#[cfg(test)]
+mod parity_tests;

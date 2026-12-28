@@ -24,15 +24,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Awaiting runtime, peak heap and total RSS collection on isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Awaiting runtime, peak heap and total RSS collection on isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Awaiting runtime, peak heap and total RSS collection on isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ]
 }

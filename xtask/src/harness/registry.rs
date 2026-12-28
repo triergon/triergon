@@ -66,6 +66,17 @@ impl Form {
         }
     }
 
+    /// What the status page calls one of the form's cases in a sentence.
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Defect => "defect",
+            Self::Unimplemented => "unimplemented case",
+            Self::Departure => "departure",
+            Self::Policy => "policy difference",
+            Self::Refusal => "refusal",
+        }
+    }
+
     /// The fields an entry states in one line each, and those it may state.
     const fn lines(self) -> (&'static [&'static str], &'static [&'static str]) {
         match self {
@@ -190,15 +201,19 @@ pub fn entry_error(form: Form, entry: &Value, strict: bool) -> Option<String> {
             let compat = line(entry, "compat").unwrap_or_default();
             let valid = match compat.strip_prefix("none:") {
                 Some(reason) => {
+                    // A reason that names an item names the setting that gives the rule.
                     let reason = reason.trim().to_ascii_lowercase();
-                    !reason.is_empty() && !reason.starts_with("no compat item")
+                    !reason.is_empty()
+                        && !reason.starts_with("no compat item")
+                        && !reason.contains("::")
                 }
-                None => compat.contains("compat::"),
+                None => compat.contains("compat::") || compat.starts_with("triergon_"),
             };
             if !valid {
                 return Some(format!(
-                    "{list}: {named}: compat names the compat:: item that gives the \
-                     reference's rule, or begins `none: ` and says why there is none"
+                    "{list}: {named}: compat names the compat:: item or the triergon_*:: \
+                     setting that gives the reference's rule, or begins `none: ` and says \
+                     why there is none without naming one"
                 ));
             }
         }
@@ -502,6 +517,9 @@ mod tests {
         // A policy says whether compat offers the reference's rule.
         for (compat, holds) in [
             ("triergon_x::compat::pes::Observer", true),
+            ("triergon_x::Config::namespace set to Dvb", true),
+            ("Config::namespace set to Dvb", false),
+            ("none: Config::namespace set to Dvb gives it", false),
             ("none: ", false),
             (
                 "none: no compat item reproduces the reference's rule",

@@ -6,7 +6,7 @@
   "candidate": "framing-views-worker",
   "worker_operation": "dts-packed-",
   "contract": [
-    "Feed identical contiguous windows to the dca parser with default flags and to Dts14SyncReader::per_frame, Dts14CarrierReader or DtsNormalSourceReader as named by argument one. Argument two gives the input packing and argument three the byte window.",
+    "Feed identical contiguous windows to the dca parser with default flags and to DtsPackedFrameReader with 14-bit words, Dts14CarrierReader or DtsNormalSourceReader as named by argument one. Argument two gives the input packing and argument three the byte window.",
     "Fold kind 1 with physical packet offset, byte count, sample rate, coded duration in samples per channel, and all source bytes. Candidate rate and duration are those the header codes for a complete frame (a span that holds FSIZE + 1 bytes) whose header has no field the specification rules out, zero otherwise. The reference reports its parser clock.",
     "Fold kind 7 for clean EOF or kind 8 for a refusal. The sync reader's canonical output is compared to the packing oracle on the byte-exact geometry cases.",
     "Preload input and parse arguments before the operation. Setup, framing, byte folding, and teardown are inside it."
@@ -174,15 +174,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "open_policies": [

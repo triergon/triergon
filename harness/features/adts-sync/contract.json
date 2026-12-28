@@ -27,21 +27,21 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Awaiting runtime, peak heap and total RSS collection on isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Awaiting runtime, peak heap and total RSS collection on isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Awaiting runtime, peak heap and total RSS collection on isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "open_deviations": [
     {
       "reading": "The declared frame must contain its whole header",
-      "clause": "ISO/IEC 13818-7 sections 6.2.1–6.2.2 and ISO/IEC 14496-3 section 1.A.2.2 define aac_frame_length including fixed and variable headers and CRC, as described in crates/codec-aac/src/adts.rs.",
+      "clause": "ISO/IEC 13818-7 sections 6.2.1–6.2.2 and ISO/IEC 14496-3 section 1.A.2.2 define aac_frame_length including fixed and variable headers and CRC.",
       "candidate": "skips length 6, protected length 8 and the length 3 prefix before the valid frames",
       "reference": "publishes all three short declarations as packets with a recognizable sync prefix",
       "cases": [
@@ -52,7 +52,7 @@
     },
     {
       "reading": "Reserved rate indices do not identify a plausible ADTS frame",
-      "clause": "ISO/IEC 14496-3 section 1.A.2.2 sampling_frequency_index, as documented by AdtsHeader and find_frame in crates/codec-aac/src/adts.rs, reserves indices 13 through 15.",
+      "clause": "ISO/IEC 14496-3 section 1.A.2.2 sampling_frequency_index reserves indices 13 through 15.",
       "candidate": "does not yield a frame for any of those indices",
       "reference": "publishes a nine-byte packet for each reserved index",
       "cases": [
@@ -63,7 +63,7 @@
     },
     {
       "reading": "ADTS layer is zero",
-      "clause": "ISO/IEC 13818-7 section 6.2.1 and ISO/IEC 14496-3 section 1.A.2.2 define the zero layer bits, as documented by AdtsHeader::parse.",
+      "clause": "ISO/IEC 13818-7 section 6.2.1 and ISO/IEC 14496-3 section 1.A.2.2 define the zero layer bits.",
       "candidate": "reports no frame at the layer-1 header",
       "reference": "publishes the nine-byte packet carrying the reserved layer",
       "cases": [

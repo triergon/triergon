@@ -40,15 +40,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Paired native measurements are pending on the two gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Paired native measurements are pending on the two gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Paired native measurements are pending on the two gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "measurement_reference": "ffmpeg-playback-subtitle-views-plain-native",
@@ -93,7 +93,7 @@
       "rule": "Refuses the binding as unsupported: DVB bridge requires one subtitling service",
       "reference_rule": "Decodes the subtitles of the PID",
       "documented": "crates/bridge/README.md#subtitles",
-      "compat": "none: callers select the intended service explicitly with DvbTsBridge::new_for_service; assuming a service can attach a different language or page",
+      "compat": "none: assuming a service can attach a different language or page, so the caller names the one it wants",
       "cases": [
         "dvb-services-two-ts",
         "dvb-services-two-ordered-ts",

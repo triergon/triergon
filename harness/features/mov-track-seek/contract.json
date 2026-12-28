@@ -2958,7 +2958,7 @@
         "unit-null-index-clock-t1-at1099511627776-eof1-w65536",
         "unit-null-index-clock-t1-at1099511627776-eof0-w1"
       ],
-      "cause": "paired runtime and memory collections are pending on isolated gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
@@ -5894,7 +5894,7 @@
         "unit-null-index-clock-t1-at1099511627776-eof1-w65536",
         "unit-null-index-clock-t1-at1099511627776-eof0-w1"
       ],
-      "cause": "paired runtime and memory collections are pending on isolated gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
@@ -8830,7 +8830,7 @@
         "unit-null-index-clock-t1-at1099511627776-eof1-w65536",
         "unit-null-index-clock-t1-at1099511627776-eof0-w1"
       ],
-      "cause": "paired runtime and memory collections are pending on isolated gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "runtime",
