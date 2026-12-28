@@ -1,7 +1,7 @@
 #![cfg(all(feature = "matroska", feature = "codecs"))]
 
 use std::{env, fs::File, path::Path};
-use triergon::session::{AudioSession, QueueLimits, SessionState, VideoSession};
+use triergon::session::{AudioSession, PcmBlock, QueueLimits, SessionState, VideoSession};
 use triergon::{
     Budget, ContainerReader, Error, MediaDecoder, MediaKind, Output, PacketInfo, SeekPolicy,
     SeekRequest, Time, TrackFeed,
@@ -53,7 +53,7 @@ fn a_feed_takes_only_its_own_track_and_only_a_codec_its_session_decodes() -> Tes
         video_packets += usize::from(is_video);
         audio_packets += usize::from(is_audio);
         while video.step(None) {}
-        audio.pull(None, 0, &mut Default::default());
+        audio.pull(None, 0, &mut PcmBlock::default());
     }
     assert!(video_packets > 0 && audio_packets > 0);
     assert!(!matches!(video.state(), SessionState::Failed(_)));

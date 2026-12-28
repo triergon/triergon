@@ -182,16 +182,14 @@ fn read(mut input: File, selection: Selection, ordinal: usize) -> Result<(Track,
         time_base: time_base.unwrap_or(TimeBase::NANOSECONDS),
         packets,
     };
-    match &reader {
-        AnyReader::Matroska(mkv) => matroska_clock(&mut track, mkv.timestamp_scale_ns())?,
-        AnyReader::Isobmff(mp4) if kind == MediaKind::Subtitle => {
-            if let Some((time_base, packets)) = edited_packets(mp4, id, &mut input)? {
-                track.time_base = time_base;
-                track.packets = packets;
-            }
-        }
-        // The reader's variants depend on the facade's features in the build.
-        _ => {}
+    if let AnyReader::Matroska(mkv) = &reader {
+        matroska_clock(&mut track, mkv.timestamp_scale_ns())?;
+    } else if let AnyReader::Isobmff(mp4) = &reader
+        && kind == MediaKind::Subtitle
+        && let Some((time_base, packets)) = edited_packets(mp4, id, &mut input)?
+    {
+        track.time_base = time_base;
+        track.packets = packets;
     }
     Ok((track, codec))
 }

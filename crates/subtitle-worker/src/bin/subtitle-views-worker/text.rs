@@ -305,7 +305,7 @@ fn first_track(reader: &AnyReader, format: Format) -> Option<TrackId> {
     (0..reader.track_count())
         .filter_map(|index| reader.track(index))
         .find(|track| codecs.contains(&track.codec()))
-        .map(|track| track.id())
+        .map(triergon::TrackInfo::id)
 }
 
 fn demux_extract(

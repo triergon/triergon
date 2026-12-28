@@ -316,7 +316,7 @@ fn config_limit_is_a_resource_error_with_literal_source_untouched() {
         EncodedSelection {
             major_brand: Some(*b"isom"),
             description: 1,
-            limits: limits,
+            limits,
         },
         EncodedEntryView::Regular,
     )
@@ -342,7 +342,7 @@ fn descriptor_limit_bounds_actual_nested_records() {
         EncodedSelection {
             major_brand: Some(*b"isom"),
             description: 1,
-            limits: limits,
+            limits,
         },
         EncodedEntryView::Regular,
     )

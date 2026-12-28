@@ -1252,7 +1252,7 @@ fn encoded_views_refuse_caller_supplied_dts_range_configurations() {
         EncodedSelection {
             major_brand: Some(*b"isom"),
             description: 1,
-            limits: limits,
+            limits,
         },
         EncodedEntryView::Regular,
     )

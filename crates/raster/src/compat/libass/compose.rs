@@ -149,7 +149,8 @@ impl CastShadow<[f64; 2]> {
         let Shadow { offset, keeps_fill } = effects.shadow;
         let keeps_fill = keeps_fill || matches!(effects.border, Border::OpaqueBox { .. });
         let shows = keeps_fill || matches!(effects.border, Border::Outline { .. });
-        (offset != [0.0; 2] && shows).then_some(Self { offset, keeps_fill })
+        let moves = offset.iter().any(|&distance| distance != 0.0);
+        (moves && shows).then_some(Self { offset, keeps_fill })
     }
 }
 

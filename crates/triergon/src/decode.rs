@@ -170,7 +170,7 @@ impl<R: ContainerReader, S: Read> MediaDecoder<R, S> {
             _ => self.advance(),
         };
         if let Err(error) = ready
-            && !(matches!(error, Error::Backpressure(_)) && !self.packet_taken)
+            && (self.packet_taken || !matches!(error, Error::Backpressure(_)))
         {
             self.stage = Stage::Failed(error);
         }

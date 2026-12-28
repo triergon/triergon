@@ -106,7 +106,7 @@ impl Configuration {
                 config.opening = match count {
                     0 if last => Headers::Done,
                     0 => Headers::Flac(None),
-                    _ => Headers::Flac(Some(count).filter(|_| !last)),
+                    _ => Headers::Flac((!last).then_some(count)),
                 };
                 config.rate = Rate::Samples(info.sample_rate);
                 config.channels = Some(info.channels);

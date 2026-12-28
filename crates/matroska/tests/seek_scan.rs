@@ -1142,8 +1142,8 @@ fn audio_playback_replays_the_cluster_of_the_target_less_the_preroll() {
         for target in [500_000_000, 900_000_000, audio.pts(last) + 90_000_000] {
             let run = run(&raw, 4096, 8192, false, target);
             let wanted = target - preroll as i64;
-            let starts = audio.clusters.iter().map(|ticks| ticks[0]);
-            let start = starts.filter(|tick| audio.pts(*tick) <= wanted).last();
+            let mut starts = audio.clusters.iter().map(|ticks| ticks[0]);
+            let start = starts.rfind(|tick| audio.pts(*tick) <= wanted);
             // After the last Cue the landing is the last Block before the preroll.
             let landing = start.map(|start| {
                 if start == last {

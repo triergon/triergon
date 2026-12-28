@@ -26,6 +26,10 @@ enum Name {
 }
 
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "stepped in place; a box would be an allocation the pool does not charge"
+)]
 enum Phase {
     /// The fixed fields read so far: 38 bytes of a sample entry body, 30 of a
     /// defaults record.

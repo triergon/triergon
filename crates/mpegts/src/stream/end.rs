@@ -89,8 +89,12 @@ impl TransportStream {
         if issuer != 0 {
             return Ok(issuer);
         }
+        #[allow(
+            deprecated,
+            reason = "fetch_update supports the workspace minimum Rust version"
+        )]
         let next = NEXT_TRACE_ISSUER
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)
             })
             .map_err(|_| Error::Overflow)?;

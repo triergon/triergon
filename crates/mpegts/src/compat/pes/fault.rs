@@ -475,13 +475,12 @@ impl TransportFaultRecovery {
         fault: TraceFault,
         context: SourceContext,
     ) -> std::result::Result<(), Refused<TraceFault>> {
-        let admission = self.check_admission().and_then(|()| {
-            if self.policy.rejected_clock_fields {
-                Ok(())
-            } else {
+        let admission = match self.check_admission() {
+            Ok(()) if !self.policy.rejected_clock_fields => {
                 Err(Error::Unsupported("rejected clock recovery disabled"))
             }
-        });
+            admission => admission,
+        };
         if let Err(error) = admission {
             return Err(Refused {
                 error,

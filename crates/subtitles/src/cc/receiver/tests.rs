@@ -432,14 +432,13 @@ fn latency_above_the_receiver_range_is_refused() {
     assert!(matches!(ReportLatency::new(501), Err(Error::Invalid(_))));
 }
 
+/// A caption's time, how long it stays and its lines.
+type Shown = (Option<i64>, u32, Vec<Vec<u8>>);
+
 /// The events of `packets`, each decoded first with only `room` bytes left in
 /// the pool and, when that is refused, again with all of it; and how many were
 /// refused.
-fn run_in(
-    room: Option<usize>,
-    options: Options,
-    packets: &[Vec<u8>],
-) -> (Vec<(Option<i64>, u32, Vec<Vec<u8>>)>, usize) {
+fn run_in(room: Option<usize>, options: Options, packets: &[Vec<u8>]) -> (Vec<Shown>, usize) {
     const POOL: usize = 1 << 16;
     let pool = Budget::new(POOL).expect("pool");
     let mut decoder = Decoder::new(&pool, options);

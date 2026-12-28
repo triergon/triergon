@@ -3,6 +3,7 @@
 use super::text::Records;
 use std::io::Cursor;
 use std::sync::atomic::AtomicBool;
+use triergon::matroska::metadata::TagTarget;
 use triergon::{AnyReader, Budget, Bytes, Error, WorkBudget};
 use triergon_harness_runner::Operation;
 use triergon_subtitles::context;
@@ -115,7 +116,9 @@ fn renderer_context(input: &[u8]) -> triergon::Result<context::Context> {
         .flat_map(|document| document.tags())
     {
         if let Some(targets) = tag.targets() {
-            let tracks = targets.uids(0x63c5).collect::<triergon::Result<Vec<_>>>()?;
+            let tracks = targets
+                .uids(TagTarget::Track)
+                .collect::<triergon::Result<Vec<_>>>()?;
             if !tracks.is_empty() && !tracks.contains(&track.uid) {
                 continue;
             }

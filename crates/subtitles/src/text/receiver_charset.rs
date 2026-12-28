@@ -148,10 +148,6 @@ pub struct AssPacketJob {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The state is stepped in place; the conversion stays inline rather than in an allocation the pool does not charge."
-)]
 enum State {
     /// Reading the packet into its cue.
     Extract(Input, Session),

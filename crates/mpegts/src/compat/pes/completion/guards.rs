@@ -372,7 +372,9 @@ fn a_section_must_be_the_payload_of_its_carriers() {
         .find(|carrier| carrier.packet.pid == section.pid())
         .unwrap();
     let mut payload = holder.packet.payload.as_deref().unwrap().to_vec();
-    payload.iter_mut().for_each(|byte| *byte ^= 0xff);
+    for byte in &mut payload {
+        *byte ^= 0xff;
+    }
     holder.packet.payload = Some(Bytes::copy_from_slice(&budget, &payload).unwrap());
     assert_eq!(
         confirm_section(section, &carriers, &cancel, |_| Ok(())),

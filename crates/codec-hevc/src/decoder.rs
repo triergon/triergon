@@ -496,7 +496,7 @@ impl Context {
             self.entry.begin_sequence();
         }
         let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
-        let poc = self.picture_order_count(&sps, sh, irap)?;
+        let poc = self.picture_order_count(sps, sh, irap)?;
         let max_lsb = 1i32 << sps.log2_max_poc_lsb;
         let rps = if hevc::is_idr(t) {
             Rps::default()
@@ -507,7 +507,7 @@ impl Context {
             self.dpb.mark_unused();
         }
         let found = self.mark_references(&rps, max_lsb);
-        let info = Arc::new(OutInfo::new(&sps));
+        let info = Arc::new(OutInfo::new(sps));
         // C.5.2.2 output and removal of pictures before decoding the current picture.
         self.dpb.hevc_remove(
             HevcPicture {
@@ -516,7 +516,7 @@ impl Context {
                 first: self.entry.is_first_picture(),
                 no_output_of_prior_pics: sh.no_output_of_prior_pics,
             },
-            limits(&sps),
+            limits(sps),
             output(&mut self.out),
         );
         // The current picture's storage is charged once the removal above has freed what it
@@ -524,12 +524,12 @@ impl Context {
         // the buffer's room for the references generated below and the picture first.
         self.dpb
             .try_reserve(rps.st_before.len() + rps.st_after.len() + rps.lt_curr.len() + 1)?;
-        let frame = self.take_frame(&sps)?;
+        let frame = self.take_frame(sps)?;
         let (w, hgt) = (sps.width as usize, sps.height as usize);
         let col = ColMotion::try_new(&self.budget, w, hgt)?;
         self.st
             .reset(w, hgt, sps.pic_size_ctb() as usize, sps.pic_h_ctb as usize)?;
-        let [st_before, st_after, lt_curr] = self.current_references(&sps, &rps, &found, &info)?;
+        let [st_before, st_after, lt_curr] = self.current_references(sps, &rps, &found, &info)?;
         // Commit the POC and IRAP state.
         if h.temporal_id == 0
             && !hevc::is_rasl(t)
@@ -756,7 +756,7 @@ impl Context {
                 cur.poc,
                 cur.output,
                 picture,
-                limits(&sps),
+                limits(sps),
                 output(&mut self.out),
             )
             .map_err(|refused| refused.error)?;

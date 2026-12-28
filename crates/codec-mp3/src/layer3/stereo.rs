@@ -261,7 +261,11 @@ mod tests {
             Policy::Specification,
         );
         assert!(right[bands.long_band(1)].iter().all(|&line| line == 0.0));
-        assert!(right[bands.long_band(3)].iter().all(|&line| line == 1.0));
+        assert!(
+            right[bands.long_band(3)]
+                .iter()
+                .all(|line| line.to_bits() == 1.0_f32.to_bits())
+        );
     }
 
     #[test]
