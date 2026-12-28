@@ -2,12 +2,13 @@
 //! V1.6.1 §3.4, §5.3, §5.4.2): the source bits of each field and the constraints
 //! the header breaks. An inspection says nothing about the frame body or whether a
 //! decoder accepts the stream.
-use super::DtsSourceIdentity;
-use super::core_frame::{BITRATES, CHANNELS, CORE_SYNC, EXTENSION_SYNC, core_rate};
-use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
+use super::core_frame::{
+    CORE_SYNC, EXTENSION_SYNC, INVALID_LFF, MAXIMUM_VERSION, MINIMUM_FSIZE, MINIMUM_NBLKS,
+    NORMAL_SHORT, OPEN_RATE, core_rate, dialog_gain_db, full_bandwidth_channels, is_extension_id,
+    is_normal_block_count, is_pcm_resolution, nominal_bitrate,
+};
 use triergon_bitstream::bits_at;
-use triergon_core::{Budget, Bytes, Error, Result, SourceLocation, Step, Time, WorkBudget};
+use triergon_core::{Error, Result, Time};
 
 const FIELD_COUNT: usize = 27;
 
@@ -106,6 +107,24 @@ impl DtsCoreField {
         Self::DialogWord,
     ];
 
+    /// Offset of the field in bits in a header without `HCRC`.
+    const fn offset(self) -> u8 {
+        const OFFSETS: [u8; FIELD_COUNT] = {
+            let mut offsets = [0; FIELD_COUNT];
+            let mut index = 1;
+            while index < FIELD_COUNT {
+                let before = DtsCoreField::ALL[index - 1];
+                offsets[index] = offsets[index - 1];
+                if !matches!(before, DtsCoreField::Hcrc) {
+                    offsets[index] += before.width();
+                }
+                index += 1;
+            }
+            offsets
+        };
+        OFFSETS[self as usize]
+    }
+
     /// Width of the field in bits, 1 to 32.
     pub const fn width(self) -> u8 {
         const WIDTHS: [u8; FIELD_COUNT] = [
@@ -158,20 +177,6 @@ impl FieldObservation {
             _ => None,
         }
     }
-
-    /// The bits read for the field, as bit offsets from the start of the
-    /// inspected bytes: `offset..offset + observed_bits`. `None` when no bit was
-    /// read.
-    pub fn bit_range(self) -> Option<Range<u16>> {
-        match self {
-            Self::Bits {
-                offset,
-                observed_bits,
-                ..
-            } => Some(offset..offset.checked_add(u16::from(observed_bits))?),
-            _ => None,
-        }
-    }
 }
 
 /// The constraints of the specification that an inspected header breaks, as a
@@ -184,37 +189,37 @@ pub struct DtsInspectionIssues(u32);
 impl DtsInspectionIssues {
     /// The source ends before the last header field is complete. Not set when
     /// the sync word is complete and is not the core sync word.
-    pub const TRUNCATED: u32 = 1;
+    pub const TRUNCATED: Self = Self(1);
     /// The first 32 bits are not the core sync word `0x7FFE8001`.
-    pub const NONCANONICAL_SYNC: u32 = 1 << 1;
+    pub const NONCANONICAL_SYNC: Self = Self(1 << 1);
     /// The reserved bit after `RATE` is 1.
-    pub const FIXED_BIT: u32 = 1 << 2;
+    pub const FIXED_BIT: Self = Self(1 << 2);
     /// `FSIZE` is below 95.
-    pub const FRAME_SIZE: u32 = 1 << 3;
+    pub const FRAME_SIZE: Self = Self(1 << 3);
     /// `NBLKS` is below 5, or a normal frame has an `NBLKS` other than 7, 15,
     /// 31, 63 and 127.
-    pub const BLOCK_COUNT: u32 = 1 << 4;
+    pub const BLOCK_COUNT: Self = Self(1 << 4);
     /// `SFREQ` is a code without a sampling frequency.
-    pub const SAMPLE_RATE_CODE: u32 = 1 << 5;
+    pub const SAMPLE_RATE_CODE: Self = Self(1 << 5);
     /// `RATE` is neither a nominal bit rate, 0 to 24, nor 29, the open rate.
-    pub const BITRATE_CODE: u32 = 1 << 6;
+    pub const BITRATE_CODE: Self = Self(1 << 6);
     /// `LFF` is 3.
-    pub const LFE_CODE: u32 = 1 << 7;
+    pub const LFE_CODE: Self = Self(1 << 7);
     /// `PCMR` is 4 or 7.
-    pub const PCM_RESOLUTION: u32 = 1 << 8;
+    pub const PCM_RESOLUTION: Self = Self(1 << 8);
     /// A normal frame has a `SHORT` other than 31.
-    pub const NORMAL_SHORT: u32 = 1 << 9;
+    pub const NORMAL_SHORT: Self = Self(1 << 9);
     /// `FTYPE` is 0: a termination frame.
-    pub const TERMINATION: u32 = 1 << 10;
+    pub const TERMINATION: Self = Self(1 << 10);
     /// `VERNUM` is above 7.
-    pub const FUTURE_VERSION: u32 = 1 << 11;
+    pub const FUTURE_VERSION: Self = Self(1 << 11);
     /// `EXT_AUDIO` is 1 with an `EXT_AUDIO_ID` other than 0, 2 and 6.
-    pub const UNSUPPORTED_EXTENSION: u32 = 1 << 12;
+    pub const UNSUPPORTED_EXTENSION: Self = Self(1 << 12);
     /// The first 32 bits are the extension substream sync word `0x64582025`.
     /// Set together with [`NONCANONICAL_SYNC`](Self::NONCANONICAL_SYNC).
-    pub const EXTENSION_SUBSTREAM: u32 = 1 << 13;
+    pub const EXTENSION_SUBSTREAM: Self = Self(1 << 13);
 
-    /// The set as a mask of the flags above.
+    /// The set as a mask, one bit for each flag.
     pub const fn bits(self) -> u32 {
         self.0
     }
@@ -222,36 +227,32 @@ impl DtsInspectionIssues {
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
-    /// Whether every flag in the mask `flags` is set.
-    pub const fn contains(self, flags: u32) -> bool {
-        self.0 & flags == flags
+    /// Whether every flag of `flags` is set.
+    pub const fn contains(self, flags: Self) -> bool {
+        self.0 & flags.0 == flags.0
+    }
+    const fn add(&mut self, flag: Self, broken: bool) {
+        if broken {
+            self.0 |= flag.0;
+        }
     }
 
-    pub(super) const fn source_status(self) -> DtsInspectionSourceStatus {
-        use DtsInspectionIssues as I;
-        let bits = self.bits();
-        if bits & I::EXTENSION_SUBSTREAM != 0 {
+    const fn source_status(self) -> DtsInspectionSourceStatus {
+        const NOT_HANDLED: u32 = DtsInspectionIssues::TERMINATION.0
+            | DtsInspectionIssues::FUTURE_VERSION.0
+            | DtsInspectionIssues::UNSUPPORTED_EXTENSION.0;
+        if self.contains(Self::EXTENSION_SUBSTREAM) {
             DtsInspectionSourceStatus::Unsupported
-        } else if bits & I::NONCANONICAL_SYNC != 0 {
+        } else if self.contains(Self::NONCANONICAL_SYNC) {
             DtsInspectionSourceStatus::Invalid
-        } else if bits & I::TRUNCATED != 0 {
+        } else if self.contains(Self::TRUNCATED) {
             DtsInspectionSourceStatus::Truncated
-        } else if bits
-            & (I::FIXED_BIT
-                | I::FRAME_SIZE
-                | I::BLOCK_COUNT
-                | I::SAMPLE_RATE_CODE
-                | I::BITRATE_CODE
-                | I::LFE_CODE
-                | I::PCM_RESOLUTION
-                | I::NORMAL_SHORT)
-            != 0
-        {
+        } else if self.0 & !NOT_HANDLED != 0 {
             DtsInspectionSourceStatus::Invalid
-        } else if bits & (I::TERMINATION | I::FUTURE_VERSION | I::UNSUPPORTED_EXTENSION) != 0 {
-            DtsInspectionSourceStatus::Unsupported
-        } else {
+        } else if self.is_empty() {
             DtsInspectionSourceStatus::NormalHeader
+        } else {
+            DtsInspectionSourceStatus::Unsupported
         }
     }
 }
@@ -312,33 +313,65 @@ pub enum DtsInspectionSourceStatus {
     Unsupported,
 }
 
-/// The result of a [`DtsHeaderInspector`]: what the record holds of every header
-/// field, the constraints the header breaks, the values its fields stand for,
-/// and the record itself.
-#[derive(Clone, Debug)]
-pub struct DtsInspection {
-    raw: Bytes,
-    identity: DtsSourceIdentity,
-    fields: [FieldObservation; FIELD_COUNT],
+/// The core header fields found in the first payload bits of a frame, as
+/// [`inspect_header_bits`] reads them: what is present of each field, the
+/// constraints the header breaks and the values its fields stand for. It keeps a
+/// copy of the header bits, at most 120, and nothing else of the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DtsPackedHeader {
+    prefix: HeaderPrefix,
     issues: DtsInspectionIssues,
     views: DtsInspectionViews,
-    required_bits: Option<u16>,
+    required: Option<u16>,
 }
 
-impl DtsInspection {
-    /// The whole record exactly as it was given, including any bytes after the
-    /// header.
-    pub fn source_bytes(&self) -> &Bytes {
-        &self.raw
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HeaderPrefix {
+    bytes: [u8; 15],
+    observed_bits: u8,
+}
+
+impl HeaderPrefix {
+    fn value(&self, field: DtsCoreField) -> Option<u32> {
+        self.field(field).value()
     }
-    /// Where the record came from, as the caller stated it.
-    pub const fn identity(&self) -> DtsSourceIdentity {
-        self.identity
+
+    fn field(&self, field: DtsCoreField) -> FieldObservation {
+        // CPF at bit 38 says whether HCRC is in the header.
+        let cpf = self.observed_bits >= 39 && self.bytes[4] & 2 != 0;
+        if field == DtsCoreField::Hcrc && self.observed_bits >= 39 && !cpf {
+            return FieldObservation::NotInSyntax;
+        }
+        let mut offset = field.offset();
+        if field as usize >= DtsCoreField::Filter as usize && cpf {
+            offset += 16;
+        }
+        if offset >= self.observed_bits {
+            return FieldObservation::NotReached;
+        }
+        let width = field.width();
+        let count = width.min(self.observed_bits - offset);
+        let Some(prefix) = bits_at(&self.bytes, usize::from(offset), u32::from(count)) else {
+            return FieldObservation::NotReached;
+        };
+        FieldObservation::Bits {
+            offset: u16::from(offset),
+            width,
+            observed_bits: count,
+            prefix,
+        }
     }
-    /// Bits observed for `field`, including a partial prefix at EOF.
-    /// Distinguishes an absent field from one the inspector did not reach.
-    pub const fn field(&self, field: DtsCoreField) -> FieldObservation {
-        self.fields[field as usize]
+}
+
+impl DtsPackedHeader {
+    /// The source bits of a field, including any partial prefix.
+    pub fn field(&self, field: DtsCoreField) -> FieldObservation {
+        self.prefix.field(field)
+    }
+    /// The value of `field` when all of its bits are present; `None` when it is
+    /// partial, not reached or not in the header.
+    pub fn value(&self, field: DtsCoreField) -> Option<u32> {
+        self.field(field).value()
     }
     /// The constraints the header breaks.
     pub const fn issues(&self) -> DtsInspectionIssues {
@@ -351,361 +384,152 @@ impl DtsInspection {
     /// Length of the header in bits, sync word included: 104, or 120 with
     /// `HCRC`. `None` unless the core sync word and `CPF` are both complete.
     pub const fn required_header_bits(&self) -> Option<u16> {
-        self.required_bits
+        self.required
     }
-    /// Whether the record begins with the core sync word and holds every header
+    /// Whether the bits begin with the core sync word and hold every header
     /// field completely.
     pub fn syntax_complete(&self) -> bool {
-        self.field(DtsCoreField::Sync).value() == Some(CORE_SYNC)
-            && self.field(DtsCoreField::DialogWord).value().is_some()
+        self.value(DtsCoreField::Sync) == Some(CORE_SYNC)
+            && self.value(DtsCoreField::DialogWord).is_some()
     }
     /// The header's class, derived from [`issues`](Self::issues).
-    pub const fn source_status(&self) -> DtsInspectionSourceStatus {
+    pub fn source_status(&self) -> DtsInspectionSourceStatus {
         self.issues.source_status()
     }
 }
 
-#[derive(Clone, Copy)]
-enum Phase {
-    Read,
-    Validate,
-    /// The checked header, returned by the next unit of work.
-    Publish(DtsInspectionViews),
-}
-
-/// Where an inspection stands. The record is held only until the result is
-/// returned.
-enum State {
-    Inspecting { raw: Bytes, phase: Phase },
-    Complete,
-    Failed(Error),
-}
-
-/// Reads the core header fields of one record the caller owns, bit by bit, and
-/// reports each field with its source bits and every constraint the header
-/// breaks, where [`probe_core_header`](crate::dts::probe_core_header) refuses
-/// the header at the first one. It inspects at most 120 bits. The result keeps
-/// every byte of the record as it is, including any after the header.
+/// Inspects the core header in the first `valid_bits` bits of `storage`, most
+/// significant bit first, as
+/// [`DtsPackedPayload::storage_bytes`](crate::dts::DtsPackedPayload::storage_bytes)
+/// holds a frame unpacked from any packing. Bits after `valid_bits` are ignored.
+/// At most 120 bits are read, and only the header prefix and the values derived
+/// from it are kept. A header that breaks the specification, or that the bits
+/// end inside, is reported in the result. A complete non-core sync word ends
+/// the inspection before any core field that follows it.
 ///
-/// One bit costs one unit of work, and so do an absent `HCRC`, the validation
-/// and the result. A step without work does nothing; one unit always makes
-/// progress. The inspector allocates and copies nothing, so a full pool never
-/// delays the result. An error, cancellation included, is returned again by
-/// every later step.
-pub struct DtsHeaderInspector {
-    identity: DtsSourceIdentity,
-    fields: [FieldObservation; FIELD_COUNT],
-    current: usize,
-    position: u16,
-    field_start: u16,
-    source_bits: u16,
-    record_end: SourceLocation,
-    issues: DtsInspectionIssues,
-    state: State,
+/// Fails with `Invalid` when `valid_bits` exceeds the bits `storage` holds.
+pub fn inspect_header_bits(storage: &[u8], valid_bits: usize) -> Result<DtsPackedHeader> {
+    if valid_bits > storage.len().checked_mul(8).ok_or(Error::Overflow)? {
+        return Err(Error::Invalid("DTS valid bit extent"));
+    }
+    let observed = observed_header_bits(storage, valid_bits);
+    let mut bytes = [0; 15];
+    let len = observed.div_ceil(8);
+    bytes[..len].copy_from_slice(&storage[..len]);
+    if !observed.is_multiple_of(8) {
+        bytes[len - 1] &= u8::MAX << (8 - observed % 8);
+    }
+    let prefix = HeaderPrefix {
+        bytes,
+        observed_bits: observed as u8,
+    };
+    let (issues, views) = validate_header(&prefix)?;
+    let required = match (
+        prefix.value(DtsCoreField::Sync),
+        prefix.value(DtsCoreField::CrcPresent),
+    ) {
+        (Some(CORE_SYNC), Some(cpf)) => Some(if cpf == 0 { 104 } else { 120 }),
+        _ => None,
+    };
+    Ok(DtsPackedHeader {
+        prefix,
+        issues,
+        views,
+        required,
+    })
 }
 
-impl std::fmt::Debug for DtsHeaderInspector {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let failure = match self.state {
-            State::Failed(error) => Some(error),
-            State::Inspecting { .. } | State::Complete => None,
-        };
-        f.debug_struct("DtsHeaderInspector")
-            .field("identity", &self.identity)
-            .field("position", &self.position)
-            .field("source_bits", &self.source_bits)
-            .field("issues", &self.issues)
-            .field("failure", &failure)
-            .finish_non_exhaustive()
+/// How many of the first `valid_bits` bits of `storage` an inspection reads: the
+/// header, or the sync word alone when that is complete and is not the core one.
+pub(super) fn observed_header_bits(storage: &[u8], valid_bits: usize) -> usize {
+    if valid_bits >= 32 && !storage.starts_with(&CORE_SYNC.to_be_bytes()) {
+        return 32;
     }
+    let has_crc = valid_bits >= 39 && storage[4] & 2 != 0;
+    valid_bits.min(if has_crc { 120 } else { 104 })
 }
 
-impl DtsHeaderInspector {
-    /// An inspector of `source`, a record that begins where a frame's sync word is
-    /// expected and that `identity` locates. `source` must be charged to `pool`. Bytes
-    /// after the header are not read. Fails with `ForeignPool` when `source` is charged
-    /// to another pool; `Invalid` when `maximum_record_bytes` is zero, `Limit` when the
-    /// record is longer than that; `Overflow` when the record ends beyond offset
-    /// `u64::MAX`.
-    pub fn new(
-        pool: &Budget,
-        identity: DtsSourceIdentity,
-        source: Bytes,
-        maximum_record_bytes: usize,
-    ) -> Result<Self> {
-        if !source.belongs_to(pool) {
-            return Err(Error::ForeignPool);
-        }
-        if maximum_record_bytes == 0 {
-            return Err(Error::Invalid("zero DTS inspection byte policy"));
-        }
-        if source.len() > maximum_record_bytes {
-            return Err(Error::Limit {
-                requested: source.len(),
-                maximum: maximum_record_bytes,
-            });
-        }
-        let end = identity
-            .offset
-            .checked_add(u64::try_from(source.len()).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        let source_bits = u16::try_from(source.len().min(15) * 8).map_err(|_| Error::Overflow)?;
-        Ok(Self {
-            identity,
-            fields: [FieldObservation::NotReached; FIELD_COUNT],
-            current: 0,
-            position: 0,
-            field_start: 0,
-            source_bits,
-            record_end: SourceLocation {
-                source: identity.source,
-                offset: end,
-            },
-            issues: DtsInspectionIssues(0),
-            state: State::Inspecting {
-                raw: source,
-                phase: Phase::Read,
-            },
-        })
-    }
-
-    /// Advances the inspection. `Ready` occurs once, then `End` at the record's end:
-    /// the end of the owned record, not an observed end of the transport. An owned
-    /// record never requests input. Fails with `Cancelled` when `cancel` is set. A
-    /// header that breaks the specification is not an error: it is reported in the
-    /// result.
-    pub fn step(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Step<DtsInspection>> {
-        if let State::Failed(error) = self.state {
-            return Err(error);
-        }
-        let result = self.advance(work, cancel);
-        if let Err(error) = result {
-            self.state = State::Failed(error);
-        }
-        result
-    }
-
-    fn advance(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Step<DtsInspection>> {
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let (raw, phase) = match &mut self.state {
-                State::Inspecting { raw, phase } => (raw, phase),
-                State::Complete => return Ok(Step::End(self.record_end)),
-                &mut State::Failed(error) => return Err(error),
-            };
-            match phase {
-                Phase::Read => {
-                    if self.current == FIELD_COUNT {
-                        *phase = Phase::Validate;
-                        continue;
-                    }
-                    let field = DtsCoreField::ALL[self.current];
-                    if field == DtsCoreField::Hcrc
-                        && value(&self.fields, DtsCoreField::CrcPresent) == Some(0)
-                    {
-                        if !work.try_charge(1) {
-                            return Ok(Step::Yield);
-                        }
-                        self.fields[self.current] = FieldObservation::NotInSyntax;
-                        self.current += 1;
-                        continue;
-                    }
-                    if self.position == self.source_bits {
-                        *phase = Phase::Validate;
-                        continue;
-                    }
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
-                    self.position += 1;
-                    let width = field.width();
-                    let observed = self.position - self.field_start;
-                    if observed < u16::from(width) && self.position < self.source_bits {
-                        continue;
-                    }
-                    // A budget yield preserves the cursor. Extract the prefix once,
-                    // when the field is complete or the source ends inside it.
-                    let prefix = bits_at(
-                        raw.as_ref(),
-                        usize::from(self.field_start),
-                        u32::from(observed),
-                    )
-                    .ok_or(Error::Truncated)?;
-                    self.fields[self.current] = FieldObservation::Bits {
-                        offset: self.field_start,
-                        width,
-                        observed_bits: observed as u8,
-                        prefix,
-                    };
-                    self.field_start = self.position;
-                    if observed == u16::from(width) {
-                        self.current += 1;
-                        if field == DtsCoreField::Sync && prefix != CORE_SYNC {
-                            *phase = Phase::Validate;
-                        }
-                    }
-                }
-                Phase::Validate => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
-                    // Conditional absence is known from CPF source bits even if
-                    // an earlier partial field stopped the incremental walk.
-                    if value(&self.fields, DtsCoreField::CrcPresent) == Some(0) {
-                        self.fields[DtsCoreField::Hcrc as usize] = FieldObservation::NotInSyntax;
-                    }
-                    let (issues, views) = validate_header(|field| value(&self.fields, field))?;
-                    self.issues = issues;
-                    *phase = Phase::Publish(views);
-                }
-                Phase::Publish(views) => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
-                    let required_bits = required_header_bits(
-                        value(&self.fields, DtsCoreField::Sync),
-                        value(&self.fields, DtsCoreField::CrcPresent),
-                    );
-                    let inspection = DtsInspection {
-                        raw: raw.clone(),
-                        identity: self.identity,
-                        fields: self.fields,
-                        issues: self.issues,
-                        views: *views,
-                        required_bits,
-                    };
-                    self.state = State::Complete;
-                    return Ok(Step::Ready(inspection));
-                }
-            }
-        }
-    }
-}
-
-/// The value observed for `field`, when all its bits were read.
-fn value(fields: &[FieldObservation; FIELD_COUNT], field: DtsCoreField) -> Option<u32> {
-    fields[field as usize].value()
-}
-
-pub(super) fn required_header_bits(sync: Option<u32>, cpf: Option<u32>) -> Option<u16> {
-    if sync == Some(CORE_SYNC) {
-        cpf.map(|v| if v == 0 { 104 } else { 120 })
-    } else {
-        None
-    }
-}
-
-/// Interpret the complete fields available in either header representation.
-pub(super) fn validate_header(
-    value: impl Fn(DtsCoreField) -> Option<u32>,
-) -> Result<(DtsInspectionIssues, DtsInspectionViews)> {
+/// The constraints the complete fields of `prefix` break, and the values they stand for.
+fn validate_header(prefix: &HeaderPrefix) -> Result<(DtsInspectionIssues, DtsInspectionViews)> {
     use DtsCoreField as F;
     use DtsInspectionIssues as I;
-    let mut issues = 0;
+    let value = |field| prefix.value(field);
     let sync = value(F::Sync);
-    let dialog = value(F::DialogWord);
-    let frame_size = value(F::FrameSize);
-    let short = value(F::Short);
-    if sync.is_some_and(|value| value != CORE_SYNC) {
-        issues |= I::NONCANONICAL_SYNC;
-    } else if dialog.is_none() {
-        issues |= I::TRUNCATED;
-    }
-    if sync == Some(EXTENSION_SYNC) {
-        issues |= I::EXTENSION_SUBSTREAM;
-    }
-    if value(F::Fixed).is_some_and(|value| value != 0) {
-        issues |= I::FIXED_BIT;
-    }
-    if frame_size.is_some_and(|value| value < 95) {
-        issues |= I::FRAME_SIZE;
-    }
     let normal = value(F::Normal);
+    let short = value(F::Short);
     let blocks = value(F::BlockCount);
-    let coded_window_samples = blocks.filter(|&n| n >= 5).map(|n| (n + 1) * 32);
-    let normal_blocks = matches!(blocks, Some(7 | 15 | 31 | 63 | 127));
-    if blocks.is_some() && (coded_window_samples.is_none() || (normal == Some(1) && !normal_blocks))
-    {
-        issues |= I::BLOCK_COUNT;
-    }
-    if normal == Some(1) && short.is_some_and(|value| value != 31) {
-        issues |= I::NORMAL_SHORT;
-    }
-    if normal == Some(0) {
-        issues |= I::TERMINATION;
-    }
+    let frame_size = value(F::FrameSize);
     let rate_code = value(F::SampleRate);
-    let rate = rate_code.and_then(core_rate);
-    if rate_code.is_some() && rate.is_none() {
-        issues |= I::SAMPLE_RATE_CODE;
-    }
     let bitrate_code = value(F::Rate);
-    let nominal_bitrate = bitrate_code.and_then(bitrate);
-    if bitrate_code.is_some_and(|value| value != 29) && nominal_bitrate.is_none() {
-        issues |= I::BITRATE_CODE;
-    }
-    if value(F::Lfe) == Some(3) {
-        issues |= I::LFE_CODE;
-    }
-    if value(F::PcmResolution).is_some_and(|value| !matches!(value, 0 | 1 | 2 | 3 | 5 | 6)) {
-        issues |= I::PCM_RESOLUTION;
-    }
     let version = value(F::Version);
-    if version.is_some_and(|value| value > 7) {
-        issues |= I::FUTURE_VERSION;
-    }
-    if value(F::Extension) == Some(1)
-        && value(F::ExtensionId).is_some_and(|value| !matches!(value, 0 | 2 | 6))
-    {
-        issues |= I::UNSUPPORTED_EXTENSION;
-    }
-    let normal_window = if normal == Some(1)
-        && short == Some(31)
-        && normal_blocks
-        && version.is_some_and(|value| value <= 7)
-    {
-        match (coded_window_samples, rate) {
-            (Some(samples), Some(hz)) => Some(Time::new(i128::from(samples), u128::from(hz))?),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let dialog_gain_db = dialog.and_then(|raw| {
-        let raw = i8::try_from(raw).ok()?;
-        match version {
-            Some(6) => Some(-16 - raw),
-            Some(7) => Some(-raw),
-            _ => None,
-        }
-    });
-    let views = DtsInspectionViews {
-        declared_frame_bytes: frame_size.map(|value| value + 1),
-        core_rate_hz: rate,
-        coded_window_samples,
-        full_bandwidth_channels: value(F::AudioMode)
-            .and_then(|value| usize::try_from(value).ok())
-            .and_then(|index| CHANNELS.get(index).copied()),
-        nominal_bitrate,
-        open_bitrate: bitrate_code.map(|value| value == 29),
-        normal_window,
-        dialog_gain_db,
-    };
-    Ok((DtsInspectionIssues(issues), views))
-}
+    let dialog = value(F::DialogWord);
+    let core_rate_hz = rate_code.and_then(core_rate);
+    let nominal_bitrate = bitrate_code.and_then(nominal_bitrate);
+    let coded_window_samples = blocks.filter(|&n| n >= MINIMUM_NBLKS).map(|n| (n + 1) * 32);
+    let normal_blocks = blocks.is_some_and(is_normal_block_count);
 
-fn bitrate(code: u32) -> Option<u32> {
-    usize::try_from(code)
-        .ok()
-        .and_then(|index| BITRATES.get(index).copied())
+    let mut issues = I(0);
+    let core = sync.is_none_or(|sync| sync == CORE_SYNC);
+    issues.add(I::NONCANONICAL_SYNC, !core);
+    issues.add(I::EXTENSION_SUBSTREAM, sync == Some(EXTENSION_SYNC));
+    issues.add(I::TRUNCATED, core && dialog.is_none());
+    issues.add(I::FIXED_BIT, value(F::Fixed) == Some(1));
+    issues.add(I::FRAME_SIZE, frame_size.is_some_and(|n| n < MINIMUM_FSIZE));
+    issues.add(
+        I::BLOCK_COUNT,
+        blocks.is_some_and(|n| n < MINIMUM_NBLKS)
+            || (normal == Some(1) && blocks.is_some() && !normal_blocks),
+    );
+    issues.add(
+        I::NORMAL_SHORT,
+        normal == Some(1) && short.is_some_and(|n| n != NORMAL_SHORT),
+    );
+    issues.add(I::TERMINATION, normal == Some(0));
+    issues.add(
+        I::SAMPLE_RATE_CODE,
+        rate_code.is_some() && core_rate_hz.is_none(),
+    );
+    issues.add(
+        I::BITRATE_CODE,
+        bitrate_code.is_some_and(|code| code != OPEN_RATE) && nominal_bitrate.is_none(),
+    );
+    issues.add(I::LFE_CODE, value(F::Lfe) == Some(INVALID_LFF));
+    issues.add(
+        I::PCM_RESOLUTION,
+        value(F::PcmResolution).is_some_and(|code| !is_pcm_resolution(code)),
+    );
+    issues.add(
+        I::FUTURE_VERSION,
+        version.is_some_and(|n| n > MAXIMUM_VERSION),
+    );
+    issues.add(
+        I::UNSUPPORTED_EXTENSION,
+        value(F::Extension) == Some(1)
+            && value(F::ExtensionId).is_some_and(|id| !is_extension_id(id)),
+    );
+
+    let normal_window = match (coded_window_samples, core_rate_hz) {
+        (Some(samples), Some(hz))
+            if normal == Some(1)
+                && short == Some(NORMAL_SHORT)
+                && normal_blocks
+                && version.is_some_and(|n| n <= MAXIMUM_VERSION) =>
+        {
+            Some(Time::new(i128::from(samples), u128::from(hz))?)
+        }
+        _ => None,
+    };
+    let views = DtsInspectionViews {
+        declared_frame_bytes: frame_size.map(|n| n + 1),
+        core_rate_hz,
+        coded_window_samples,
+        full_bandwidth_channels: value(F::AudioMode).and_then(full_bandwidth_channels),
+        nominal_bitrate,
+        open_bitrate: bitrate_code.map(|code| code == OPEN_RATE),
+        normal_window,
+        dialog_gain_db: version
+            .zip(dialog)
+            .and_then(|(version, dialog)| dialog_gain_db(version, dialog)),
+    };
+    Ok((issues, views))
 }

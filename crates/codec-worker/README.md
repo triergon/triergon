@@ -1,8 +1,10 @@
 # codec-worker
 
 Decoder measurement workers for the harness (`publish = false`, not part of the library).
-They decode an elementary stream through the [triergon-session](../session/README.md)
-decoders, letterbox video with [`triergon_pixel::letterbox`](../pixel/README.md) and
+The H.264, HEVC, AC-3, E-AC-3, AAC and DTS operations make the codec crate's decoder and
+drive it boxed through the [triergon-codec](../codec/README.md) traits; the file
+operations and the AAC access-unit operations decode through
+[triergon-session](../session/README.md). They letterbox video with [`triergon_pixel::letterbox`](../pixel/README.md) and
 downmix audio with `triergon_session::mix::Downmix`, performing the same operations as the
 FFmpeg reference decode worker in `harness/`. `codec-worker` serves every operation below;
 `codec-aac-worker` serves the AAC decode operations alone (`audio-aac`,

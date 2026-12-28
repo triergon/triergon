@@ -2,7 +2,7 @@
 //! s16 ([`PcmForm`]).
 //!
 //! `pull` decodes queued access units once their PTS is within `lead` of the
-//! sink clock. Units without a PTS are due immediately. `flush` and `load`
+//! sink clock. Units without a PTS are due immediately. `reset` and `load`
 //! discard the queue.
 use crate::Discard;
 use crate::SessionState;
@@ -171,33 +171,33 @@ impl<F: PcmForm> AudioSession<F> {
     /// A new stream: queued input goes and `decoder` takes over; `None` unloads the lane
     /// ([`SessionState::Idle`]).
     pub fn load(&mut self, decoder: Option<Box<DynAudioDecoder>>) {
-        self.reset();
+        self.clear();
         self.delay = decoder.as_ref().map_or(0, |decoder| decoder.delay());
         self.decoder = decoder;
     }
     /// Seek: queued audio is discarded and the decoder drops its signal history; the lane
     /// keeps its decoder and takes input again.
-    pub fn flush(&mut self) {
-        self.reset();
+    pub fn reset(&mut self) {
+        self.clear();
         if let Some(decoder) = self.decoder.as_mut() {
             decoder.reset();
         }
     }
-    fn reset(&mut self) {
+    fn clear(&mut self) {
         self.generation += 1;
         self.queue.clear();
         self.output.carry = None;
         self.phase = Phase::Open;
         self.refusals.clear();
     }
-    /// Increases with every [`load`](Self::load) and [`flush`](Self::flush).
+    /// Increases with every [`load`](Self::load) and [`reset`](Self::reset).
     pub fn generation(&self) -> u64 {
         self.generation
     }
     /// Queue one access unit with its PTS in nanoseconds on the caller's clock (`None`
     /// when unknown), the clock [`pull`](Self::pull) is given. Refused without a
     /// decoder or after a failure ([`Error::Closed`]), after
-    /// [`end_of_stream`](Self::end_of_stream) or for empty input ([`Error::Invalid`]),
+    /// [`finish`](Self::finish) or for empty input ([`Error::Invalid`]),
     /// and beyond permanent byte or unit bounds ([`Error::Limit`] or [`Error::Policy`]).
     /// On [`Error::Backpressure`], keep the unit and retry after output progresses.
     pub fn feed(&mut self, au: &[u8], pts: Option<i64>) -> Result<(), Error> {
@@ -226,7 +226,7 @@ impl<F: PcmForm> AudioSession<F> {
     /// [`SessionState::Ended`] when they are delivered.
     ///
     /// [`AudioDecoder::flush`]: triergon_codec::AudioDecoder::flush
-    pub fn end_of_stream(&mut self) {
+    pub fn finish(&mut self) {
         if self.decoder.is_none() || self.phase != Phase::Open {
             return;
         }
@@ -322,7 +322,7 @@ impl<F: PcmForm> AudioSession<F> {
         self.phase.state(self.decoder.is_some(), pending)
     }
     /// Access units the decoder refused since the last [`load`](Self::load) or
-    /// [`flush`](Self::flush), the end-of-stream drain included.
+    /// [`reset`](Self::reset), the end-of-stream drain included.
     pub fn refusals(&self) -> u64 {
         self.refusals.count
     }

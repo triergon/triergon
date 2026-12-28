@@ -24,6 +24,15 @@ pub mod progressive;
 pub mod segment;
 mod transport;
 
+/// The PES feed the readers assemble from and its carriage types: the crate's
+/// only use of the crate that hosts the feed.
+mod feed {
+    pub(crate) use triergon_playback::pes_feed::{
+        AdmittedCarriage, Feed, FeedEvent, FeedSignal, ProgramTrack, ProgressiveFeed, SegmentFeed,
+        SegmentProfile,
+    };
+}
+
 // Identity of the elementary bytes assembled from PES payloads.
 const ELEMENTARY_SOURCE: triergon_core::SourceId = triergon_core::SourceId(0);
 
@@ -48,7 +57,7 @@ impl Life {
 
 /// Progress of a source reader, with output `T` and completion payload `E`.
 #[derive(Debug)]
-pub enum ReaderStep<T, E = ()> {
+pub enum UnitStep<T, E = ()> {
     /// The work budget ran out. Advance again with more work.
     Yield,
     /// A source request is pending. Provide the reply or advance again.

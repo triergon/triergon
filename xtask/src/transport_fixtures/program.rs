@@ -18,7 +18,7 @@ pub fn record(root: &Path, reference: &Path) -> R<()> {
         .get("comparison_references")
         .and_then(|v| v.get("ffmpeg-formats-native"))
         .ok_or("missing pinned formats reference provenance")?;
-    if pin.get("sha256").and_then(Value::as_str) != Some(&hash(&reference)?)
+    if crate::json::string_field(pin, "sha256") != Some(&hash(&reference)?)
         || pin
             .get("reference_build")
             .and_then(|v| v.get("revision"))
@@ -32,7 +32,7 @@ pub fn record(root: &Path, reference: &Path) -> R<()> {
     let rows = manifest.list("cases")?;
     for row in rows {
         let file = row.text("file")?;
-        if row.get("sha256").and_then(Value::as_str) != Some(&hash(&root.join(file))?) {
+        if crate::json::string_field(row, "sha256") != Some(&hash(&root.join(file))?) {
             return Err(format!("input pin mismatch: {file}"));
         }
         let argument = row
@@ -83,7 +83,7 @@ pub fn record(root: &Path, reference: &Path) -> R<()> {
     };
     if let Some(existing) = rows
         .iter()
-        .find(|r| r.get("id").and_then(Value::as_str) == Some(ID))
+        .find(|r| crate::json::string_field(r, "id") == Some(ID))
     {
         if existing != &row {
             return Err("combined program pin changed".into());

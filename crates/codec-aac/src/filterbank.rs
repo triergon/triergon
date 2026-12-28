@@ -4,7 +4,7 @@
 use crate::fft::{DctLength, Mdct};
 use crate::ics::{WindowSequence, WindowShape};
 
-/// Rising half (n < N/2) of the KBD window of length `n2 * 2` (ISO/IEC 14496-3 4.6.11.3.2).
+/// Rising half (n < N/2) of the KBD window of length `n2 * 2`.
 fn kbd_window(n2: usize, alpha: f64) -> Vec<f32> {
     let mut w = vec![0.0; n2];
     triergon_codec::kbd_window(alpha, &mut w);

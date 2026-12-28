@@ -24,6 +24,9 @@
 //!   neutral stretch takes their direction only between two of a kind;
 //! - in `class.rs` and `sequence.rs`: RLE and RLO count as R in N0
 //!   (`BidiClass::strong_rtl`) and in I1 and I2 (`raise`).
+//!
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::charge;
 use super::class::{BaseDirection, BidiClass, Bracket, Level};

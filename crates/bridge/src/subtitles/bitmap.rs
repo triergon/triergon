@@ -167,6 +167,7 @@ pub type PgsQueueAction<'a> = BitmapQueueAction<PgsQueuePicture<'a>>;
 #[derive(Clone, Copy, Debug)]
 pub struct PgsQueuePicture<'a> {
     /// The start on the packet clock in nanoseconds: the PTS, else the DTS, else zero.
+    /// A time outside the nanosecond range is `i64::MIN`.
     pub start_ns: i64,
     /// The presentation canvas in pixels, when accepted by the queue.
     pub canvas: Option<[u16; 2]>,
@@ -446,6 +447,7 @@ pub struct DvdPresentation<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct DvdQueuePicture<'a> {
     /// The start on the packet clock in nanoseconds: the PTS, else the DTS, else zero.
+    /// A time outside the nanosecond range is `i64::MIN`.
     pub start_ns: i64,
     /// The configuration's canvas, within the queue's canvas limits.
     pub canvas: Option<[u32; 2]>,

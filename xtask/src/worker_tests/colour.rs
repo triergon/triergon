@@ -12,7 +12,7 @@ pub fn every_frozen_colour_profile_matches_native_and_exact_source(
     cx: &mut Context<'_>,
 ) -> Outcome {
     for row in corpus_cases(cx.root, "matroska-colour")? {
-        let profile = row.get("profile").and_then(Value::as_str).unwrap_or("");
+        let profile = crate::json::string_field(&row, "profile").unwrap_or("");
         let path = case_file(cx.root, "colour-fixtures", &row)?;
         cx.subtest(format!("profile={profile}"), |cx| {
             let workers = cx.workers;

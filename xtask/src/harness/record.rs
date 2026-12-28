@@ -92,7 +92,7 @@ pub(crate) fn reference_pins(
             command.push(REQUEST.into());
         }
         let observed = observation(&command, Some(root), timeout)?;
-        if observed.get("operation").and_then(Value::as_str) != Some(operation)
+        if json::string_field(&observed, "operation") != Some(operation)
             || observed.get("eof") != Some(&Value::Bool(true))
             || observed.get("iterations") != Some(&Value::int(1))
         {
@@ -149,7 +149,7 @@ pub(crate) fn reference_pins(
     let mut cases = Vec::new();
     let mut pending: std::collections::BTreeSet<_> = selected.iter().map(String::as_str).collect();
     for mut case in feature.cases.clone() {
-        let id = case.get("id").and_then(Value::as_str).unwrap_or_default();
+        let id = json::string_field(&case, "id").unwrap_or_default();
         if !selected.is_empty() && !pending.remove(id) {
             cases.push(case);
             continue;

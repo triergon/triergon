@@ -86,8 +86,7 @@ with no pixels is omitted from the run. A bitmap is
 then keyed by its shape and its `BitmapTransform`, a stroked border by its
 glyph and its `BorderStroke`, and a composite by `Effects::key` and its glyphs'
 bitmaps and places in the run, whose origin `Composite::origin_of` gives before
-the composite exists, as libass keys them. Use `triergon_core::ordered_max`
-when applying the same style policy to a pair of floating-point values.
+the composite exists, as libass keys them.
 
 `Raster::blur` returns `Error::Overflow` when its scratch size cannot be
 represented on the target.
@@ -138,9 +137,9 @@ Every input-dependent allocation is charged to the `Budget` a value was created
 with: outlines, bitmaps and the rasteriser's, stroker's and blur's scratch, which
 a `Raster` keeps and reuses. Work is charged to the `WorkBudget` the caller
 passes to each stage, one per frame: subdivision steps, emitted points, polyline
-segments and 16×16 tiles filled, and every 16 pixels of a row a blur stage
-writes or a run's glyph bitmaps are summed into, charged before the stage
-allocates or runs. `Limits` bounds the points of a stroked outline
+segments, 16×16 tiles filled, the segments in each region the rasteriser splits
+or fills, and every 16 pixels of a row a blur stage writes or a run's glyph
+bitmaps are summed into, charged before the stage allocates or runs. `Limits` bounds the points of a stroked outline
 (`outline_points`, default 2²²) and the bytes of a bitmap (`bitmap_bytes`,
 default `MAX_BITMAP_BYTES`, libass's own bound just under 2³¹ bytes, so only the
 budget limits what libass draws). Running out of work or exceeding a limit is

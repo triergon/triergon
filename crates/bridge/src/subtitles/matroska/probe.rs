@@ -1,7 +1,7 @@
 //! The bitmap subtitle clock for an explicitly buffered stream-probe prefix.
 use super::{MatroskaBitmapSource, MatroskaBitmapTrack, MatroskaDvbPacket};
-use crate::matroska::{MatroskaPacketTiming, PacketClock, ProbeTimeline, Timeline};
 use crate::subtitles::bitmap::BitmapInput;
+use crate::timeline::{MatroskaPacketTiming, PacketClock, ProbeTimeline, Timeline};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{BudgetVec, Error, Result, WorkBudget};
 use triergon_matroska::{Event as MkvEvent, TypedPacket};

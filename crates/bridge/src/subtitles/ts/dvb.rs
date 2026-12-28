@@ -213,7 +213,7 @@ impl DvbTsBridge {
     /// player reported for the PID in place of one, which the next poll returns
     /// as [`DvbStep::Discarded`]. A busy bridge returns `false`, and validation
     /// errors leave the caller's output intact.
-    pub fn push(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
+    pub fn provide(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
         if mailbox.is_some() && self.eof {
             return Err(Error::Invalid("DVB bridge input after EOF"));
         }
@@ -245,7 +245,7 @@ impl DvbTsBridge {
     }
 
     /// Marks the end of the PID's PES.
-    pub fn finish_input(&mut self) {
+    pub fn finish(&mut self) {
         self.eof = true;
     }
 
@@ -255,7 +255,7 @@ impl DvbTsBridge {
     /// (`Limit`) is dropped with its error; one refused for memory
     /// (`Backpressure`) stays pending. Cancellation ends the bridge and drops
     /// the pending PES.
-    pub fn poll(
+    pub fn step(
         &mut self,
         limits: BitmapQueueLimits,
         work: &mut WorkBudget,

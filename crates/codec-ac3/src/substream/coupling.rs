@@ -21,25 +21,29 @@ impl Substream {
     ) -> Result<bool, DecodeError> {
         let eac3 = self.is_eac3();
         let cplstre = if eac3 {
-            self.cplstre_blk[blk]
+            self.coupling.new_strategy[blk]
         } else {
             br.bit()
         };
         let mut new_cpl_strategy = false;
         if cplstre {
-            let cplinu = if eac3 { self.cplinu_blk[blk] } else { br.bit() };
+            let cplinu = if eac3 {
+                self.coupling.active_blocks[blk]
+            } else {
+                br.bit()
+            };
             new_cpl_strategy = true;
-            self.cplinu = cplinu;
+            self.coupling.active = cplinu;
             if cplinu {
                 if let Some(t) = trace.cur() {
                     t.ecplinu_bits.push(br.position());
                 }
                 self.parse_cpl_strategy(br)?;
             } else {
-                self.chincpl = [false; 5];
-                self.firstcplcos = [true; 5];
-                self.firstcplleak = true;
-                self.phsflginu = false;
+                self.coupling.channels = [false; 5];
+                self.coupling.first_coordinates = [true; 5];
+                self.coupling.first_leak = true;
+                self.coupling.uses_phase_flags = false;
             }
         } else if !eac3 && blk == 0 {
             return Err(DecodeError::Invalid("coupling strategy missing in block 0"));
@@ -61,9 +65,9 @@ impl Substream {
         let mode = self.audio_coding_mode;
         let mut cplcoe0 = [false; 2];
         for ch in 0..nfch {
-            if self.chincpl[ch] {
-                let cplcoe = if eac3 && self.firstcplcos[ch] {
-                    self.firstcplcos[ch] = false;
+            if self.coupling.channels[ch] {
+                let cplcoe = if eac3 && self.coupling.first_coordinates[ch] {
+                    self.coupling.first_coordinates[ch] = false;
                     true
                 } else {
                     br.bit()
@@ -83,7 +87,7 @@ impl Substream {
                     }
                 }
             } else if eac3 {
-                self.firstcplcos[ch] = true;
+                self.coupling.first_coordinates[ch] = true;
             }
         }
         if let Some(t) = trace.cur() {
@@ -91,7 +95,7 @@ impl Substream {
                 blk,
                 cplstre: new_cpl_strategy,
                 #[cfg(feature = "reference-trace")]
-                phsflginu_bit: self.phsflginu_pos,
+                phsflginu_bit: self.coupling.phase_flags_in_use_bit,
                 #[cfg(not(feature = "reference-trace"))]
                 phsflginu_bit: None,
                 phsflg_bit: br.position(),
@@ -100,9 +104,12 @@ impl Substream {
                 dba_bit: 0,
             });
         }
-        if mode == AudioCodingMode::Stereo && self.phsflginu && (cplcoe0[0] || cplcoe0[1]) {
+        if mode == AudioCodingMode::Stereo
+            && self.coupling.uses_phase_flags
+            && (cplcoe0[0] || cplcoe0[1])
+        {
             for bnd in 0..self.coupling.bands {
-                self.phsflg[bnd] = br.bit();
+                self.coupling.phase_flags[bnd] = br.bit();
             }
             self.features.phase_flags = true;
         }
@@ -111,16 +118,16 @@ impl Substream {
     pub(super) fn parse_spx_strategy(&mut self, br: &mut BitReader<'_>) -> Result<(), DecodeError> {
         if !br.bit() {
             self.spectral.range = None;
-            self.chinspx = [false; 5];
-            self.firstspxcos = [true; 5];
+            self.spectral.channels = [false; 5];
+            self.spectral.first_coordinates = [true; 5];
             return Ok(());
         }
         self.features.spx = true;
         if self.audio_coding_mode == AudioCodingMode::Mono {
-            self.chinspx[0] = true;
+            self.spectral.channels[0] = true;
         } else {
             for ch in 0..self.nfchans {
-                self.chinspx[ch] = br.bit();
+                self.spectral.channels[ch] = br.bit();
             }
         }
         let copy_start = br.read(2) as usize;
@@ -149,14 +156,14 @@ impl Substream {
         });
         if br.bit() {
             for bnd in begin + 1..end {
-                self.spxbndstrc[bnd] = br.bit();
+                self.spectral.band_structure[bnd] = br.bit();
             }
         }
         // Band sizes (Annex E 3.6.2).
         self.spectral.bands = 1;
         self.spectral.band_lengths[0] = 12;
         for bnd in begin + 1..end {
-            if !self.spxbndstrc[bnd] {
+            if !self.spectral.band_structure[bnd] {
                 self.spectral.band_lengths[self.spectral.bands] = 12;
                 self.spectral.bands += 1;
             } else {
@@ -173,12 +180,12 @@ impl Substream {
         compatible_noise: bool,
     ) {
         for ch in 0..self.nfchans {
-            if !self.chinspx[ch] {
-                self.firstspxcos[ch] = true;
+            if !self.spectral.channels[ch] {
+                self.spectral.first_coordinates[ch] = true;
                 continue;
             }
-            let spxcoe = if self.firstspxcos[ch] {
-                self.firstspxcos[ch] = false;
+            let spxcoe = if self.spectral.first_coordinates[ch] {
+                self.spectral.first_coordinates[ch] = false;
                 true
             } else {
                 br.bit()
@@ -218,34 +225,34 @@ impl Substream {
             return Err(DecodeError::Unsupported(Feature::EnhancedCoupling));
         }
         if eac3 && self.audio_coding_mode == AudioCodingMode::Stereo {
-            self.chincpl[0] = true;
-            self.chincpl[1] = true;
+            self.coupling.channels[0] = true;
+            self.coupling.channels[1] = true;
         } else {
             for ch in 0..self.nfchans {
-                self.chincpl[ch] = br.bit();
+                self.coupling.channels[ch] = br.bit();
             }
         }
         for ch in self.nfchans..5 {
-            self.chincpl[ch] = false;
+            self.coupling.channels[ch] = false;
         }
         let stereo = self.audio_coding_mode == AudioCodingMode::Stereo;
         #[cfg(feature = "reference-trace")]
         {
-            self.phsflginu_pos = stereo.then(|| br.position());
+            self.coupling.phase_flags_in_use_bit = stereo.then(|| br.position());
         }
-        self.phsflginu = stereo && br.bit();
-        self.cplbegf = br.read(4) as i32;
-        self.cplendf = if eac3 && let Some(range) = self.spectral.range {
+        self.coupling.uses_phase_flags = stereo && br.bit();
+        self.coupling.begin_code = br.read(4) as i32;
+        let end_code = if eac3 && let Some(range) = self.spectral.range {
             range.start.get() as i32 - 4
         } else {
             br.read(4) as i32
         };
-        let ncplsubnd = 3 + self.cplendf - self.cplbegf;
+        let ncplsubnd = 3 + end_code - self.coupling.begin_code;
         if ncplsubnd < 1 {
             return Err(DecodeError::Invalid("coupling end before begin"));
         }
         let ncplsubnd = ncplsubnd as usize;
-        let begf = self.cplbegf as usize;
+        let begf = self.coupling.begin_code as usize;
         if begf + ncplsubnd > 18 {
             return Err(DecodeError::Invalid("coupling range"));
         }
@@ -253,23 +260,23 @@ impl Substream {
         let read_strc = if eac3 { br.bit() } else { true };
         if read_strc {
             for bnd in 1..ncplsubnd {
-                self.cplbndstrc[begf + bnd] = br.bit();
+                self.coupling.band_structure[begf + bnd] = br.bit();
             }
-            self.cplbndstrc_set_in_frame = true;
-        } else if !self.cplbndstrc_set_in_frame {
-            self.cplbndstrc = DEF_CPL_BNDSTRC;
-            self.cplbndstrc_set_in_frame = true;
+            self.coupling.band_structure_set = true;
+        } else if !self.coupling.band_structure_set {
+            self.coupling.band_structure = DEF_CPL_BNDSTRC;
+            self.coupling.band_structure_set = true;
         }
         let mut nb = 0usize;
         for sb in 0..ncplsubnd {
-            if sb > 0 && !self.cplbndstrc[begf + sb] {
+            if sb > 0 && !self.coupling.band_structure[begf + sb] {
                 nb += 1;
             }
-            self.cpl_sb_band[sb] = nb as u8;
+            self.coupling.band_of_subband[sb] = nb as u8;
         }
         self.coupling.bands = nb + 1;
         self.coupling.start = begf * 12 + 37;
-        self.coupling.end = ((self.cplendf + 3) * 12 + 37) as usize;
+        self.coupling.end = ((end_code + 3) * 12 + 37) as usize;
         Ok(())
     }
 }

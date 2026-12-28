@@ -13,7 +13,7 @@ use crate::tables::{
 };
 
 impl HuffBook {
-    /// Decode one symbol from a two-level Huffman lookup table.
+    /// Decodes one symbol from a two-level Huffman lookup table.
     #[inline]
     pub(crate) fn decode(&self, reader: &mut CachedBitReader<'_>) -> i32 {
         let w = reader.peek32();

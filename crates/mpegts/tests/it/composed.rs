@@ -433,3 +433,129 @@ fn active_program_borrows_the_accepted_map_until_the_stream_ends() {
     }
     panic!("the stream made no bounded progress");
 }
+
+fn psi_carrier(pid: u16, counter: u8, mut section: Vec<u8>) -> [u8; 188] {
+    section.extend_from_slice(&crate::support::crc(&section).to_be_bytes());
+    let mut packet = [0xff; 188];
+    packet[..5].copy_from_slice(&[0x47, 0x40 | (pid >> 8) as u8, pid as u8, 0x10 | counter, 0]);
+    packet[5..5 + section.len()].copy_from_slice(&section);
+    packet
+}
+
+fn pcr_only_carrier(pid: u16, counter: u8) -> [u8; 188] {
+    let mut packet = [0xff; 188];
+    packet[..12].copy_from_slice(&[
+        0x47,
+        (pid >> 8) as u8,
+        pid as u8,
+        0x20 | counter,
+        183,
+        0x10,
+        0,
+        0,
+        0,
+        0,
+        0x7e,
+        0,
+    ]);
+    packet
+}
+
+#[test]
+fn a_new_map_version_keeps_the_continuity_of_an_unchanged_pcr_pid() {
+    const PCR_PID: u16 = 300;
+    let map = |version: u8| {
+        vec![
+            2,
+            0xb0,
+            18,
+            0,
+            1,
+            0xc1 | (version << 1),
+            0,
+            0,
+            0xe0 | (PCR_PID >> 8) as u8,
+            PCR_PID as u8,
+            0xf0,
+            0,
+            0x1b,
+            0xe1,
+            1,
+            0xf0,
+            0,
+        ]
+    };
+    let mut source = Vec::new();
+    source.extend(psi_carrier(
+        0,
+        0,
+        vec![0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xe1, 0],
+    ));
+    source.extend(psi_carrier(0x100, 0, map(0)));
+    source.extend(pcr_only_carrier(PCR_PID, 5));
+    source.extend(psi_carrier(0x100, 1, map(1)));
+    source.extend(pcr_only_carrier(PCR_PID, 9));
+    let events = collect(&[&source], PacketFormat::Ts188);
+    let maps = events
+        .iter()
+        .filter(|event| matches!(event, TraceEvent::ProgramMap { .. }))
+        .count();
+    assert_eq!(maps, 2);
+    let faults: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TraceEvent::Diagnostic(fault) => Some((fault.kind, fault.pid, fault.error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        faults,
+        [(
+            FaultKind::Continuity,
+            Some(PCR_PID),
+            Error::Invalid("TS continuity loss")
+        )]
+    );
+}
+
+#[test]
+fn a_pat_that_moves_the_pmt_pid_drops_the_section_open_on_the_old_pid() {
+    let pat = |version: u8, pmt_pid: u16| {
+        vec![
+            0,
+            0xb0,
+            13,
+            0,
+            1,
+            0xc1 | (version << 1),
+            0,
+            0,
+            0,
+            1,
+            0xe0 | (pmt_pid >> 8) as u8,
+            pmt_pid as u8,
+        ]
+    };
+    let map = vec![
+        2, 0xb0, 18, 0, 1, 0xc1, 0, 0, 0xe1, 1, 0xf0, 0, 0x1b, 0xe1, 1, 0xf0, 0,
+    ];
+    // A PMT section on the old PID that declares 300 bytes and never finishes.
+    let mut open = [0xff; 188];
+    open[..8].copy_from_slice(&[0x47, 0x41, 0x00, 0x10, 0, 2, 0xb1, 0x2c]);
+    let mut source = Vec::new();
+    source.extend(psi_carrier(0, 0, pat(0, 0x100)));
+    source.extend(open);
+    source.extend(psi_carrier(0, 1, pat(1, 0x102)));
+    source.extend(psi_carrier(0x102, 0, map));
+    let events = collect(&[&source], PacketFormat::Ts188);
+    let maps = events
+        .iter()
+        .filter(|event| matches!(event, TraceEvent::ProgramMap { .. }))
+        .count();
+    assert_eq!(maps, 1);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TraceEvent::Diagnostic(_)))
+    );
+}

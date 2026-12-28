@@ -145,7 +145,9 @@ impl<R: ContainerReader, S: Read> Blocking<R, S> {
             match self.next_event_or_cancel(cancel)? {
                 Some(Event::Seek(receipt)) => return Ok(receipt),
                 Some(Event::Other(_)) => {}
-                Some(Event::Packet(_)) => return Err(Error::Invalid("packet before seek receipt")),
+                Some(Event::Packet(_)) => {
+                    return Err(Error::Internal("packet before seek receipt"));
+                }
                 None => return Err(Error::Truncated),
             }
         }

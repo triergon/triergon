@@ -163,10 +163,7 @@ fn listed_verdict(rows: &[Value]) -> Vec<String> {
         &[],
         &[],
     );
-    verdict
-        .get("slice_reasons")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    crate::json::items(&verdict, "slice_reasons")
         .iter()
         .filter_map(Value::as_str)
         .map(str::to_owned)

@@ -1,7 +1,6 @@
 //! Progressive AVC/AAC TS188 sessions through the standard comparison harness.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::harness::report::{self, Options};
@@ -92,15 +91,15 @@ fn validate(root: &Path, options: &Options) -> Result<(), String> {
     }
     for (case, id) in controls.iter().zip(CONTROLS) {
         let file = format!("{id}.ts");
-        if case.get("id").and_then(Value::as_str) != Some(id)
-            || case.get("profile").and_then(Value::as_str) != Some(id)
-            || case.get("file").and_then(Value::as_str) != Some(file.as_str())
+        if json::string_field(case, "id") != Some(id)
+            || json::string_field(case, "profile") != Some(id)
+            || json::string_field(case, "file") != Some(file.as_str())
             || case.get("required") != Some(&Value::Bool(true))
         {
             return Err(format!("progressive membership changed at {id}"));
         }
         let path = root.join(FEATURE).join("inputs").join(file);
-        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = crate::files::read(&path)?;
         if case.text("sha256")? != sha256::hex(&bytes)
             || case.get("size") != Some(&Value::int(bytes.len() as u64))
         {
@@ -378,7 +377,7 @@ fn check_artifacts(
                 .ok_or("missing outcome")?;
             let read = |field| -> Result<Vec<u8>, String> {
                 let path = artifact_path(root, proof_path, outcome.text(field)?);
-                let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let bytes = crate::files::read(&path)?;
                 if outcome.text(&format!("{field}_sha256"))? != sha256::hex(&bytes) {
                     return Err(format!(
                         "{}: functional control {field} hash mismatch",
@@ -420,7 +419,7 @@ pub(crate) fn validate_report_controls(
     manifest: &Value,
 ) -> Result<(), String> {
     if contract.get("functional_controls").is_none()
-        && contract.get("id").and_then(Value::as_str) != Some("progressive-ts188")
+        && json::string_field(contract, "id") != Some("progressive-ts188")
     {
         return Ok(());
     }
@@ -445,7 +444,7 @@ pub(crate) fn validate_report_controls(
         "attachment status",
     )?;
     let path = artifact_path(root, report_path, attachment.text("path")?);
-    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = crate::files::read(&path)?;
     if attachment.text("sha256")? != sha256::hex(&bytes) {
         return Err("functional control proof hash mismatch".into());
     }
@@ -526,7 +525,7 @@ fn trace_outcome(
         Ok(Some(finished)) => {
             for (suffix, bytes) in [("stdout", &finished.stdout), ("stderr", &finished.stderr)] {
                 let path = output.with_extension(suffix);
-                fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                crate::files::write(&path, bytes)?;
                 fields.push((suffix, Value::str(path.to_string_lossy())));
             }
             fields.extend([

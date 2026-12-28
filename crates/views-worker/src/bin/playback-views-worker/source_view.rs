@@ -29,8 +29,8 @@ mod worker {
     use triergon_raw_video::{
         RawFeedClock, RawVideoConfiguration, RawVideoProbe, RawVideoProbeLimits, RawVideoProbeStep,
         RawVideoTiming,
-        hevc_startup::{self, StartupNal},
     };
+    use triergon_bridge::matroska::hevc_startup::{self, StartupNal};
 
     use playback_worker::packet_fold::{Packet as PacketRow, Work};
 

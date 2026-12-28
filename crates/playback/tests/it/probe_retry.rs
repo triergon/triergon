@@ -76,7 +76,7 @@ fn setup() -> (Probe<Once>, Budget, Arc<Mutex<Calls>>) {
 }
 fn select(p: &mut Probe<Once>) {
     for _ in 0..2048 {
-        if let ProbeProgress::Selected(f) = p
+        if let ProbeProgress::Detected(f) = p
             .advance(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap()
         {

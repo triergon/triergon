@@ -29,48 +29,87 @@ opening events, `source.reader().track_count()` can be zero. ISO BMFF publishes
 its tracks with `ReaderEvent::Movie`. `next_event` lets you inspect the opening
 events before pulling packets.
 
-Use `triergon::access::AccessUnits` with `framing` or `codecs` when you want
-compatibility insertion of AVC and HEVC parameter sets and have
-track metadata and packets from a container reader.
-
-With `codecs,render`, use the same reader to decode packets and render subtitles.
-Read the opening events to discover tracks, load the audio and video sessions
-with the matching decoders, and drive `AccessUnits::for_track` to build a framer
-for each selected track. `run_build` supplies a fresh work budget whenever a
-framing job yields. For AAC, `AccessUnits` supplies ADTS to
-`session::audio_decoder` or `session::audio_decoder_in`. A configured
-`session::TrackDecoder` for raw AAC-LC takes the original container packets.
+With `codecs`, `MediaDecoder` turns the opened source into pictures and PCM. It
+decodes the first video and the first audio track that have a software decoder
+and returns `None` once the source has ended and both decoders are drained:
 
 ```rust,no_run
-# #[cfg(all(feature = "codecs", feature = "render"))]
-# fn play_one(
-#     track: &dyn triergon::TrackInfo, packet: &impl triergon::PacketInfo,
-#     units: &mut triergon::access::AccessUnits,
-#     cancel: &std::sync::atomic::AtomicBool, video: &mut triergon::session::VideoSession,
-#     audio: &mut triergon::session::AudioSession, pcm: &mut triergon::session::PcmBlock,
-#     renderer: &mut triergon::render::ass::Renderer, script: &mut triergon::render::ass::Script,
-#     time_ms: i64,
-# ) -> Result<(), Box<dyn std::error::Error>> {
-use triergon::{Error, MediaKind, render::ass::Timestamp, run_build};
+# #[cfg(all(feature = "matroska", feature = "codecs"))]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use triergon::{Budget, MediaDecoder, Output, open_seekable};
 
-let mut job = units.packet(packet)?;
-let unit = run_build(|work| job.step(work, cancel))?
-    .ok_or(Error::Invalid("missing access unit"))?;
-match track.kind() {
-    MediaKind::Video => { video.feed_packet(&unit)?; while video.step(None) {} }
-    MediaKind::Audio => { audio.feed_packet(&unit)?; audio.pull(None, 0, pcm); }
-    _ => {}
+let pool = Budget::new(128 << 20)?;
+let source = open_seekable(std::fs::File::open("movie.mkv")?, &pool)?;
+let mut media = MediaDecoder::new(source, &pool);
+while let Some(output) = media.next_output()? {
+    match output {
+        // RGBA rows of the session's canvas, with the picture's PTS in nanoseconds.
+        Output::Picture(picture) => { let _ = (&picture.rgba, picture.pts); }
+        // Interleaved stereo s16 at `block.sample_rate`.
+        Output::Pcm(block) => { let _ = (&block.samples, block.pts); }
+    }
 }
-let images = renderer.render(script, Timestamp::from_milliseconds(time_ms))?.images;
-# let _ = images;
+# Ok(())
+# }
+# #[cfg(not(all(feature = "matroska", feature = "codecs")))]
+# fn main() {}
+```
+
+`MediaDecoder::with_sessions` takes a `session::VideoSession` and
+`session::AudioSession` you configured, for another canvas size or queue limits.
+`seek` moves the source and restarts both decoders at the landing point.
+Outputs are not paced. To follow a clock or choose tracks, drive the parts
+yourself: a `TrackFeed` binds one track to the session that decodes it. It loads
+the track's software decoder into the session, frames each of the track's
+packets as that decoder takes it, and queues the result. A packet of another
+track is left alone, and a video feed cannot be handed an audio session.
+
+```rust,no_run
+# #[cfg(all(feature = "matroska", feature = "codecs"))]
+# fn play(pool: &triergon::Budget, file: std::fs::File) -> triergon::Result<()> {
+use triergon::session::{QueueLimits, VideoSession};
+use triergon::{TrackFeed, open_seekable};
+
+let mut source = open_seekable(file, pool)?;
+let mut video = VideoSession::new(QueueLimits::VIDEO);
+// The track list of a file is complete once its first packet arrives.
+let mut packet = source.next_packet()?;
+let mut feed = TrackFeed::first_video(pool, source.reader(), &mut video)?;
+while let Some(current) = packet {
+    if let Some(feed) = &mut feed && feed.feed(&current, &mut video)? {
+        // `step(clock)` publishes the picture due at `clock`; `None` takes each as decoded.
+        while video.step(None) {}
+    }
+    packet = source.next_packet()?;
+}
+video.finish();
 # Ok(())
 # }
 ```
 
-The [play example](examples/play/main.rs) uses `open_seekable` to read a Matroska file.
-It shows track selection,
-decoder configuration, draining both sessions at EOF, and rendering an ASS
-script at a requested time. From the workspace root:
+An `AudioSession` takes a feed the same way and hands out PCM with
+`pull(clock, lead_ns, &mut block)`. After `finish`, keep calling `step` and `pull`
+until each session leaves `SessionState::Running`. With `render`,
+`render::ass::Renderer::render` draws a script at a time on the same pool.
+
+A feed runs each framing job to its end. To bound or cancel that work, or to
+frame packets for a decoder of your own, drive
+`triergon::framing::compat::nal::access::AccessUnits`
+(`framing` or `codecs`) yourself: `AccessUnits::for_track` reads the track's
+configuration record, `packet` frames one packet, and `framing::run_build` supplies a
+fresh work budget whenever a job yields. For AAC it supplies ADTS to
+`session::audio_decoder` or `session::audio_decoder_in`; a configured
+`session::TrackDecoder` for raw AAC-LC takes the original container packets.
+
+`open` or `open_seekable`, the `AnyReader` behind them and the sessions are the
+path to start with. The `playback` feature adds a second, advanced stack with its
+own source model for what that path does not do: segment feeds, progressive
+transport, raw Annex B video and packet delivery on a player's schedule. See
+[triergon-playback](../playback/README.md).
+
+The [play example](examples/play/main.rs) decodes a Matroska file this way,
+drains both sessions at the end and renders an ASS script at a requested time.
+From the workspace root:
 
 ```sh
 cargo run -p triergon --features codecs,render --example play -- \
@@ -146,7 +185,7 @@ reports from the contributing packets in `session::PcmBlock::concealment`.
 | `subtitles` | no | `triergon::subtitles` ([triergon-subtitles](../subtitles/README.md)) | not a reader |
 | `playback` | no | `playback` ([engine and player](../playback/README.md)), `hls` ([segments and progressive feeds](../hls/README.md)), `raw_video` ([Annex B feeds and probing](../raw-video/README.md)), `bridge` ([decoder access units](../bridge/README.md)). Also enables `framing`. | independent |
 | `session` | no | `session` ([decode queues](../session/README.md)), `codec` ([decoder traits](../codec/README.md)) and `codec::pixel` ([picture and colour types](../pixel/README.md)) | independent |
-| `codecs` | no | Enables `session` and adds the built-in decoders under `codec` | independent |
+| `codecs` | no | Enables `session` and `framing`, and adds the built-in decoders under `codec`, `MediaDecoder` and `TrackFeed` | independent |
 | `render` | no | `render::ass` ([scripts and images](../ass/README.md)), `render::font` ([font faces](../font/README.md)), `render::shape` ([shaping](../shape/README.md)), `render::raster` ([rasterising](../raster/README.md)) | independent |
 
 The decoder crates can also be selected individually.

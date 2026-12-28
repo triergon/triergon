@@ -6,7 +6,7 @@
 //! and no dynamic dispatch on the packet path.
 mod open;
 
-pub use open::{Replayed, open_blocking, open_sequential};
+pub use open::{Replayed, open, open_seekable};
 
 use crate::probe::{Probed, SourceFormat, probe, probe_whole};
 use std::sync::atomic::AtomicBool;

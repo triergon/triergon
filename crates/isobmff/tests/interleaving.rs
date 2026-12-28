@@ -468,7 +468,7 @@ fn track_and_sample_limits_reject_without_output_or_leaking_charges() {
     };
     assert!(matches!(
         PhysicalSampleCursor::new(&budget, &[source], limits),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("physical merge tracks"))
     ));
     assert_eq!(budget.used(), baseline);
     let mut cursor = PhysicalSampleCursor::new(
@@ -491,13 +491,7 @@ fn track_and_sample_limits_reject_without_output_or_leaking_charges() {
         }
     }
     let error = failure.expect("cumulative limit must reject in bounded work");
-    assert_eq!(
-        error,
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
-    );
+    assert_eq!(error, Error::Policy("physical merge samples"));
     assert_eq!(cursor.take_sample(), Err(error));
     drop(cursor);
     assert_eq!(budget.used(), baseline);

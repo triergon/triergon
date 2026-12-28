@@ -1,8 +1,9 @@
 use crate::support::{SOURCE, cursor, cursor_with_window, provide_inline as provide};
 use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::source::ByteSource;
 use triergon_core::{
-    Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceFailure, SourceId,
-    Step, WorkBudget,
+    Budget, BudgetVec, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceFailure,
+    SourceId, Step, WorkBudget,
 };
 
 fn read(input: &mut InputCursor, output: &mut [u8], units: u64) -> usize {
@@ -404,4 +405,44 @@ fn inline_bytes_use_relative_indices_at_large_and_maximum_source_offsets() {
     assert!(
         matches!(input.read_into(&mut out, &mut WorkBudget::new(1), &AtomicBool::new(false)).unwrap(), Step::End(at) if at.offset == u64::MAX)
     );
+}
+
+#[test]
+fn a_broken_precondition_is_caller_misuse_not_invalid_media() {
+    let pool = Budget::new(1024).unwrap();
+    const UNKNOWN: SourceCapabilities = SourceCapabilities {
+        length: None,
+        random_access: false,
+    };
+    let never = AtomicBool::new(false);
+    assert_eq!(
+        InputCursor::new(&pool, SOURCE, UNKNOWN, 0).err(),
+        Some(Error::Misuse("zero input window policy"))
+    );
+    let mut input = cursor(&pool, Some(2), false);
+    provide(&mut input, b"ab");
+    assert_eq!(
+        input
+            .read_nonempty(&mut [], &mut WorkBudget::new(1), &never)
+            .unwrap_err(),
+        Error::Misuse("empty read destination")
+    );
+    assert_eq!(
+        input
+            .read_span(0, &mut WorkBudget::new(1), &never)
+            .unwrap_err(),
+        Error::Misuse("zero span read")
+    );
+    assert_eq!(
+        ByteSource::new(SOURCE, Bytes::copy_from_slice(&pool, b"x").unwrap(), 0).err(),
+        Some(Error::Misuse("zero read quantum"))
+    );
+    let mut reserved = BudgetVec::<u8>::new(&pool);
+    reserved.try_reserve_exact(2).unwrap();
+    let room = reserved.capacity();
+    assert_eq!(
+        reserved.extend_reserved(&vec![0; room + 1]).unwrap_err(),
+        Error::Misuse("reserved capacity exceeded")
+    );
+    assert!(reserved.is_empty());
 }

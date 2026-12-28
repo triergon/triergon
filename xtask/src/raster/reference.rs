@@ -73,10 +73,7 @@ pub fn configure_argv(prefix: &Path) -> Vec<String> {
 /// configures libass now. `prepare` rebuilds a tree configured otherwise; this keeps
 /// a worker from linking one that was never rebuilt.
 pub fn check_prepared(build: &Value) -> Result<(), String> {
-    let recorded = build
-        .get("configure_argv")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let recorded = json::items(build, "configure_argv");
     let wanted = configure_argv(Path::new(""));
     let same = recorded.len() == wanted.len()
         && recorded
@@ -122,7 +119,7 @@ fn configured(
 /// definitions, without warnings and include paths, which the worker build sets.
 fn library_cflags(source: &Path) -> Result<Vec<String>, String> {
     let makefile = source.join("Makefile");
-    let text = fs::read_to_string(&makefile).map_err(|e| format!("{}: {e}", makefile.display()))?;
+    let text = crate::files::read_text(&makefile)?;
     let mut flags = Vec::new();
     for variable in ["CFLAGS = ", "AM_CFLAGS = ", "DEFS = "] {
         let line = text
@@ -146,7 +143,7 @@ pub fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, S
     let cache = root.join(CACHE);
     let prefix = cache.join("install");
     let pkgconfig = prefix.join("lib/pkgconfig");
-    fs::create_dir_all(&pkgconfig).map_err(|e| format!("{}: {e}", pkgconfig.display()))?;
+    crate::files::make_directory(&pkgconfig)?;
     // Static linking resolves libass's requirements from this one directory.
     let mut dependencies = Vec::new();
     for (profile, command, files) in DEPENDENCIES {
@@ -190,7 +187,7 @@ pub fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, S
     .map_err(|e| e.to_string())?;
 
     let library = prefix.join("lib/libass.a");
-    let library = fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+    let library = crate::files::read(&library)?;
     let manifest = Value::object([
         ("schema", Value::int(1)),
         (

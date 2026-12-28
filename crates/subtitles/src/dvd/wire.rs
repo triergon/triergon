@@ -3,10 +3,10 @@
 /// A display area's inclusive columns and rows, 12 bits each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DvdArea {
-    pub left: u16,
-    pub right: u16,
-    pub top: u16,
-    pub bottom: u16,
+    pub(crate) left: u16,
+    pub(crate) right: u16,
+    pub(crate) top: u16,
+    pub(crate) bottom: u16,
 }
 
 impl DvdArea {

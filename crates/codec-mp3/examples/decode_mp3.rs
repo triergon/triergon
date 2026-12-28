@@ -80,7 +80,7 @@ fn main() {
         }
         index += 1;
         match decoder.decode(packet.payload(), &mut frame) {
-            Ok(()) => {
+            Ok(_) => {
                 frames += 1;
                 samples += frame.samples_per_channel;
                 first.get_or_insert((frame.sample_rate, frame.planes.len()));

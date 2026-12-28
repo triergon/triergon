@@ -187,17 +187,16 @@ impl SourceConfiguration {
         if length == 0 || length % 8 != 0 {
             return Err(Error::Invalid("DVB subtitling descriptor entries"));
         }
-        let &[_, _, _, kind, c0, c1, a0, a1] = bytes[2..]
-            .as_chunks::<8>()
-            .0
-            .get(entry)
-            .ok_or(Error::Invalid("DVB descriptor service index"))?;
+        let (services, _) = bytes[2..].as_chunks::<8>();
+        let (Some(&[_, _, _, kind, c0, c1, a0, a1]), Ok(entry)) =
+            (services.get(entry), u8::try_from(entry))
+        else {
+            return Err(Error::Invalid("DVB descriptor service index"));
+        };
         let (composition_page, ancillary_page) = Service::private_pages([c0, c1, a0, a1]);
         Ok(Self {
             original: original.clone(),
-            source: ConfigurationSource::SubtitlingDescriptor {
-                entry: u8::try_from(entry).map_err(|_| Error::Overflow)?,
-            },
+            source: ConfigurationSource::SubtitlingDescriptor { entry },
             service: Service {
                 composition_page,
                 ancillary_page,

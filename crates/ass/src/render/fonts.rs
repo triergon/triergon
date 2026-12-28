@@ -8,11 +8,17 @@ use triergon_core::{Budget, BudgetVec, Bytes, Charged, Error, Result, WorkBudget
 use triergon_font::compat::libass::{self, FaceInfo, Request, select};
 use triergon_font::{Charmap, Font, GlyphId, Limits};
 
-use super::cache::{Table, arc_bytes};
+use super::kept::arc_bytes;
+use super::table::Table;
 use crate::{EmbeddedFont, FontDesc, charge};
 
 /// Faces libass keeps per requested font at most.
 const MAX_FACES: usize = 10;
+
+/// Bytes of a font file per work unit each parse of one of its faces charges:
+/// the size of a table record. The faces of a collection may share tables, so
+/// each is charged by the whole file.
+const FACE_UNIT_BYTES: usize = 16;
 
 /// The fonts a renderer draws with, as a player configures libass without a
 /// system font provider.
@@ -23,8 +29,8 @@ pub struct Fonts {
     /// before the fonts a script embeds.
     pub attached: Vec<Bytes>,
     /// The family tried when the requested one has no face for a character
-    /// (`ass_set_fonts`' default family), as bytes for the font-name matcher.
-    pub default_family: Option<Vec<u8>>,
+    /// (`ass_set_fonts`' default family).
+    pub default_family: Option<String>,
     /// The font file whose first face is used when neither the requested nor
     /// the default family has one for a character (`ass_set_fonts`' default
     /// font).
@@ -74,9 +80,28 @@ impl Face {
     }
 }
 
+/// What a description asks of the faces of its family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Variant {
+    weight: u32,
+    slant: u32,
+    vertical: bool,
+}
+
+impl Variant {
+    const fn of(desc: &FontDesc<'_>) -> Self {
+        Self {
+            weight: desc.weight,
+            slant: desc.slant,
+            vertical: desc.vertical,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct RequestedFont {
-    key: Key,
+    family: Bytes,
+    variant: Variant,
     faces: BudgetVec<Face>,
 }
 
@@ -87,10 +112,10 @@ impl RequestedFont {
 
     pub(super) fn description(&self) -> FontDesc<'_> {
         FontDesc {
-            family: &self.key.family,
-            weight: self.key.weight,
-            slant: self.key.slant,
-            vertical: self.key.vertical,
+            family: &self.family,
+            weight: self.variant.weight,
+            slant: self.variant.slant,
+            vertical: self.variant.vertical,
         }
     }
 }
@@ -102,25 +127,9 @@ pub(super) struct FontId(u64);
 /// A cached description, including failed matches, stamped by its last frame.
 #[derive(Debug)]
 struct Requested {
-    weight: u32,
-    slant: u32,
-    vertical: bool,
+    variant: Variant,
     font: Option<FontId>,
     used: u64,
-}
-
-impl Requested {
-    fn is(&self, desc: &FontDesc<'_>) -> bool {
-        self.weight == desc.weight && self.slant == desc.slant && self.vertical == desc.vertical
-    }
-}
-
-#[derive(Debug)]
-struct Key {
-    family: Bytes,
-    weight: u32,
-    slant: u32,
-    vertical: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -152,7 +161,7 @@ pub(super) struct Library {
     /// How many of each script's embedded fonts are registered, by the
     /// script's identity.
     embedded: Table<(u64, usize)>,
-    default_family: Option<Charged<Box<[u8]>>>,
+    default_family: Option<Charged<Box<str>>>,
     default_font: DefaultFont,
     fonts: Table<(FontId, RequestedFont)>,
     next_font: u64,
@@ -164,7 +173,7 @@ pub(super) struct Library {
 
 impl Library {
     /// Registers every face of every attached font, in order.
-    pub(super) fn new(budget: &Budget, fonts: &Fonts) -> Result<Self> {
+    pub(super) fn new(budget: &Budget, fonts: &Fonts, work: &mut WorkBudget) -> Result<Self> {
         let mut library = Self {
             budget: budget.clone(),
             limits: Limits::default(),
@@ -188,13 +197,18 @@ impl Library {
             frame: 0,
         };
         for file in &fonts.attached {
-            library.register(file)?;
+            library.register(file, work)?;
         }
         Ok(library)
     }
 
     /// Registers new embedded fonts in script and arrival order.
-    pub(super) fn register_embedded(&mut self, script: u64, fonts: &[EmbeddedFont]) -> Result<()> {
+    pub(super) fn register_embedded(
+        &mut self,
+        script: u64,
+        fonts: &[EmbeddedFont],
+        work: &mut WorkBudget,
+    ) -> Result<()> {
         let progress = |entry: &(u64, usize)| entry.0 == script;
         let registered = self
             .embedded
@@ -204,43 +218,54 @@ impl Library {
             return Ok(());
         }
         let (faces, uid) = (self.faces.len(), self.next_uid);
-        let result = (|| {
-            for font in &fonts[registered..] {
-                self.register(&font.data)?;
+        let result = fonts[registered..]
+            .iter()
+            .try_for_each(|font| self.register(&font.data, work))
+            .and_then(|()| {
+                let new = registered == 0;
+                new.then(|| self.embedded.reserve()).transpose()
+            });
+        match result {
+            Ok(Some(vacancy)) => {
+                self.embedded.insert(vacancy, script, (script, fonts.len()));
             }
-            if registered == 0 {
-                self.embedded.reserve()?;
+            Ok(None) => {
+                if let Some(entry) = self.embedded.get_mut(script, progress) {
+                    entry.1 = fonts.len();
+                }
             }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.faces.truncate(faces);
-            self.next_uid = uid;
-            return Err(error);
-        }
-        if let Some(entry) = self.embedded.get_mut(script, progress) {
-            entry.1 = fonts.len();
-        } else {
-            self.embedded.insert(script, (script, fonts.len()));
+            Err(error) => {
+                self.faces.truncate(faces);
+                self.next_uid = uid;
+                return Err(error);
+            }
         }
         Ok(())
     }
 
-    fn register(&mut self, file: &Bytes) -> Result<()> {
+    /// Parses a face, `None` when it is malformed or not supported.
+    fn parse(&self, file: &Bytes, index: u32, work: &mut WorkBudget) -> Result<Option<Font>> {
+        charge(work, 1 + file.len() / FACE_UNIT_BYTES)?;
+        match Font::new(file.clone(), index, &self.budget, self.limits) {
+            Ok(font) => Ok(Some(font)),
+            Err(error @ (Error::Allocation | Error::Backpressure(_) | Error::Limit { .. })) => {
+                Err(error)
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn register(&mut self, file: &Bytes, work: &mut WorkBudget) -> Result<()> {
         let count = Font::face_count(file).unwrap_or(1);
         for index in 0..count {
-            let font = match Font::new(file.clone(), index, &self.budget, self.limits) {
-                Ok(font) => font,
-                Err(error @ (Error::Allocation | Error::Backpressure(_) | Error::Limit { .. })) => {
-                    return Err(error);
-                }
-                Err(_) => continue,
+            let Some(font) = self.parse(file, index, work)? else {
+                continue;
             };
             if !FaceInfo::new(&font).has_family_name() {
                 continue;
             }
             let face = self.share(font)?;
-            self.faces.try_push(face).map_err(|e| e.error)?;
+            self.faces.try_push(face)?;
         }
         Ok(())
     }
@@ -268,7 +293,7 @@ impl Library {
             .flat_map(|family| family.requests.iter())
         {
             if requested.used < last {
-                stamps.try_push(requested.used).map_err(|e| e.error)?;
+                stamps.try_push(requested.used)?;
             }
         }
         if stamps.is_empty() {
@@ -301,44 +326,43 @@ impl Library {
         desc: &FontDesc<'_>,
         work: &mut WorkBudget,
     ) -> Result<Option<FontId>> {
-        let frame = self.frame;
+        let (frame, variant) = (self.frame, Variant::of(desc));
         let hash = self.family_hasher.hash_one(desc.family);
         let matches = |family: &Family| family.name.as_ref() == desc.family;
         if let Some(requested) = self
             .by_family
             .get_mut(hash, matches)
-            .and_then(|family| family.requests.iter_mut().find(|r| r.is(desc)))
+            .and_then(|family| family.requests.iter_mut().find(|r| r.variant == variant))
         {
             requested.used = frame;
             return Ok(requested.font);
         }
         let choice = self.choose(desc, 0, work)?;
         let mut faces = BudgetVec::new(&self.budget);
-        if let Some(face) = self.open(choice)? {
-            faces.try_push(face).map_err(|e| e.error)?;
+        if let Some(face) = self.open(choice, work)? {
+            faces.try_push(face)?;
         }
-        let id = if faces.is_empty() {
+        let new = if faces.is_empty() {
             None
         } else {
-            self.fonts.reserve()?;
-            Some(FontId(self.next_font))
+            Some((FontId(self.next_font), self.fonts.reserve()?))
         };
+        let id = new.as_ref().map(|&(id, _)| id);
         let requested = Requested {
-            weight: desc.weight,
-            slant: desc.slant,
-            vertical: desc.vertical,
+            variant,
             font: id,
             used: frame,
         };
         let name = if let Some(family) = self.by_family.get_mut(hash, matches) {
-            family.requests.try_push(requested).map_err(|e| e.error)?;
+            family.requests.try_push(requested)?;
             family.name.clone()
         } else {
             let name = Bytes::copy_from_slice(&self.budget, desc.family)?;
             let mut requests = BudgetVec::new(&self.budget);
-            requests.try_push(requested).map_err(|e| e.error)?;
-            self.by_family.reserve()?;
+            requests.try_push(requested)?;
+            let vacancy = self.by_family.reserve()?;
             self.by_family.insert(
+                vacancy,
                 hash,
                 Family {
                     name: name.clone(),
@@ -347,14 +371,13 @@ impl Library {
             );
             name
         };
-        if let Some(id) = id {
-            let key = Key {
+        if let Some((id, vacancy)) = new {
+            let font = RequestedFont {
                 family: name,
-                weight: desc.weight,
-                slant: desc.slant,
-                vertical: desc.vertical,
+                variant,
+                faces,
             };
-            self.fonts.insert(id.0, (id, RequestedFont { key, faces }));
+            self.fonts.insert(vacancy, id.0, (id, font));
             self.next_font += 1;
         }
         self.requested += 1;
@@ -389,7 +412,7 @@ impl Library {
             return Ok((0, GlyphId(0)));
         }
         let choice = self.choose(&font.description(), symbol, work)?;
-        let Some(face) = self.open(choice)? else {
+        let Some(face) = self.open(choice, work)? else {
             return Ok((0, GlyphId(0)));
         };
         let Some((_, font)) = self.fonts.get_mut(id.0, |entry| entry.0 == id) else {
@@ -398,7 +421,7 @@ impl Library {
         let index = if let Some(index) = font.faces().iter().position(|f| f.uid == face.uid) {
             index
         } else {
-            font.faces.try_push(face).map_err(|e| e.error)?;
+            font.faces.try_push(face)?;
             font.faces.len() - 1
         };
         let face = &mut font.faces[index];
@@ -409,10 +432,10 @@ impl Library {
         Ok((index, glyph.unwrap_or(GlyphId(0))))
     }
 
-    fn open(&mut self, choice: Option<Choice>) -> Result<Option<Face>> {
+    fn open(&mut self, choice: Option<Choice>, work: &mut WorkBudget) -> Result<Option<Face>> {
         match choice {
             Some(Choice::Registered(index)) => Ok(Some(self.faces[index].clone())),
-            Some(Choice::Default) => self.default_face(),
+            Some(Choice::Default) => self.default_face(work),
             None => Ok(None),
         }
     }
@@ -430,8 +453,7 @@ impl Library {
         // What matching reads of a face is three fields of the parsed font, so
         // each search reads them as it reaches the face, without storage.
         let infos = || self.faces.iter().map(|face| FaceInfo::new(&face.font));
-        let by_family = |family: &[u8]| {
-            let family = std::str::from_utf8(family).ok()?;
+        let by_family = |family: &str| {
             let request = Request {
                 family,
                 weight: desc.weight,
@@ -440,13 +462,12 @@ impl Library {
             };
             select(infos(), &request).map(Choice::Registered)
         };
-        let requested = (!desc.family.is_empty())
-            .then(|| by_family(desc.family))
-            .flatten();
-        let default = matches!(
-            self.default_font,
-            DefaultFont::Unopened(_) | DefaultFont::Opened(_)
-        );
+        // A script's family is any bytes; one that is not UTF-8 names no face.
+        let requested = std::str::from_utf8(desc.family)
+            .ok()
+            .filter(|family| !family.is_empty())
+            .and_then(by_family);
+        let default = !matches!(self.default_font, DefaultFont::None);
         Ok(requested
             .or_else(|| {
                 self.default_family
@@ -456,14 +477,11 @@ impl Library {
             .or_else(|| default.then_some(Choice::Default)))
     }
 
-    fn default_face(&mut self) -> Result<Option<Face>> {
+    fn default_face(&mut self, work: &mut WorkBudget) -> Result<Option<Face>> {
         if let DefaultFont::Unopened(file) = &self.default_font {
-            self.default_font = match Font::new(file.clone(), 0, &self.budget, self.limits) {
-                Ok(font) => DefaultFont::Opened(self.share(font)?),
-                Err(error @ (Error::Allocation | Error::Backpressure(_) | Error::Limit { .. })) => {
-                    return Err(error);
-                }
-                Err(_) => DefaultFont::None,
+            self.default_font = match self.parse(file, 0, work)? {
+                Some(font) => DefaultFont::Opened(self.share(font)?),
+                None => DefaultFont::None,
             };
         }
         match &self.default_font {
@@ -479,7 +497,7 @@ mod tests {
     use super::{DefaultFont, Family, Font, Fonts, Library, Limits};
     use crate::FontDesc;
     use std::hash::BuildHasher;
-    use triergon_core::{Budget, Bytes, WorkBudget};
+    use triergon_core::{Budget, Bytes, Result, WorkBudget};
 
     fn desc(family: &[u8]) -> FontDesc<'_> {
         FontDesc {
@@ -488,6 +506,10 @@ mod tests {
             weight: 400,
             slant: 0,
         }
+    }
+
+    fn library(budget: &Budget, fonts: &Fonts) -> Result<Library> {
+        Library::new(budget, fonts, &mut WorkBudget::new(4096))
     }
 
     fn has_family(library: &Library, name: &[u8]) -> bool {
@@ -501,14 +523,14 @@ mod tests {
     #[test]
     fn the_default_family_is_reserved_before_copying() {
         let fonts = Fonts {
-            default_family: Some(b"Arial".to_vec()),
+            default_family: Some("Arial".into()),
             ..Fonts::default()
         };
         let control = Budget::control_storage_bytes();
         let budget = Budget::new(control + 4).unwrap();
-        assert!(Library::new(&budget, &fonts).is_err());
+        assert!(library(&budget, &fonts).is_err());
         let budget = Budget::new(control + 5).unwrap();
-        let library = Library::new(&budget, &fonts).unwrap();
+        let library = library(&budget, &fonts).unwrap();
         assert_eq!(budget.used(), control + 5);
         drop(library);
         assert_eq!(budget.used(), control);
@@ -529,9 +551,9 @@ mod tests {
             default_font: Some(data),
             ..Fonts::default()
         };
-        let mut library = Library::new(&budget, &fonts).unwrap();
+        let mut library = library(&budget, &fonts).unwrap();
         let desc = desc(b"");
-        assert!(library.font(&desc, &mut WorkBudget::new(64)).is_err());
+        assert!(library.font(&desc, &mut WorkBudget::new(4096)).is_err());
         assert!(matches!(library.default_font, DefaultFont::Unopened(_)));
         assert_eq!(budget.used(), Budget::control_storage_bytes());
     }
@@ -539,7 +561,7 @@ mod tests {
     #[test]
     fn a_refused_font_request_is_never_cached() {
         let budget = Budget::new(4096).unwrap();
-        let mut library = Library::new(&budget, &Fonts::default()).unwrap();
+        let mut library = library(&budget, &Fonts::default()).unwrap();
         let desc = desc(b"Arial");
         let blocker = budget.reserve(budget.available()).unwrap();
         let mut work = WorkBudget::new(4096);
@@ -557,19 +579,25 @@ mod tests {
     #[test]
     fn refused_embedded_registration_can_be_retried() {
         let budget = Budget::new(4096).unwrap();
-        let mut library = Library::new(&budget, &Fonts::default()).unwrap();
+        let mut library = library(&budget, &Fonts::default()).unwrap();
         let bytes = Bytes::copy_from_slice(&budget, b"Invalid").unwrap();
         let fonts = [crate::EmbeddedFont {
             name: bytes.clone(),
             data: bytes,
         }];
         let blocker = budget.reserve(budget.available()).unwrap();
-        assert!(library.register_embedded(5, &fonts).is_err());
+        assert!(
+            library
+                .register_embedded(5, &fonts, &mut WorkBudget::new(64))
+                .is_err()
+        );
         assert!(library.embedded.get(5, |entry| entry.0 == 5).is_none());
 
         drop(blocker);
         let previous = budget.used();
-        library.register_embedded(5, &fonts).unwrap();
+        library
+            .register_embedded(5, &fonts, &mut WorkBudget::new(64))
+            .unwrap();
         assert_eq!(library.embedded.get(5, |entry| entry.0 == 5), Some(&(5, 1)));
         assert!(budget.used() > previous);
     }
@@ -578,7 +606,7 @@ mod tests {
     fn evicted_families_leave_their_cached_buckets_charged() {
         let budget = Budget::new(1 << 20).unwrap();
         let empty = budget.used();
-        let mut library = Library::new(&budget, &Fonts::default()).unwrap();
+        let mut library = library(&budget, &Fonts::default()).unwrap();
         let desc = desc(b"Arial");
         library.font(&desc, &mut WorkBudget::new(64)).unwrap();
         library.begin_frame(0).unwrap();
@@ -592,7 +620,7 @@ mod tests {
     #[test]
     fn names_are_charged_and_the_least_recent_leave() {
         let budget = Budget::new(16 << 20).unwrap();
-        let mut library = Library::new(&budget, &Fonts::default()).unwrap();
+        let mut library = library(&budget, &Fonts::default()).unwrap();
         let mut work = WorkBudget::new(1 << 20);
         let empty = budget.used();
         let names: Vec<Vec<u8>> = (0..20).map(|i| format!("{i:04000}").into_bytes()).collect();

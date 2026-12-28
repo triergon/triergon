@@ -3,6 +3,7 @@
 //! mosaics.
 
 use crate::teletext::display::{COLUMNS, Cell, Colour, Display, Glyph, Part, ROWS};
+use crate::teletext::packet::{PageNumber, Subcode};
 use crate::teletext::presentation::Remapping;
 
 /// Colour lookup table 1 entry 0, transparent.
@@ -144,8 +145,13 @@ fn symbol(cell: &Cell) -> Symbol {
 
 /// libzvbi's codes for columns 0 to 7 of the header row: the page number and
 /// the low byte of the subcode in hexadecimal, green, as `\x02PPP.SS\x07`.
-pub(super) fn header_start(page: u16, subcode: u16) -> [u8; 8] {
-    let subcode = if subcode == 0x3F7F { 0 } else { subcode & 0xFF };
+pub(super) fn header_start(page: PageNumber, subcode: Subcode) -> [u8; 8] {
+    let page = page.hex();
+    let subcode = if subcode == Subcode::ANY {
+        0
+    } else {
+        subcode.0
+    };
     let hex = |digit: u16| b"0123456789ABCDEF"[usize::from(digit & 0xF)];
     [
         0x02,

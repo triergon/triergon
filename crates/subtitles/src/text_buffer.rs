@@ -3,11 +3,12 @@
 use triergon_core::{Budget, BudgetVec, Result};
 
 /// A byte buffer charged to a budget. It keeps its capacity when cleared, so a
-/// decoder reaches its steady size after a few captions.
+/// decoder reaches its steady size after a few captions. It first holds
+/// `MINIMUM` bytes and at least doubles when it grows.
 #[derive(Debug)]
-pub(crate) struct TextBuffer<const GROW_WITH_SLACK: bool = false>(BudgetVec<u8>);
+pub(crate) struct TextBuffer<const MINIMUM: usize = 64>(BudgetVec<u8>);
 
-impl<const GROW_WITH_SLACK: bool> TextBuffer<GROW_WITH_SLACK> {
+impl<const MINIMUM: usize> TextBuffer<MINIMUM> {
     pub(crate) fn new(pool: &Budget) -> Self {
         Self(BudgetVec::new(pool))
     }
@@ -25,17 +26,10 @@ impl<const GROW_WITH_SLACK: bool> TextBuffer<GROW_WITH_SLACK> {
     /// allocates nor fails.
     #[inline]
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<()> {
-        if GROW_WITH_SLACK {
-            if self.0.capacity() - self.0.len() < additional {
-                self.0
-                    .try_reserve_exact(additional.max(self.0.capacity()).max(1024))?;
-            }
-        } else {
-            let needed = self.0.len() + additional;
-            if needed > self.0.capacity() {
-                let target = needed.max(self.0.capacity() * 2).max(64);
-                self.0.try_reserve_exact(target - self.0.len())?;
-            }
+        let needed = self.0.len() + additional;
+        if needed > self.0.capacity() {
+            let target = needed.max(self.0.capacity() * 2).max(MINIMUM);
+            self.0.try_reserve_exact(target - self.0.len())?;
         }
         Ok(())
     }

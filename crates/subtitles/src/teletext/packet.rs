@@ -58,9 +58,14 @@ impl PageNumber {
 }
 
 /// A page subcode: S1 in bits 0-3, S2 in 4-6, S3 in 8-11 and S4 in 12-13.
-/// Pages without subpages carry 0000 or 3F7F.
+/// Pages without subpages carry 0000 or [`ANY`](Self::ANY).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Subcode(pub u16);
+
+impl Subcode {
+    /// The subcode of a page without subpages that matches any subcode.
+    pub(crate) const ANY: Self = Self(0x3F7F);
+}
 
 /// The control bits of a page header (EN 300 706 table 2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,16 +78,20 @@ pub(crate) struct Control {
     pub subtitle: bool,
     /// C7: do not display the header row.
     pub suppress_header: bool,
-    /// C8: the page content changed.
-    pub update: bool,
-    /// C9: the page interrupts a sequence of pages in numerical order.
-    pub interrupted: bool,
     /// C10: do not display rows 1 to 24.
     pub inhibit_display: bool,
     /// C11: the service transmits its magazines serially.
     pub serial: bool,
     /// C12 to C14, the national option character subset (C12 most significant).
     pub national_option: u8,
+}
+
+impl Control {
+    /// Whether the receiver treats the page as a subtitle: C6 and C7 without
+    /// C5.
+    pub(crate) fn marks_subtitle(self) -> bool {
+        self.subtitle && self.suppress_header && !self.newsflash
+    }
 }
 
 /// The page header packet X/0.
@@ -131,28 +140,28 @@ impl<'a> Packet<'a> {
     /// cannot be corrected.
     #[must_use]
     pub(crate) fn parse(packet: &'a [u8; 42]) -> Option<(Address, Self)> {
-        let (address, data) = packet.split_first_chunk::<2>()?;
-        let low = hamming_8_4(address[0])?;
-        let high = hamming_8_4(address[1])?;
+        let [low, high, data @ ..] = packet;
+        let low = hamming_8_4(*low)?;
+        let high = hamming_8_4(*high)?;
         let address = Address {
             magazine: Magazine::from_transmitted(low & 7),
             row: low >> 3 | high << 1,
         };
-        let data: &'a [u8; 40] = data.try_into().ok()?;
         let content = match address.row {
             0 => parse_header(address.magazine, data).map_or(Self::DamagedHeader, Self::Header),
             row @ 1..=25 => Self::Row { row, data },
-            row @ 26..=29 => match (hamming_8_4(data[0]), data[1..].try_into()) {
-                (Some(designation), Ok(data)) if row == 29 => {
-                    Self::MagazineData { designation, data }
+            row @ 26..=29 => {
+                let [designation, data @ ..] = data;
+                match hamming_8_4(*designation) {
+                    Some(designation) if row == 29 => Self::MagazineData { designation, data },
+                    Some(designation) => Self::PageData {
+                        row,
+                        designation,
+                        data,
+                    },
+                    None => Self::Other { row },
                 }
-                (Some(designation), Ok(data)) => Self::PageData {
-                    row,
-                    designation,
-                    data,
-                },
-                _ => Self::Other { row },
-            },
+            }
             row => Self::Other { row },
         };
         Some((address, content))
@@ -172,8 +181,6 @@ fn parse_header(magazine: Magazine, data: &[u8; 40]) -> Option<Header> {
         newsflash: bit(s4, 2),
         subtitle: bit(s4, 3),
         suppress_header: bit(c7_10, 0),
-        update: bit(c7_10, 1),
-        interrupted: bit(c7_10, 2),
         inhibit_display: bit(c7_10, 3),
         serial: bit(c11_14, 0),
         national_option: (c11_14 >> 1 & 1) << 2 | (c11_14 >> 2 & 1) << 1 | c11_14 >> 3,

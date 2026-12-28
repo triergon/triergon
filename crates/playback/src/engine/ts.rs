@@ -83,7 +83,8 @@ pub(crate) enum Delivery {
     Progressive = 2,
     /// Demux PES only, to an AVC and AAC segment reader.
     AvcAacFeed = 3,
-    /// Demux PES only, to a media segment reader (HLS audio carriage rules).
+    /// Demux PES only, to a media segment reader: a private-data stream with a
+    /// DVB audio descriptor is audio in any descriptor namespace.
     MediaFeed = 4,
     /// Source events of a declared program, plus demux PES of the selected PIDs.
     Program = 5,
@@ -646,6 +647,7 @@ impl TsEngine {
     #[inline(never)]
     #[cold]
     fn next_track_update(&mut self, at: usize) -> Option<FeedEvent> {
+        let program = self.program.as_ref()?.id.get();
         let (index, pid, update) = self
             .pes_tracks
             .as_mut_slice()
@@ -657,7 +659,7 @@ impl TsEngine {
         Some(match update {
             TrackUpdate::Configuration(configuration) => FeedEvent::Configuration(configuration),
             TrackUpdate::Refusal(error) => FeedEvent::Refusal {
-                track: ProgramTrack::new(self.program.as_ref()?.id.get(), pid),
+                track: ProgramTrack::new(program, pid),
                 error,
                 source_event_ordinal: self.event_ordinal,
             },
@@ -1151,7 +1153,7 @@ mod projection_tests {
         ));
         assert!(matches!(
             InPlace::<true>::project(&mut slot, TsStep::AwaitEntity),
-            Err(Error::Invalid("unexpected TS entity boundary"))
+            Err(Error::Internal("PES feed entity boundary"))
         ));
         assert!(slot.is_none());
     }

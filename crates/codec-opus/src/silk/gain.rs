@@ -28,7 +28,7 @@ pub(super) fn dequantize(indices: &[GainIndex], prev: &mut i32, gains_q16: &mut 
     }
 }
 
-/// `silk_log2lin`: approximately 2^(log_q7 / 128). Gains only reach it with an integer
+/// Approximately 2^(log_q7 / 128). Gains only reach it with an integer
 /// part of at least 16.
 fn log2lin(log_q7: i32) -> i32 {
     let i = log_q7 >> 7;

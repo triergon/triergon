@@ -210,10 +210,7 @@ impl AnnexBNalReader {
     }
 
     pub(crate) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        self.input.finish(source, token, || {
-            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
-            self.parser.pending_byte = None;
-        })
+        self.input.finish(source, token, || self.parser.release())
     }
 
     pub(crate) fn fail(
@@ -222,17 +219,12 @@ impl AnnexBNalReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input.fail(source, token, failure, || {
-            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
-            self.parser.pending_byte = None;
-        })
+        self.input
+            .fail(source, token, failure, || self.parser.release())
     }
 
     pub(crate) fn stop(&mut self, error: Error) {
-        self.input.stop(error, || {
-            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
-            self.parser.pending_byte = None;
-        });
+        self.input.stop(error, || self.parser.release());
     }
 
     /// Reads towards the next NAL unit, as [`NalReader::step`](super::NalReader::step)
@@ -254,6 +246,12 @@ impl AnnexBNalReader {
 }
 
 impl Parser {
+    /// Gives the partial unit back to the pool.
+    fn release(&mut self) {
+        self.buffer = BudgetVec::new(self.buffer.budget());
+        self.pending_byte = None;
+    }
+
     fn check_padding(&self, count: usize) -> Result<()> {
         if count > self.limits.maximum_padding_bytes {
             return Err(Error::Limit {

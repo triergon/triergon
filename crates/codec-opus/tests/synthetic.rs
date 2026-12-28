@@ -171,7 +171,7 @@ fn a_hybrid_frame_whose_redundant_frame_does_not_fit_changes_nothing() {
 }
 
 #[test]
-fn headers_map_channels_to_ffmpeg_layouts() {
+fn headers_map_channels_to_native_layouts() {
     use Speaker::*;
     let stereo = Decoder::new(&head(2, 0, 0, 0, &[], 0)).unwrap();
     assert_eq!(stereo.layout().speakers(), &[FrontLeft, FrontRight]);
@@ -329,7 +329,9 @@ fn multistream_narrowband_latency_keeps_celt_in_step() {
         .with_policy(triergon_codec_opus::compat::ffmpeg::Policy::Reference);
     assert_eq!(
         reference.decode(&narrow, &mut frame),
-        Err(DecodeError::Invalid("streams of unequal duration"))
+        Err(DecodeError::Unsupported(
+            "streams of unequal resampler delay"
+        ))
     );
 }
 

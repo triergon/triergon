@@ -44,7 +44,7 @@ fixed channel layout or a byte-aligned Program Configuration Element.
 `RawLcConfig` holds the indexed
 core rate and fixed channel configuration 1–7, 11, 12 or 14. `new`, `with_limits` and
 `new_in` take that configuration. Its audible elements
-follow Table 1.19, including the distinct 7.1 Front, Back and Top layouts
+follow the standard's channel configurations, including the distinct 7.1 Front, Back and Top layouts
 ([ISO/IEC 14496-3:2009/Amd.4](https://standards.iteh.ai/catalog/standards/iso/c0071f4c-5db7-4cf4-a32e-6b75c874d46d/iso-iec-14496-3-2009-amd-4-2013)).
 `with_layout_in` with `compat::ffmpeg::layout::Policy::ConventionalSurround` gives FFmpeg's
 default mapping instead: a back pair in configurations 5, 6, 11 and 14, and
@@ -52,10 +52,10 @@ configuration 7 as 7.1 Back. `with_program_config_in` takes the byte-aligned PCE
 channel configuration zero: up to eight channels with distinct speaker positions, coded
 elements matched by type and tag, height information applied when its extension is
 complete and its CRC-8 valid, and `Feature::RawProgramLayout` for an ambiguous mapping
-([ISO/IEC 14496-3:2001/Cor.2:2004, 4.5.1](https://standards.iteh.ai/catalog/standards/iso/09c0e8dc-4b21-438e-a1f1-665e44bfb859/iso-iec-14496-3-2001-cor-2-2004)).
+([ISO/IEC 14496-3:2001/Cor.2:2004](https://standards.iteh.ai/catalog/standards/iso/09c0e8dc-4b21-438e-a1f1-665e44bfb859/iso-iec-14496-3-2001-cor-2-2004)).
 That program stays in effect when a packet carries its own PCE. The configuration must
 use 1024-sample frames; a packet carrying SBR is refused (`Feature::RawSbr`). The raw
-decoder synthesizes directly into the caller's reserved planes and reuses them.
+decoder synthesises directly into the caller's reserved planes and reuses them.
 
 ## Features
 
@@ -95,7 +95,7 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
   A malformed SBR payload in a bounded fill element is skipped without replacing
   the last accepted SBR header or time grid. The core audio remains available.
   A Parametric Stereo mode change needs new frequency-differential parameters
-  (ISO/IEC 14496-26:2024 7.18.1.2.1). To recover a time-differential mode change
+  (ISO/IEC 14496-26, the conformance part). To recover a time-differential mode change
   outside that constraint, the decoder reuses matching indices from the last
   coded envelope and fills the missing indices with zero. A malformed
   Parametric Stereo payload also disables the phase extension until valid data enables
@@ -138,10 +138,10 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
   accepted.
 - `ChannelLayout::speakers()` names each plane's position in triergon-codec
   [channel order](../codec/README.md#channel-order). ADTS configurations 5, 6
-  and 7 use Table 1.19, including the front-left-of-center and
+  and 7 use the standard's channel configurations, including the front-left-of-center and
   front-right-of-center channels in configuration 7. Ambiguous PCE layouts keep
   PCE element order.
-- Dynamic range control data is parsed and not applied, as FFmpeg does by default.
+- Dynamic range control data is skipped.
 - ADTS leaves leading sample discard to the caller by default. The standalone priming
   policy also defaults to `Container`. Use
   `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` for the conventional
@@ -150,7 +150,10 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
   and reference extension recovery. An explicit container edit can take
   precedence via `Decoder::with_priming_policy`.
 - Perceptual noise substitution uses a deterministic linear congruential
-  generator with seed `0x1f2e3d4c`.
+  generator with seed `0x1f2e3d4c`. A band coded as noise in both channels of a pair
+  with its M/S flag set uses the left channel's noise in both.
+- M/S flags invert an intensity band's sign only when the element codes them per band
+  (`ms_mask_present` 1), not when it sets M/S for the whole element.
 
 ## Known differences from FFmpeg
 
@@ -160,7 +163,7 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
 
 ## Conformance
 
-- ISO/IEC 14496-3 (subpart 4 AAC, 4.6.18 SBR); QMF window from ETSI TS 101 980 Annex I
+- ISO/IEC 14496-3 (subpart 4: AAC and its SBR tool); QMF window from ETSI TS 101 980 Annex I
   Table I.1; QMF flowcharts from 3GPP TS 26.404 Figure 6 and TS 26.405 Figure 4.
 - PS: H. Purnhagen, DAFx 2004 (mixing, hybrid filterbank, decorrelator structure),
   J. Breebaart et al., EURASIP JASP 2005:9 (the mixing for ICC modes 3..5, IPD/OPD phases)

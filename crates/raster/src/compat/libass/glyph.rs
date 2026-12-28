@@ -330,10 +330,11 @@ pub struct Run {
     origin: Origin,
 }
 
-#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Origin {
+    /// Of the last glyph placed: no glyph is drawn yet.
     Provisional(RunOffset),
+    /// Of the first drawn glyph.
     Fixed(RunOffset),
 }
 
@@ -538,14 +539,15 @@ impl<B> GlyphBitmaps<B> {
 
 #[cfg(test)]
 impl GlyphBitmaps {
-    /// A glyph bitmap without a border, at `origin`.
-    pub(crate) fn of_fill(bitmap: Bitmap, origin: Vector) -> Self {
+    /// A glyph with a fill and perhaps a border, both at the frame's origin.
+    pub(crate) fn of(fill: Bitmap, border: Option<Bitmap>) -> Self {
+        let placed = |bitmap| PlacedBitmap {
+            bitmap: Arc::new(bitmap),
+            origin: Vector::default(),
+        };
         Self {
-            fill: Some(PlacedBitmap {
-                bitmap: Arc::new(bitmap),
-                origin,
-            }),
-            border: None,
+            fill: Some(placed(fill)),
+            border: border.map(placed),
         }
     }
 }
@@ -637,7 +639,11 @@ impl GlyphSource for Drawing {
         let Some(at) = at else {
             return Ok(None);
         };
-        Ok(Self::placed(draw_box(raster, &at.transform, work)?, at))
+        let unit_box = Shape::unit_box(&raster.budget)?;
+        Ok(Self::placed(
+            raster.draw(&unit_box, &at.transform, work)?,
+            at,
+        ))
     }
 
     fn border(
@@ -706,22 +712,6 @@ impl Run {
         };
         Ok(self.add(fill, border))
     }
-}
-
-/// The bitmap of an opaque box: [`Shape::unit_box`] under the quantised
-/// `transform`, drawn from the one unit square the raster keeps.
-fn draw_box(
-    raster: &mut Raster,
-    transform: &BitmapTransform,
-    work: &mut WorkBudget,
-) -> Result<Option<Bitmap>> {
-    let unit_box = match raster.unit_box.take() {
-        Some(unit_box) => unit_box,
-        None => Shape::unit_box(&raster.budget)?,
-    };
-    let drawn = raster.draw(&unit_box, transform, work);
-    raster.unit_box = Some(unit_box);
-    drawn
 }
 
 #[cfg(test)]

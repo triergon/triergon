@@ -16,6 +16,7 @@ use crate::buffer::{Buffer, CharFlag, Info, ShaperProps};
 use crate::metrics::Scaled;
 use crate::tag::Script;
 use crate::unicode::{IndicCategory as Cat, IndicPosition as Pos, vowel_constraints};
+use crate::work;
 use std::ops::Range;
 use triergon_core::Result;
 
@@ -263,17 +264,12 @@ impl Machine {
     }
 
     /// The longest match at the start of `categories`: its length (at least one
-    /// category) and syllable type, or `None` if no rule matches; and the
-    /// categories read.
-    pub(super) fn longest(
-        &self,
-        categories: impl Iterator<Item = u8>,
-    ) -> (Option<(usize, u8)>, usize) {
+    /// category) and syllable type, or `None` if no rule matches. It reads one
+    /// category past the last that can continue a match.
+    pub(super) fn longest(&self, categories: impl Iterator<Item = u8>) -> Option<(usize, u8)> {
         let mut candidates = self.first;
         let mut best = None;
-        let mut read = 0;
-        for category in categories {
-            read += 1;
+        for (before, category) in categories.enumerate() {
             let consumed = self
                 .by_category
                 .get(usize::from(category))
@@ -282,13 +278,13 @@ impl Machine {
                 break;
             }
             if let Some(state) = consumed.intersection(self.last).first() {
-                best = Some((read, self.kind[state]));
+                best = Some((before + 1, self.kind[state]));
             }
             candidates = consumed
                 .iter()
                 .fold(States::EMPTY, |acc, state| acc.union(self.follow[state]));
         }
-        (best, read)
+        best
     }
 }
 
@@ -305,7 +301,8 @@ pub(super) fn syllable_type(info: &Info) -> u8 {
 /// where the next starts get the matched rule's syllable type (a glyph no rule
 /// matches gets type 0) and a serial number counting from 1 to 15 and around.
 /// Glyphs `skipped` passes over join the syllable before them (and keep their
-/// value before the first).
+/// value before the first). Each glyph a match looks at is charged, those
+/// `skipped` passes over too.
 pub(super) fn find_syllables(
     machine: &Machine,
     buffer: &mut Buffer,
@@ -324,13 +321,24 @@ pub(super) fn find_syllables(
     };
     let mut serial = 1;
     while start < len {
-        let infos = buffer.infos();
-        let categories =
-            visible(infos, start, &skipped).map(|i| infos[i].shaper.syllabic_category());
-        let (found, read) = machine.longest(categories);
-        let (length, kind) = found.unwrap_or((1, 0));
+        let (infos, work) = buffer.infos_and_work();
+        let infos = &*infos;
+        let mut refused = None;
+        let categories = (start..len)
+            .map_while(|i| match work::charge(work, 1) {
+                Ok(()) => Some(i),
+                Err(error) => {
+                    refused = Some(error);
+                    None
+                }
+            })
+            .filter(|&i| !skipped(infos, i))
+            .map(|i| infos[i].shaper.syllabic_category());
+        let (length, kind) = machine.longest(categories).unwrap_or((1, 0));
+        if let Some(error) = refused {
+            return Err(error);
+        }
         let end = visible(infos, start, &skipped).nth(length).unwrap_or(len);
-        buffer.charge(read)?;
         let syllable = (serial << 4) | kind;
         for info in &mut buffer.infos_mut()[start..end] {
             info.syllable = syllable;
@@ -502,7 +510,7 @@ pub(super) fn insert_vowel_constraint_circles(script: Script, buffer: &mut Buffe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shapers::testing::{TestFont, contents, scaled, text_buffer};
+    use crate::shapers::testing::{TestFont, contents, scaled, shaped_letters, text_buffer};
     use crate::unicode::{IndicCategory, IndicPosition};
     use triergon_core::Budget;
 
@@ -536,12 +544,7 @@ mod tests {
     }
 
     fn categorised(budget: &Budget, categories: &[u8]) -> Buffer {
-        let text: Vec<u32> = (0..categories.len() as u32).map(|i| 0x41 + i).collect();
-        let mut buffer = text_buffer(budget, &text);
-        for (info, &category) in buffer.infos_mut().iter_mut().zip(categories) {
-            info.shaper = props(category);
-        }
-        buffer
+        shaped_letters(budget, categories.iter().map(|&category| props(category)))
     }
 
     fn syllable_list(buffer: &mut Buffer) -> Vec<(Range<usize>, u8)> {
@@ -582,6 +585,18 @@ mod tests {
         .unwrap();
         let syllables: Vec<u8> = buffer.infos().iter().map(|i| i.syllable).collect();
         assert_eq!(syllables, [0, 0x10, 0x10, 0x10, 0x10]);
+    }
+
+    #[test]
+    fn a_scan_charges_every_glyph_it_looks_at() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut buffer = categorised(&budget, &[1, 9, 9, 9, 2]);
+        let before = buffer.work().remaining();
+        find_syllables(&MACHINE, &mut buffer, |infos, i| {
+            infos[i].shaper.syllabic_category() == 9
+        })
+        .unwrap();
+        assert_eq!(before - buffer.work().remaining(), 5);
     }
 
     #[test]

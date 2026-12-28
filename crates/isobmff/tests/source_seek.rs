@@ -339,6 +339,46 @@ fn seek_checks_preroll_media_extents_before_publishing_a_landing() {
     ));
 }
 
+fn planning_work(source: SourceTrack<'_>, request: SourceSeekRequest, media: &[Range<u64>]) -> u64 {
+    let limits = SourceSeekLimits::default();
+    let mut planner = SourceSeekPlanner::new(source, request, media, limits).unwrap();
+    let mut work = WorkBudget::new(1 << 20);
+    assert_eq!(
+        planner.poll(&mut work, &AtomicBool::new(false)),
+        Ok(BuildStatus::Ready)
+    );
+    (1 << 20) - work.remaining()
+}
+
+#[test]
+fn each_planned_sample_is_sought_from_the_extent_of_the_one_before() {
+    let pool = Budget::new(1024 * 1024).unwrap();
+    let (table, media) = regular(&pool, "r-description-change");
+    let source = SourceTrack::new(1, Some(&table), &[]).unwrap();
+    // Sync sample 4 with one sample of preroll: samples 3 to 6 are checked.
+    let request = SourceSeekRequest {
+        target_ordinal: 6,
+        preroll_samples: 1,
+    };
+    let alone = planning_work(source, request, &media);
+    let mut late = vec![0..0; 1000];
+    late.extend_from_slice(&media);
+    let behind_others = planning_work(source, request, &late);
+    // The thousand empty extents are checked once and passed once, not once a sample.
+    assert!(behind_others - alone <= 2000, "{alone} {behind_others}");
+
+    // Extents in any order hold their samples: the search goes round to the first.
+    let case = CASES
+        .iter()
+        .find(|c| c.name == "r-description-change")
+        .unwrap();
+    let split = case.samples[4].offset;
+    let whole = media[0].clone();
+    let reversed = [split..whole.end, whole.start..split];
+    let plan = plan(source, request, &reversed, SourceSeekLimits::default(), 1).unwrap();
+    assert_eq!(samples(&plan, 1).len(), 4);
+}
+
 #[test]
 fn seek_work_yields_cancel_is_sticky_and_range_limit_is_not_a_poll_limit() {
     let pool = Budget::new(1024 * 1024).unwrap();
@@ -377,10 +417,7 @@ fn seek_work_yields_cancel_is_sticky_and_range_limit_is_not_a_poll_limit() {
     };
     assert!(matches!(
         plan(source, request, &media, limited, 1),
-        Err(Error::Limit {
-            requested: 4,
-            maximum: 3
-        })
+        Err(Error::Policy("seek range samples"))
     ));
 }
 

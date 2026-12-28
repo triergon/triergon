@@ -37,15 +37,86 @@ struct Version {
     sections: BudgetVec<PatSection>,
     program_count: usize,
 }
+
+impl Version {
+    fn holds(&self, header: &SectionHeader) -> bool {
+        self.header.extension == header.extension && self.header.version == header.version
+    }
+
+    /// Where `section` goes among the retained sections; `None` for a repeat.
+    fn place(&self, section: &PatSection) -> Result<Option<usize>> {
+        if self.header.last_section_number != section.header.last_section_number {
+            return Err(Error::Invalid("PAT conflicting section count"));
+        }
+        let sections = self.sections.as_slice();
+        match sections.binary_search_by_key(&section.header.section_number, |retained| {
+            retained.header.section_number
+        }) {
+            Ok(index) if sections[index].source.as_ref() != section.source.as_ref() => {
+                Err(Error::Invalid("PAT conflicting repeat"))
+            }
+            Ok(_) => Ok(None),
+            Err(index) => Ok(Some(index)),
+        }
+    }
+
+    /// The position of a section that is not yet retained, with room reserved for it.
+    fn reserve(&mut self, section: &PatSection, limit: usize) -> Result<Option<usize>> {
+        let Some(index) = self.place(section)? else {
+            return Ok(None);
+        };
+        if self.program_count.saturating_add(section.programs.len()) > limit {
+            return Err(Error::Policy("MPEG-TS program count"));
+        }
+        self.sections.try_reserve_exact(1)?;
+        Ok(Some(index))
+    }
+
+    /// Retains `section` in section number order; a repeat is dropped.
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refused section returns to the collector for the retry"
+    )]
+    fn insert(
+        &mut self,
+        section: PatSection,
+        limit: usize,
+    ) -> std::result::Result<(), Refused<PatSection>> {
+        match self.reserve(&section, limit) {
+            Err(error) => Err(Refused {
+                error,
+                value: section,
+            }),
+            Ok(None) => Ok(()),
+            Ok(Some(index)) => {
+                let programs = section.programs.len();
+                self.sections.try_push(section)?;
+                self.sections.as_mut_slice()[index..].rotate_right(1);
+                self.program_count += programs;
+                Ok(())
+            }
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        self.sections.len() == usize::from(self.header.last_section_number) + 1
+    }
+}
+
+/// What the collector is doing with the section it was given.
 #[derive(Debug)]
-enum Build {
-    Publishing(Publication),
+enum Work {
+    Idle,
+    Section(PatSection),
+    /// A complete large version being checked for duplicate programs.
     Checking(UniquePrograms),
+    /// A complete version being copied into its table.
+    Publishing(Publication),
 }
 
 #[derive(Debug)]
 struct UniquePrograms {
-    slot: usize,
+    version: Version,
     number: usize,
     entry: usize,
     seen: BudgetVec<u64>,
@@ -55,12 +126,7 @@ impl UniquePrograms {
     // Large PATs charge bitmap initialization and every checked program.
     #[cold]
     #[inline(never)]
-    fn poll(
-        &mut self,
-        version: &Version,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
+    fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
         let initialized = self.seen.len();
         if initialized < PROGRAM_WORDS {
             let count = work.take((PROGRAM_WORDS - initialized) as u64) as usize;
@@ -72,7 +138,7 @@ impl UniquePrograms {
             }
             self.seen.try_resize(initialized + count, 0)?;
         }
-        while let Some(section) = version.sections.as_slice().get(self.number) {
+        while let Some(section) = self.version.sections.as_slice().get(self.number) {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
@@ -102,7 +168,7 @@ impl UniquePrograms {
 
 #[derive(Debug)]
 struct Publication {
-    slot: usize,
+    version: Version,
     number: u16,
     entry: usize,
     range: usize,
@@ -111,9 +177,9 @@ struct Publication {
     ranges: BudgetVec<PatSourceRange>,
 }
 impl Publication {
-    fn new(slot: usize, budget: &Budget) -> Self {
+    fn new(version: Version, budget: &Budget) -> Self {
         Self {
-            slot,
+            version,
             number: 0,
             entry: 0,
             range: 0,
@@ -124,9 +190,14 @@ impl Publication {
     }
 
     /// Retain the section, its source ranges and program entries in wire order.
-    fn append(&mut self, version: &Version) -> Result<()> {
+    fn append(&mut self) -> Result<()> {
         let number = usize::from(self.number);
-        let section = version.sections.as_slice().get(number).ok_or(MISSING)?;
+        let section = self
+            .version
+            .sections
+            .as_slice()
+            .get(number)
+            .ok_or(MISSING)?;
         if self.sources.len() == number {
             if usize::from(section.header.section_number) != number {
                 return Err(MISSING);
@@ -147,7 +218,7 @@ impl Publication {
             return Ok(());
         }
         if let Some(entry) = section.programs.as_slice().get(self.entry) {
-            if version.program_count <= SMALL_PROGRAM_COUNT
+            if self.version.program_count <= SMALL_PROGRAM_COUNT
                 && self
                     .programs
                     .as_slice()
@@ -169,22 +240,17 @@ impl Publication {
     }
 }
 
-// Keep the version refusal outside the section collection loop.
-#[cold]
-#[inline(never)]
-fn version_limit() -> Error {
-    Error::Policy("MPEG-TS concurrent PAT version count")
-}
-
 /// Collects the sections of the current PAT version into a complete [`PatTable`].
+///
+/// It retains the active table and one unfinished version; a section of another version
+/// replaces the unfinished one.
 #[derive(Debug)]
 pub struct PatCollector {
     budget: Budget,
     limits: ParseLimits,
-    versions: [Option<Version>; 2],
-    active: Option<usize>,
-    input: Option<PatSection>,
-    building: Option<Build>,
+    active: Option<Version>,
+    pending: Option<Version>,
+    work: Work,
 }
 impl PatCollector {
     /// An empty collector charging its tables to `budget`.
@@ -195,34 +261,36 @@ impl PatCollector {
         Ok(Self {
             budget,
             limits,
-            versions: [None, None],
             active: None,
-            input: None,
-            building: None,
+            pending: None,
+            work: Work::Idle,
         })
     }
     /// Drops every retained version and pending section, as after a loss of continuity.
     pub fn discard(&mut self) {
-        self.versions = [None, None];
         self.active = None;
-        self.input = None;
-        self.building = None;
+        self.pending = None;
+        self.work = Work::Idle;
     }
+    /// The sections of the active table and of the unfinished or completing version.
     pub(crate) fn retained_sections(&self) -> [Option<&BudgetVec<PatSection>>; 2] {
-        self.versions
-            .each_ref()
-            .map(|version| version.as_ref().map(|version| &version.sections))
+        let completing = match &self.work {
+            Work::Checking(check) => Some(&check.version),
+            Work::Publishing(build) => Some(&build.version),
+            Work::Idle | Work::Section(_) => None,
+        };
+        [self.active.as_ref(), self.pending.as_ref().or(completing)]
+            .map(|version| version.map(|version| &version.sections))
     }
 
     pub(crate) fn active_single_section(&self) -> Option<&Bytes> {
-        let version = self.versions[self.active?].as_ref()?;
-        let [section] = version.sections.as_slice() else {
+        let [section] = self.active.as_ref()?.sections.as_slice() else {
             return None;
         };
         Some(&section.source)
     }
     pub(crate) fn has_pending(&self) -> bool {
-        self.input.is_some() || self.building.is_some()
+        !matches!(self.work, Work::Idle)
     }
     /// Queue a validated PAT section for the current version’s coverage check.
     /// An active assembly job or foreign byte pool is refused with the charged
@@ -232,7 +300,7 @@ impl PatCollector {
         reason = "return the original charged PAT and source spans without allocating on rejection"
     )]
     pub fn submit(&mut self, section: PatSection) -> std::result::Result<(), Refused<PatSection>> {
-        if self.input.is_some() || self.building.is_some() {
+        if self.has_pending() {
             return Err(Refused {
                 error: Error::Invalid("PAT collector busy"),
                 value: section,
@@ -244,7 +312,7 @@ impl PatCollector {
                 value: section,
             });
         }
-        self.input = Some(section);
+        self.work = Work::Section(section);
         Ok(())
     }
     /// Advances collection of the submitted section within `work`.
@@ -253,8 +321,7 @@ impl PatCollector {
     /// is spent, and `Done` when the section is consumed without completing a table: a non-current
     /// section, a repeat, or a section that leaves its version incomplete.
     /// Fails with `Invalid` for conflicting or missing sections of one version, `Policy` beyond the
-    /// program count or for a third concurrent version, `Cancelled` when `cancel`
-    /// is set, or when the budget refuses the table.
+    /// program count, `Cancelled` when `cancel` is set, or when the budget refuses the table.
     pub fn poll(
         &mut self,
         work: &mut WorkBudget,
@@ -264,138 +331,106 @@ impl PatCollector {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if let Some(Build::Publishing(build)) = self.building.as_mut() {
-                let version = self.versions[build.slot]
-                    .as_ref()
-                    .ok_or(Error::Internal("PAT build lost version"))?;
-                if build.number > u16::from(version.header.last_section_number) {
-                    let header = version.header;
-                    let Some(Build::Publishing(build)) = self.building.take() else {
-                        return Err(Error::Internal("PAT build missing"));
+            match std::mem::replace(&mut self.work, Work::Idle) {
+                Work::Idle => return Ok(TableStep::Done),
+                Work::Publishing(mut build) => {
+                    if build.number > u16::from(build.version.header.last_section_number) {
+                        let header = build.version.header;
+                        self.active = Some(build.version);
+                        return Ok(TableStep::Output(PatTable {
+                            header,
+                            programs: build.programs,
+                            source_sections: build.sources,
+                            source_ranges: build.ranges,
+                        }));
+                    }
+                    let appended = if work.try_charge(1) {
+                        build.append().map(|()| true)
+                    } else {
+                        Ok(false)
                     };
-                    match self.active {
-                        Some(old) if old != build.slot => self.versions[old] = None,
-                        _ => {}
+                    self.work = Work::Publishing(build);
+                    if !appended? {
+                        return Ok(TableStep::Yield);
                     }
-                    self.active = Some(build.slot);
-                    return Ok(TableStep::Output(PatTable {
-                        header,
-                        programs: build.programs,
-                        source_sections: build.sources,
-                        source_ranges: build.ranges,
-                    }));
                 }
-                if !work.try_charge(1) {
-                    return Ok(TableStep::Yield);
-                }
-                build.append(version)?;
-                continue;
-            }
-            if let Some(Build::Checking(check)) = &mut self.building {
-                let version = self.versions[check.slot]
-                    .as_ref()
-                    .ok_or(Error::Internal("PAT check lost version"))?;
-                if !check.poll(version, work, cancel)? {
-                    return Ok(TableStep::Yield);
-                }
-                self.building = Some(Build::Publishing(Publication::new(
-                    check.slot,
-                    &self.budget,
-                )));
-                continue;
-            }
-            let Some(section) = self.input.as_ref() else {
-                return Ok(TableStep::Done);
-            };
-            if !work.try_charge(1) {
-                return Ok(TableStep::Yield);
-            }
-            if !section.header.current_next {
-                self.input = None;
-                return Ok(TableStep::Done);
-            }
-            let identity = section.header;
-            let mut matching = None;
-            let mut free = None;
-            for (index, version) in self.versions.iter_mut().enumerate() {
-                match version {
-                    Some(version) => {
-                        if version.header.extension == identity.extension
-                            && version.header.version == identity.version
-                        {
-                            if version.header.last_section_number != identity.last_section_number {
-                                return Err(Error::Invalid("PAT conflicting section count"));
-                            }
-                            matching = Some((index, version));
-                            break;
-                        }
+                Work::Checking(mut check) => {
+                    let unique = check.poll(work, cancel);
+                    self.work = match unique {
+                        Ok(true) => Work::Publishing(Publication::new(check.version, &self.budget)),
+                        Ok(false) | Err(_) => Work::Checking(check),
+                    };
+                    if !unique? {
+                        return Ok(TableStep::Yield);
                     }
-                    empty => {
-                        if free.is_none() {
-                            free = Some((index, empty));
+                }
+                Work::Section(section) => {
+                    if !work.try_charge(1) {
+                        self.work = Work::Section(section);
+                        return Ok(TableStep::Yield);
+                    }
+                    match self.admit(section) {
+                        Ok(Some(completing)) => self.work = completing,
+                        Ok(None) => return Ok(TableStep::Done),
+                        Err(refused) => {
+                            self.work = Work::Section(refused.value);
+                            return Err(refused.error);
                         }
                     }
                 }
-            }
-            let (slot, version) = if let Some(matching) = matching {
-                matching
-            } else {
-                let (slot, free) = free.ok_or_else(version_limit)?;
-                let version = free.insert(Version {
-                    header: identity,
-                    sections: BudgetVec::new(&self.budget),
-                    program_count: 0,
-                });
-                (slot, version)
-            };
-            let section_index = match version
-                .sections
-                .as_slice()
-                .binary_search_by_key(&identity.section_number, |section| {
-                    section.header.section_number
-                }) {
-                Ok(index) => {
-                    if version.sections.as_slice()[index].source.as_ref() != section.source.as_ref()
-                    {
-                        return Err(Error::Invalid("PAT conflicting repeat"));
-                    }
-                    self.input = None;
-                    return Ok(TableStep::Done);
-                }
-                Err(index) => index,
-            };
-            let total = version
-                .program_count
-                .checked_add(section.programs.len())
-                .ok_or(Error::Overflow)?;
-            if total > self.limits.programs {
-                return Err(Error::Policy("MPEG-TS program count"));
-            }
-            version.sections.try_reserve_exact(1)?;
-            let section = self
-                .input
-                .take()
-                .ok_or(Error::Internal("PAT input missing"))?;
-            version
-                .sections
-                .try_push(section)
-                .map_err(|error| error.error)?;
-            version.sections.as_mut_slice()[section_index..].rotate_right(1);
-            version.program_count = total;
-            if version.sections.len() == usize::from(version.header.last_section_number) + 1 {
-                self.building = Some(if total <= SMALL_PROGRAM_COUNT {
-                    Build::Publishing(Publication::new(slot, &self.budget))
-                } else {
-                    Build::Checking(UniquePrograms {
-                        slot,
-                        number: 0,
-                        entry: 0,
-                        seen: BudgetVec::new(&self.budget),
-                    })
-                });
-            } else {
-                return Ok(TableStep::Done);
             }
         }
+    }
+
+    /// Adds `section` to its version. Returns the work that completes the version, or
+    /// `None` when the section is dropped or leaves its version unfinished.
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refused section returns to the collector for the retry"
+    )]
+    fn admit(
+        &mut self,
+        section: PatSection,
+    ) -> std::result::Result<Option<Work>, Refused<PatSection>> {
+        let identity = section.header;
+        if !identity.current_next {
+            return Ok(None);
+        }
+        if let Some(active) = &self.active
+            && active.holds(&identity)
+        {
+            // The active table is complete: its sections can only repeat.
+            return match active.place(&section) {
+                Ok(_) => Ok(None),
+                Err(error) => Err(Refused {
+                    error,
+                    value: section,
+                }),
+            };
+        }
+        // A new version supersedes the unfinished one.
+        let mut version = match self.pending.take() {
+            Some(pending) if pending.holds(&identity) => pending,
+            _ => Version {
+                header: identity,
+                sections: BudgetVec::new(&self.budget),
+                program_count: 0,
+            },
+        };
+        let inserted = version.insert(section, self.limits.programs);
+        if inserted.is_err() || !version.is_complete() {
+            self.pending = Some(version);
+            return inserted.map(|()| None);
+        }
+        Ok(Some(if version.program_count <= SMALL_PROGRAM_COUNT {
+            Work::Publishing(Publication::new(version, &self.budget))
+        } else {
+            Work::Checking(UniquePrograms {
+                version,
+                number: 0,
+                entry: 0,
+                seen: BudgetVec::new(&self.budget),
+            })
+        }))
     }
 }

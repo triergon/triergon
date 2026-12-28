@@ -1,3 +1,4 @@
+use crate::{avc, hevc};
 use triergon_core::{Error, Result, container::CodecId};
 
 /// The coding standard of a NAL unit stream, which fixes its header layout.
@@ -66,9 +67,8 @@ pub enum NalHeader {
     },
 }
 
-/// The fixed-header parser has exactly these three failures. Keep its hot
-/// internal result and retained refusal facts compact; the public API still
-/// returns the original core Error without changing priority or diagnostics.
+/// The three failures of the fixed-header parser, kept to one byte for the readers
+/// that retain a refusal. Each converts to the core error the public API returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NalHeaderError {
     Truncated,
@@ -140,22 +140,17 @@ impl NalHeader {
 
     pub(crate) const fn parameter_set_kind(self) -> Option<ParameterSetKind> {
         match self {
-            Self::Avc {
-                nal_unit_type: 7, ..
-            } => Some(ParameterSetKind::AvcSps),
-            Self::Avc {
-                nal_unit_type: 8, ..
-            } => Some(ParameterSetKind::AvcPps),
-            Self::Hevc {
-                nal_unit_type: 32, ..
-            } => Some(ParameterSetKind::HevcVps),
-            Self::Hevc {
-                nal_unit_type: 33, ..
-            } => Some(ParameterSetKind::HevcSps),
-            Self::Hevc {
-                nal_unit_type: 34, ..
-            } => Some(ParameterSetKind::HevcPps),
-            _ => None,
+            Self::Avc { nal_unit_type, .. } => match nal_unit_type {
+                avc::SPS => Some(ParameterSetKind::AvcSps),
+                avc::PPS => Some(ParameterSetKind::AvcPps),
+                _ => None,
+            },
+            Self::Hevc { nal_unit_type, .. } => match nal_unit_type {
+                hevc::VPS => Some(ParameterSetKind::HevcVps),
+                hevc::SPS => Some(ParameterSetKind::HevcSps),
+                hevc::PPS => Some(ParameterSetKind::HevcPps),
+                _ => None,
+            },
         }
     }
 }

@@ -4,7 +4,6 @@
 pub mod ffmpeg {
     /// Access-unit, layout and recovery conventions for AAC.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    #[repr(u8)]
     pub enum Policy {
         /// Uses the standard channel mappings and leaves priming to the container.
         #[default]
@@ -30,7 +29,6 @@ pub mod ffmpeg {
     pub mod extensions {
         /// How to handle damaged extension data while keeping the core audio.
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-        #[repr(u8)]
         pub enum Policy {
             /// Use the last coded envelope and fill missing differential references with zero.
             /// Disable phase rotation after an invalid PS payload, and reset the carried
@@ -51,7 +49,7 @@ pub mod ffmpeg {
         /// How to interpret the fixed channel configuration of a raw access unit.
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         pub enum Policy {
-            /// Speaker assignments in ISO/IEC 14496-3 Table 1.19.
+            /// Speaker assignments of the ISO/IEC 14496-3 channel configurations.
             #[default]
             Specification,
             /// Use the back pair in configurations 5, 6, 11 and 14. Interpret

@@ -45,7 +45,7 @@ fn assert_observed_ranges(value: &DtsInspection, logical_bits: usize) {
             width,
             observed_bits,
             prefix,
-        } = value.field(field)
+        } = value.header().field(field)
         {
             assert!(usize::from(offset) + usize::from(observed_bits) <= logical_bits);
             assert!(observed_bits <= width);
@@ -53,7 +53,7 @@ fn assert_observed_ranges(value: &DtsInspection, logical_bits: usize) {
                 assert!(prefix < (1u32 << observed_bits));
             }
             if observed_bits < width {
-                assert_eq!(value.field(field).value(), None);
+                assert_eq!(value.header().field(field).value(), None);
             }
         }
     }
@@ -75,13 +75,13 @@ fn all_fourteen_original_prefix_findings_publish_known_absence() {
         for quantum in [1, 7, 31] {
             let value = inspect(&raw, quantum);
             assert_eq!(value.source_bytes().as_ref(), raw);
-            assert_eq!(value.field(F::CrcPresent).value(), Some(0));
-            assert_eq!(value.required_header_bits(), Some(104));
-            assert!(value.issues().contains(I::TRUNCATED));
-            assert!(!value.syntax_complete());
+            assert_eq!(value.header().field(F::CrcPresent).value(), Some(0));
+            assert_eq!(value.header().required_header_bits(), Some(104));
+            assert!(value.header().issues().contains(I::TRUNCATED));
+            assert!(!value.header().syntax_complete());
             assert_observed_ranges(&value, raw.len() * 8);
-            if value.field(F::Hcrc) != FieldObservation::NotInSyntax {
-                differences.push((columns[0], quantum, value.field(F::Hcrc)));
+            if value.header().field(F::Hcrc) != FieldObservation::NotInSyntax {
+                differences.push((columns[0], quantum, value.header().field(F::Hcrc)));
             }
         }
         checked += 1;
@@ -250,8 +250,8 @@ fn packed_swapped_and_bit_prefixes_never_invent_crc_presence_or_values() {
                     let whole = valid / 8;
                     let inspected = inspect(&payload.storage_bytes().as_ref()[..whole], 1);
                     assert_observed_ranges(&inspected, whole * 8);
-                    if inspected.field(F::Hcrc) != expected_hcrc(cpf, whole * 8) {
-                        differences.push((cpf, packing, bytes, inspected.field(F::Hcrc)));
+                    if inspected.header().field(F::Hcrc) != expected_hcrc(cpf, whole * 8) {
+                        differences.push((cpf, packing, bytes, inspected.header().field(F::Hcrc)));
                     }
                     for visible in 0..=valid {
                         let partial =
@@ -259,7 +259,7 @@ fn packed_swapped_and_bit_prefixes_never_invent_crc_presence_or_values() {
                                 .unwrap();
                         assert_eq!(partial.field(F::Hcrc), expected_hcrc(cpf, visible));
                         if visible < primary.len() {
-                            assert!(partial.issues() & I::TRUNCATED != 0);
+                            assert!(partial.issues().contains(I::TRUNCATED));
                         }
                     }
                 }
@@ -290,7 +290,10 @@ fn presence_publication_obeys_work_cancel_source_bounds_and_owner_release() {
             ));
             assert_eq!(pool.used(), used);
             let value = finish(&mut job, 1);
-            assert_eq!(value.field(F::Hcrc), expected_hcrc(false, length * 8));
+            assert_eq!(
+                value.header().field(F::Hcrc),
+                expected_hcrc(false, length * 8)
+            );
             assert_observed_ranges(&value, length * 8);
         }
         assert_eq!(pool.used(), baseline);

@@ -343,7 +343,7 @@ fn the_repository_rules_load() {
     let vectors = manifest.get("vectors").and_then(Value::as_array).unwrap();
     let ogg_vectors = vectors
         .iter()
-        .filter(|v| v.get("lane").and_then(Value::as_str) == Some("reader-ogg"))
+        .filter(|v| json::string_field(v, "lane") == Some("reader-ogg"))
         .count();
     assert_eq!(ogg_vectors, OGG_CASES);
     assert_eq!(vectors.len(), READER_CASES);
@@ -351,7 +351,7 @@ fn the_repository_rules_load() {
     for seek in &seeks {
         let lane = vectors
             .iter()
-            .find(|v| v.get("name").and_then(Value::as_str) == Some(seek.input.as_str()))
+            .find(|v| json::string_field(v, "name") == Some(seek.input.as_str()))
             .and_then(|v| v.get("lane"))
             .and_then(Value::as_str);
         assert!(

@@ -181,7 +181,7 @@ pub fn audio_decoder_in(
 
 /// Why a session is not producing output right now. A starved session waits
 /// for input; an ended one has drained its decoder after an explicit end of
-/// stream; a failed one stays failed until the next load or flush.
+/// stream; a failed one stays failed until the next load or reset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
     /// No session (nothing loaded, or the stream named no codec for this lane).
@@ -190,7 +190,7 @@ pub enum SessionState {
     Running,
     /// Every queued access unit is decoded and every picture/sample delivered.
     Starved,
-    /// `end_of_stream` was called and all decoded output has been delivered.
+    /// `finish` was called and all decoded output has been delivered.
     Ended,
     /// The decoder refused an access unit with this error, and the lane fails on a refusal
     /// ([`OnRefusal::Fail`]).

@@ -51,7 +51,7 @@ impl Run {
                 });
             }
         }
-        if let Some(namespace) = vector.get("namespace").and_then(Value::as_str) {
+        if let Some(namespace) = crate::json::string_field(vector, "namespace") {
             if argv.len() != 9 || namespace != "atsc" {
                 return Err("ATSC play needs explicit audio and video track indices"
                     .to_owned()
@@ -85,10 +85,9 @@ impl Subtitles {
             return Ok(None);
         };
         let fixture = root.join(spec.text("path")?);
-        let source =
-            std::fs::read(&fixture).map_err(|error| format!("{}: {error}", fixture.display()))?;
+        let source = crate::files::read(&fixture)?;
         let hash = sha256::hex(&source);
-        if spec.get("sha256").and_then(Value::as_str) != Some(hash.as_str()) {
+        if crate::json::string_field(spec, "sha256") != Some(hash.as_str()) {
             return Err(format!(
                 "play ASS script hash differs for {}",
                 fixture.display()
@@ -123,7 +122,7 @@ impl Subtitles {
             .flatten()
             .copied()
             .collect();
-        std::fs::write(&script, data).map_err(|error| format!("{}: {error}", script.display()))?;
+        crate::files::write(&script, data)?;
         Ok(Some(Self { script, times }))
     }
 
@@ -453,7 +452,7 @@ pub(super) fn grade(grade: &Grade, path: &Path, tmp: &Path, vector: &Value) -> R
         .transpose()?;
     let [ov, oa, op] = &ours.paths;
     let [rv, ra, rp] = &reference.paths;
-    let prefix = if vector.get("lane").and_then(Value::as_str) == Some("play-mkv") {
+    let prefix = if crate::json::string_field(vector, "lane") == Some("play-mkv") {
         let selected_audio = vector
             .get("tracks")
             .and_then(Value::as_array)

@@ -213,7 +213,8 @@ enum Framed {
 impl NalReader {
     /// A reader at offset zero of `source`. Its input windows and NAL units are charged
     /// to `pool`. Fails with [`Error::Invalid`] when a limit other than
-    /// `maximum_padding_bytes` is zero.
+    /// `maximum_padding_bytes` is zero, and [`Error::Overflow`] when
+    /// `maximum_padding_bytes` is within 3 of `usize::MAX`.
     pub fn new(
         pool: &Budget,
         codec: Codec,

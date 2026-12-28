@@ -62,8 +62,8 @@ impl FlacStreamInfo {
         if info.bits_per_sample < 4 {
             return Err(Error::Invalid("FLAC bits per sample"));
         }
-        // RFC 9639 wants both block sizes at least 16, except in a final block; FFmpeg
-        // accepts smaller ones too, so only an inverted pair is refused.
+        // RFC 9639 wants both block sizes at least 16, except in a final block. Smaller
+        // ones do not stop a decoder, so only an inverted pair is refused.
         if info.min_block_size > info.max_block_size {
             return Err(Error::Invalid("FLAC block size range"));
         }
@@ -255,14 +255,6 @@ pub struct FlacFrameHeader {
 }
 
 impl FlacFrameHeader {
-    #[cfg(test)]
-    fn first_sample(&self, max_block_size: u16) -> Option<u64> {
-        match self.blocking {
-            FlacBlocking::Variable => Some(self.number),
-            FlacBlocking::Fixed => self.number.checked_mul(u64::from(max_block_size)),
-        }
-    }
-
     /// Parses the header at the start of `bytes`. `Err(Truncated)` asks for more bytes;
     /// any other error means no valid header starts here.
     pub fn parse(bytes: &[u8]) -> Result<FlacFrameHeader> {
@@ -468,7 +460,8 @@ mod tests {
         header.push(Crc8::of(&header));
         let parsed = FlacFrameHeader::parse(&header).unwrap();
         assert_eq!((parsed.number, parsed.block_size), (128, 257));
-        assert_eq!(parsed.first_sample(4096), Some(128));
+        // The number of a variable-size block is its first sample.
+        assert_eq!(parsed.blocking, FlacBlocking::Variable);
         assert!(matches!(
             FlacFrameHeader::parse(&header[..5]),
             Err(Error::Truncated)

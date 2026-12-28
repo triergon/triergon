@@ -4,7 +4,7 @@
 use crate::retryable;
 use crate::{
     BuildStep,
-    av1::{Av1Obu, Av1ObuFraming, Av1ObuLimits, Av1ObuReader},
+    av1::{Av1Obu, Av1ObuFraming, Av1ObuLimits, Av1ObuReader, obu::SEQUENCE_HEADER},
     record_input,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,18 +12,28 @@ use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputRequest, Result, SourceId, Step, WorkBudget,
 };
 
-/// Bits: 1 marker missing, 2 nonzero upper reserved bits, 4 nonzero absent-delay
-/// reserved bits. An empty set says nothing of the Sequence Header or the samples.
+/// Which fixed fields of an `av1C` record break the specification. An empty set says nothing of the Sequence Header or the samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Av1ConfigSyntaxIssues(u8);
 
 impl Av1ConfigSyntaxIssues {
-    /// The issue bits listed on the type; 0 when the fixed fields have none.
+    /// `marker` is 0.
+    pub const MARKER: Self = Self(1);
+    /// The three reserved bits of the fourth byte are not zero.
+    pub const RESERVED: Self = Self(2);
+    /// The four bits that take the place of an absent delay are not zero.
+    pub const ABSENT_DELAY: Self = Self(4);
+    /// The set as bits, one for each constant.
     pub const fn bits(self) -> u8 {
         self.0
     }
-    pub(super) const fn is_empty(self) -> bool {
+    /// Whether no issue was found.
+    pub const fn is_empty(self) -> bool {
         self.0 == 0
+    }
+    /// Whether every issue of `issues` is in the set.
+    pub const fn contains(self, issues: Self) -> bool {
+        self.0 & issues.0 == issues.0
     }
 }
 
@@ -342,7 +352,8 @@ impl Av1ConfigParser {
                         return Ok(BuildStep::Yield);
                     }
                     if let Some(obu) = pending.take() {
-                        if obu.facts().header.obu_type() == 1 && !read.obus.is_empty() {
+                        if obu.facts().header.obu_type() == SEQUENCE_HEADER && !read.obus.is_empty()
+                        {
                             return Err(Error::Invalid(
                                 "av1C Sequence Header OBU must occur only once and first",
                             ));

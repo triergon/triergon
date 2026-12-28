@@ -123,8 +123,7 @@ impl MeasurementInputs {
     }
 
     fn create_output(&self) -> Result<(), String> {
-        std::fs::create_dir_all(&self.out)
-            .map_err(|error| format!("{}: {error}", self.out.display()))
+        crate::files::make_directory(&self.out)
     }
 
     fn build_admission(&self) -> (Vec<&Path>, Vec<String>) {
@@ -211,12 +210,8 @@ impl Gate<'_> {
         let input = self.inputs;
         let list = json::read(&input.workloads)?;
         let mut inputs = vec![input.workloads.clone()];
-        for workload in list
-            .get("workloads")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
-            if let Some(path) = workload.get("path").and_then(Value::as_str) {
+        for workload in json::items(&list, "workloads") {
+            if let Some(path) = json::string_field(workload, "path") {
                 inputs.push(input.root.join(path));
             }
         }
@@ -324,12 +319,12 @@ pub fn open_workloads<'a>(list: &'a Value, target: &str) -> Result<Vec<&'a str>,
     let ids: Vec<&str> = array(list, "workloads")
         .unwrap_or_default()
         .iter()
-        .filter_map(|workload| workload.get("id").and_then(Value::as_str))
+        .filter_map(|workload| json::string_field(workload, "id"))
         .collect();
     let mut listed = Vec::new();
     let mut open = Vec::new();
     for entry in array(list, "open_workloads").unwrap_or_default() {
-        let text = |key| entry.get(key).and_then(Value::as_str);
+        let text = |key| json::string_field(entry, key);
         let (Some(id), Some(cause)) = (text("id"), text("cause")) else {
             return Err("an open workload needs an id and a cause".into());
         };

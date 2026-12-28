@@ -48,6 +48,22 @@ fn a_version_two_channel_count_is_checked_before_its_frame_size_is_formed() {
 }
 
 #[test]
+fn a_version_two_entry_without_channels_is_refused() {
+    let mut raw =
+        include_bytes!("../../../harness/features/quicktime-pcm-samples/variants/sound-v2.mov")
+            .to_vec();
+    let entry = raw.windows(4).position(|kind| kind == b"lpcm").unwrap() + 4;
+    // No channels and an empty packet agree with each other.
+    raw[entry + 40..entry + 44].copy_from_slice(&0_u32.to_be_bytes());
+    raw[entry + 56..entry + 60].copy_from_slice(&0_u32.to_be_bytes());
+    let parsed = Parsed::new(&raw);
+    assert_eq!(
+        PcmStream::new(&parsed.header, &parsed.table, Some(*b"qt  ")).unwrap_err(),
+        Error::Invalid("QuickTime version-2 sound description")
+    );
+}
+
+#[test]
 fn a_packet_past_the_address_space_is_over_the_packet_limit() {
     let mut raw =
         include_bytes!("../../../harness/features/quicktime-pcm-samples/variants/sound-v2.mov")

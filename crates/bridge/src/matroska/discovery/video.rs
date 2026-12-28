@@ -1,6 +1,7 @@
 //! Packet-clock readiness for startup with one active AVC or HEVC chain.
 use super::super::video_clock::{avc_chain, picture_nal};
 use super::Observed;
+use crate::matroska::hevc_startup as hevc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_framing::{
@@ -14,7 +15,6 @@ use triergon_framing::{
 };
 use triergon_matroska::{Track, TypedPacket as Packet};
 use triergon_playback::Output;
-use triergon_raw_video::hevc_startup as hevc;
 
 #[derive(Clone, Copy, Debug)]
 enum TrackProbe {

@@ -112,6 +112,8 @@ impl Clip {
         };
         let mut parts = ClipParts::default();
         for span in spans.iter().filter(|s| !s.is_empty()) {
+            // A visible part lies in the frame or the content area, so its
+            // position fits 32 bits.
             let part = |x0: i64, x1: i64, colour| ClipPart {
                 position: Vector::new((dst_x + x0) as i32, (dst_y + span.y0) as i32),
                 source_x: x0 as usize,

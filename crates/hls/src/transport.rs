@@ -1,8 +1,8 @@
 //! Source requests and event publication for the two TS188 feed modes.
+use crate::feed::{Feed, FeedEvent, FeedSignal};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{Error, InputRequest, Result, WorkBudget};
-use triergon_playback::pes_feed::{Feed, FeedEvent, FeedSignal};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TransportStep {
@@ -19,18 +19,24 @@ pub(super) struct Transport<S: Source, const PROGRESSIVE: bool> {
     pub(super) request: Option<InputRequest>,
     pub(super) pending: Option<FeedEvent>,
     events: u64,
-    pub(super) maximum_events: u64,
+    maximum_events: u64,
 }
 
 impl<S: Source, const PROGRESSIVE: bool> Transport<S, PROGRESSIVE> {
-    pub(super) fn new(engine: Feed<PROGRESSIVE>, source: SourceOwner<S>) -> Self {
+    /// `maximum_events` bounds a segment's source events; a progressive
+    /// transport does not count them.
+    pub(super) fn new(
+        engine: Feed<PROGRESSIVE>,
+        source: SourceOwner<S>,
+        maximum_events: u64,
+    ) -> Self {
         Self {
             engine,
             source,
             request: None,
             pending: None,
             events: 0,
-            maximum_events: if PROGRESSIVE { 0 } else { 10_000_000 },
+            maximum_events,
         }
     }
 

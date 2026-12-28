@@ -4,7 +4,7 @@
 
 use crate::cff;
 use crate::cmap::{Cmap, Subtable};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_font::{ControlBox, Font, GlyphId, OutlineFormat, Variant, VariationSequences};
 
@@ -137,12 +137,15 @@ pub struct OtMetrics<'a> {
     em: EmScale,
     /// A CFF or CFF2 face's charstring tables, read once.
     cff: Option<cff::Face<'a>>,
+    /// The caller's budget for the glyphs whose extents are read.
+    work: RefCell<&'a mut WorkBudget>,
 }
 
 impl<'a> OtMetrics<'a> {
-    /// The font functions of `font` at `scale`. Each glyph they read is bounded
-    /// by the font's [`Limits`](triergon_font::Limits).
-    pub fn new(font: &'a Font, scale: Scale) -> Self {
+    /// The font functions of `font` at `scale`, with `work` bounding the
+    /// charstrings they run: a shaping call asks for a glyph's extents each
+    /// time it places the glyph.
+    pub fn new(font: &'a Font, scale: Scale, work: &'a mut WorkBudget) -> Self {
         let cmap = font.table(*b"cmap").and_then(Cmap::new);
         Self {
             font,
@@ -153,6 +156,7 @@ impl<'a> OtMetrics<'a> {
             scale,
             em: EmScale::new(scale, font.units_per_em()),
             cff: cff::Face::new(font),
+            work: RefCell::new(work),
         }
     }
 
@@ -161,15 +165,14 @@ impl<'a> OtMetrics<'a> {
     /// CFF and CFF2 the box HarfBuzz's own charstring reading gives
     /// ([`cff::Face::extents`]).
     fn unscaled_extents(&self, glyph: GlyphId) -> Result<Option<[i32; 4]>> {
-        // HarfBuzz's own functions have no budget beyond the face's limits.
-        let mut work = WorkBudget::new(self.font.limits().work);
+        let work = &mut self.work.borrow_mut();
         if self.font.outline_format() != OutlineFormat::TrueType {
             return self
                 .cff
                 .as_ref()
-                .map_or(Ok(None), |face| face.extents(glyph, &mut work));
+                .map_or(Ok(None), |face| face.extents(glyph, work));
         }
-        let control = self.font.control_box(glyph, &mut work).map(Some);
+        let control = self.font.control_box(glyph, work).map(Some);
         let Some(control) = unless_unloadable(control, None)? else {
             return Ok(None);
         };

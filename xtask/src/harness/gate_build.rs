@@ -17,7 +17,7 @@ use crate::{sha256, toml};
 /// The compiler release `rust-toolchain.toml` pins.
 pub fn pinned_release(root: &Path) -> Result<String, String> {
     let path = root.join("rust-toolchain.toml");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = crate::files::read_text(&path)?;
     let parsed = toml::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     parsed
         .get("toolchain")
@@ -371,11 +371,7 @@ pub fn current(root: &Path) -> Result<Vec<(String, Value)>, String> {
 /// record that does not say counts as not the gate build.
 pub fn refusals(identity: &Value, pinned: &str) -> Vec<String> {
     let mut reasons = Vec::new();
-    match identity
-        .get("rustc")
-        .and_then(Value::as_str)
-        .and_then(release)
-    {
+    match json::string_field(identity, "rustc").and_then(release) {
         Some(found) if found == pinned => {}
         Some(found) => reasons.push(format!("rustc {found}, not the pinned {pinned}")),
         None => reasons.push("records no compiler".to_owned()),
@@ -399,7 +395,7 @@ pub fn refusals(identity: &Value, pinned: &str) -> Vec<String> {
         }
         None => reasons.push("records no Cargo configuration".to_owned()),
     }
-    match identity.get("link_policy").and_then(Value::as_str) {
+    match json::string_field(identity, "link_policy") {
         Some(LINK_POLICY) => {}
         Some(found) => reasons.push(format!("link policy {found}, not {LINK_POLICY}")),
         None => reasons.push("records no link policy".to_owned()),
@@ -421,16 +417,13 @@ fn toolchain_refusal(name: &str, record: &Value, pinned: &str) -> Option<String>
         return Some(format!("{name} is no measurement worker"));
     };
     let expected = spec.toolchain(pinned);
-    let Some(toolchain) = record.get("toolchain").and_then(Value::as_str) else {
+    let Some(toolchain) = json::string_field(record, "toolchain") else {
         return Some(format!("{name} records no toolchain"));
     };
     if toolchain != expected {
         return Some(format!("{name} built by {toolchain}, not {expected}"));
     }
-    let found = record
-        .get("rustc")
-        .and_then(Value::as_str)
-        .and_then(release);
+    let found = json::string_field(record, "rustc").and_then(release);
     let matches = |release: &str| {
         if spec.nightly {
             release.ends_with("-nightly")
@@ -456,9 +449,7 @@ pub fn identity_refusals(root: &Path, identity: &Value, pinned: &str) -> Vec<Str
 
 /// One line naming the build a record describes.
 pub fn name(identity: &Value) -> String {
-    let compiler = identity
-        .get("rustc")
-        .and_then(Value::as_str)
+    let compiler = json::string_field(identity, "rustc")
         .and_then(release)
         .unwrap_or("unknown");
     let mut overrides: Vec<String> = Vec::new();
@@ -484,7 +475,7 @@ pub fn name(identity: &Value) -> String {
         let other: Vec<String> = candidates
             .iter()
             .filter_map(|(name, record)| {
-                let toolchain = record.get("toolchain").and_then(Value::as_str)?;
+                let toolchain = json::string_field(record, "toolchain")?;
                 (Some(toolchain) != release(identity.get("rustc")?.as_str()?))
                     .then(|| format!("{name} by {toolchain}"))
             })
@@ -535,7 +526,7 @@ fn admission(record: &Value, pinned: &str, comparison_build: bool) -> Result<(),
 fn bound(records: Option<&Value>, sha: &str) -> bool {
     matches!(records, Some(Value::Object(records)) if records
         .iter()
-        .any(|(_, record)| record.get("sha256").and_then(Value::as_str) == Some(sha)))
+        .any(|(_, record)| json::string_field(record, "sha256") == Some(sha)))
 }
 
 /// Why a timed pair given by path cannot produce a gate result: the candidate must be

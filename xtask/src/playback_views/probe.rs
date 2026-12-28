@@ -12,7 +12,7 @@ pub(crate) fn generate(paths: &Paths) -> Result<String, String> {
     let ts = read(TS)?;
     let mov = read(MOV)?;
     let out = paths.out.join(INPUTS);
-    fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
+    crate::files::make_directory(&out)?;
     let write = |name: &str, bytes: &[u8]| crate::files::write_if_changed(&out.join(name), bytes);
     if ts.len() < 376 || mov.len() < 8 {
         return Err("probe source fixture is too short".into());

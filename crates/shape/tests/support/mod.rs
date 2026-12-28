@@ -3,7 +3,7 @@
 
 #![allow(dead_code, reason = "each test binary uses a part")]
 
-use triergon_core::{Budget, Bytes};
+use triergon_core::{Budget, Bytes, WorkBudget};
 use triergon_font::{Font, Limits};
 use triergon_shape::{
     Buffer, Direction, Face, Feature, Language, OtMetrics, Plan, Scale, Script, Tag, bidi, shape,
@@ -386,7 +386,8 @@ pub fn shape_latin_within(
     let font = Font::new(bytes, 0, &budget, Limits::default()).expect("font");
     let face = Face::new(&font);
     let scale = Scale::units(font.units_per_em());
-    let metrics = OtMetrics::new(&font, scale);
+    let mut work = WorkBudget::new(1 << 20);
+    let metrics = OtMetrics::new(&font, scale, &mut work);
     let language = Language::new("en");
     let plan = Plan::new(
         &face,
@@ -479,7 +480,9 @@ pub fn shape_replaced(
     let bytes = Bytes::copy_from_slice(&budget, &font_with(vec![table])).expect("bytes");
     let font = Font::new(bytes, 0, &budget, Limits::default()).expect("font");
     let face = Face::new(&font);
-    let metrics = OtMetrics::new(&font, scale.unwrap_or(Scale::units(font.units_per_em())));
+    let scale = scale.unwrap_or(Scale::units(font.units_per_em()));
+    let mut work = WorkBudget::new(1 << 20);
+    let metrics = OtMetrics::new(&font, scale, &mut work);
     let language = Language::new("en");
     let plan = Plan::new(
         &face,
@@ -514,7 +517,8 @@ pub fn exercise(data: &[u8]) -> usize {
     };
     let face = Face::new(&font);
     let scale = Scale::units(font.units_per_em());
-    let metrics = OtMetrics::new(&font, scale);
+    let mut work = WorkBudget::new(1 << 24);
+    let metrics = OtMetrics::new(&font, scale, &mut work);
     let features = [Feature {
         tag: Tag::new(b"salt"),
         value: 1,

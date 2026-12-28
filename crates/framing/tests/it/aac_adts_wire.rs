@@ -386,6 +386,31 @@ fn tiny_complete_frames_cannot_retain_a_maximum_sized_output_allocation() {
 }
 
 #[test]
+fn a_borrowed_payload_makes_the_frame_an_owned_one_makes() {
+    let pool = Budget::new(65536).unwrap();
+    let payload = [0x21, 0x10, 0x05];
+    let owned = Bytes::copy_from_slice(&pool, &payload).unwrap();
+    let expected = write(&pool, owned, params(), 1).unwrap();
+    let before = pool.used();
+    let mut w = AacAdtsWriter::from_slice(&pool, source(), &payload, params(), 8191).unwrap();
+    assert_eq!(pool.used(), before);
+    let BuildStep::Ready(output) = w
+        .step(&mut WorkBudget::new(1000), &AtomicBool::new(false))
+        .unwrap()
+    else {
+        panic!("the frame takes twelve units")
+    };
+    assert_eq!(output.bytes().as_ref(), expected.bytes().as_ref());
+    assert!(matches!(
+        AacAdtsWriter::from_slice(&pool, source(), &payload, params(), 9),
+        Err(Error::Limit {
+            requested: 10,
+            maximum: 9
+        })
+    ));
+}
+
+#[test]
 fn reserve_and_freeze_retry_preserve_real_copied_output_and_zero_work() {
     let pool = Budget::new(2000).unwrap();
     let raw = Bytes::copy_from_slice(&pool, &[0xa5; 64]).unwrap();

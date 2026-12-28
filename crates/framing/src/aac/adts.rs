@@ -570,31 +570,29 @@ impl AacAdtsOutput {
 }
 
 /// Wraps one raw AAC access unit in an ADTS frame: a seven-byte header, then a copy
-/// of the payload, in a pool allocation of its own.
+/// of the payload, in a pool allocation of its own. The payload is a `Bytes` the writer
+/// keeps, or a slice it borrows ([`from_slice`](Self::from_slice)).
 #[derive(Debug)]
-pub struct AacAdtsWriter {
+pub struct AacAdtsWriter<P = Bytes> {
     source: AacSource,
     header: [u8; 7],
     total: usize,
-    state: WriteState,
+    state: WriteState<P>,
 }
 
 #[derive(Debug)]
-enum WriteState {
+enum WriteState<P> {
     Writing {
         output: BudgetVec<u8>,
-        phase: WritePhase,
+        phase: WritePhase<P>,
     },
     Complete,
     Failed(Error),
 }
 
 #[derive(Debug)]
-enum WritePhase {
-    Payload {
-        input: Bytes,
-        progress: CopyProgress,
-    },
+enum WritePhase<P> {
+    Payload { input: P, progress: CopyProgress },
     Freeze,
 }
 
@@ -604,7 +602,7 @@ enum CopyProgress {
     Copy,
 }
 
-impl AacAdtsWriter {
+impl AacAdtsWriter<Bytes> {
     /// A writer for `payload`, the access unit that starts at `source`, with a
     /// header of `params`.
     ///
@@ -623,11 +621,46 @@ impl AacAdtsWriter {
         if !payload.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
+        let retained = payload.retained_storage_bytes();
+        Self::create(
+            pool,
+            source,
+            payload,
+            retained,
+            params,
+            maximum_output_bytes,
+        )
+    }
+}
+impl<'a> AacAdtsWriter<&'a [u8]> {
+    /// A writer for a `payload` the caller owns, which is not charged to `pool`. Fails as
+    /// [`new`](AacAdtsWriter::new) does, except that no pool owns the payload.
+    pub fn from_slice(
+        pool: &Budget,
+        source: AacSource,
+        payload: &'a [u8],
+        params: AacAdtsParameters,
+        maximum_output_bytes: usize,
+    ) -> Result<Self> {
+        Self::create(pool, source, payload, 0, params, maximum_output_bytes)
+    }
+}
+impl<P: AsRef<[u8]>> AacAdtsWriter<P> {
+    /// `retained` is what the pool holds for `payload` while it is copied.
+    fn create(
+        pool: &Budget,
+        source: AacSource,
+        payload: P,
+        retained: usize,
+        params: AacAdtsParameters,
+        maximum_output_bytes: usize,
+    ) -> Result<Self> {
+        let length = payload.as_ref().len();
         source
             .offset
-            .checked_add(u64::try_from(payload.len()).map_err(|_| Error::Overflow)?)
+            .checked_add(u64::try_from(length).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
-        let total = payload.len().checked_add(7).ok_or(Error::Overflow)?;
+        let total = length.checked_add(7).ok_or(Error::Overflow)?;
         if total > maximum_output_bytes {
             return Err(Error::Limit {
                 requested: total,
@@ -636,7 +669,7 @@ impl AacAdtsWriter {
         }
         let header = params.header(total)?;
         let minimum = Budget::control_storage_bytes()
-            .checked_add(payload.retained_storage_bytes())
+            .checked_add(retained)
             .and_then(|n| n.checked_add(total))
             .ok_or(Error::Overflow)?;
         if minimum > pool.limit() {
@@ -723,7 +756,7 @@ impl AacAdtsWriter {
                     &self.header[copied..copied + count]
                 } else {
                     let start = copied - 7;
-                    &input[start..start + count]
+                    &input.as_ref()[start..start + count]
                 };
                 output.try_extend_from_slice(bytes)?;
             }

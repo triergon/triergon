@@ -200,8 +200,6 @@ pub struct FrameHeader {
     pub stream_type: StreamType,
     /// E-AC-3 substream identification (0..=7); 0 for AC-3.
     pub substream_id: u8,
-    /// AC-3 only: frmsizecod.
-    pub frmsizecod: u8,
 }
 
 impl FrameHeader {
@@ -215,7 +213,7 @@ impl FrameHeader {
     }
 }
 
-/// Parse the header of the syncframe at the start of `data` (at least 8 bytes needed).
+/// Parses the header of the syncframe at the start of `data` (at least 8 bytes needed).
 pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
     syncframe_header(data).map(|(header, _)| header)
 }
@@ -257,7 +255,6 @@ pub(crate) fn syncframe_header(data: &[u8]) -> Result<(FrameHeader, BsiPrefix), 
                 lfeon,
                 stream_type: StreamType::Independent,
                 substream_id: 0,
-                frmsizecod,
             },
             BsiPrefix::Ac3(prefix),
         ));
@@ -297,13 +294,12 @@ pub(crate) fn syncframe_header(data: &[u8]) -> Result<(FrameHeader, BsiPrefix), 
             lfeon,
             stream_type,
             substream_id,
-            frmsizecod: 0,
         },
         BsiPrefix::Eac3(None),
     ))
 }
 
-/// Split the leading access unit off `data`: one AC-3 syncframe, or one E-AC-3
+/// Splits the leading access unit off `data`: one AC-3 syncframe, or one E-AC-3
 /// independent syncframe together with all following dependent/other-program syncframes
 /// up to the next independent substream 0.
 /// Returns the AU length in bytes (may exceed `data.len()` for a truncated final frame).

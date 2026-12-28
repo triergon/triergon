@@ -108,7 +108,7 @@ fn dct32(x: &[f32; 32], lee: &LeeFactors) -> [f32; 32] {
     v
 }
 
-/// Split every block of `N = 2H` values into its sums (first half) and scaled
+/// Splits every block of `N = 2H` values into its sums (first half) and scaled
 /// differences (second half).
 #[inline(always)]
 fn split<const N: usize, const H: usize>(v: &mut [f32; 32], factors: &[f32; H]) {
@@ -240,7 +240,7 @@ fn window_group<const BASE: usize>(ages: &[[Folded; 2]], taps: &[Taps; 16], pcm:
     }
 }
 
-/// Add one age's products to the sums of a lane group: lane `l` of `low` reads
+/// Adds one age's products to the sums of a lane group: lane `l` of `low` reads
 /// `values[base + l]`, of `high` `values[base + l + 1]`.
 #[inline(always)]
 fn accumulate<const BASE: usize>(sums: &mut Taps, taps: &Taps, values: &[f32; 17]) {

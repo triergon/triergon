@@ -16,6 +16,7 @@ mod error;
 mod header;
 mod imdct;
 mod noise;
+mod program;
 mod quant;
 mod spec_tables;
 mod substream;
@@ -37,8 +38,9 @@ pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, CrcPolicy, Error, Sp
 use compat::ffmpeg::Policy;
 use downmix::downmix_info;
 use header::AudioCodingMode;
-use header::{BsiPrefix, SyncframeCrc, check_crc, peek_eac3_prefix, syncframe_header};
-use substream::{BlockFailure, BlockSink, LFE, NCH, PlaneMap, Substream};
+use header::{BsiPrefix, SyncframeCrc, check_crc};
+use program::{Program, ProgramLayout};
+use substream::{BlockFailure, BlockSink, PlaneMap, Substream, UnitContext};
 use triergon_codec::SampleFormat;
 use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
 
@@ -48,9 +50,6 @@ pub const MAX_CHANNELS: usize = 16;
 pub(crate) const PAD: usize = 16;
 /// Largest syncframe: 2048 16-bit words (E-AC-3 frmsiz) / 1920 words (AC-3 32 kHz 640 kbps).
 const MAX_FRAME_BYTES: usize = 4096;
-/// Most syncframes the search for program 0's dependent substreams reads.
-const MAX_FRAMES_PER_AU: usize = 64;
-
 /// Decoder configuration. The default follows A/52 and reports failed CRCs.
 #[derive(Clone, Copy, Debug)]
 pub struct DecoderOptions {
@@ -125,38 +124,6 @@ pub struct FrameInfo {
     pub downmix_codes: DownmixCodes,
     /// Linear stereo downmix gains for programs with more than two channels.
     pub downmix: Option<DownmixInfo>,
-}
-
-/// One syncframe of the program an access unit decodes.
-#[derive(Clone, Copy)]
-struct SyncframeRef {
-    offset: usize,
-    header: FrameHeader,
-    prefix: BsiPrefix,
-}
-
-/// Independent substream 0 and the dependent substreams that extend it: at most one
-/// per substream id.
-const MAX_PROGRAM_FRAMES: usize = 9;
-
-/// The syncframes of program 0 in one access unit.
-struct Program {
-    frames: [SyncframeRef; MAX_PROGRAM_FRAMES],
-    len: usize,
-    /// Sample rate reported for the access unit (see [`Decoder::program`]).
-    sample_rate: u32,
-}
-
-impl Program {
-    fn frames(&self) -> &[SyncframeRef] {
-        &self.frames[..self.len]
-    }
-}
-
-/// Channel layout of a program and the plane each substream's coded channels write.
-struct ProgramLayout {
-    layout: ChannelLayout,
-    maps: [PlaneMap; MAX_PROGRAM_FRAMES],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,7 +223,7 @@ impl Decoder {
         self.with_options(opts)
     }
 
-    /// Drop overlap/delay history and restart the compatible noise stream.
+    /// Drops overlap/delay history and restarts the compatible noise stream.
     pub fn reset(&mut self) {
         self.rng.reset_compatible();
         self.indep.reset();
@@ -286,7 +253,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// Record the bit positions of every following access unit (off by default).
+    /// Records the bit positions of every following access unit (off by default).
     #[cfg(feature = "reference-trace")]
     pub fn set_trace(&mut self, on: bool) {
         self.trace.enabled = on;
@@ -318,10 +285,10 @@ impl Decoder {
         au: &[u8],
         out: &mut AudioFrame,
     ) -> Result<FrameInfo, DecodeError> {
-        let mut program = self.program(au)?;
-        let first = program.frames[0].header;
-        let ProgramLayout { layout, maps } =
-            program_layout(au, &mut program.frames[..program.len])?;
+        let mut program = Program::read(au, self.opts.compat)?;
+        let ProgramLayout { layout, maps } = program.layout(au)?;
+        let lead = program.frames()[0];
+        let first = lead.header;
         let dual_mono = first.audio_coding_mode() == AudioCodingMode::DualMono;
         let rate = program.sample_rate;
         let samples = first.samples();
@@ -333,7 +300,7 @@ impl Decoder {
             };
             // The CRC words of a frame cut short are missing, so under `Reject` the frame
             // is refused as unverifiable rather than concealed.
-            let BsiPrefix::Ac3(prefix) = program.frames[0].prefix else {
+            let BsiPrefix::Ac3(prefix) = lead.prefix else {
                 return Err(truncated);
             };
             if self.opts.crc == CrcPolicy::Reject {
@@ -412,12 +379,14 @@ impl Decoder {
                 &self.buf[..fb.len() + PAD],
                 &h,
                 f.prefix,
-                &mut self.imdct,
-                &mut self.rng,
-                self.opts,
                 &mut sink,
-                &mut self.trace,
-                &mut self.mixed_transform_pending,
+                UnitContext {
+                    imdct: &mut self.imdct,
+                    rng: &mut self.rng,
+                    options: self.opts,
+                    trace: &mut self.trace,
+                    mixed_transform_pending: &mut self.mixed_transform_pending,
+                },
             );
             if let Some(t) = self.trace.frames.get_mut(ntrace) {
                 t.offset = f.offset;
@@ -473,68 +442,6 @@ impl Decoder {
         self.last_layout = Some(BlockLayout { layout, dual_mono });
     }
 
-    /// The syncframes of program 0 that `au` starts with: independent substream 0 and
-    /// the dependent substreams that follow it, up to the next independent substream.
-    fn program(&self, au: &[u8]) -> Result<Program, DecodeError> {
-        let (first, prefix) = syncframe_header(au)?;
-        if first.syntax == Syntax::Ac3 && first.bsid > 8 && self.opts.compat != Policy::Reference {
-            return Err(DecodeError::Unsupported(Feature::BitstreamId(first.bsid)));
-        }
-        if first.stream_type == StreamType::Dependent || first.substream_id != 0 {
-            return Err(DecodeError::MissingIndependentSubstream);
-        }
-        let mut program = Program {
-            frames: [SyncframeRef {
-                offset: 0,
-                header: first,
-                prefix,
-            }; MAX_PROGRAM_FRAMES],
-            len: 1,
-            sample_rate: first.sample_rate,
-        };
-        let mut off = first.frame_bytes;
-        let mut seen = 1;
-        while off < au.len() && seen < MAX_FRAMES_PER_AU && program.len < MAX_PROGRAM_FRAMES {
-            seen += 1;
-            let Ok(h) = parse_header(&au[off..]) else {
-                break;
-            };
-            if h.syntax == Syntax::Ac3 || h.stream_type != StreamType::Dependent {
-                break;
-            }
-            if h.num_blocks != first.num_blocks || h.sample_rate != first.sample_rate {
-                if self.opts.compat != Policy::Reference {
-                    return Err(DecodeError::Invalid(
-                        "dependent substream block count/rate mismatch",
-                    ));
-                }
-                // The reference policy drops a mismatched dependent and uses its rate
-                // for the remaining independent substream only at bsid 9 or 10.
-                if first.syntax == Syntax::Ac3 && first.bsid > 8 {
-                    program.sample_rate = h.sample_rate;
-                }
-            } else {
-                program.frames[program.len] = SyncframeRef {
-                    offset: off,
-                    header: h,
-                    prefix: BsiPrefix::Eac3(None),
-                };
-                program.len += 1;
-            }
-            off += h.frame_bytes;
-        }
-        // Under the reference policy a reduced-rate E-AC-3 substream refuses the unit.
-        if self.opts.compat == Policy::Reference
-            && program
-                .frames()
-                .iter()
-                .any(|f| f.header.syntax == Syntax::Eac3 && f.header.fscod == 3)
-        {
-            return Err(DecodeError::Unsupported(Feature::Eac3ReducedSampleRate));
-        }
-        Ok(program)
-    }
-
     /// AC-3 frame cut short: six repeats of the last decoded block, or silence when the
     /// layout changed.
     fn conceal_truncated(
@@ -551,10 +458,15 @@ impl Decoder {
         self.prepare_output(out, &layout, rate, samples)?;
         let same = self.last_layout == Some(BlockLayout { layout, dual_mono });
         let last = same.then_some(&*self.last_block);
+        let downmix_codes = if same {
+            self.indep.downmix
+        } else {
+            DownmixCodes::default()
+        };
         repeat_blocks(out, 0..layout.channels(), 0..first.num_blocks, last);
         let mut info = FrameInfo {
             dialnorm,
-            downmix_codes: self.indep.downmix,
+            downmix_codes,
             // The header of the truncated frame is not decoded; repeat the last info.
             downmix: if same {
                 self.last_downmix
@@ -563,7 +475,7 @@ impl Decoder {
                     self.opts.compat,
                     false,
                     first.audio_coding_mode(),
-                    &DownmixCodes::default(),
+                    &downmix_codes,
                 )
             },
             ..FrameInfo::new(first, layout, rate)
@@ -606,113 +518,6 @@ impl FrameInfo {
             downmix: None,
         }
     }
-}
-
-/// Speakers of the E-AC-3 custom channel map bits 0..=14 (Annex E Table E2.5), most
-/// significant bit first; bit 15 is the LFE.
-const CHANMAP_SPEAKERS: [&[Speaker]; 15] = [
-    &[Speaker::FrontLeft],
-    &[Speaker::FrontCenter],
-    &[Speaker::FrontRight],
-    &[Speaker::SideLeft],
-    &[Speaker::SideRight],
-    &[Speaker::FrontLeftOfCenter, Speaker::FrontRightOfCenter],
-    &[Speaker::BackLeft, Speaker::BackRight],
-    &[Speaker::BackCenter],
-    &[Speaker::TopCenter],
-    &[Speaker::SurroundDirectLeft, Speaker::SurroundDirectRight],
-    &[Speaker::WideLeft, Speaker::WideRight],
-    &[Speaker::TopFrontLeft, Speaker::TopFrontRight],
-    &[Speaker::TopFrontCenter],
-    &[Speaker::TopSideLeft, Speaker::TopSideRight],
-    &[Speaker::LowFrequency2],
-];
-
-/// Speaker of each coded channel of syncframe `f`: from a dependent substream's custom
-/// channel map, else from acmod.
-fn coded_speakers(f: &SyncframeRef) -> Result<[Option<Speaker>; NCH], DecodeError> {
-    let h = &f.header;
-    let mut speakers = [None; NCH];
-    let chanmap = match f.prefix {
-        BsiPrefix::Eac3(Some(prefix)) => prefix.channel_map,
-        _ => None,
-    };
-    if let Some(map) = chanmap {
-        let nf = h.audio_coding_mode().speakers().len();
-        let mut n = 0;
-        for (bit, group) in CHANMAP_SPEAKERS.iter().enumerate() {
-            if map & (0x8000 >> bit) != 0 {
-                for &sp in *group {
-                    if n < nf {
-                        speakers[n] = Some(sp);
-                    }
-                    n += 1;
-                }
-            }
-        }
-        if n != nf || (map & 1 != 0) != h.lfeon {
-            return Err(DecodeError::Invalid("chanmap does not match acmod/lfeon"));
-        }
-    } else {
-        for (c, &sp) in h.audio_coding_mode().speakers().iter().enumerate() {
-            speakers[c] = Some(sp);
-        }
-    }
-    if h.lfeon {
-        speakers[LFE] = Some(Speaker::LowFrequency);
-    }
-    Ok(speakers)
-}
-
-/// The output layout of a program in native order and the plane of every coded channel.
-/// A speaker written by a later substream replaces the earlier one.
-fn program_layout(au: &[u8], frames: &mut [SyncframeRef]) -> Result<ProgramLayout, DecodeError> {
-    let too_many = DecodeError::Invalid("more than 16 channels");
-    let mut mask = 0u64;
-    let mut coded = [[None; NCH]; MAX_PROGRAM_FRAMES];
-    for (i, f) in frames.iter_mut().enumerate() {
-        if i > 0 && f.offset + f.header.frame_bytes > au.len() {
-            // A truncated dependent substream cannot be decoded.
-            return Err(DecodeError::Truncated {
-                needed: f.offset + f.header.frame_bytes,
-                available: au.len(),
-            });
-        }
-        if f.header.stream_type == StreamType::Dependent {
-            let frame = &au[f.offset..f.offset + f.header.frame_bytes];
-            f.prefix = BsiPrefix::Eac3(Some(peek_eac3_prefix(frame, &f.header)));
-        }
-        coded[i] = coded_speakers(f)?;
-        for speaker in coded[i].iter().flatten() {
-            mask |= speaker.mask();
-        }
-        if mask.count_ones() as usize > MAX_CHANNELS {
-            return Err(too_many);
-        }
-    }
-    let mut remaining = mask;
-    let layout = ChannelLayout::new(core::iter::from_fn(move || {
-        let bit = remaining.trailing_zeros();
-        remaining &= remaining.wrapping_sub(1);
-        Speaker::from_bit(bit as u8)
-    }))
-    .ok_or(too_many)?;
-    let mut maps: [PlaneMap; MAX_PROGRAM_FRAMES] = [[None; NCH]; MAX_PROGRAM_FRAMES];
-    let mut later = 0;
-    for (map, coded) in maps.iter_mut().zip(&coded).take(frames.len()).rev() {
-        let mut current = 0;
-        for (plane, &speaker) in map.iter_mut().zip(coded) {
-            if let Some(speaker) = speaker {
-                let bit = speaker.mask();
-                if later & bit == 0 {
-                    *plane = Some((mask & (bit - 1)).count_ones() as usize);
-                }
-                current |= bit;
-            }
-        }
-        later |= current;
-    }
-    Ok(ProgramLayout { layout, maps })
 }
 
 /// Repeats the previous block over each selected plane (A/52 7.10).
@@ -775,6 +580,16 @@ impl AudioDecoder for Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_truncated_first_frame_reports_no_earlier_downmix_codes() {
+        let mut decoder = Decoder::new();
+        decoder.indep.downmix.cmixlev = Some(2);
+        decoder.reset();
+        let header = [0x0b, 0x77, 0, 0, 0x1c, 0x40, 0xe1, 0];
+        let info = decoder.decode(&header, &mut AudioFrame::default()).unwrap();
+        assert_eq!(info.downmix_codes, DownmixCodes::default());
+    }
 
     #[test]
     fn a_refused_dependent_substream_leaves_its_slot_empty() {

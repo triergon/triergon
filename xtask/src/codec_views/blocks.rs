@@ -58,7 +58,7 @@ impl<'a> Cases<'a> {
         let path = self.root.join(&prefix);
         let writer = Writer::new(path.clone(), prefix);
         let writer = if write {
-            fs::create_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::files::make_directory(&path)?;
             writer
         } else {
             writer.checking()

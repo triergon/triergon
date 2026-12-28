@@ -79,7 +79,7 @@ impl CaseBounds {
 /// The bounds a case row records, or `None` for a row the bounds do not grade: an
 /// open case, a refusal, or an ISO BMFF alias that repeats the case it was sampled as.
 pub fn case_bounds(row: &Value) -> Option<CaseBounds> {
-    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let text = |value: &Value, key: &str| json::string_field(value, key).map(str::to_owned);
     if row.get("open_case").is_some_and(Value::truthy)
         || text(row, "outcome").as_deref() == Some("refusal")
         || row.get("sampled_as").is_some()
@@ -130,21 +130,15 @@ pub fn open_bounds(
     manifest: &Value,
     target: &str,
 ) -> Result<BTreeSet<(Bound, String)>, String> {
-    let array = |value: &Value, key: &str| -> Vec<Value> {
-        value
-            .get(key)
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .to_vec()
-    };
+    let array = |value: &Value, key: &str| -> Vec<Value> { json::items(value, key).to_vec() };
     let cases: BTreeSet<String> = array(manifest, "cases")
         .iter()
-        .filter_map(|case| case.get("id").and_then(Value::as_str).map(str::to_owned))
+        .filter_map(|case| json::string_field(case, "id").map(str::to_owned))
         .collect();
     let mut listed = BTreeSet::new();
     let mut open = BTreeSet::new();
     for entry in array(contract, "open_bounds") {
-        let text = |key: &str| entry.get(key).and_then(Value::as_str);
+        let text = |key: &str| json::string_field(&entry, key);
         let Some(bound) = text("bound").and_then(Bound::parse) else {
             return Err("an open bound needs a bound: runtime, heap or total_rss".into());
         };
@@ -211,12 +205,12 @@ impl<'a> Unmeasured<'a> {
         let cases: BTreeSet<_> = manifest
             .list("cases")?
             .iter()
-            .filter_map(|case| case.get("id").and_then(Value::as_str))
+            .filter_map(|case| json::string_field(case, "id"))
             .collect();
         let mut seen = BTreeSet::new();
         let mut active = Self::default();
         for entry in entries {
-            let text = |key| entry.get(key).and_then(Value::as_str);
+            let text = |key| json::string_field(entry, key);
             let bound = text("bound")
                 .and_then(Bound::parse)
                 .ok_or("open_unmeasured needs a bound (runtime, heap or total_rss)")?;
@@ -306,9 +300,7 @@ impl<'a> Unmeasured<'a> {
             .is_some_and(|cases| {
                 !cases.is_empty()
                     && cases.iter().all(|case| {
-                        case.get("id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| self.skips(id, collection))
+                        json::string_field(case, "id").is_some_and(|id| self.skips(id, collection))
                     })
             })
     }
@@ -376,17 +368,11 @@ pub fn collection_verdict(root: &Path, options: &super::report::Options) -> Resu
     let (manifest, _) = super::manifest::read(root, &options.manifest)?;
     let target = report.text("target")?;
     let open = open_bounds(&contract, &manifest, target)?;
-    let cases: Vec<CaseBounds> = report
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let cases: Vec<CaseBounds> = json::items(&report, "cases")
         .iter()
         .filter_map(case_bounds)
         .collect();
-    let label = contract
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let label = json::string_field(&contract, "id").unwrap_or_default();
     let (lines, failed) = verdict(label, &cases, &open, Policy::load(root)?);
     for line in &lines {
         println!("{line}");

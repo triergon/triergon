@@ -49,7 +49,7 @@ fn seeded(slots: u32, extra: u32, seed: u64) -> String {
 /// Reproduce the authored and seeded scripts and return their bytes in corpus order.
 pub(crate) fn generate(paths: &Paths) -> Result<Vec<Script>, String> {
     let inputs = paths.out.join(INPUTS);
-    std::fs::create_dir_all(&inputs).map_err(|error| format!("{}: {error}", inputs.display()))?;
+    crate::files::make_directory(&inputs)?;
     let mut scripts = Vec::with_capacity(AUTHORED.len() + SEEDED.len());
     for &id in AUTHORED {
         let name = format!("{id}.txt");

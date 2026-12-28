@@ -14,6 +14,9 @@
 //!   PDIs after a character that is not an isolate initiator). Marks after
 //!   such PDIs that follow a European number W2 makes an Arabic number are
 //!   Arabic numbers.
+//!
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::charge;
 use super::class::{BidiClass, Bracket, fill};

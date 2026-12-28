@@ -4,6 +4,7 @@
 
 use crate::Life;
 use crate::compat::StartupSei;
+use crate::feed::AdmittedCarriage;
 use crate::pes::{PesRule, admit, clock_describes, take_payload};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, WorkBudget};
@@ -16,7 +17,6 @@ use triergon_mpegts::compat::pes::Carriage;
 use triergon_mpegts::compat::pes::{DemuxTimeView, PayloadCursor, RegisteredCarriage};
 use triergon_mpegts::compat::pes::{PesInput, SpentLists};
 use triergon_mpegts::transport::pid;
-use triergon_playback::compat::pes::AdmittedCarriage;
 
 pub use triergon_framing::avc::AvcRaster;
 

@@ -1,10 +1,10 @@
 //! Slice header (clause 7.3.3 / 7.4.3), reference list modification (7.3.3.1), prediction
 //! weight table (7.3.3.2) and decoded reference picture marking (7.3.3.3).
 
-use crate::DecodeError;
 use crate::nal::NalHeader;
 use crate::picture::Structure;
-use crate::ps::{PocType, Pps, R, Sps};
+use crate::ps::{PocType, Pps, R, Sps, inval};
+use crate::slicedec::WeightTable;
 use triergon_bitstream::BitReader;
 use triergon_framing::avc;
 
@@ -71,15 +71,10 @@ pub(crate) enum ListModification {
     LongTerm(u32),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct WeightEntry {
-    pub(crate) luma: Option<(i32, i32)>,
-    pub(crate) chroma: [Option<(i32, i32)>; 2],
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct PredictionWeights {
-    pub(crate) entries: Box<[[WeightEntry; 32]; 2]>,
+    /// The weight and offset of every entry, the unit weight where the slice codes none.
+    pub(crate) entries: Box<WeightTable>,
     pub(crate) log2_denom: [u32; 2],
 }
 
@@ -130,10 +125,6 @@ impl SliceHeader {
     }
 }
 
-fn inval(what: &'static str) -> DecodeError {
-    DecodeError::Invalid(what)
-}
-
 /// The slice header fields before the parameter sets are known.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Prefix {
@@ -148,8 +139,11 @@ impl Prefix {
         let first_mb = r.ue();
         let st = r.ue();
         let pps_id = r.ue();
-        if pps_id > 255 || st > 9 {
-            return Err(inval("slice header"));
+        if st > 9 {
+            return Err(inval("slice_type"));
+        }
+        if pps_id > 255 {
+            return Err(inval("pic_parameter_set_id"));
         }
         let slice_type = match st % 5 {
             0 => SliceType::P,
@@ -240,16 +234,16 @@ pub(crate) fn parse_slice_header(
                 num_ref_idx_active[1] = r.ue().saturating_add(1);
             }
         }
+        // A P slice has no second list, whatever default the picture parameter set gives it.
+        if slice_type != SliceType::B {
+            num_ref_idx_active[1] = 0;
+        }
         let max = if field_pic { 32 } else { 16 };
         if num_ref_idx_active[0] > max || num_ref_idx_active[1] > max {
             return Err(inval("num_ref_idx_active_minus1"));
         }
-    }
-    if slice_type != SliceType::B {
-        num_ref_idx_active[1] = 0;
-    }
-    if slice_type.is_intra() {
-        num_ref_idx_active[0] = 0;
+    } else {
+        num_ref_idx_active = [0; 2];
     }
     let ref_mods = read_ref_list_modifications(r, slice_type)?;
     let weights = if (pps.weighted_pred && matches!(slice_type, SliceType::P | SliceType::SP))
@@ -431,16 +425,21 @@ fn read_prediction_weights(
     } else {
         0
     };
-    let mut w = Box::new([[WeightEntry::default(); 32]; 2]);
+    let unit = [
+        (1 << luma_log2_wd, 0),
+        (1 << chroma_log2_wd, 0),
+        (1 << chroma_log2_wd, 0),
+    ];
+    let mut w: Box<WeightTable> = Box::new([[unit; 32]; 2]);
     let nlists = if slice_type == SliceType::B { 2 } else { 1 };
     for list in 0..nlists {
         for entry in w[list].iter_mut().take(num_ref_idx_active[list] as usize) {
             if r.bit() {
-                entry.luma = Some(weight(r, "luma weight")?);
+                entry[0] = weight(r, "luma weight")?;
             }
             if chroma && r.bit() {
-                for c in &mut entry.chroma {
-                    *c = Some(weight(r, "chroma weight")?);
+                for c in &mut entry[1..] {
+                    *c = weight(r, "chroma weight")?;
                 }
             }
         }
@@ -454,7 +453,45 @@ fn read_prediction_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DecodeError;
     use crate::ps::{parse_pps, parse_sps};
+
+    #[test]
+    fn a_p_slice_ignores_the_default_size_of_the_second_list() {
+        let sps = [66, 0, 30, 0xda, 0x79, 0, 0, 0, 0, 0, 0, 0, 0];
+        let sps = parse_sps(&mut BitReader::with_end(&sps, 40)).unwrap();
+        // num_ref_idx_l1_default_active_minus1 = 16: legal, and above what a frame slice may use.
+        let pps = [
+            0b1100_1100,
+            0b0010_0010,
+            0b0011_1000,
+            0x80,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let pps = parse_pps(&mut BitReader::with_end(&pps, 32), &[]).unwrap();
+        assert_eq!(pps.num_ref_idx_default, [1, 17]);
+        let prefix = Prefix {
+            first_mb: 0,
+            slice_type: SliceType::P,
+            pps_id: 0,
+        };
+        let nal = NalHeader {
+            nal_ref_idc: 0,
+            nal_unit_type: 1,
+        };
+        // frame_num, no override, no list modification, slice_qp_delta.
+        let data = [0b0000_0010, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let header =
+            parse_slice_header(&mut BitReader::with_end(&data, 8), prefix, nal, &sps, &pps);
+        assert_eq!(header.map(|h| h.num_ref_idx_active), Ok([1, 0]));
+    }
 
     #[test]
     fn deblocking_offsets_must_fit_before_scaling() {

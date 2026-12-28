@@ -113,7 +113,8 @@ fn chop(line: &[u8]) -> &[u8] {
     line
 }
 
-/// The reference's ASS escaping of plain text.
+/// The reference's ASS escaping of plain text, which the `ass` format does
+/// not share: a word joiner follows a backslash and `}` stays as it is.
 fn escape(text: &[u8], out: &mut Out) -> Result<()> {
     let special = |b: &u8| matches!(b, b'\n' | b'\\' | b'{');
     for piece in text.split_inclusive(special) {

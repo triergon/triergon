@@ -31,9 +31,11 @@ pub(crate) fn would_substitute(
     if !digest.may_have(first) {
         return Ok(false);
     }
-    for (kind, data) in lookup.subtables() {
+    for subtable in lookup.subtables() {
         work::charge(work, 1)?;
-        if applies(kind, data, glyphs, zero_context, work)? {
+        if let Some((kind, data)) = subtable
+            && applies(kind, data, glyphs, zero_context, work)?
+        {
             return Ok(true);
         }
     }

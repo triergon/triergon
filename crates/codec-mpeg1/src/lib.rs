@@ -261,7 +261,8 @@ impl Encoder {
     }
 
     /// Bits by which pictures so far exceeded the modelled VBV occupancy, summed;
-    /// 0 while every picture fitted.
+    /// 0 while every picture fitted. A fraction, as the buffer's refill per picture
+    /// (`max_rate` over the picture rate) is one.
     pub fn vbv_underflow_bits(&self) -> f64 {
         self.rc.underflow_bits
     }

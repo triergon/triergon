@@ -75,13 +75,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         [command, rest @ ..] if command == "prepare" => {
-            let jobs = match rest {
-                [] => 4,
-                [flag, value] if flag == "--jobs" => {
-                    value.parse().map_err(|_| "jobs must be 1..8")?
-                }
-                _ => return Err(USAGE.into()),
-            };
+            let jobs = crate::prepare::jobs_option(rest, USAGE)?;
             let built = crate::references::build("freetype")?.prepare(root, || {
                 prepare(root, jobs, &fetch::Network).map(|p| p.display().to_string())
             })?;
@@ -129,7 +123,7 @@ fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, Strin
         return Err("jobs must be 1..8".into());
     }
     let cache = root.join(CACHE);
-    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    crate::files::make_directory(&cache)?;
     let archive_path = cache.join(format!("freetype-{VERSION}.tar.xz"));
     if !archive_path.exists() {
         let name = format!("freetype-{VERSION}.tar.xz");
@@ -181,7 +175,7 @@ fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, Strin
             .env("PKG_CONFIG_LIBDIR", prefix.join("lib/pkgconfig")),
     )?;
     let library = prefix.join("lib/libfreetype.a");
-    let library = fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+    let library = crate::files::read(&library)?;
     let manifest = Value::object([
         ("schema", Value::int(1)),
         ("release", Value::str(VERSION)),
@@ -233,7 +227,7 @@ pub(crate) fn corpus(root: &Path) -> Result<Vec<(Value, Vec<CorpusFile>)>, Strin
             .ok_or("source without files")?;
         let mut list = Vec::new();
         for file in files {
-            let field = |key| file.get(key).and_then(Value::as_str).map(str::to_owned);
+            let field = |key| json::string_field(file, key).map(str::to_owned);
             let (Some(path), Some(sha256), Some(format)) =
                 (field("path"), field("sha256"), field("format"))
             else {
@@ -260,11 +254,11 @@ pub(crate) fn corpus(root: &Path) -> Result<Vec<(Value, Vec<CorpusFile>)>, Strin
 fn fetch_corpus(root: &Path, net: &dyn Transport) -> Result<usize, String> {
     let downloads = root.join(FONTS).join("downloads");
     let files = root.join(FONTS).join("files");
-    fs::create_dir_all(&downloads).map_err(|e| format!("{}: {e}", downloads.display()))?;
-    fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
+    crate::files::make_directory(&downloads)?;
+    crate::files::make_directory(&files)?;
     let mut verified = 0;
     for (source, list) in corpus(root)? {
-        if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {
+        if json::string_field(&source, "generator") == Some("authored-fonts") {
             // Written by the font crate's own builder, then checked like any file.
             run(Command::new("cargo")
                 .args([
@@ -292,12 +286,7 @@ fn fetch_corpus(root: &Path, net: &dyn Transport) -> Result<usize, String> {
             }
             continue;
         }
-        let text = |key| {
-            source
-                .get(key)
-                .and_then(Value::as_str)
-                .ok_or(format!("source without {key}"))
-        };
+        let text = |key| json::string_field(&source, key).ok_or(format!("source without {key}"));
         let (name, url, expected) = (text("name")?, text("url")?, text("sha256")?);
         if name.contains('/') || name.starts_with('.') {
             return Err(format!("invalid source name {name}"));
@@ -307,7 +296,7 @@ fn fetch_corpus(root: &Path, net: &dyn Transport) -> Result<usize, String> {
             // A GitHub release asset may also be fetched through the API, which
             // stays up when release downloads fail.
             let asset = source.get("github_asset").map(|asset| {
-                let repo = asset.get("repo").and_then(Value::as_str);
+                let repo = json::string_field(asset, "repo");
                 let id = match asset.get("id") {
                     Some(Value::Number(id)) if id.is_integer() => {
                         id.as_i128().and_then(|id| u64::try_from(id).ok())

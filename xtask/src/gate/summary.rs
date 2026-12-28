@@ -15,10 +15,7 @@ pub(super) const SUMMARY_OUTPUT: &str = "OUT";
 /// reports N of M cases passing and M - N that differ as listed (in a run recorded
 /// before the registry's forms, M - N open failures, as listed).
 pub(super) fn only_open_cases(record: &Value) -> bool {
-    let lines: Vec<&str> = record
-        .get("outcome")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let lines: Vec<&str> = json::items(record, "outcome")
         .iter()
         .filter_map(Value::as_str)
         .collect();
@@ -64,8 +61,7 @@ pub(super) fn summary(root: &Path, file: &Path, directories: &[PathBuf]) -> R<i3
         }
         records.sort_by(|a, b| {
             let started = |v: &Value| {
-                v.get("started")
-                    .and_then(Value::as_str)
+                json::string_field(v, "started")
                     .unwrap_or_default()
                     .to_owned()
             };
@@ -196,7 +192,7 @@ pub(super) fn summary(root: &Path, file: &Path, directories: &[PathBuf]) -> R<i3
         for step in &item.steps {
             let ran = steps
                 .iter()
-                .filter(|r| r.get("step").and_then(Value::as_str) == Some(&step.name))
+                .filter(|r| json::string_field(r, "step") == Some(&step.name))
                 .count();
             if ran != 1 {
                 problems.push(format!("{}: {ran} records", step.name));
@@ -206,23 +202,16 @@ pub(super) fn summary(root: &Path, file: &Path, directories: &[PathBuf]) -> R<i3
     let failed: Vec<String> = steps
         .iter()
         .filter(|r| r.get("status").and_then(Value::as_f64) != Some(0.0))
-        .filter_map(|r| r.get("step").and_then(Value::as_str).map(str::to_owned))
+        .filter_map(|r| json::string_field(r, "step").map(str::to_owned))
         .collect();
     for record in &steps {
         println!(
             "{:<44} {:>8.0} s  exit {}",
-            record
-                .get("step")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
+            json::string_field(record, "step").unwrap_or_default(),
             record_seconds(record).unwrap_or_default(),
             record.get("status").and_then(Value::as_f64).unwrap_or(-1.0)
         );
-        for line in record
-            .get("outcome")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
+        for line in json::items(record, "outcome") {
             println!("    {}", line.as_str().unwrap_or_default());
         }
     }
@@ -234,7 +223,7 @@ pub(super) fn summary(root: &Path, file: &Path, directories: &[PathBuf]) -> R<i3
         .filter(|name| {
             steps
                 .iter()
-                .find(|r| r.get("step").and_then(Value::as_str) == Some(name.as_str()))
+                .find(|r| json::string_field(r, "step") == Some(name.as_str()))
                 .is_some_and(only_open_cases)
         })
         .collect();
@@ -290,7 +279,7 @@ pub(super) fn step_seconds(records: &[Value]) -> f64 {
     let mut batches: Vec<&str> = Vec::new();
     records
         .iter()
-        .filter(|record| match record.get("batch").and_then(Value::as_str) {
+        .filter(|record| match json::string_field(record, "batch") {
             Some(batch) if batches.contains(&batch) => false,
             Some(batch) => {
                 batches.push(batch);
@@ -319,11 +308,11 @@ pub(super) fn isobmff_step_problems(
         for step in &item.steps {
             let mut matching = records
                 .iter()
-                .filter(|record| record.get("step").and_then(Value::as_str) == Some(&step.name));
+                .filter(|record| json::string_field(record, "step") == Some(&step.name));
             let matches = matching.next().zip(output).is_some_and(|(record, output)| {
                 Path::new(output).is_absolute()
-                    && record.get("item").and_then(Value::as_str) == Some(&item.name)
-                    && record.get("stage").and_then(Value::as_str) == Some(step.stage.name())
+                    && json::string_field(record, "item") == Some(&item.name)
+                    && json::string_field(record, "stage") == Some(step.stage.name())
                     && isobmff_command_matches(step, record, output)
             });
             if !matches || matching.next().is_some() {

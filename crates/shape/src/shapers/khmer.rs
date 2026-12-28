@@ -95,22 +95,16 @@ static MACHINE: Machine = Machine::new(&[
     (ANY, Syllable::Other as u8),
 ]);
 
-pub(super) fn pause(
-    step: Step,
-    plan: &Plan,
-    buffer: &mut Buffer,
-    font: &Scaled<'_>,
-) -> Result<bool> {
+pub(super) fn pause(step: Step, plan: &Plan, buffer: &mut Buffer, font: &Scaled<'_>) -> Result<()> {
     match step {
-        Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false)?,
+        Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false),
         Step::Reorder => {
             let masks = BASIC_FEATURES.map(|tag| plan.one_mask(tag));
             syllabic::reorder_syllables(buffer, font, |buffer, range| {
                 reorder_syllable(&masks, buffer, range)
-            })?;
+            })
         }
     }
-    Ok(false)
 }
 
 /// Gives the glyphs after the first the post-base form masks, moves a coeng
@@ -159,6 +153,10 @@ pub(super) fn decompose(ab: u32) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer::ShaperProps;
+    use crate::shapers::testing::{letters, shaped_letters};
+    use crate::unicode::IndicPosition;
+    use triergon_core::Budget;
 
     fn kinds(text: &[Cat]) -> Vec<(usize, Syllable)> {
         let types = [Syllable::Consonant, Syllable::Broken, Syllable::Other];
@@ -184,5 +182,20 @@ mod tests {
     fn split_vowels_decompose() {
         assert_eq!(decompose(0x17BE), Some((0x17C1, 0x17BE)));
         assert_eq!(decompose(0x17C1), None);
+    }
+
+    #[test]
+    fn a_coeng_ro_and_a_prebase_vowel_move_before_the_base() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let props = [Cat::C, Cat::H, Cat::Ra, Cat::VPre]
+            .map(|category| ShaperProps::Indic(category, IndicPosition::Start));
+        let mut buffer = shaped_letters(&budget, props.into_iter());
+        reorder_syllable(&[1, 2, 4, 8, 16], &mut buffer, 0..4).unwrap();
+        assert_eq!(letters(&buffer), "DBCA");
+        // The coeng and Ro get `pref`, what follows them `cfar`, and all but
+        // the base the post-base forms.
+        let masks: Vec<u32> = buffer.infos().iter().map(|info| info.mask).collect();
+        assert_eq!(masks, [30, 15, 15, 0]);
+        assert!(buffer.infos().iter().all(|info| info.cluster == 0));
     }
 }

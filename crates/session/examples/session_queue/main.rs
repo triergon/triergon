@@ -155,8 +155,8 @@ impl Session {
 
     fn end(&mut self) {
         match self {
-            Self::Audio(s, _) => s.end_of_stream(),
-            Self::Video(s) => s.end_of_stream(),
+            Self::Audio(s, _) => s.finish(),
+            Self::Video(s) => s.finish(),
         }
     }
 

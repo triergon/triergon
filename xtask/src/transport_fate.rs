@@ -221,7 +221,7 @@ fn probe_arguments(id: &str) -> R<Vec<String>> {
 fn packet_summary(raw: &[u8], operation: &str) -> R<Value> {
     let value = json::parse_strict(std::str::from_utf8(raw).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    if value.get("operation").and_then(Value::as_str) != Some(operation)
+    if json::string_field(&value, "operation") != Some(operation)
         || value.get("eof") != Some(&Value::Bool(true))
         || value.get("refusal").is_some()
         || value.get("iterations") != Some(&Value::int(1))

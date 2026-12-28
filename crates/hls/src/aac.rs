@@ -1,6 +1,7 @@
 //! Access units for explicitly selected TS AAC ADTS carriage (PMT stream type
 //! 0x0f). PES boundaries are transport boundaries, even inside an ADTS header.
 use crate::Life;
+use crate::feed::AdmittedCarriage;
 use crate::pes::{PesRule, admit, clock_describes, pes_time, take_payload};
 use std::{
     num::NonZeroU32,
@@ -15,7 +16,6 @@ use triergon_mpegts::{
     compat::pes::{DemuxTimeView, PayloadCursor, RegisteredCarriage},
     transport::pid,
 };
-use triergon_playback::compat::pes::AdmittedCarriage;
 
 const PREFIX_BYTES: usize = 7;
 /// The largest ADTS frame: its 13-bit `frame_length`.
@@ -536,13 +536,13 @@ mod tests {
             ));
         }
     }
+    use crate::feed::ProgramTrack;
     use crate::pes_fixture::{self, Drained, PesFixture};
     use triergon_core::SourceId;
     use triergon_mpegts::compat::pes::DemuxPayloadKind;
     use triergon_mpegts::compat::pes::{CompactDemuxPacket, DemuxPacket};
     use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{SourceEpochs, compat::pes::DemuxScope, psi::stream_type};
-    use triergon_playback::compat::pes::ProgramTrack;
 
     const TRACK: ProgramTrack = ProgramTrack::new(1, 257);
     const CONFIG: AdmittedCarriage = AdmittedCarriage {

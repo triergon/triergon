@@ -67,9 +67,6 @@ impl Default for Decoder {
 }
 
 impl Decoder {
-    /// Signalled CRCs are reported as unchecked.
-    pub const CRC_POLICY: triergon_codec::CrcPolicy = triergon_codec::CrcPolicy::Ignore;
-
     /// A decoder with a pool of the default limit.
     pub fn new() -> Self {
         #[expect(
@@ -105,7 +102,7 @@ impl Decoder {
         self
     }
 
-    /// Drop all history (filter bank, LFE and ADPCM) after a seek or discontinuity.
+    /// Drops all history (filter bank, LFE and ADPCM) after a seek or discontinuity.
     pub fn reset(&mut self) {
         self.frames.reset();
     }
@@ -139,7 +136,7 @@ impl Decoder {
         // behaviour; checked with the synthetic `bad_dsync5` stream).
         let packing = Packing::detect(au).ok_or_else(|| non_core_input(au))?;
         let frame = pack::normalize(au, packing, &mut self.scratch)?;
-        self.frames.decode_normalized(frame, out)
+        self.frames.decode(frame, out)
     }
 }
 

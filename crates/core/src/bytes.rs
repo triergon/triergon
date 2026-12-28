@@ -563,15 +563,16 @@ impl<T> BudgetVec<T> {
     }
 
     /// Appends within the reserved capacity, without allocating. Returns
-    /// [`Error::Invalid`] before appending anything if there is insufficient room.
+    /// [`Error::Misuse`] before appending anything if there is insufficient room.
     #[inline]
     pub fn extend_reserved(&mut self, values: &[T]) -> Result<()>
     where
         T: Copy,
     {
-        if values.len() > self.capacity() - self.len() {
-            return Err(Error::Invalid("reserved capacity exceeded"));
-        }
+        Error::require(
+            values.len() <= self.capacity() - self.len(),
+            "reserved capacity exceeded",
+        )?;
         self.data.extend_from_slice(values);
         Ok(())
     }
@@ -658,7 +659,7 @@ fn charge_replacement(
         charge.grow_by(size).map(|()| (target, size))
     };
     match charge_for(charge, preferred) {
-        Err(Error::Backpressure { .. } | Error::Limit { .. } | Error::Overflow)
+        Err(Error::Backpressure(_) | Error::Limit { .. } | Error::Overflow)
             if minimum != preferred =>
         {
             charge_for(charge, minimum)

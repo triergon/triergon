@@ -71,8 +71,8 @@ impl Tree {
         if let Some(samples) = fate.get("samples").and_then(Value::as_array) {
             for sample in samples {
                 if let (Some(path), Some(pin)) = (
-                    sample.get("path").and_then(Value::as_str),
-                    sample.get("sha256").and_then(Value::as_str),
+                    json::string_field(sample, "path"),
+                    json::string_field(sample, "sha256"),
                 ) && (path.starts_with("dts-corpus/")
                     || path.starts_with("stream-parser-fixtures/"))
                 {
@@ -227,16 +227,12 @@ fn generated_manifest(root: &Path, path: &Path) -> Option<R<Value>> {
 pub(super) fn kept_files(root: &Path) -> R<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
     for set in &crate::evidence::sets(root)? {
-        let text = |key| set.get(key).and_then(Value::as_str);
+        let text = |key| json::string_field(set, key);
         if text("retention") != Some("retained") || text("unpacked_at") != Some("repository") {
             continue;
         }
-        for file in set
-            .get("files")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
-            let field = |key| file.get(key).and_then(Value::as_str);
+        for file in json::items(set, "files") {
+            let field = |key| json::string_field(file, key);
             if let (Some(path), Some(hash)) = (field("path"), field("sha256")) {
                 files.insert(path.to_owned(), hash.to_owned());
             }

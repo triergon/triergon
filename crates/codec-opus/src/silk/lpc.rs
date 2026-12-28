@@ -43,6 +43,7 @@ pub(super) fn from_nlsf(nlsf: &[i16], ordering: &[u8], policy: Policy) -> LpcQ12
         limit_coefficients(a32_q17);
     }
     let mut a_q12 = to_q12(a32_q17);
+    // The sixteenth expansion scales by zero, so the loop ends on a stable filter.
     for round in 0..16 {
         if is_stable(&a_q12[..order]) {
             break;
@@ -107,7 +108,7 @@ fn limit_coefficients(coefficients: &mut [i64]) {
     }
 }
 
-/// The Q12 coefficients of Q17 ones, kept in 16 bits (wrapping, as in FFmpeg).
+/// The Q12 coefficients of Q17 ones, kept in 16 bits (wrapping).
 fn to_q12(a32_q17: &[i64]) -> LpcQ12 {
     let mut a_q12 = [0; MAX_ORDER];
     for (out, &a) in a_q12.iter_mut().zip(a32_q17) {
@@ -117,8 +118,7 @@ fn to_q12(a32_q17: &[i64]) -> LpcQ12 {
 }
 
 /// Whether the filter with Q12 coefficients `a_q12` is stable with a prediction gain
-/// below 10000 (`silk_LPC_inverse_pred_gain`, with the overflow check of RFC 8251
-/// section 6).
+/// below 10000 (with the overflow check of RFC 8251 section 6).
 pub(super) fn is_stable(a_q12: &[i16]) -> bool {
     const LIMIT_Q24: i64 = 16773022;
     const MIN_INV_GAIN_Q30: i64 = 107374;
@@ -241,24 +241,25 @@ mod tests {
         assert!(!is_stable(&[-8191, -4095, 0, 0, 0, 0, 0, 0, 0, 0]));
         assert!(is_stable(&[2048, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
     }
-}
-#[test]
-fn bandwidth_expansion_truncates_coefficient_products_in_the_default_policy() {
-    let mut specification = [7, 7];
-    let mut reference = specification;
-    bandwidth_expand(&mut specification, 32768, Policy::Specification);
-    bandwidth_expand(&mut reference, 32768, Policy::Reference);
-    assert_eq!(specification, [3, 1]);
-    assert_eq!(reference, [4, 2]);
-}
 
-#[test]
-fn fits_prediction_coefficients_before_converting_to_q12() {
-    let mut coefficients = [1 << 22, -(1 << 21), 1 << 20];
-    limit_coefficients(&mut coefficients);
-    assert!(
-        coefficients
-            .iter()
-            .all(|&value| i16::try_from((value + 16) >> 5).is_ok())
-    );
+    #[test]
+    fn bandwidth_expansion_truncates_coefficient_products_in_the_default_policy() {
+        let mut specification = [7, 7];
+        let mut reference = specification;
+        bandwidth_expand(&mut specification, 32768, Policy::Specification);
+        bandwidth_expand(&mut reference, 32768, Policy::Reference);
+        assert_eq!(specification, [3, 1]);
+        assert_eq!(reference, [4, 2]);
+    }
+
+    #[test]
+    fn fits_prediction_coefficients_before_converting_to_q12() {
+        let mut coefficients = [1 << 22, -(1 << 21), 1 << 20];
+        limit_coefficients(&mut coefficients);
+        assert!(
+            coefficients
+                .iter()
+                .all(|&value| i16::try_from((value + 16) >> 5).is_ok())
+        );
+    }
 }

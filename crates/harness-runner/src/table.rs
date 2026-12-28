@@ -123,7 +123,7 @@ fn input(file: &OsStr) -> Result<Vec<u8>> {
     Ok(result.ok_or("input exceeds the worker limit")?)
 }
 
-fn read_bounded(input: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_bounded(input: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     input.take(limit + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= limit).then_some(bytes))

@@ -128,7 +128,7 @@ The `mix` module holds the stereo downmix and the s16 conversion.
   returns `Error::Backpressure` and the caller keeps the unit. Available bytes
   are zero if there is no slot. An oversized unit returns `Error::Limit`, and
   a queue with zero slots returns `Error::Policy`. Empty input and input after
-  `end_of_stream` return `Error::Invalid`. Feeding with no decoder or after a
+  `finish` return `Error::Invalid`. Feeding with no decoder or after a
   failure returns `Error::Closed`. An allocation refusal leaves the unit unqueued.
 - **Video timing.** Each picture keeps the PTS its access unit carried through
   decoder reordering. The session holds at most one converted picture ahead
@@ -140,11 +140,11 @@ The `mix` module holds the stereo downmix and the s16 conversion.
   A sample-rate change ends the current block.
 - **Lifecycle.** Both lanes share one vocabulary. `load(Some(decoder))` starts a new
   stream and `load(None)` unloads the lane (`SessionState::Idle`, and no picture);
-  `flush` is a seek: the queue is discarded and the decoder reset, the lane keeps its
+  `reset` is a seek: the queue is discarded and the decoder reset, the lane keeps its
   decoder, and the video lane keeps its last picture on screen. Both advance
-  `generation()`. `end_of_stream` drains the decoder; the state then becomes
+  `generation()`. `finish` drains the decoder; the state then becomes
   `SessionState::Ended`. A decoder refusal is `SessionState::Failed` until the
-  next load or flush, or under `OnRefusal::Skip` drops that unit; `refusals`
+  next load or reset, or under `OnRefusal::Skip` drops that unit; `refusals`
   and `last_refusal` count and name the refusals of the current stream.
 - **Letterbox.** Each picture goes through one `triergon_pixel::letterbox::Scaler`
   into the lane's `Canvas`; the fit, padding and conversion rules are in
@@ -165,7 +165,7 @@ The `mix` module holds the stereo downmix and the s16 conversion.
 
 The [clocked video comparison](../../harness/features/video-session-clock/contract.json)
 checks AVC and HEVC picture order, exact clock release and retained RGBA canvas
-bytes, plus queue and decoder refusals, flush and unload. The existing session
+bytes, plus queue and decoder refusals, reset and unload. The existing session
 grades compare decoded output and the declared mid-GOP reset behaviour.
 The [track reset comparison](../../harness/codecs/session-cases.json) covers
 `TrackDecoder` restarts after actual AAC, AC-3, E-AC-3, DTS, FLAC, MPEG

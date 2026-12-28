@@ -1,11 +1,11 @@
 //! Core AAC tables (ISO/IEC 14496-3 subpart 4).
 
-/// sampling_frequency_index -> Hz (ISO/IEC 14496-3 Table 1.18).
+/// sampling_frequency_index -> Hz (ISO/IEC 14496-3).
 pub(crate) const SAMPLE_RATES: [u32; 13] = [
     96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
 ];
 
-// Scalefactor band offsets, ISO/IEC 14496-3 Tables 4.129 .. 4.140 (1024 / 128 frames).
+// Scalefactor band offsets, ISO/IEC 14496-3 (1024 / 128 frames).
 static SWB_LONG_96: [u16; 42] = [
     0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 72, 80, 88, 96, 108, 120, 132,
     144, 156, 172, 188, 212, 240, 276, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024,
@@ -76,18 +76,18 @@ pub(crate) fn swb_short(frequency_index: usize) -> &'static [u16] {
     }
 }
 
-/// TNS_MAX_BANDS for Main/LC profile, ISO/IEC 14496-3 Table 4.156 (long, short).
+/// TNS_MAX_BANDS for Main/LC profile, ISO/IEC 14496-3 (long, short).
 pub(crate) const TNS_MAX_BANDS_LONG: [u8; 13] =
     [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39, 39];
 pub(crate) const TNS_MAX_BANDS_SHORT: [u8; 13] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14];
 
-/// PRED_SFB_MAX (Main profile prediction), ISO/IEC 14496-3 Table 4.159.
+/// PRED_SFB_MAX (Main profile prediction) of ISO/IEC 14496-3.
 pub(crate) const PRED_SFB_MAX: [u8; 13] = [33, 33, 38, 40, 40, 40, 41, 41, 37, 37, 37, 34, 34];
 
-/// MAX_LTP_LONG_SFB, ISO/IEC 14496-3 4.6.6.
+/// MAX_LTP_LONG_SFB of ISO/IEC 14496-3.
 pub(crate) const MAX_LTP_LONG_SFB: usize = 40;
 
-/// LTP coefficient table, ISO/IEC 14496-3 Table 4.147.
+/// LTP coefficient table of ISO/IEC 14496-3.
 pub(crate) const LTP_COEF: [f32; 8] = [
     0.570829, 0.696616, 0.813004, 0.911304, 0.984900, 1.067894, 1.194601, 1.369533,
 ];

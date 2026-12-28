@@ -246,12 +246,16 @@ pub fn run(args: &[String]) -> Result<()> {
 
 /// One operation on a preloaded input with the case argument.
 pub fn operate(pool: &Budget, raw: &Bytes, argument: &str, work: Work) -> Result<Work> {
-    let layout = match argument {
-        "regular" => Layout::Regular,
-        "progressive" => Layout::Progressive,
-        "progressive-edited" => Layout::ProgressiveEdited,
-        "progressive-edited-recovery" => Layout::ProgressiveEditedRecovery,
-        _ => return Err("expected regular, progressive or progressive-edited".into()),
-    };
+    let layout =
+        match argument {
+            "regular" => Layout::Regular,
+            "progressive" => Layout::Progressive,
+            "progressive-edited" => Layout::ProgressiveEdited,
+            "progressive-edited-recovery" => Layout::ProgressiveEditedRecovery,
+            _ => return Err(
+                "expected regular, progressive, progressive-edited or progressive-edited-recovery"
+                    .into(),
+            ),
+        };
     operation(pool, raw, layout, work)
 }

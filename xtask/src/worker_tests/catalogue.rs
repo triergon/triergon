@@ -63,7 +63,7 @@ pub fn original_hdr_vector_is_not_stripped_and_matches_complete_protocol(
         timeout: crate::harness::worker::DEFAULT_TIMEOUT,
     };
     let result = catalogue_parity(&run, true, None, false)?;
-    let status = |key: &str| result.get(key).cloned().unwrap_or(Value::Null);
+    let status = |key: &str| crate::json::or_null(&result, key);
     cx.equal(&status("status"), &Value::str("pass"), "parity status")?;
     cx.equal(
         &status("source_catalogue_status"),

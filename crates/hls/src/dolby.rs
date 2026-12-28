@@ -1,4 +1,5 @@
 //! Aligned Dolby syncframes for one selected independent HLS TS segment.
+use crate::feed::AdmittedCarriage;
 use crate::{
     ELEMENTARY_SOURCE,
     pes::{PesRule, admit, clock_describes, pes_time},
@@ -17,7 +18,6 @@ use triergon_mpegts::{
     compat::pes::{DemuxBoundary, DemuxPacket, DemuxSpan, DemuxTimeView, PrivateAudioCarriage},
     transport::pid,
 };
-use triergon_playback::compat::pes::AdmittedCarriage;
 
 const MAXIMUM_SYNCFRAME_BYTES: usize = 4096;
 const TS_PAYLOAD_BYTES: usize = 184;
@@ -287,6 +287,7 @@ mod tests {
             ));
         }
     }
+    use crate::feed::ProgramTrack;
     use crate::pes_fixture::{self, Drained, PesFixture};
     use triergon_mpegts::compat::pes::DemuxPayloadKind;
     use triergon_mpegts::pes::stream_id;
@@ -295,7 +296,6 @@ mod tests {
         compat::pes::{DemuxObserver, DemuxScope, PrivateAudioDescriptors},
         psi::stream_type,
     };
-    use triergon_playback::compat::pes::ProgramTrack;
 
     const SOURCE: SourceId = SourceId(5);
     const EPOCHS: SourceEpochs = SourceEpochs {

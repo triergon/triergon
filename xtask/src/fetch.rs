@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::json::{self, Value};
@@ -140,7 +140,7 @@ pub fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
 /// Replace `path` with `data` through a sibling temporary file.
 pub fn publish(path: &Path, data: &[u8]) -> Result<(), String> {
     let temporary = path.with_extension("partial");
-    fs::write(&temporary, data).map_err(|e| format!("{}: {e}", temporary.display()))?;
+    crate::files::write(&temporary, data)?;
     fs::rename(&temporary, path).map_err(|e| {
         let _ = fs::remove_file(&temporary);
         format!("{}: {e}", path.display())
@@ -237,9 +237,8 @@ fn pinned_in(
 
 fn store_download(cache: Option<&Path>, sha256: &str, data: &[u8]) {
     if let Some(dir) = cache {
-        let stored = fs::create_dir_all(dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))
-            .and_then(|()| publish(&dir.join(sha256), data));
+        let stored =
+            crate::files::make_directory(dir).and_then(|()| publish(&dir.join(sha256), data));
         if let Err(error) = stored {
             eprintln!("download cache not updated: {error}");
         }
@@ -314,7 +313,7 @@ const SPEC_LIMIT: usize = 4 * 1024 * 1024;
 /// with `record`, rewrite the manifest from what is cached instead.
 pub fn specs(root: &Path, record: bool, net: &dyn Transport) -> Result<String, String> {
     let cache = root.join(".research/specs");
-    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    crate::files::make_directory(&cache)?;
     let manifest = root.join("specs/sources.json");
     let expected = if record {
         Value::Null
@@ -322,23 +321,17 @@ pub fn specs(root: &Path, record: bool, net: &dyn Transport) -> Result<String, S
         json::read(&manifest)?
     };
     let pinned = |id: &str| {
-        expected
-            .get("sources")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        json::items(&expected, "sources")
             .iter()
-            .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
+            .find(|s| json::string_field(s, "id") == Some(id))
             .and_then(|s| s.get("sha256"))
             .and_then(Value::as_str)
             .map(str::to_owned)
     };
     if !record {
-        let ids: Vec<&str> = expected
-            .get("sources")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let ids: Vec<&str> = json::items(&expected, "sources")
             .iter()
-            .filter_map(|s| s.get("id").and_then(Value::as_str))
+            .filter_map(|s| json::string_field(s, "id"))
             .collect();
         let mut listed: Vec<&str> = ids.clone();
         listed.sort_unstable();
@@ -357,9 +350,9 @@ pub fn specs(root: &Path, record: bool, net: &dyn Transport) -> Result<String, S
             if data.len() > SPEC_LIMIT {
                 return Err("specification size limit".into());
             }
-            fs::write(&path, &data).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::files::write(&path, &data)?;
         }
-        let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = crate::files::read(&path)?;
         let sha = sha256::hex(&data);
         if !record && pinned(id).as_deref() != Some(sha.as_str()) {
             return Err(format!(
@@ -481,11 +474,7 @@ fn fetch_pins(
 fn required_pins(root: &Path) -> Result<Vec<Pin>, String> {
     let contract = json::read(&root.join(VECTOR_CONTRACT))?;
     let mut pins = Vec::new();
-    for vector in contract
-        .get("required_additional_vectors")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for vector in json::items(&contract, "required_additional_vectors") {
         let file = vector.text("file")?;
         let sha256 = vector.text("sha256")?;
         pins.push(Pin {
@@ -505,25 +494,17 @@ fn fate_corpus_pins(root: &Path) -> Result<Vec<Pin>, String> {
             continue;
         }
         let (manifest, _) = crate::harness::manifest::read(root, &contract.manifest())?;
-        let directory = manifest
-            .get("directory")
-            .and_then(Value::as_str)
+        let directory = json::string_field(&manifest, "directory")
             .filter(|path| path.starts_with(".research/") && relative_path(path))
             .ok_or_else(|| format!("{}: invalid fetched corpus directory", contract.id))?;
         let mut pins = BTreeMap::new();
-        for case in manifest
-            .get("cases")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
-            let Some(relative) = case
-                .get("source")
-                .and_then(Value::as_str)
+        for case in json::items(&manifest, "cases") {
+            let Some(relative) = json::string_field(case, "source")
                 .and_then(|source| source.strip_prefix("fate-suite/"))
             else {
                 continue;
             };
-            if case.get("file").and_then(Value::as_str) != Some(relative) {
+            if json::string_field(case, "file") != Some(relative) {
                 return Err(format!(
                     "{}: FATE source and input paths differ",
                     contract.id
@@ -573,11 +554,7 @@ pub(crate) fn fate_sample_bounded(
 }
 
 fn relative_path(path: &str) -> bool {
-    !path.is_empty()
-        && !path.contains('\\')
-        && Path::new(path)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
+    !path.is_empty() && !path.contains('\\') && crate::files::plain(path)
 }
 
 fn fetch_vector(
@@ -623,7 +600,7 @@ fn fetch_vector(
         data
     };
     let parent = path.parent().expect("vector inside the cache");
-    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    crate::files::make_directory(parent)?;
     publish(&path, &data)
 }
 

@@ -94,8 +94,8 @@ The `decode_h264` example writes raw yuv420p and one JSON line per picture.
   none comes; pictures with equal order counts leave in decode order. A frame store is
   free once its picture is output and unused for reference; at most three more stores
   than the DPB size are made, and when every one holds a picture, pictures are output
-  until one is free (a buffer of reference pictures none of which waits is
-  `Policy`).
+  until one is free (a buffer of reference pictures none of which waits holds more
+  than the stream's `max_num_ref_frames` allows and is `Invalid`).
 - Storage: frame buffers (also while output pictures share them), motion and macroblock
   arrays, the decoded picture buffer, deblocking state, RBSP and slice lists are charged
   to a `Budget` before they are allocated. `Decoder::with_limits(Limits {
@@ -103,11 +103,16 @@ The `decode_h264` example writes raw yuv420p and one JSON line per picture.
   a level 5.2 DPB plus five more 36864-macroblock frames, about 250 MiB) and
   `Decoder::new_in(&budget)` charges a caller's pool. A refused charge is
   `DecodeError::Budget`; that picture is not decoded and the decoder stays usable.
-- A damaged slice returns `Invalid`; its macroblocks stay undecoded where FFmpeg
-  would conceal them. An unpaired field is output as a frame with the other field's lines
+- A damaged slice returns `Invalid`; its macroblocks stay undecoded, with no
+  concealment. An unpaired field is output as a frame with the other field's lines
   unset.
-- Scaling and inverse transforms wrap on overflow, as FFmpeg's `int` arithmetic does; a
-  conforming stream never overflows.
+- A parameter set that ends inside its fields is `Invalid` and replaces nothing. A
+  picture parameter set may arrive before its sequence parameter set: the scaling lists it
+  leaves out come from the sequence active when a slice uses it.
+- A frame number gap in a stream that allows gaps infers at most its last 32 frames, which
+  is every frame the buffer can still hold when the gap ends.
+- Scaling, inverse transforms and differences of picture order counts wrap on overflow as
+  32-bit two's complement; a conforming stream never overflows.
 
 ## Conformance
 

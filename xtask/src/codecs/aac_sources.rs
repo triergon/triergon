@@ -40,9 +40,9 @@ pub(super) fn run(root: &Path, out: &Path) -> Result<(), String> {
     let build = json::read(&reference.join("build.json"))?;
     let ffmpeg = reference.join("install/bin/ffmpeg");
     let hash = crate::files::sha256(&ffmpeg)?;
-    if build.get("profile").and_then(Value::as_str) != Some("decode")
-        || build.get("release").and_then(Value::as_str) != Some(prepare::RELEASE)
-        || build.get("archive_sha256").and_then(Value::as_str) != Some(prepare::RELEASE_SHA256)
+    if json::string_field(&build, "profile") != Some("decode")
+        || json::string_field(&build, "release") != Some(prepare::RELEASE)
+        || json::string_field(&build, "archive_sha256") != Some(prepare::RELEASE_SHA256)
         || build
             .get("installed")
             .and_then(|v| v.get("install/bin/ffmpeg"))

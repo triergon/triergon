@@ -96,30 +96,9 @@ impl Floor1 {
         if r.overrun() {
             return Err(DecodeError::Invalid("truncated floor 1"));
         }
-        let mut order = [0u8; MAX_POINTS];
-        for (i, slot) in order[..count].iter_mut().enumerate() {
-            *slot = i as u8;
-        }
-        order[..count].sort_unstable_by_key(|&i| x[usize::from(i)]);
-        if order[..count]
-            .windows(2)
-            .any(|pair| x[usize::from(pair[0])] == x[usize::from(pair[1])])
-        {
-            return Err(DecodeError::Invalid("floor 1 repeats an X position"));
-        }
-        let mut neighbors = [(0, 0); MAX_POINTS];
-        for i in 2..count {
-            let (mut low, mut high) = (0, 1);
-            for j in 0..i {
-                if x[j] < x[i] && x[j] > x[low] {
-                    low = j;
-                }
-                if x[j] > x[i] && x[j] < x[high] {
-                    high = j;
-                }
-            }
-            neighbors[i] = (low as u8, high as u8);
-        }
+        let order =
+            ascending(&x[..count]).ok_or(DecodeError::Invalid("floor 1 repeats an X position"))?;
+        let neighbors = neighbors(&x[..count]);
         Ok(Floor1 {
             partitions,
             classes,
@@ -231,6 +210,34 @@ impl Floor1 {
             render_line(from, (n, from.1), spectrum);
         }
     }
+}
+
+/// List positions in ascending X order; `None` if two positions share an X.
+fn ascending(x: &[i32]) -> Option<[u8; MAX_POINTS]> {
+    let at = |i: u8| x[usize::from(i)];
+    let mut order = core::array::from_fn(|i| i as u8);
+    let listed = &mut order[..x.len()];
+    listed.sort_unstable_by_key(|&i| at(i));
+    listed.is_sorted_by(|&a, &b| at(a) < at(b)).then_some(order)
+}
+
+/// low_neighbor and high_neighbor of each position from 2: the closest X on either side
+/// among the positions listed before it.
+fn neighbors(x: &[i32]) -> [(u8, u8); MAX_POINTS] {
+    let mut neighbors = [(0, 0); MAX_POINTS];
+    for i in 2..x.len() {
+        let (mut low, mut high) = (0, 1);
+        for j in 0..i {
+            if x[j] < x[i] && x[j] > x[low] {
+                low = j;
+            }
+            if x[j] > x[i] && x[j] < x[high] {
+                high = j;
+            }
+        }
+        neighbors[i] = (low as u8, high as u8);
+    }
+    neighbors
 }
 
 /// render_point (section 9.2.6). A coded Y value far outside the floor's range (up to a

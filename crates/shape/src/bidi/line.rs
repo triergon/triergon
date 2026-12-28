@@ -1,4 +1,6 @@
 //! Rules L1 (for the end of a line) and L2.
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::class::{BidiClass, Level};
 use super::{Limits, charge};
@@ -33,11 +35,7 @@ pub fn reorder_line<T>(
 
 /// [`reorder_line`] within `limits`: each level's pass over the line is
 /// charged, one per level from the highest to the lowest odd one.
-///
-/// # Errors
-///
-/// As [`reorder_line`].
-pub fn reorder_line_with_limits<T>(
+fn reorder_line_with_limits<T>(
     limits: Limits,
     classes: &[BidiClass],
     direction: Direction,

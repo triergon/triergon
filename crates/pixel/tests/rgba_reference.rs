@@ -36,6 +36,38 @@ fn wrong_canvas_buffer_is_refused_before_writing() {
     assert_eq!(output, [42; 3]);
 }
 
+#[test]
+fn an_empty_picture_is_refused_before_writing() {
+    let mut scaler = Scaler::new(Canvas::new(2, 2).unwrap());
+    for (width, height) in [(0, 2), (2, 0), (0, 0)] {
+        let picture = PictureView {
+            width,
+            height,
+            bit_depth: 8,
+            pts: None,
+            sar: None,
+            colour: Colour {
+                matrix: 2,
+                full_range: false,
+            },
+            planes: [Plane::U8 {
+                data: &[0; 4],
+                stride: 2,
+                offset: 0,
+            }; 3],
+        };
+        let mut output = [42; 16];
+        assert_eq!(
+            scaler.letterbox(&picture, &mut output),
+            Err(Error::Geometry {
+                width: width as u32,
+                height: height as u32
+            })
+        );
+        assert_eq!(output, [42; 16]);
+    }
+}
+
 /// The fixture generator's LCG (Knuth MMIX constants, top bits).
 fn plane(state: &mut u64, n: usize, bits: u8) -> Vec<u16> {
     (0..n)

@@ -9,40 +9,43 @@ use crate::error::{DecodeError, Feature, Result};
 use crate::filterbank::Filterbank;
 use crate::ics::{
     ChannelData, CoreCfg, IcsInfo, MAX_SFB, ObjectType, WindowShape, apply_intensity, apply_ms,
-    apply_tns, parse_ics, parse_ics_info,
+    apply_tns, correlate_noise, parse_ics, parse_ics_info,
 };
 use crate::pce::{Pce, parse_pce};
 use crate::tables::SAMPLE_RATES;
-use crate::{DecodeInfo, ltp, pred, sbr};
+use crate::{Concealment, ltp, pred, sbr};
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioFrame, Budget, ChannelLayout, Charged, Reservation, Speaker};
 
 pub(crate) trait Framing {
     const RAW: bool;
-    fn finish(core: &mut Core, frame: &mut AudioFrame);
+    /// Transforms the block's channels and delivers them to `frame`.
+    fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()>;
 }
 
-pub(crate) enum AdtsBlock {}
-pub(crate) enum RawBlock {}
+enum AdtsBlock {}
+enum RawBlock {}
 
 impl Framing for AdtsBlock {
     const RAW: bool = false;
 
-    fn finish(core: &mut Core, _frame: &mut AudioFrame) {
+    fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()> {
         core.finish_adts();
+        core.emit_planes(frame)
     }
 }
 
 impl Framing for RawBlock {
     const RAW: bool = true;
 
-    fn finish(core: &mut Core, frame: &mut AudioFrame) {
+    fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()> {
         core.finish_raw(frame);
+        Ok(())
     }
 }
 
 /// The syntactic elements of a raw data block, by their 3-bit `id_syn_ele` (ISO/IEC
-/// 14496-3 Table 4.85).
+/// 14496-3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ElementId {
     Sce = 0,
@@ -123,8 +126,8 @@ enum Prediction {
 /// Persistent per-channel state.
 #[derive(Debug)]
 pub(crate) struct ChannelState {
-    pub overlap: [f32; 1024],
-    pub prev_shape: WindowShape,
+    overlap: [f32; 1024],
+    prev_shape: WindowShape,
     prediction: Prediction,
 }
 
@@ -191,7 +194,6 @@ struct Slot {
 
 /// Order of the output planes after resolving the speakers of a program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 enum PlaneOrder {
     Native,
     Program,
@@ -299,7 +301,6 @@ impl ElementState {
 
 /// The implicit extensions that determine the core's output format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 enum ExtensionMode {
     Core,
     Sbr,
@@ -329,7 +330,7 @@ impl Configuration {
 pub(crate) struct Core {
     configuration: Option<Configuration>,
     slots: Vec<Slot>,
-    pub(crate) layout: ChannelLayout,
+    layout: ChannelLayout,
     pub(crate) elements: Vec<Charged<Box<ElementState>>>,
     pub(crate) fb: Filterbank,
     pub(crate) random: u32,
@@ -346,13 +347,13 @@ pub(crate) struct Core {
     /// Charge of the output frame the last access unit sized.
     output_charge: Reservation,
     /// Leading output samples per channel still to discard.
-    pub(crate) skip_samples: usize,
-    pub(crate) extension_policy: ExtensionPolicy,
-    pub(crate) priming_policy: crate::compat::ffmpeg::priming::Policy,
-    pub(crate) policy: Policy,
-    pub(crate) decode_info: DecodeInfo,
-    /// Frames output since the last (re)configuration.
-    pub(crate) frames_out: u64,
+    skip_samples: usize,
+    extension_policy: ExtensionPolicy,
+    priming_policy: crate::compat::ffmpeg::priming::Policy,
+    policy: Policy,
+    decode_info: Concealment,
+    /// Whether no frame has been output since the last (re)configuration.
+    first_frame: bool,
 }
 
 impl Core {
@@ -399,13 +400,13 @@ impl Core {
             extension_policy: ExtensionPolicy::default(),
             priming_policy: crate::compat::ffmpeg::priming::Policy::default(),
             policy: Policy::Specification,
-            decode_info: DecodeInfo::default(),
-            frames_out: 0,
+            decode_info: Concealment::default(),
+            first_frame: true,
         }
     }
 
     pub(crate) fn reset_history(&mut self) {
-        self.decode_info = DecodeInfo::default();
+        self.decode_info = Concealment::default();
         self.random = PNS_INITIAL_STATE;
         for e in &mut self.elements {
             for c in &mut e.ch {
@@ -466,7 +467,7 @@ impl Core {
         };
         let elements = self.build_elements(aot, &slots, false, &[])?;
         self.extension = ExtensionMode::Core;
-        self.frames_out = 0;
+        self.first_frame = true;
         self.elements = elements;
         self.configuration = Some(proposed);
         self.plane_order = PlaneOrder::Native;
@@ -684,7 +685,6 @@ impl Core {
     }
 
     fn element_index(&self, kind: ElementId, tag: u8, occurrence: usize) -> Option<usize> {
-        // map to a slot
         let slot = if self.configuration().channel_config != 0 {
             // Fixed layouts map consecutive elements of each kind by occurrence.
             let mut n = 0;
@@ -711,9 +711,124 @@ impl Core {
             .position(|e| e.kind == s.kind && e.tag == s.tag)
     }
 
+    pub(crate) fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
+    }
+
+    /// Selects the priming policy and forgets a discard still pending under the old one.
+    pub(crate) fn set_priming_policy(&mut self, policy: crate::compat::ffmpeg::priming::Policy) {
+        self.priming_policy = policy;
+        self.skip_samples = 0;
+    }
+
+    pub(crate) fn set_extension_policy(&mut self, policy: ExtensionPolicy) {
+        self.extension_policy = policy;
+        for element in &mut self.elements {
+            if let Some(sbr) = &mut element.sbr {
+                sbr.set_policy(policy);
+            }
+        }
+    }
+
+    pub(crate) fn decode_info(&self) -> Concealment {
+        self.decode_info
+    }
+
+    /// Decodes one ADTS frame, header included, into `out`.
+    pub(crate) fn decode_adts(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
+        out.clear();
+        self.transact(out, |core, out| {
+            core.decode_info = Concealment::default();
+            let h = crate::AdtsHeader::parse(au)?;
+            if au.len() < h.frame_length {
+                return Err(DecodeError::Truncated);
+            }
+            core.configure(
+                ObjectType::from_code(h.profile + 1)?,
+                h.frequency_index,
+                h.channel_config,
+                FixedLayout::Adts(core.policy),
+            )?;
+            if !h.protection_absent {
+                core.decode_info.insert(Concealment::CHECKSUM_UNVERIFIED);
+            }
+            core.decode_blocks::<AdtsBlock>(
+                &au[h.header_len()..h.frame_length],
+                h.raw_data_blocks,
+                !h.protection_absent && h.raw_data_blocks > 1,
+                out,
+            )
+        })
+    }
+
+    /// Decodes the single raw data block of a container sample into `out`, whose reserved
+    /// planes it overwrites.
+    pub(crate) fn decode_raw(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
+        out.samples_per_channel = 0;
+        let coupling_elements = self.cce.len();
+        self.transact(out, |core, out| {
+            if au.len() > crate::RawLcDecoder::MAX_ACCESS_UNIT_BYTES {
+                return Err(DecodeError::Policy("raw AAC access unit"));
+            }
+            core.decode_blocks::<RawBlock>(au, 1, false, out)
+        })
+        .inspect_err(|_| self.cce.truncate(coupling_elements))
+    }
+
+    /// Runs `decode`; a refusal empties `out` and restores the delay and noise state.
+    fn transact(
+        &mut self,
+        out: &mut AudioFrame,
+        decode: impl FnOnce(&mut Self, &mut AudioFrame) -> Result<()>,
+    ) -> Result<()> {
+        let (random, skip_samples) = (self.random, self.skip_samples);
+        let result = decode(self, out);
+        if result.is_err() {
+            self.decode_info = Concealment::default();
+            self.random = random;
+            self.skip_samples = skip_samples;
+            out.clear();
+        }
+        result
+    }
+
+    fn decode_blocks<F: Framing>(
+        &mut self,
+        payload: &[u8],
+        blocks: u8,
+        per_block_crc: bool,
+        out: &mut AudioFrame,
+    ) -> Result<()> {
+        let mut br = CachedBitReader::new(payload);
+        self.reserve_output::<F>(out, usize::from(blocks))?;
+        for block in 0..blocks {
+            let start = br.position();
+            self.decode_block::<F>(
+                &mut br,
+                start,
+                out,
+                usize::from(blocks - block),
+                per_block_crc,
+            )?;
+        }
+        if self.skip_samples > 0 {
+            let samples = out.planes.first().map_or(0, Vec::len);
+            let skip = self.skip_samples.min(samples);
+            for plane in &mut out.planes {
+                plane.drain(..skip);
+            }
+            self.skip_samples -= skip;
+        }
+        self.first_frame = false;
+        out.sample_rate = self.output_rate();
+        out.layout = self.layout;
+        out.samples_per_channel = out.planes.first().map_or(0, Vec::len);
+        Ok(())
+    }
+
     /// Decode one raw_data_block() of the `blocks` (this one included) the access unit has
     /// left; `out` gets room for an in-band reconfiguration before it applies.
-    pub(crate) fn decode_block<F: Framing>(
+    fn decode_block<F: Framing>(
         &mut self,
         br: &mut CachedBitReader<'_>,
         block_start: usize,
@@ -856,8 +971,7 @@ impl Core {
             }
             br.skip(16);
         }
-        F::finish(self, out);
-        Ok(())
+        F::finish(self, out)
     }
 
     /// fill_element(): an SBR payload for `last_elem`, the element it follows, or an
@@ -878,7 +992,7 @@ impl Core {
             return Ok(());
         }
         let end = br.position() + count * 8;
-        if (br.left() as usize) < count * 8 {
+        if br.left() < (count * 8) as isize {
             return Err(DecodeError::Invalid("fill element overrun"));
         }
         let ext = br.read(4);
@@ -902,7 +1016,6 @@ impl Core {
             br.set_end(saved_end);
             r?;
         }
-        // skip the remainder of the fill element
         let pos = br.position();
         if pos < end {
             br.skip(end - pos);
@@ -949,6 +1062,7 @@ impl Core {
         parse_ics(br, cfg, common, &mut a[0], &mut self.random)?;
         parse_ics(br, cfg, common, &mut b[0], &mut self.random)?;
         if ms_mode != MsMask::None {
+            correlate_noise(&a[0], &mut b[0], &ms_mask);
             apply_ms(&mut a[0], &mut b[0], &ms_mask);
         }
         if let Prediction::Main(p) = &mut e.ch[0].prediction {
@@ -957,7 +1071,8 @@ impl Core {
         if let Prediction::Main(p) = &mut e.ch[1].prediction {
             p.apply(&mut b[0], cfg);
         }
-        apply_intensity(&a[0], &mut b[0], &ms_mask);
+        let inverted = (ms_mode == MsMask::PerBand).then_some(&ms_mask[..]);
+        apply_intensity(&a[0], &mut b[0], inverted);
         e.decoded = DecodedChannels::Both;
         Ok(())
     }
@@ -974,12 +1089,11 @@ impl Core {
         let frequency_index = self.configuration().frequency_index();
         let is_cpe = self.elements[ei].kind == ElementId::Cpe;
         // Implicit SBR in the first frame of a mono stream enables stereo output.
-        let to_stereo =
-            self.frames_out == 0 && !self.ps_active() && !is_cpe && self.slots.len() == 1;
+        let to_stereo = self.first_frame && !self.ps_active() && !is_cpe && self.slots.len() == 1;
         let channels = if to_stereo { 2 } else { self.layout.channels() };
         if !self.sbr_active() {
             if SAMPLE_RATES[frequency_index] > 48000 {
-                self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED);
+                self.decode_info.insert(Concealment::EXTENSION_SKIPPED);
                 return Ok(());
             }
             // Every element runs SBR from now on; its state and the longer output are
@@ -1018,14 +1132,14 @@ impl Core {
             )?),
         };
         if crc {
-            self.decode_info.insert(DecodeInfo::CHECKSUM_UNVERIFIED);
+            self.decode_info.insert(Concealment::CHECKSUM_UNVERIFIED);
         }
         let start = br.position();
         match sbr.parse(br, crc, bits) {
             Ok(info) => self.decode_info.insert(info),
             // The fill element bounds the damaged extension, so the core still decodes.
             Err(DecodeError::Invalid(_)) => {
-                self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED);
+                self.decode_info.insert(Concealment::EXTENSION_SKIPPED);
                 br.seek(start + bits);
             }
             Err(error) => return Err(error),
@@ -1099,7 +1213,7 @@ impl Core {
         for entry in &mut self.elements {
             let e: &mut ElementState = entry;
             if e.decoded == DecodedChannels::None {
-                self.decode_info.insert(DecodeInfo::DATA_MISSING);
+                self.decode_info.insert(Concealment::DATA_MISSING);
                 for out in &mut e.out {
                     out.fill(0.0);
                 }
@@ -1119,11 +1233,7 @@ impl Core {
     /// decoded. `emit_planes` grows the frame again only when the access unit reconfigures
     /// the decoder in band (a PCE, a CPE in a mono stream, the start of SBR or PS), which
     /// creates state when it appears.
-    pub(crate) fn reserve_output<F: Framing>(
-        &mut self,
-        out: &mut AudioFrame,
-        blocks: usize,
-    ) -> Result<()> {
+    fn reserve_output<F: Framing>(&mut self, out: &mut AudioFrame, blocks: usize) -> Result<()> {
         let (channels, len) = (self.layout.channels(), blocks * self.frame_len());
         if F::RAW {
             // Charge caller-provided capacity before advancing signal history.
@@ -1139,7 +1249,7 @@ impl Core {
 
     /// Append this block's output (frame_len samples per plane) in layout order; planes
     /// without a decoded element stay silent.
-    pub(crate) fn emit_planes(&mut self, out: &mut AudioFrame) -> Result<()> {
+    fn emit_planes(&mut self, out: &mut AudioFrame) -> Result<()> {
         let flen = self.frame_len();
         let channels = self.layout.channels();
         if out.planes.len() != channels {
@@ -1198,7 +1308,7 @@ fn process_channel(
     st.prev_shape = info.window_shape;
 }
 
-/// Assign speakers to the fixed elements of ISO/IEC 14496-3:2009/Amd.4, Table 1.19.
+/// Assign speakers to the fixed elements of the ISO/IEC 14496-3 channel configurations.
 fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
     use Speaker::{
         BackCenter, BackLeft, BackRight, FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight,
@@ -1244,6 +1354,7 @@ fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
             lfe,
             cpe_slot(0, TopFrontLeft, TopFrontRight),
         ],
+        // Configuration 12, and 7 in the conventional layout.
         _ => vec![
             mono,
             stereo,

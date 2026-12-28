@@ -14,7 +14,7 @@ pub(crate) struct Stream<'a> {
 
 pub(crate) fn streams(document: &Value) -> impl Iterator<Item = Stream<'_>> {
     items(document, "streams").iter().filter_map(|stream| {
-        let text = |key| stream.get(key).and_then(Value::as_str);
+        let text = |key| crate::json::string_field(stream, key);
         Some(Stream {
             index: stream.get("index").and_then(python::int)?,
             track_id: text("id")
@@ -33,10 +33,7 @@ pub(crate) fn packets(document: &Value) -> &[Value] {
 }
 
 fn items<'a>(document: &'a Value, key: &str) -> &'a [Value] {
-    document
-        .get(key)
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    crate::json::items(document, key)
 }
 
 /// The bytes of a `-show_data` hex dump.

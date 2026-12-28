@@ -362,7 +362,7 @@ fn fetched(root: &Path, corpus: &mut Corpus) -> Result<()> {
                 path.display()
             ));
         }
-        let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let bytes = crate::files::read(&path)?;
         if sha256::hex(&bytes) != recipe.sha256 {
             return Err(format!("{} does not match its pin", path.display()));
         }
@@ -455,7 +455,7 @@ pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
     let mut pinned = 0;
     for case in cases
         .iter_mut()
-        .filter(|case| case.get("profile").and_then(Value::as_str) == Some("decode"))
+        .filter(|case| json::string_field(case, "profile") == Some("decode"))
     {
         let id = case.text("id")?;
         let file = case.text("file")?;

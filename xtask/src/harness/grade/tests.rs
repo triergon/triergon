@@ -1,5 +1,6 @@
 use super::*;
 use crate::harness::comparison::reference_record;
+use std::fs;
 
 #[test]
 fn an_unmeasured_isobmff_output_must_match_as_an_output() {
@@ -315,10 +316,7 @@ impl Fixture {
                     ),
                 ),
                 ("input_sha256", Value::str(digest('e'))),
-                (
-                    "worker_hashes",
-                    field(&identity, "binaries").unwrap().clone(),
-                ),
+                ("worker_hashes", identity.field("binaries").unwrap().clone()),
                 (
                     "warmups",
                     Value::Array(
@@ -326,7 +324,7 @@ impl Fixture {
                             .map(|role| {
                                 object(&[
                                     ("worker", Value::str(role)),
-                                    ("result", field(&timed_raw[0], role).unwrap().clone()),
+                                    ("result", timed_raw[0].field(role).unwrap().clone()),
                                 ])
                             })
                             .into(),
@@ -370,10 +368,7 @@ impl Fixture {
                     "certificate",
                     object(&[
                         ("status", Value::str("unqualified")),
-                        (
-                            "worker_hashes",
-                            field(&identity, "binaries").unwrap().clone(),
-                        ),
+                        ("worker_hashes", identity.field("binaries").unwrap().clone()),
                         ("observer_sha256", Value::str(digest('c'))),
                         ("probe_sha256", Value::str(digest('d'))),
                     ]),
@@ -405,7 +400,7 @@ impl Fixture {
 
     fn standard_linux() -> Self {
         let mut fixture = Self::new();
-        let mut memory = field(&fixture.measured, "memory").unwrap().clone();
+        let mut memory = fixture.measured.field("memory").unwrap().clone();
         change(
             &mut memory,
             &["certificate"],
@@ -418,7 +413,7 @@ impl Fixture {
             "kernel_rss_required",
             Value::Bool(false),
         );
-        let mut samples = array(&memory, "samples").unwrap().to_vec();
+        let mut samples = memory.list("samples").unwrap().to_vec();
         for sample in &mut samples {
             for role in ["candidate_rss", "reference_rss"] {
                 change(
@@ -431,10 +426,8 @@ impl Fixture {
         }
         put(&mut memory, "samples", Value::Array(samples)).unwrap();
         put(&mut fixture.measured, "memory", memory).unwrap();
-        let mut clock = field(&fixture.timed, "timing").unwrap().clone();
-        let mut observations = array(&clock, "timing_module_observations")
-            .unwrap()
-            .to_vec();
+        let mut clock = fixture.timed.field("timing").unwrap().clone();
+        let mut observations = clock.list("timing_module_observations").unwrap().to_vec();
         for observation in &mut observations {
             change(
                 observation,
@@ -549,7 +542,7 @@ fn every_feature_manifest_keeps_all_cases_including_nonrequired_profiles() {
             manifest_sha: &manifest_sha,
         };
         binding.registered(root).unwrap();
-        let expected = array(&manifest, "cases").unwrap();
+        let expected = manifest.list("cases").unwrap();
         let actual: Vec<_> = expected
             .iter()
             .rev()
@@ -610,10 +603,7 @@ fn every_feature_manifest_keeps_all_cases_including_nonrequired_profiles() {
     let contract =
         json::read(&root.join("harness/features/matroska-segment-metadata/contract.json")).unwrap();
     assert_eq!(
-        matroska
-            + array(&contract, "required_additional_vectors")
-                .unwrap()
-                .len(),
+        matroska + contract.list("required_additional_vectors").unwrap().len(),
         129
     );
 }
@@ -626,7 +616,7 @@ fn aliases_require_registered_identical_operations_and_separate_traces() {
         &root.join("harness/features/isobmff-open-index/corpus.json"),
     )
     .unwrap();
-    let cases = array(&manifest, "cases").unwrap();
+    let cases = manifest.list("cases").unwrap();
     let expected = [cases[56].clone(), cases[248].clone()];
     let mut actual: Vec<_> = expected
         .iter()
@@ -635,7 +625,7 @@ fn aliases_require_registered_identical_operations_and_separate_traces() {
             put(
                 &mut row,
                 "input_sha256",
-                field(spec, "sha256").unwrap().clone(),
+                spec.field("sha256").unwrap().clone(),
             )
             .unwrap();
             for key in ["candidate_trace", "reference_trace"] {
@@ -653,7 +643,7 @@ fn aliases_require_registered_identical_operations_and_separate_traces() {
     put(
         &mut actual[1],
         "sampled_profile",
-        field(&expected[0], "profile").unwrap().clone(),
+        expected[0].field("profile").unwrap().clone(),
     )
     .unwrap();
     assert!(aliases(&expected, &membership(&expected, &actual).unwrap(), false).is_ok());
@@ -867,7 +857,7 @@ fn joining_preserves_all_raw_samples_parity_and_failed_attempts() {
         fixture.timed.get("retained_record")
     );
     assert_eq!(
-        text(field(&joined, "memory").unwrap(), "status").unwrap(),
+        text(joined.field("memory").unwrap(), "status").unwrap(),
         "observer-unqualified"
     );
 }
@@ -875,7 +865,7 @@ fn joining_preserves_all_raw_samples_parity_and_failed_attempts() {
 #[test]
 fn failed_memory_without_pair_count_is_written_and_cannot_pass() {
     let mut fixture = Fixture::new();
-    let mut memory = without(field(&fixture.measured, "memory").unwrap(), &["pairs"]).unwrap();
+    let mut memory = without(fixture.measured.field("memory").unwrap(), &["pairs"]).unwrap();
     put(
         &mut memory,
         "status",
@@ -885,7 +875,7 @@ fn failed_memory_without_pair_count_is_written_and_cannot_pass() {
     put(&mut fixture.measured, "memory", memory.clone()).unwrap();
     let joined = fixture.join().unwrap();
     assert_eq!(joined.get("memory"), Some(&memory));
-    assert!(field(&joined, "memory").unwrap().get("pairs").is_none());
+    assert!(joined.field("memory").unwrap().get("pairs").is_none());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let verdict = super::super::acceptance::grade_case(
         root,
@@ -916,7 +906,7 @@ fn failed_memory_without_pair_count_is_written_and_cannot_pass() {
     .unwrap();
     let written = json::read(&output.join("report.json")).unwrap();
     require_same(
-        field(&written, "cases").unwrap(),
+        written.field("cases").unwrap(),
         &Value::Array(vec![joined]),
         "retained failed cases",
     )
@@ -939,23 +929,23 @@ fn failed_memory_without_pair_count_is_written_and_cannot_pass() {
 #[test]
 fn missing_pair_counts_never_relax_success_or_minimum_sample_guards() {
     let fixture = Fixture::new();
-    let mut memory = without(field(&fixture.measured, "memory").unwrap(), &["pairs"]).unwrap();
+    let mut memory = without(fixture.measured.field("memory").unwrap(), &["pairs"]).unwrap();
     assert_eq!(samples(&memory, 30, true).unwrap().len(), 30);
     assert!(samples(&memory, 31, true).is_err());
     assert!(samples(&memory, 30, false).is_err());
-    let raw = array(&memory, "samples").unwrap()[..29].to_vec();
+    let raw = memory.list("samples").unwrap()[..29].to_vec();
     put(&mut memory, "samples", Value::Array(raw)).unwrap();
     assert!(samples(&memory, 30, true).is_err());
 
     let mut fixture = Fixture::new();
-    let mut clock = without(field(&fixture.timed, "timing").unwrap(), &["pairs"]).unwrap();
+    let mut clock = without(fixture.timed.field("timing").unwrap(), &["pairs"]).unwrap();
     assert!(samples(&clock, 30, false).is_err());
     put(&mut clock, "status", Value::str("measured")).unwrap();
     put(&mut fixture.timed, "timing", clock).unwrap();
     assert!(fixture.join().unwrap_err().contains("pairs"));
 
     let mut fixture = Fixture::new();
-    let mut memory = without(field(&fixture.measured, "memory").unwrap(), &["pairs"]).unwrap();
+    let mut memory = without(fixture.measured.field("memory").unwrap(), &["pairs"]).unwrap();
     put(&mut memory, "status", Value::str("qualified")).unwrap();
     put(&mut fixture.measured, "memory", memory).unwrap();
     assert!(fixture.join().unwrap_err().contains("pairs"));
@@ -1026,8 +1016,12 @@ fn joining_checks_role_specific_outputs_beyond_the_work_fold() {
         } else {
             &fixture.measured
         };
-        let sample = &array(field(row, section).unwrap(), "samples").unwrap()[0];
-        let output = field(field(sample, sample_role).unwrap(), output_key).unwrap();
+        let sample = &row.field(section).unwrap().list("samples").unwrap()[0];
+        let output = sample
+            .field(sample_role)
+            .unwrap()
+            .field(output_key)
+            .unwrap();
         let roles = object(&[("candidate", output.clone()), ("reference", output.clone())]);
         for row in [
             &mut fixture.expected,
@@ -1080,7 +1074,10 @@ fn joining_checks_declared_work_fields_without_dropping_the_second_digest() {
             4,
         ),
     ] {
-        let mut samples = array(field(row, section).unwrap(), "samples")
+        let mut samples = row
+            .field(section)
+            .unwrap()
+            .list("samples")
             .unwrap()
             .to_vec();
         for sample in &mut samples {
@@ -1090,7 +1087,11 @@ fn joining_checks_declared_work_fields_without_dropping_the_second_digest() {
         }
         change(row, &[section], "samples", Value::Array(samples));
     }
-    let mut warmups = array(field(&fixture.timed, "timing").unwrap(), "warmups")
+    let mut warmups = fixture
+        .timed
+        .field("timing")
+        .unwrap()
+        .list("warmups")
         .unwrap()
         .to_vec();
     for warmup in &mut warmups {
@@ -1116,7 +1117,11 @@ fn joining_checks_declared_work_fields_without_dropping_the_second_digest() {
     let joined = fixture.join().unwrap();
     assert_eq!(joined.get("timing"), fixture.timed.get("timing"));
     assert_eq!(joined.get("memory"), fixture.measured.get("memory"));
-    let mut samples = array(field(&fixture.measured, "memory").unwrap(), "samples")
+    let mut samples = fixture
+        .measured
+        .field("memory")
+        .unwrap()
+        .list("samples")
         .unwrap()
         .to_vec();
     for sample in &mut samples {
@@ -1124,7 +1129,7 @@ fn joining_checks_declared_work_fields_without_dropping_the_second_digest() {
             unreachable!()
         };
         for (_, observed) in entries {
-            let mut work = field(observed, "work").unwrap().clone();
+            let mut work = observed.field("work").unwrap().clone();
             let Value::Object(fields) = &mut work else {
                 unreachable!()
             };
@@ -1286,7 +1291,11 @@ fn matching_but_wrong_workers_are_not_selected_by_rows() {
 #[test]
 fn different_memory_output_and_contract_expected_output_are_refused() {
     let mut fixture = Fixture::new();
-    let mut raw = array(field(&fixture.measured, "memory").unwrap(), "samples")
+    let mut raw = fixture
+        .measured
+        .field("memory")
+        .unwrap()
+        .list("samples")
         .unwrap()
         .to_vec();
     change(
@@ -1329,11 +1338,9 @@ fn incomplete_raw_samples_and_changed_contract_iterations_are_refused() {
 #[test]
 fn module_observations_cover_warmup_and_every_pair_member() {
     let fixture = Fixture::new();
-    let mut clock = field(&fixture.timed, "timing").unwrap().clone();
-    let raw = array(&clock, "samples").unwrap().to_vec();
-    let mut observations = array(&clock, "timing_module_observations")
-        .unwrap()
-        .to_vec();
+    let mut clock = fixture.timed.field("timing").unwrap().clone();
+    let raw = clock.list("samples").unwrap().to_vec();
+    let mut observations = clock.list("timing_module_observations").unwrap().to_vec();
     for observation in &mut observations {
         change(
             observation,
@@ -1379,15 +1386,15 @@ fn module_observations_cover_warmup_and_every_pair_member() {
 #[test]
 fn standard_linux_total_rss_binding_does_not_require_a_kernel_proof() {
     let fixture = Fixture::standard_linux();
-    let memory = field(&fixture.measured, "memory").unwrap();
-    let workers = field(&fixture.identity, "binaries").unwrap();
+    let memory = fixture.measured.field("memory").unwrap();
+    let workers = fixture.identity.field("binaries").unwrap();
     memory_binding(memory, &fixture.identity, workers, true).unwrap();
     let mut without_opt_in = memory.clone();
     put(
         &mut without_opt_in,
         "certificate",
         without(
-            field(memory, "certificate").unwrap(),
+            memory.field("certificate").unwrap(),
             &["kernel_rss_required"],
         )
         .unwrap(),
@@ -1412,10 +1419,8 @@ fn standard_linux_total_rss_binding_does_not_require_a_kernel_proof() {
 #[test]
 fn standard_linux_total_rss_still_requires_module_absence_during_timing() {
     let mut fixture = Fixture::standard_linux();
-    let mut clock = field(&fixture.timed, "timing").unwrap().clone();
-    let mut observations = array(&clock, "timing_module_observations")
-        .unwrap()
-        .to_vec();
+    let mut clock = fixture.timed.field("timing").unwrap().clone();
+    let mut observations = clock.list("timing_module_observations").unwrap().to_vec();
     change(
         &mut observations[64],
         &["state"],
@@ -1440,11 +1445,11 @@ fn standard_linux_total_rss_still_requires_module_absence_during_timing() {
 #[test]
 fn kernel_rss_observations_cannot_bypass_the_certificate_opt_in() {
     let fixture = Fixture::standard_linux();
-    let memory = field(&fixture.measured, "memory").unwrap();
-    let workers = field(&fixture.identity, "binaries").unwrap();
+    let memory = fixture.measured.field("memory").unwrap();
+    let workers = fixture.identity.field("binaries").unwrap();
     for role in ["candidate_rss", "reference_rss"] {
         let mut changed = memory.clone();
-        let mut samples = array(&changed, "samples").unwrap().to_vec();
+        let mut samples = changed.list("samples").unwrap().to_vec();
         change(
             &mut samples[29],
             &[role, "observer"],
@@ -1475,8 +1480,8 @@ fn kernel_rss_observations_cannot_bypass_the_certificate_opt_in() {
 #[test]
 fn memory_kernel_pin_must_bind_the_original_proof() {
     let fixture = Fixture::standard_linux();
-    let memory = field(&fixture.measured, "memory").unwrap();
-    let workers = field(&fixture.identity, "binaries").unwrap();
+    let memory = fixture.measured.field("memory").unwrap();
+    let workers = fixture.identity.field("binaries").unwrap();
     let mut memory = memory.clone();
     change(
         &mut memory,
@@ -1534,7 +1539,7 @@ fn memory_kernel_pin_must_bind_the_original_proof() {
 #[test]
 fn matching_kernel_pin_does_not_replace_the_live_proof() {
     let fixture = Fixture::standard_linux();
-    let mut memory = field(&fixture.measured, "memory").unwrap().clone();
+    let mut memory = fixture.measured.field("memory").unwrap().clone();
     let mut identity = fixture.identity.clone();
     let pin = object(&[
         ("proof_path", Value::str("unavailable-proof.json")),
@@ -1558,7 +1563,7 @@ fn matching_kernel_pin_does_not_replace_the_live_proof() {
         "kernel_rss_certificate",
         object(&[("profile", pin)]),
     );
-    let mut samples = array(&memory, "samples").unwrap().to_vec();
+    let mut samples = memory.list("samples").unwrap().to_vec();
     for sample in &mut samples {
         for role in ["candidate_rss", "reference_rss"] {
             change(
@@ -1573,17 +1578,17 @@ fn matching_kernel_pin_does_not_replace_the_live_proof() {
     memory_binding(
         &memory,
         &identity,
-        field(&identity, "binaries").unwrap(),
+        identity.field("binaries").unwrap(),
         true,
     )
     .unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let result = super::super::memory::evaluate(
         root,
-        array(&memory, "samples").unwrap(),
+        memory.list("samples").unwrap(),
         timing::Pairs::fixed(30),
         280,
-        field(&memory, "certificate").unwrap(),
+        memory.field("certificate").unwrap(),
         None,
     );
     assert_eq!(text(&result, "status").unwrap(), "observer-unqualified");
@@ -1685,7 +1690,10 @@ fn headers_and_external_reports_bind_contract_manifest_target_and_new_identity()
     put(
         &mut report,
         "cpus",
-        field(field(&header, "environment").unwrap(), "cpus")
+        header
+            .field("environment")
+            .unwrap()
+            .field("cpus")
             .unwrap()
             .clone(),
     )
@@ -1708,7 +1716,7 @@ fn headers_and_external_reports_bind_contract_manifest_target_and_new_identity()
             let mut changed = base.clone();
             let mut record = parent.map_or_else(
                 || changed.clone(),
-                |key| field(&changed, key).unwrap().clone(),
+                |key| changed.field(key).unwrap().clone(),
             );
             record = without(&record, &["cpus"]).unwrap();
             if let Some(value) = replacement {

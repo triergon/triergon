@@ -56,11 +56,7 @@ fn check(
 ) -> Result<Vec<Row>, String> {
     let mut rows = Vec::new();
     for case in cases {
-        let text = |key| {
-            case.get(key)
-                .and_then(Value::as_str)
-                .ok_or("invalid session fixture")
-        };
+        let text = |key| json::string_field(case, key).ok_or("invalid session fixture");
         let id = text("id")?;
         let input = root.join(text("file")?);
         if crate::files::sha256(&input)? != text("sha256")? {
@@ -225,7 +221,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
                     )
                 });
                 let result = memory::collect_one(job)?;
-                let ok = result.get("status").and_then(Value::as_str) == Some("qualified");
+                let ok = json::string_field(&result, "status") == Some("qualified");
                 (result, ok)
             }
             _ => continue,

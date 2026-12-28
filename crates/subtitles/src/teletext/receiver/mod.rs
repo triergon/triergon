@@ -156,12 +156,7 @@ impl Decoder {
             return Err(Error::Invalid("teletext default region"));
         }
         Ok(Self {
-            writer: Writer::new(
-                options.format,
-                options.default_region.unwrap_or(16),
-                options.chop_top,
-                options.chop_spaces,
-            ),
+            writer: Writer::new(&options),
             selection: options.pages,
             end_display: options.duration.unwrap_or(u32::MAX),
             assembler: Assembler::new(),
@@ -250,9 +245,7 @@ impl Decoder {
             None => Decoded::Nothing,
         })
     }
-}
 
-impl Decoder {
     fn stage(&self) -> Staged {
         Staged {
             assembler: self.assembler.clone(),

@@ -298,7 +298,6 @@ impl RawAnnexBReader {
     /// original NAL-count limit. No parameter sets or picture history are restored:
     /// the resumed bytes must supply all setup needed for framing and decoding.
     /// Refuses a reader which has consumed input or a count at its limit.
-    #[doc(hidden)]
     pub fn resume_at(&mut self, offset: u64, preceding_nals: usize) -> Result<()> {
         self.healthy()?;
         if self.next_offset != 0 || self.pending.is_some() || !self.unit.is_empty() {
@@ -513,7 +512,6 @@ impl RawAnnexBReader {
 
     /// Mutable buffer capacity in bytes and completed NALs awaiting a picture
     /// boundary. Fails if input or an unprocessed NAL is buffered, or sizing overflows.
-    #[doc(hidden)]
     pub fn input_wait_storage(&self) -> Result<(usize, &[NalUnit<AnnexBPrefix>])> {
         if self.pending.is_some() {
             return Err(Error::Invalid("Annex B reader has an unprocessed NAL"));

@@ -3,7 +3,7 @@
 //! index. The stream access point fields are what the file states, not proof that
 //! decoding can start there.
 //!
-//! Specification: ETSI TS 126 244 V18.0.0 §13.4.
+//! Specification: ISO/IEC 14496-12 §8.16.3; ETSI TS 126 244 V18.0.0 §13.4.
 use crate::{Limits, Next, boxes::BoxView, fields, require_count};
 use std::ops::Range;
 use triergon_core::{Error, Result, Time, TimeBase, WorkBudget};

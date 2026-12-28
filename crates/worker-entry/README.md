@@ -43,5 +43,4 @@ The worker entry point leaves these facilities to the caller:
 - the message for a main-thread stack overflow: an overflow ends with `SIGSEGV`;
 - `SIGPIPE` ignored: writing to a closed pipe ends the worker with `SIGPIPE`, as it
   ends the C reference;
-- standard streams reopened on `/dev/null` when the worker starts with one closed;
-- the flush of standard output at exit, which [`enter`] and `std::process::exit` do.
+- standard streams reopened on `/dev/null` when the worker starts with one closed.

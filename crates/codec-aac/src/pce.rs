@@ -1,5 +1,5 @@
-//! program_config_element() (ISO/IEC 14496-3 4.4.1.1, Table 4.2) including the height
-//! extension carried in its comment field (ISO/IEC 14496-3:2009/Amd.4, 4.5.1.3).
+//! program_config_element() of ISO/IEC 14496-3, including the height
+//! extension carried in its comment field (ISO/IEC 14496-3:2009/Amd.4).
 
 use crate::error::{DecodeError, Result};
 use triergon_bitstream::CachedBitReader;

@@ -1,7 +1,4 @@
-//! HEVC Annex B and AC-3 family feeds with borrowed packet storage.
-
-mod clock;
-pub use clock::MatroskaHevcClock;
+//! AC-3 family feeds with borrowed packet storage.
 
 use super::check_limit;
 use std::sync::atomic::{AtomicBool, Ordering};

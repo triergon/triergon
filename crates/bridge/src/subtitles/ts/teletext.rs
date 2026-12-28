@@ -134,7 +134,7 @@ impl TeletextTsBridge {
     /// player reported for the PID in place of one, which the next poll returns
     /// as [`TeletextStep::Discarded`]. A busy bridge returns `false`.
     /// A refused output or one whose time overflows stays in the mailbox.
-    pub fn push(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
+    pub fn provide(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
         if mailbox.is_some() && !matches!(self.end, End::Open) {
             return Err(Error::Invalid("teletext bridge input after EOF"));
         }
@@ -157,7 +157,7 @@ impl TeletextTsBridge {
     }
 
     /// Marks the end of the PID's PES.
-    pub fn finish_input(&mut self) {
+    pub fn finish(&mut self) {
         if matches!(self.end, End::Open) {
             self.end = End::Draining(0);
         }
@@ -167,7 +167,7 @@ impl TeletextTsBridge {
     /// [`Decoder::MAX_PACKET_WORK`] of `work`. With less, the bridge yields
     /// and keeps any pending packet. Cancellation drops the pending packet
     /// and ends the bridge.
-    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<TeletextStep> {
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<TeletextStep> {
         if cancel.load(Ordering::Relaxed) {
             self.pending = None;
             self.end = End::Finished;

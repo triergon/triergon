@@ -166,7 +166,7 @@ fn isobmff_comparison_graph_enables_trace_without_changing_defaults() {
             .and_then(Value::as_array)
             .unwrap()
             .iter()
-            .find(|package| package.get("name").and_then(Value::as_str) == Some("triergon-isobmff"))
+            .find(|package| json::string_field(package, "name") == Some("triergon-isobmff"))
             .unwrap();
         let features = package.get("features").and_then(Value::as_array).unwrap();
         assert_eq!(

@@ -557,10 +557,7 @@ pub fn acceptance(
 
 /// The declared profiles absent from the supplied case set.
 pub(super) fn missing_profiles(contract: &Value, present: &BTreeSet<String>) -> Vec<String> {
-    let mut missing: Vec<String> = contract
-        .get("required_profiles")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let mut missing: Vec<String> = crate::json::items(contract, "required_profiles")
         .iter()
         .filter_map(Value::as_str)
         .filter(|profile| !present.contains(*profile))
@@ -699,11 +696,7 @@ pub(crate) fn acceptance_iter(
         reasons.push(format!("missing required profiles: {}", missing.join(", ")));
     }
     // Required intact external vectors pass the same gates as authored cases.
-    for spec in contract
-        .get("required_additional_vectors")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for spec in crate::json::items(contract, "required_additional_vectors") {
         let file = s(spec, "file").unwrap_or_default();
         let matches: Vec<&Value> = additional
             .iter()
@@ -728,11 +721,7 @@ pub(crate) fn acceptance_iter(
             coverage,
             &[],
         );
-        for reason in extra
-            .get("slice_reasons")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
+        for reason in crate::json::items(&extra, "slice_reasons") {
             reasons.push(format!(
                 "additional {file}: {}",
                 reason.as_str().unwrap_or_default()
@@ -753,10 +742,7 @@ pub(crate) fn acceptance_iter(
         ),
         Err(error) => reasons.push(format!("gate build unknown: {error}")),
     }
-    let targets: Vec<&str> = contract
-        .get("required_targets")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let targets: Vec<&str> = crate::json::items(contract, "required_targets")
         .iter()
         .filter_map(Value::as_str)
         .collect();

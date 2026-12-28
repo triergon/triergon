@@ -18,6 +18,10 @@
     feature = "elementary"
 ))]
 mod any;
+#[cfg(feature = "codecs")]
+mod decode;
+#[cfg(feature = "codecs")]
+mod feed;
 mod probe;
 
 #[cfg(any(
@@ -27,10 +31,11 @@ mod probe;
     feature = "ogg",
     feature = "elementary"
 ))]
-pub use any::{
-    AnyOther, AnyPacket, AnyReader, Replayed, open_blocking as open_seekable,
-    open_sequential as open,
-};
+pub use any::{AnyOther, AnyPacket, AnyReader, Replayed, open, open_seekable};
+#[cfg(feature = "codecs")]
+pub use decode::{MediaDecoder, Output};
+#[cfg(feature = "codecs")]
+pub use feed::TrackFeed;
 pub use probe::{Probed, SourceFormat, probe, probe_whole};
 pub use triergon_core::blocking::Blocking;
 pub use triergon_core::container::{
@@ -54,11 +59,6 @@ pub use triergon_elementary as elementary;
 #[cfg(feature = "framing")]
 /// Codec configuration readers and packet framing adapters.
 pub use triergon_framing as framing;
-#[cfg(feature = "framing")]
-/// Frame container packets with compatibility insertion of AVC and HEVC parameter sets.
-pub use triergon_framing::compat::nal::access;
-#[cfg(feature = "framing")]
-pub use triergon_framing::run_build;
 
 #[cfg(feature = "playback")]
 /// Read segment feeds and progressive MPEG transport.
@@ -92,13 +92,12 @@ pub use triergon_subtitles as subtitles;
 #[cfg(feature = "session")]
 pub mod codec {
     pub use triergon_codec::{
-        AudioDecoder, AudioFrame, ChannelLayout, Colour, Concealment, DecodeError, Decoded,
-        DownmixLevels, DynAudioDecoder, DynVideoDecoder, PictureView, Plane, SampleFormat, Speaker,
-        SurroundEncoding, VideoDecoder,
+        AudioCodec, AudioDecoder, AudioFrame, ChannelLayout, Colour, Concealment, DecodeError,
+        Decoded, DownmixLevels, DynAudioDecoder, DynVideoDecoder, PictureView, Plane, SampleFormat,
+        Speaker, SurroundEncoding, VideoCodec, VideoDecoder,
     };
     /// Pixel formats, colour conversion and letterboxing.
     pub use triergon_pixel as pixel;
-    pub use triergon_session::{AudioCodec, VideoCodec};
 
     #[cfg(feature = "codecs")]
     /// Decode AAC audio.

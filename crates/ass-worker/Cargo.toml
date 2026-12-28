@@ -1,7 +1,7 @@
 [package]
 name = "ass-worker"
 version = "0.0.0"
-description = "ASS parsing measurement worker: scripts, Matroska packets and event walks through triergon-ass"
+description = "ASS measurement worker: scripts, Matroska packets, event walks and rendered frames through triergon-ass"
 repository.workspace = true
 license.workspace = true
 edition.workspace = true

@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `avcC` record | [`AvcConfigParser`], [`AvcConfiguration`] |
 //! | One sample as an Annex B access unit | [`AvcAnnexBConfig`], [`AvcAnnexBJob`] |
-//! | SPS, PPS and slice header fields | [`read_sps`], [`read_pps`], [`read_slice_header`], [`slice_pps_id`] |
+//! | SPS, PPS and slice header fields | [`read_sps`], [`read_pps`], [`read_slice`], [`read_slice_header`], [`slice_pps_id`] |
 //! | Identifiers, display raster, VUI timing and reorder limit | [`read_sps_raster`], [`read_sps_timing`], [`read_sps_reorder`], [`read_pps_ids`], [`read_slice_prefix`] |
 //!
 //! The constants are the `nal_unit_type` values of H.264 Table 7-1 that callers
@@ -23,8 +23,8 @@ pub use config::{
     AvcConfigParser, AvcConfigSource, AvcConfiguration,
 };
 pub use picture::{
-    AvcPocSyntax, AvcPps, AvcReading, AvcSliceDepth, AvcSliceHeader, AvcSps, AvcVui, read_pps,
-    read_slice_header, read_sps, slice_pps_id,
+    AvcPocSyntax, AvcPps, AvcReading, AvcSlice, AvcSliceDepth, AvcSliceHeader, AvcSps, AvcVui,
+    read_pps, read_slice, read_slice_header, read_sps, slice_pps_id,
 };
 pub use prefix::{
     AvcRaster, AvcVuiTiming, read_pps_ids, read_slice_prefix, read_sps_raster, read_sps_reorder,

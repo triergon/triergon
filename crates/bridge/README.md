@@ -8,8 +8,10 @@ subtitle receivers.
 |---|---|
 | Access units | `triergon_framing::compat::nal::access::AccessUnits` from a container track's `TrackInfo` and its packets' `PacketInfo`: AVC and HEVC as Annex B, AAC with an AudioSpecificConfig as ADTS, other codecs and tracks without a record as they are; `matroska::access_units` for a Matroska track entry, `with_record` for a record that comes from elsewhere |
 | MP4 packets | `aac::AacBridge` (MP4 AAC as ADTS, bound to one plan's track and configuration revision), `av1::Av1Bridge` (MP4 `av01` and `dav1`, Matroska `V_AV1`, as low-overhead temporal units) |
-| Matroska feeds | `matroska::MatroskaFeedSetup` (AVC and HEVC Annex B, AAC ADTS, AC-3 and E-AC-3), `MatroskaDiscovery`, `MatroskaCompactDiscovery`, `MatroskaVideoSeekGate` |
-| Matroska clocks | `MatroskaTrackFeed::{demux_avc_clock, demux_hevc_clock, demux_audio_clock_probe}`. Audio prefix probes are `MatroskaClockProbe`s. |
+| Matroska feeds | `matroska::MatroskaFeedSetup` (AVC and HEVC Annex B, AAC ADTS, AC-3 and E-AC-3), `matroska::MatroskaVideoSeekGate` |
+| Matroska startup as FFmpeg reports it | `compat::matroska::{MatroskaDiscovery, MatroskaCompactDiscovery}`: the packets FFmpeg's probe reads before it reports the streams |
+| Matroska clocks as FFmpeg reports them | `MatroskaTrackFeed::{demux_avc_clock, demux_hevc_clock, demux_audio_clock_probe}` return the `compat::matroska` clocks. Audio prefix probes are `MatroskaClockProbe`s. |
+| HEVC startup | `matroska::hevc_startup`: the one active VPS, SPS and PPS chain of a configuration record (`startup_chain`) and the class of each sample NAL (`startup_nal`: a slice, or AUD, filler data and SEI; `Unsupported` for any other NAL, `Truncated` for an incomplete slice) |
 | Subtitles | `subtitles::text::TextBridge`, `subtitles::caption::CaptionBridge`, `subtitles::bitmap::{PgsBridge, DvdReceiver}`, `subtitles::matroska::{MatroskaBitmapTrack, MatroskaBitmapClockProbe}`, `subtitles::mp4_dvd::{Mp4DvdSetup, Mp4DvdTrack}`, `subtitles::ts::{dvb::DvbTsBridge, pgs::PgsTsTrack, teletext::TeletextTsBridge}` |
 
 ## Access units
@@ -17,8 +19,8 @@ subtitle receivers.
 Feed `Output::packet` from Matroska or MP4 into `AccessUnits`. The access-unit
 readers in `triergon-hls`, `triergon-raw-video` and `triergon-mpegts` already
 frame Annex B and ADTS. For a decoder that takes contiguous input, join a sliced
-unit through `contiguous_feed` or `segments`. `Event::DemuxPes` and PES carried
-in `Event::Ts` have no packet view. Use `matroska::access_units` for raw AAC
+unit through `contiguous_feed` or `segments`. Demux PES (`Event::Demux`) and PES
+carried in `Event::Ts` have no packet view. Use `matroska::access_units` for raw AAC
 in a Matroska track. It requires CodecPrivate or usable Audio parameters
 from a superseded AAC-LC track entry.
 
@@ -151,7 +153,7 @@ whatever other descriptors it carries; `new_for_service` selects one of
 several. Either keeps the service's composition and ancillary pages.
 `PgsTsTrack` hands each PES to `PgsBridge`. A teletext decode needs the
 decoder's whole packet work in one budget. When a timestamp exceeds the
-teletext clock's range, `push` returns `Error::Overflow` and the caller retains
+teletext clock's range, `provide` returns `Error::Overflow` and the caller retains
 the output.
 
 Observe every transport output before offering its PES to the teletext bridge.
@@ -172,10 +174,10 @@ fn submit_teletext(
 ) -> Result<Option<Output>> {
     bridge.observe(&output)?;
     let mut mailbox = Some(output);
-    if bridge.push(&mut mailbox)? {
+    if bridge.provide(&mut mailbox)? {
         let cancel = AtomicBool::new(false);
         loop {
-            match bridge.poll(&mut WorkBudget::new(packet_work), &cancel)? {
+            match bridge.step(&mut WorkBudget::new(packet_work), &cancel)? {
                 TeletextStep::NeedPacket | TeletextStep::Finished => break,
                 TeletextStep::Yield => continue,
                 step => receive(step),
@@ -274,7 +276,8 @@ or configuration change.
 The `bridge-*` feature contracts under `harness/features/` compare each bridge
 with FFmpeg or an independent oracle; [status](../../docs/status.md) has the
 results and the comparison registry. The integration tests (`tests/it`) read
-the fixtures of `crates/playback/tests/fixtures`. Fixture provenance:
+the bitmap packets of `tests/fixtures` and the media of
+`crates/playback/tests/fixtures`. Fixture provenance:
 [AV1](../playback/tests/fixtures/av1/README.md),
 [Matroska feeds](../playback/tests/fixtures/mkv-feed/README.md),
 [Dolby clocks](../playback/tests/fixtures/dolby-clock/README.md),

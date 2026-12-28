@@ -120,11 +120,9 @@ pub struct ByteSource {
 
 impl ByteSource {
     /// A source of `bytes` as `source`, replying with at most `quantum` bytes. Fails with
-    /// `Invalid` when `quantum` is zero.
+    /// `Misuse` when `quantum` is zero.
     pub fn new(source: SourceId, bytes: Bytes, quantum: usize) -> Result<Self> {
-        if quantum == 0 {
-            return Err(Error::Invalid("zero read quantum"));
-        }
+        Error::require(quantum != 0, "zero read quantum")?;
         Ok(Self {
             source,
             bytes,

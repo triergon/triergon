@@ -53,7 +53,7 @@ pub(super) fn teletext(
     records.record(10, &[receiver.header().len() as u64], receiver.header())?;
     let mut drain = |receiver: &mut TeletextTsBridge| -> Result<()> {
         loop {
-            match receiver.poll(
+            match receiver.step(
                 &mut WorkBudget::new(teletext::Decoder::MAX_PACKET_WORK),
                 &CANCEL,
             )? {
@@ -77,12 +77,12 @@ pub(super) fn teletext(
     while let Some(output) = next(player)? {
         receiver.observe(&output)?;
         if super::bitmap::ts_payload(&output, case.program, pid)
-            && receiver.push(&mut Some(output))?
+            && receiver.provide(&mut Some(output))?
         {
             drain(&mut receiver)?;
         }
     }
-    receiver.finish_input();
+    receiver.finish();
     drain(&mut receiver)?;
     text.finish();
     drain_text(&mut text, records)
@@ -184,7 +184,7 @@ impl Captions {
 
     fn drain(&mut self, records: &mut Records) -> Result<()> {
         loop {
-            match self.decoder.poll(&mut WorkBudget::new(GRANT), &CANCEL)? {
+            match self.decoder.step(&mut WorkBudget::new(GRANT), &CANCEL)? {
                 CaptionStep::Output(source) => cue_from(&mut self.text, source, records)?,
                 CaptionStep::Yield => {}
                 CaptionStep::NeedPacket | CaptionStep::Finished => return Ok(()),

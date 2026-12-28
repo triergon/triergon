@@ -1,4 +1,5 @@
-//! ADTS header (ISO/IEC 14496-3 1.A.2.2 / ISO/IEC 13818-7 6.2).
+//! ADTS header (`adts_fixed_header()` and `adts_variable_header()` of ISO/IEC 14496-3
+//! and ISO/IEC 13818-7).
 
 use crate::error::{DecodeError, Result};
 use triergon_codec::Error;
