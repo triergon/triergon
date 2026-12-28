@@ -59,7 +59,7 @@ use triergon_framing::picture_output::levels::max_dpb_mbs;
 use triergon_framing::picture_output::{
     AvcPicture, DecodedPictures, Leave, Marking, NewPicture, PictureId, View,
 };
-pub use triergon_pixel::{ColourDescription, Picture, PlaneRef as Plane, Row};
+pub use triergon_pixel::{ColourDescription, Picture, PlaneRef, Row};
 use triergon_pixel::{FramePool, SharedFrame};
 
 /// Error of the allocation-free slice data path. A macroblock-level `Result` stays two words.

@@ -36,6 +36,6 @@ mod transform;
 
 pub use decoder::{Decoder, Limits};
 pub use triergon_codec::{Budget, DecodeError, Error};
-pub use triergon_pixel::{ColourDescription, Picture, PlaneRef as Plane, Row};
+pub use triergon_pixel::{ColourDescription, Picture, PlaneRef, Row};
 
 pub(crate) type Result<T> = core::result::Result<T, DecodeError>;
