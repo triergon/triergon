@@ -1,0 +1,18 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "713543eae1ddb61cba777babf81833e494ae20ff55927225478d7da6a2bd86bb",
+  "pins": {
+    "mapping-absent": {"expected": {"packets": 3, "bytes": 0, "digest": 889410312}},
+    "mapping-empty-fields": {"expected": {"packets": 3, "bytes": 0, "digest": 889410312}},
+    "mapping-value-one": {"expected": {"packets": 3, "bytes": 0, "digest": 889410312}},
+    "mapping-t35": {"expected": {"packets": 3, "bytes": 0, "digest": 889410312}},
+    "mapping-dvcc": {"expected": {"packets": 4, "bytes": 0, "digest": 13974404817184626114}},
+    "mapping-dvvc": {"expected": {"packets": 4, "bytes": 0, "digest": 2312353004264854559}},
+    "mapping-mvcc": {"expected": {"packets": 3, "bytes": 0, "digest": 889410312}},
+    "mapping-hvce": {"expected": {"packets": 3, "bytes": 23, "digest": 8283723134188437755}},
+    "mapping-short-hvce": {"expected": {"packets": 1, "bytes": 0, "digest": 8}, "candidate_expected": {"packets": 3, "bytes": 5, "digest": 25463097264752078}},
+    "mapping-unknown": {"expected": {"packets": 3, "bytes": 0, "digest": 889410312}},
+    "mapping-duplicate-value": {"expected": {"packets": 3, "bytes": 0, "digest": 889410312}},
+    "hevc-dolby": {"expected": {"packets": 7, "bytes": 0, "digest": 3693109291610263911}}
+  }
+}

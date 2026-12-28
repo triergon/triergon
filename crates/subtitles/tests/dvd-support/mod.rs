@@ -266,24 +266,18 @@ pub fn sector(packets: &[Vec<u8>]) -> Vec<u8> {
 
 /// Big-endian bits.
 #[derive(Default)]
-pub struct Bits {
-    pub bytes: Vec<u8>,
-    count: usize,
-}
+pub struct Bits(triergon_harness_test_support::bits::BitWriter);
 
 impl Bits {
     pub fn put(&mut self, value: u32, width: u32) {
-        for shift in (0..width).rev() {
-            if self.count.is_multiple_of(8) {
-                self.bytes.push(0);
-            }
-            let last = self.bytes.len() - 1;
-            self.bytes[last] |= ((value >> shift & 1) as u8) << (7 - self.count % 8);
-            self.count += 1;
-        }
+        self.0.put(u64::from(value), width);
     }
 
     pub fn align(&mut self) {
-        self.count = self.count.div_ceil(8) * 8;
+        self.0.align();
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0.into_bytes()
     }
 }

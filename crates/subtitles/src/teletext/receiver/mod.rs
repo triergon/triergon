@@ -16,14 +16,13 @@ mod settings;
 mod text;
 mod writer;
 
-pub use selection::PageSelection;
+pub use selection::{PageNumbers, PageSelection};
 
-use super::data_unit::{
-    DATA_UNIT_BYTES, DataField, DataUnitKind, TeletextUnit, is_teletext_data_identifier,
-};
+use super::data_unit::{DATA_UNIT_BYTES, TELETEXT_UNIT_LENGTH, TeletextUnit, is_teletext_unit};
 use super::page::{Assembler, Reception};
+use crate::PacketClock;
+use crate::data_field::DataField;
 use memory::{Checkpoint, Completed, PageMemory};
-use out::Out;
 use queue::Queue;
 use selection::SubtitlePages;
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
@@ -49,9 +48,11 @@ pub enum Format {
 }
 
 /// The decoder options.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
+    /// `txt_format`: plain text or ASS.
     pub format: Format,
+    /// `txt_page`: the pages that become subtitles.
     pub pages: PageSelection,
     /// `txt_default_region`: the default character set designation (0 to 87)
     /// combined with each page's national option bits; `None` is designation 16.
@@ -101,9 +102,14 @@ pub enum Refusal {
 /// The result of one decode call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decoded<'a> {
-    Subtitle(Subtitle<'a>),
+    /// The oldest queued subtitle, now out of the queue.
+    Ready(Subtitle<'a>),
+    /// No subtitle is queued.
     Nothing,
+    /// The packet was refused; no subtitle is returned.
     Refused(Refusal),
+    /// The packet needs more work. Retry the same packet.
+    Yield,
 }
 
 /// FFmpeg's teletext decoder: PES data fields in, at most one subtitle per call.
@@ -142,17 +148,15 @@ impl Decoder {
     /// Work one [`decode`](Self::decode) call may need at most.
     pub const MAX_PACKET_WORK: u64 = UNITS_PER_PACKET as u64 * (UNIT_WORK + 8 * PAGE_WORK);
 
+    /// A decoder whose page memory and output queue are charged to `pool`.
+    /// `Error::Invalid` when `default_region` is above 87; the pool's error
+    /// when it cannot hold the queue.
     pub fn new(pool: &Budget, options: Options) -> Result<Self> {
         if options.default_region.is_some_and(|r| r > 87) {
             return Err(Error::Invalid("teletext default region"));
         }
         Ok(Self {
-            writer: Writer::new(
-                options.format,
-                options.default_region.unwrap_or(16),
-                options.chop_top,
-                options.chop_spaces,
-            ),
+            writer: Writer::new(&options),
             selection: options.pages,
             end_display: options.duration.unwrap_or(u32::MAX),
             assembler: Assembler::new(),
@@ -173,29 +177,40 @@ impl Decoder {
     }
 
     /// Decodes one PES payload (an empty one drains) with its presentation
-    /// time in microseconds.
+    /// timestamp rounded to microseconds, with ties away from zero.
+    /// `Error::Overflow` if that time exceeds the representable range.
+    /// Yields when `work` has less than [`MAX_PACKET_WORK`](Self::MAX_PACKET_WORK)
+    /// left, leaving the decoder as it was.
+    #[inline]
     pub fn decode(
+        &mut self,
+        payload: &[u8],
+        clock: PacketClock,
+        work: &mut WorkBudget,
+    ) -> Result<Decoded<'_>> {
+        let pts = clock.pts_microseconds()?;
+        if work.remaining() < Self::MAX_PACKET_WORK {
+            return Ok(Decoded::Yield);
+        }
+        self.decode_microseconds(payload, pts, work)
+    }
+
+    fn decode_microseconds(
         &mut self,
         payload: &[u8],
         pts: Option<i64>,
         work: &mut WorkBudget,
     ) -> Result<Decoded<'_>> {
-        if work.remaining() < Self::MAX_PACKET_WORK {
-            return Err(Error::Backpressure {
-                requested: usize::try_from(Self::MAX_PACKET_WORK).unwrap_or(usize::MAX),
-                available: usize::try_from(work.remaining()).unwrap_or(usize::MAX),
-            });
-        }
         if let Some(field) = DataField::new(payload) {
             // The payload and the 45-byte PES header fill whole transport packets.
             if !(payload.len() + 45).is_multiple_of(184) {
                 return Ok(Decoded::Refused(Refusal::InvalidData));
             }
-            if is_teletext_data_identifier(field.data_identifier) {
-                let units = field.unit_bytes().chunks_exact(DATA_UNIT_BYTES);
+            if field.is_teletext() {
+                let units = field.data.chunks_exact(DATA_UNIT_BYTES);
                 let malformed = units
                     .clone()
-                    .any(|unit| DataUnitKind::from_id(unit[0]).is_teletext() && unit[1] != 0x2C);
+                    .any(|unit| is_teletext_unit(unit[0]) && unit[1] != TELETEXT_UNIT_LENGTH);
                 if malformed {
                     return Ok(Decoded::Refused(Refusal::InvalidData));
                 }
@@ -220,19 +235,17 @@ impl Decoder {
         }
         let end_display = self.end_display;
         Ok(match self.queue.pop_front() {
-            Some(slot) => Decoded::Subtitle(Subtitle {
+            Some(slot) => Decoded::Ready(Subtitle {
                 pts: slot.pts,
                 end_display,
-                ass: std::str::from_utf8(slot.text.as_slice())
+                ass: std::str::from_utf8(slot.text.as_bytes())
                     .ok()
                     .filter(|text| !text.is_empty()),
             }),
             None => Decoded::Nothing,
         })
     }
-}
 
-impl Decoder {
     fn stage(&self) -> Staged {
         Staged {
             assembler: self.assembler.clone(),
@@ -312,7 +325,7 @@ impl Decoder {
                 continue;
             };
             self.writer
-                .write(page, presentations, subtitle, &mut Out(&mut slot.text))?;
+                .write(page, presentations, subtitle, &mut slot.text)?;
             slot.pts = pts;
             self.queue.push_back();
         }
@@ -321,38 +334,28 @@ impl Decoder {
     }
 }
 
-const TEXT_HEADER: &str = concat!(
-    "[Script Info]\n",
-    "; Script generated by FFmpeg/Lavc63.1.100\n",
-    "ScriptType: v4.00+\n",
-    "PlayResX: 384\n",
-    "PlayResY: 288\n",
-    "ScaledBorderAndShadow: yes\n",
-    "YCbCr Matrix: None\n",
-    "\n",
-    "[V4+ Styles]\n",
-    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
-    "Style: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n",
-    "\n",
-    "[Events]\n",
-    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
-);
+macro_rules! teletext_header {
+    ($($style:literal),* $(,)?) => {
+        crate::ass_header!(
+            "PlayResX: 384\n",
+            "PlayResY: 288\n",
+            "ScaledBorderAndShadow: yes\n",
+            "YCbCr Matrix: None\n",
+            "\n",
+            "[V4+ Styles]\n",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
+            "Style: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n",
+            $($style,)*
+            "\n",
+            "[Events]\n",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+        )
+    };
+}
 
-const ASS_HEADER: &str = concat!(
-    "[Script Info]\n",
-    "; Script generated by FFmpeg/Lavc63.1.100\n",
-    "ScriptType: v4.00+\n",
-    "PlayResX: 384\n",
-    "PlayResY: 288\n",
-    "ScaledBorderAndShadow: yes\n",
-    "YCbCr Matrix: None\n",
-    "\n",
-    "[V4+ Styles]\n",
-    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
-    "Style: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n",
+const TEXT_HEADER: &str = teletext_header!();
+
+const ASS_HEADER: &str = teletext_header!(
     "Style: Teletext,Monospace,11,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,160,100,0,0,3,0.1,0,5,1,1,1,0\n",
     "Style: Subtitle,Monospace,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,1,8,48,48,20,0\n",
-    "\n",
-    "[Events]\n",
-    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
 );

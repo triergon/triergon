@@ -1,8 +1,9 @@
 //! CFF DICT data (Adobe Technical Note 5176, section 4; OpenType CFF2 DICTs).
+//! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
+use super::RegionScalar;
 use super::number::{Operand, number_length};
-use super::path::Fixed;
-use crate::fixed::mul_fix;
+use crate::fixed_list::FixedList;
 use crate::read::Reader;
 use crate::work::charge;
 use triergon_core::{Error, Result, WorkBudget};
@@ -11,15 +12,14 @@ use triergon_core::{Error, Result, WorkBudget};
 pub(crate) const CFF_OPERANDS: usize = 48;
 pub(crate) const CFF2_OPERANDS: usize = 513;
 
-/// The DICT parser's stack as FreeType sizes it: Top and Font DICTs take
-/// `CFF_MAX_STACK_DEPTH` or `CFF2_DEFAULT_STACK` entries, operator included,
-/// and a Private DICT one more (`cffload.c`); a CFF2 Private DICT's is the
-/// Top DICT's `maxstack` plus one, which FreeType clamps to 513.
+/// The DICT parser's stack: Top and Font DICTs take 96 entries in CFF and
+/// 513 in CFF2, operator included, and a Private DICT one more; `maxstack`,
+/// which sizes a CFF2 Private DICT's, is held at 513.
 pub(crate) const CFF_TOP_STACK: usize = 96;
 pub(crate) const CFF_PRIVATE_STACK: usize = 97;
 pub(crate) const CFF2_TOP_STACK: usize = 513;
 pub(crate) const CFF2_PRIVATE_STACK: usize = CFF2_MAXSTACK + 1;
-/// `CFF2_MAX_STACK` and `CFF2_DEFAULT_STACK`, which bound `maxstack` both ways.
+/// The CFF2 stack limit of 513 operands, which bounds `maxstack` both ways.
 pub(crate) const CFF2_MAXSTACK: usize = 513;
 
 /// Which DICT a parse reads, for the operators FreeType knows in it.
@@ -61,9 +61,8 @@ pub(crate) mod op {
     pub(crate) const FD_ARRAY: u16 = 0x0c24;
     pub(crate) const FD_SELECT: u16 = 0x0c25;
 
-    /// The operands FreeType needs for `op` in a DICT of `kind`, by
-    /// `cfftoken.h` and the field readers of `cffparse.c`: `None` for an
-    /// operator it does not know there, which it skips.
+    /// The fewest operands `op` may have in a DICT of `kind`; `None` for an
+    /// operator that DICT does not know, which is skipped.
     pub(crate) const fn min_operands(version: Version, kind: Kind, op: u16) -> Option<usize> {
         match (version, kind) {
             (Version::Cff1, Kind::Top | Kind::Font) => match op {
@@ -120,7 +119,7 @@ pub(crate) enum Weights<'s> {
     /// Every one of so many regions weighs zero, as FreeType's blend vector
     /// without a design vector.
     Zero(usize),
-    Regions(&'s [Fixed]),
+    Regions(&'s [RegionScalar]),
 }
 
 impl Weights<'_> {
@@ -131,64 +130,50 @@ impl Weights<'_> {
         }
     }
 
-    fn get(&self, i: usize) -> Fixed {
+    fn get(&self, i: usize) -> RegionScalar {
         match self {
-            Self::Zero(_) => 0,
+            Self::Zero(_) => RegionScalar::ZERO,
             Self::Regions(scalars) => scalars[i],
         }
     }
 }
 
 /// An operand stack: DICT operands, or charstring numbers as 16.16.
-pub(crate) struct Stack<T, const N: usize> {
-    values: [T; N],
-    len: usize,
-}
+pub(crate) type Stack<T, const N: usize> = FixedList<T, N>;
 
-impl<T: Copy + Default, const N: usize> Stack<T, N> {
-    pub(crate) fn new() -> Self {
-        Self {
-            values: [T::default(); N],
-            len: 0,
-        }
+impl<T: Copy, const N: usize> Stack<T, N> {
+    pub(crate) fn push_operand(&mut self, value: T) -> Result<()> {
+        self.try_push(value)
+            .then_some(())
+            .ok_or(Error::Invalid("CFF operand stack overflow"))
     }
 
-    pub(crate) fn push(&mut self, value: T) -> Result<()> {
-        let slot = self
-            .values
-            .get_mut(self.len)
-            .ok_or(Error::Invalid("CFF operand stack overflow"))?;
-        *slot = value;
-        self.len += 1;
-        Ok(())
-    }
-
-    pub(crate) fn pop(&mut self) -> Result<T> {
-        self.len = self
-            .len
-            .checked_sub(1)
-            .ok_or(Error::Invalid("CFF operand stack underflow"))?;
-        Ok(self.values[self.len])
-    }
-
-    pub(crate) fn as_slice(&self) -> &[T] {
-        &self.values[..self.len]
+    pub(crate) fn pop_operand(&mut self) -> Result<T> {
+        self.pop()
+            .ok_or(Error::Invalid("CFF operand stack underflow"))
     }
 
     /// Removes the bottom operand.
     pub(crate) fn shift(&mut self) {
-        if self.len > 0 {
-            self.values.copy_within(1..self.len, 0);
-            self.len -= 1;
+        let len = self.len();
+        if len != 0 {
+            self.as_mut_slice().copy_within(1.., 0);
+            self.truncate(len - 1);
         }
     }
 
-    pub(crate) const fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    pub(crate) const fn len(&self) -> usize {
-        self.len
+    /// Rotates the top `count` operands upward by `shift`.
+    pub(crate) fn roll(&mut self, count: i32, shift: i32) -> Result<()> {
+        if count < 2 {
+            return Ok(());
+        }
+        let start = self
+            .len()
+            .checked_sub(count as usize)
+            .ok_or(Error::Invalid("charstring roll"))?;
+        let rotation = i64::from(shift).rem_euclid(i64::from(count)) as usize;
+        self.as_mut_slice()[start..].rotate_right(rotation);
+        Ok(())
     }
 
     /// Replaces the top `count × (1 + regions)` operands with `count` values:
@@ -202,35 +187,33 @@ impl<T: Copy + Default, const N: usize> Stack<T, N> {
         let size = count
             .checked_mul(regions + 1)
             .ok_or(Error::Invalid("CFF2 blend operands"))?;
-        if size > self.len {
-            return Err(Error::Invalid("CFF2 blend operands"));
-        }
-        let start = self.len - size;
-        let (defaults, deltas) = self.values[start..self.len].split_at_mut(count);
+        let start = self
+            .len()
+            .checked_sub(size)
+            .ok_or(Error::Invalid("CFF2 blend operands"))?;
+        let (defaults, deltas) = self.as_mut_slice()[start..].split_at_mut(count);
         if regions > 0 {
             for (value, deltas) in defaults.iter_mut().zip(deltas.chunks_exact(regions)) {
                 *value = mix(*value, deltas);
             }
         }
-        self.len = start + count;
+        self.truncate(start + count);
         Ok(())
     }
 }
 
-/// One DICT entry: an operator and its operands as FreeType's parser holds
-/// them.
+/// One DICT entry: an operator and the operands before it.
 pub(crate) struct Entry<'a, 'b> {
     pub(crate) operator: u16,
     pub(crate) operands: &'b [Operand<'a>],
 }
 
-/// Calls `apply` for each entry, as `cff_parser_run` reads a DICT: a number
-/// cut short at the end ends it, and operators without a meaning are
-/// skipped with their operands. `variations` holds the region scalars of
-/// each `vsindex` in a CFF2 Private DICT, the only DICT where `vsindex` and
-/// `blend` apply; `blend` replaces its operands with their blends in place,
-/// as `cff_blend_doBlend` does: each default in 16.16 plus its deltas times
-/// the 16.16 region scalars. `vsindex` reaches `apply` too.
+/// Calls `apply` for each entry of a DICT: a number cut short at the end
+/// ends it, and operators without a meaning are skipped with their operands.
+/// `variations` holds the region scalars of each `vsindex` in a CFF2 Private
+/// DICT, the only DICT where `vsindex` and `blend` apply; `blend` replaces
+/// its operands with their blends in place: each default in 16.16 plus its
+/// deltas times the 16.16 region scalars. `vsindex` reaches `apply` too.
 pub(crate) fn parse<'a, 's, const N: usize>(
     bytes: &'a [u8],
     work: &mut WorkBudget,
@@ -238,7 +221,7 @@ pub(crate) fn parse<'a, 's, const N: usize>(
     mut apply: impl FnMut(Entry<'a, '_>) -> Result<()>,
 ) -> Result<()> {
     let mut r = Reader::new(bytes);
-    let mut stack = Stack::<Operand<'a>, N>::new();
+    let mut stack = Stack::<Operand<'a>, N>::default();
     let (mut vsindex, mut blended) = (0, false);
     while !r.at_end() {
         charge(work, 1)?;
@@ -254,7 +237,7 @@ pub(crate) fn parse<'a, 's, const N: usize>(
                     break;
                 };
                 r.skip(len - 1)?;
-                stack.push(Operand::Encoded(number))?;
+                stack.push_operand(Operand::Encoded(number))?;
                 continue;
             }
         };
@@ -266,7 +249,7 @@ pub(crate) fn parse<'a, 's, const N: usize>(
                 if blended {
                     return Err(Error::Invalid("CFF2 vsindex after blend"));
                 }
-                // FreeType casts it to `FT_UInt` and checks it at `blend`.
+                // Read as unsigned, and checked only at a `blend`.
                 vsindex = first(stack.as_slice())?.unsigned();
                 apply(Entry {
                     operator,
@@ -275,13 +258,13 @@ pub(crate) fn parse<'a, 's, const N: usize>(
             }
             (op::BLEND, Some(scalars)) => {
                 let weights = scalars(vsindex)?;
-                let count = stack.pop()?.unsigned();
+                let count = stack.pop_operand()?.unsigned();
                 stack.blend(count, weights.len(), |default, deltas| {
                     let sum = deltas
                         .iter()
                         .enumerate()
                         .fold(default.fixed(0), |sum, (i, d)| {
-                            sum.wrapping_add(mul_fix(d.fixed(0), i64::from(weights.get(i))))
+                            sum.wrapping_add(weights.get(i).apply(d.fixed(0)))
                         });
                     Operand::Blended(sum as i32)
                 })?;
@@ -309,6 +292,7 @@ pub(crate) fn first<'a>(operands: &[Operand<'a>]) -> Result<Operand<'a>> {
 
 #[cfg(test)]
 mod tests {
+    use super::RegionScalar;
     use super::{
         CFF_PRIVATE_STACK, CFF_TOP_STACK, CFF2_PRIVATE_STACK, CFF2_TOP_STACK, Stack, Weights, op,
         parse,
@@ -322,7 +306,13 @@ mod tests {
         scalars: Option<&[i32]>,
     ) -> Result<Vec<(u16, Vec<i64>)>> {
         let mut out = Vec::new();
-        let variations = |_| Ok(Weights::Regions(scalars.unwrap_or_default()));
+        let weights: Vec<_> = scalars
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .map(RegionScalar)
+            .collect();
+        let variations = |_| Ok(Weights::Regions(&weights));
         let variations = scalars.map(|_| &variations as &dyn Fn(usize) -> _);
         parse::<N>(bytes, &mut WorkBudget::new(1000), variations, |entry| {
             out.push((
@@ -433,11 +423,11 @@ mod tests {
             private(&[149, 159, 140, 23, 19, 139, 22], &[0x10000]),
             Err(Error::Invalid("CFF2 vsindex after blend"))
         );
-        let mut stack = Stack::<i32, 4>::new();
+        let mut stack = Stack::<i32, 4>::default();
         for v in [1, 2, 3, 4] {
-            stack.push(v).unwrap();
+            stack.push_operand(v).unwrap();
         }
-        assert!(stack.push(5).is_err());
+        assert!(stack.push_operand(5).is_err());
         assert!(stack.blend(2, 1, |v, d| v + d[0]).is_ok());
         assert_eq!(stack.as_slice(), [4, 6]);
         assert!(stack.blend(3, 0, |v, _| v).is_err());

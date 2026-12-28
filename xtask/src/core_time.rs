@@ -10,10 +10,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::harness::{manifest, provenance};
 use crate::json::{self, Value};
 use crate::worker_tests::items;
-use crate::{corpus, prepare, process, python, sha256};
+use crate::{process, python, sha256};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "cargo xtask core-time [--output DIR] [--profiles debug release] [--toolchain NAME] [--target TRIPLE]";
 const BASE: &str = "tools/generate-time-oracle.py";
 const EDGE: &str = "tools/generate-time-edge-oracle.py";
 const SCOPE: &str =
@@ -55,13 +54,6 @@ const EDGE_SUITES: [Suite; 2] = [
         expected: "aa1688251d1bf0b292c5453b01b71250c048b4dc95f6675fb7c7c9a2866597ad",
     },
 ];
-
-fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing string {key}").into())
-}
 
 fn check_hash(path: &Path, digest: &str) -> Result<()> {
     if sha256::file_hex(path)? != digest {
@@ -108,7 +100,7 @@ fn freeze_sources(root: &Path, out: &Path, graph: &Value) -> Result<()> {
 }
 
 fn generate(root: &Path, generator: &str, dir: &Path) -> Result<()> {
-    Ok(prepare::run(
+    Ok(process::run(
         Command::new(python::interpreter())
             .current_dir(root)
             .args([generator, "--output"])
@@ -154,8 +146,8 @@ fn inputs(
     }
     let mut files = BTreeMap::new();
     for entry in items(manifest, "files")? {
-        let name = text(entry, "path")?;
-        if files.insert(name, text(entry, "sha256")?).is_some() {
+        let name = entry.text("path")?;
+        if files.insert(name, entry.text("sha256")?).is_some() {
             return Err(format!("duplicate oracle file {name}").into());
         }
     }
@@ -198,14 +190,14 @@ struct Compiler {
 
 impl Compiler {
     fn resolve(root: &Path, toolchain: &str, target: Option<String>) -> Result<Self> {
-        let which = prepare::output(
+        let which = process::output(
             Command::new("rustup")
                 .current_dir(root)
                 .args(["which", "--toolchain", toolchain, "rustc"])
                 .stderr(Stdio::inherit()),
         )?;
         let path = PathBuf::from(which.trim_end());
-        let version = prepare::output(Command::new(&path).arg("-vV"))?;
+        let version = process::output(Command::new(&path).arg("-vV"))?;
         let host = version
             .lines()
             .find_map(|l| l.strip_prefix("host: "))
@@ -233,7 +225,7 @@ impl Compiler {
     }
 
     fn metadata(&self, root: &Path) -> Result<Value> {
-        let output = prepare::output(self.cargo(root).args([
+        let output = process::output(self.cargo(root).args([
             "metadata",
             "--format-version",
             "1",
@@ -267,7 +259,7 @@ impl Compiler {
                 .chain(command.get_args())
                 .map(|s| s.to_string_lossy()),
         );
-        let messages = prepare::output(&mut command)?;
+        let messages = process::output(&mut command)?;
         Ok((
             artifact(&messages, &root.join("crates/core/Cargo.toml"))?,
             argv,
@@ -279,18 +271,18 @@ fn artifact(messages: &str, manifest: &Path) -> Result<PathBuf> {
     let mut probe = None;
     for line in messages.lines() {
         let event = json::parse(line).map_err(|e| e.to_string())?;
-        if text(&event, "reason")? != "compiler-artifact" {
+        if event.text("reason")? != "compiler-artifact" {
             continue;
         }
         let target = event.get("target").ok_or("Cargo artifact has no target")?;
-        if Path::new(text(&event, "manifest_path")?) == manifest
-            && text(target, "name")? == "time-oracle"
+        if Path::new(event.text("manifest_path")?) == manifest
+            && target.text("name")? == "time-oracle"
             && target.get("kind").and_then(Value::as_array) == Some(&[Value::str("example")])
         {
             if probe.is_some() {
                 return Err("ambiguous time-oracle executable in Cargo output".into());
             }
-            probe = Some(PathBuf::from(text(&event, "executable")?));
+            probe = Some(PathBuf::from(event.text("executable")?));
         }
     }
     probe.ok_or_else(|| "no time-oracle example executable in Cargo output".into())
@@ -455,10 +447,10 @@ fn run(root: &Path, args: &[String]) -> Result<()> {
                 }
             }
             "-h" | "--help" => {
-                println!("{USAGE}");
+                println!("{}", crate::usage_of("core-time"));
                 return Ok(());
             }
-            _ => return Err(USAGE.into()),
+            _ => return Err(crate::usage_of("core-time").into()),
         }
     }
     let root = &root.canonicalize()?;
@@ -480,7 +472,7 @@ fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut cases = inputs(&base, "", &BASE_SUITES, &baseline)?;
     let edge = edge_corpus(root)?;
     let (supplement, edge_hash) = manifest::read(root, &edge.join("manifest.json"))?;
-    if text(&supplement, "corpus_version")? != "core-time-edge-v2" {
+    if supplement.text("corpus_version")? != "core-time-edge-v2" {
         return Err("unexpected edge corpus version".into());
     }
     cases.extend(inputs(&edge, "edge-", &EDGE_SUITES, &supplement)?);
@@ -504,10 +496,10 @@ fn run(root: &Path, args: &[String]) -> Result<()> {
         ("selected_graph", before),
         ("source_and_probe_unchanged", Value::Bool(unchanged)),
         ("profiles", Value::object(results)),
-        ("platform", Value::str(text(&baseline, "platform")?)),
+        ("platform", Value::str(baseline.text("platform")?)),
         (
             "machine",
-            Value::str(prepare::output(Command::new("uname").arg("-m"))?.trim_end()),
+            Value::str(process::output(Command::new("uname").arg("-m"))?.trim_end()),
         ),
         ("rustc", Value::str(compiler.version)),
         ("rustc_path", Value::str(compiler.path.to_string_lossy())),
@@ -515,7 +507,7 @@ fn run(root: &Path, args: &[String]) -> Result<()> {
         ("target", Value::str(compiler.target)),
         (
             "target_directory",
-            Value::str(text(&metadata, "target_directory")?),
+            Value::str(metadata.text("target_directory")?),
         ),
         ("oracle_manifest_sha256", Value::str(baseline_hash)),
         ("edge_manifest_sha256", Value::str(edge_hash)),
@@ -525,7 +517,7 @@ fn run(root: &Path, args: &[String]) -> Result<()> {
         ),
     ]);
     let report_path = out.join("report.json");
-    corpus::write_json(&report_path, &report)?;
+    json::write(&report_path, &report)?;
     let latest = out.join("latest.tmp");
     fs::copy(report_path, &latest)?;
     fs::rename(latest, destination.join("report.json"))?;
@@ -649,17 +641,17 @@ mod tests {
         )?;
         let name = crate::harness::gate_build::pinned_release(&crate::root())?;
         let compiler = Compiler::resolve(&root, &name, None)?;
-        prepare::run(
+        process::run(
             compiler
                 .cargo(&root)
                 .args(["generate-lockfile", "--offline"]),
         )?;
         let metadata = compiler.metadata(&root)?;
-        let target_dir = Path::new(text(&metadata, "target_directory")?);
+        let target_dir = Path::new(metadata.text("target_directory")?);
         let (probe, _) = compiler.build(&root, "core-time-test")?;
         assert!(!probe.starts_with(root.join("target")));
         assert!(probe.starts_with(target_dir));
-        let rustc = prepare::output(&mut Command::new(probe))?;
+        let rustc = process::output(&mut Command::new(probe))?;
         assert_eq!(Path::new(rustc.trim_end()), compiler.path);
         assert_eq!(
             compiler.version,

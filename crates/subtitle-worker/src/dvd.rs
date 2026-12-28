@@ -17,8 +17,8 @@ use std::path::Path;
 use triergon::{CodecId, TimeBase};
 use triergon_core::{Budget, BudgetVec, WorkBudget};
 use triergon_subtitles::compat::dvd::{
-    Decoder, Limits, Settings, Status, SubpictureParser, SubpictureStreams, VobSubIndex,
-    mp4_configuration,
+    Decoder, Limits, Options as DecoderOptions, Status, SubpictureParser, SubpictureStreams,
+    VobSubIndex, mp4_configuration,
 };
 use triergon_subtitles::dvd::program_stream::{Pes, Unit, Units};
 
@@ -41,8 +41,8 @@ struct Options {
 impl Options {
     /// The receiver's settings, as opening the reference decoder makes them:
     /// the configuration's palette, then the IFO file's, then the option's.
-    fn settings(&self, configuration: &[u8]) -> Result<Settings> {
-        let mut settings = Settings::from_configuration(configuration)?;
+    fn settings(&self, configuration: &[u8]) -> Result<DecoderOptions> {
+        let mut settings = DecoderOptions::from_configuration(configuration)?;
         if let Some(path) = &self.ifo_palette {
             settings.apply_ifo(std::fs::read(path).ok().as_deref());
         }
@@ -56,15 +56,13 @@ impl Options {
 
 pub fn prepare(file: &Path, args: &Args) -> Result<Box<dyn Prepared>> {
     args.only(&["palette", "ifo_palette", "forced_subs_only"])?;
-    let mut head = [0; 8];
-    let length = File::open(file)?.read(&mut head)?;
-    let head = &head[..length];
+    let head = container::head(file)?;
     let track = if file
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("idx"))
     {
         read_vobsub(file, args.stream)?
-    } else if head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+    } else if head.starts_with(&container::EBML) {
         container::read_file_track(file, CodecId::VobSub, args.stream)?
     } else if head.get(4..8) == Some(b"ftyp") {
         let mut track = container::read_file_track(file, CodecId::VobSub, args.stream)?;
@@ -95,7 +93,7 @@ pub fn prepare(file: &Path, args: &Args) -> Result<Box<dyn Prepared>> {
 
 impl Prepared for Dvd {
     fn run(&self, sink: &mut Sink<'_>) -> Result<()> {
-        // Settings the reference's decoder refuses to open with, such as a
+        // Options the reference's decoder refuses to open with, such as a
         // `size:` it cannot allocate, end the operation with that result.
         let Ok(settings) = self.options.settings(&self.track.configuration) else {
             return Ok(sink.refused_open(self.track.packets.len())?);
@@ -111,7 +109,7 @@ impl Prepared for Dvd {
                     .resume(&mut WorkBudget::new(crate::WORK_SLICE))
                     .at(index)?;
             }
-            let Status::Subtitle(subtitle) = status else {
+            let Status::Ready(subtitle) = status else {
                 continue;
             };
             let subtitle = match packet.duration {
@@ -158,17 +156,15 @@ impl Prepared for Dvd {
         &self.pool
     }
 
-    fn input(&self) -> Option<&Track> {
-        Some(&self.track)
+    fn input(&self) -> &Track {
+        &self.track
     }
 }
 
-/// `value` ticks of `base` in milliseconds, rounded to nearest with ties away
-/// from zero and saturated.
+/// A positive duration in milliseconds, rounded to nearest and saturated to
+/// 32 bits.
 fn milliseconds(value: i64, base: TimeBase) -> u32 {
-    let num = i128::from(value) * i128::from(base.numerator()) * 1000;
-    let den = i128::from(base.denominator());
-    u32::try_from((num + den / 2) / den).unwrap_or(u32::MAX)
+    u32::try_from(container::rounded(value, base, 1000)).unwrap_or(u32::MAX)
 }
 
 fn packet(pts: Option<i64>, data: &[u8]) -> Packet {
@@ -266,7 +262,7 @@ fn read_program_stream(file: &Path, stream: usize) -> Result<Track> {
     })?;
     Ok(Track {
         configuration: Vec::new(),
-        time_base: TimeBase::new(1, 90_000)?,
+        time_base: TimeBase::HZ_90000,
         packets,
     })
 }

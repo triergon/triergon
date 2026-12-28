@@ -1,0 +1,212 @@
+//! Encoded tracks with several sample descriptions, as FFmpeg's MOV demuxer reports
+//! them: [`EncodedInitial`] is the stream view with the first sample's extradata and
+//! [`EncodedConfigSequence`] gives the new extradata at each change of description.
+//! Configuration bytes are shared with the source entry.
+use crate::{
+    Sample,
+    boxes::BoxView,
+    compat::mov::{encoded_stream::EncodedStream, view::StreamView},
+    table::SampleTable,
+};
+use std::sync::atomic::AtomicBool;
+use triergon_core::{Budget, Bytes, Error, InputCursor, InputToken, Result, SourceId, WorkBudget};
+
+/// Validate the exact retained source descriptions, independently of which
+/// description happens to provide initial public extradata.
+pub(crate) fn validate_configs(
+    table: &SampleTable,
+    configs: &[EncodedStream],
+    pool: &Budget,
+) -> Result<()> {
+    validate_range_configs(table, configs, pool)?;
+    configs[0].kind().require_regular_codec()
+}
+
+pub(crate) fn validate_range_configs(
+    table: &SampleTable,
+    configs: &[EncodedStream],
+    pool: &Budget,
+) -> Result<()> {
+    if configs.is_empty() || configs.len() != table.descriptions().len() {
+        return Err(Error::Invalid("encoded description coverage"));
+    }
+    if configs.len() > 64 {
+        return Err(Error::Unsupported("more than 64 encoded descriptions"));
+    }
+    let first = &configs[0];
+    for (declared, config) in table.descriptions().iter().zip(configs) {
+        let actual = config.source_description();
+        if !actual.raw().bytes().belongs_to(pool) {
+            return Err(Error::ForeignPool);
+        }
+        if !actual.same_source(declared) {
+            return Err(Error::Invalid("encoded description source association"));
+        }
+        if config.kind() != first.kind() || config.demux().time_base != first.demux().time_base {
+            return Err(Error::Unsupported(
+                "encoded codec/clock description transition",
+            ));
+        }
+    }
+    if configs.len() > 1 && !first.kind().is_video() {
+        return Err(Error::Unsupported(
+            "encoded audio description transition not established",
+        ));
+    }
+    Ok(())
+}
+/// The stream view FFmpeg's MOV demuxer reports for a track with several descriptions:
+/// the metadata of the first `stsd` entry with the extradata of the first sample's.
+#[derive(Clone, Debug)]
+pub struct EncodedInitial {
+    demux: StreamView,
+    source_initial_description: u32,
+    metadata_description: BoxView,
+}
+impl EncodedInitial {
+    /// Builds the view from `configs`, one admitted stream per `stsd` entry in order,
+    /// and the track's first sample. `Error::Invalid` when `configs` does not match the
+    /// table's descriptions or `first` is not sample 1; `Error::Unsupported` when the
+    /// descriptions differ in codec or time base, an audio track has several, or the
+    /// codec needs range playback; `Error::Limit` past 64 descriptions.
+    pub fn new(
+        table: &SampleTable,
+        configs: &[EncodedStream],
+        first: &Sample,
+        input: &InputCursor,
+    ) -> Result<Self> {
+        validate_configs(table, configs, input.budget())?;
+        if first.ordinal != 1 {
+            return Err(Error::Invalid("encoded initial sample ordinal"));
+        }
+        let at = usize::try_from(
+            first
+                .description_index
+                .checked_sub(1)
+                .ok_or(Error::Invalid("encoded initial description zero"))?,
+        )
+        .map_err(|_| Error::Overflow)?;
+        let used = configs
+            .get(at)
+            .ok_or(Error::Invalid("encoded initial description absent"))?;
+        let mut demux = configs[0].demux().clone();
+        demux.extradata = used.demux().extradata.clone();
+        Ok(Self {
+            demux,
+            source_initial_description: first.description_index,
+            metadata_description: configs[0].source_description().raw().clone(),
+        })
+    }
+    /// The stream view: the first entry's metadata and the first sample's extradata.
+    pub fn demux(&self) -> &StreamView {
+        &self.demux
+    }
+    /// 1-based `stsd` index of the first sample's description.
+    pub fn source_initial_description(&self) -> u32 {
+        self.source_initial_description
+    }
+    /// The first `stsd` entry, which supplies the metadata.
+    pub fn metadata_description(&self) -> &BoxView {
+        &self.metadata_description
+    }
+}
+/// The result of [`EncodedConfigSequence::observe`].
+#[derive(Clone, Debug)]
+pub enum EncodedConfigStep {
+    /// The work budget is spent: call again with the same sample and a new budget.
+    Yield,
+    /// The sample is consumed. `Some` is the extradata the demuxer switches to because
+    /// the sample's description differs from the previous sample's, even when the
+    /// bytes are equal.
+    Ready(Option<Bytes>),
+}
+/// Follows a track's samples in order and reports where FFmpeg's MOV demuxer switches
+/// extradata because the sample description changes.
+#[derive(Debug)]
+pub struct EncodedConfigSequence<'a> {
+    configs: &'a [EncodedStream],
+    pool: Budget,
+    source: SourceId,
+    token: InputToken,
+    ordinal: u64,
+    count: u64,
+    description: Option<u32>,
+    failed: Option<Error>,
+}
+impl<'a> EncodedConfigSequence<'a> {
+    /// Starts before the track's first sample; fails as [`EncodedInitial::new`] does.
+    pub fn new(
+        table: &SampleTable,
+        configs: &'a [EncodedStream],
+        input: &InputCursor,
+    ) -> Result<Self> {
+        validate_configs(table, configs, input.budget())?;
+        Ok(Self {
+            configs,
+            pool: input.budget().clone(),
+            source: input.source(),
+            token: input.token(),
+            ordinal: 0,
+            count: table.sample_count(),
+            description: None,
+            failed: None,
+        })
+    }
+    /// Takes the next sample, in ordinal order from 1; a zero work budget yields without
+    /// consuming it. The first sample reports `None`: its extradata is the initial one.
+    /// `Error::Invalid` for a sample out of order, past the table or naming a
+    /// description not in it. Every later call returns the same error.
+    pub fn observe(
+        &mut self,
+        sample: &Sample,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<EncodedConfigStep> {
+        if let Some(e) = self.failed {
+            return Err(e);
+        }
+        let answer = self.inner(sample, input, work, cancel);
+        if let Err(e) = answer {
+            self.failed = Some(e);
+        }
+        answer
+    }
+    fn inner(
+        &mut self,
+        sample: &Sample,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<EncodedConfigStep> {
+        crate::require_input_generation(input, &self.pool, self.source, self.token.generation())?;
+        input.read_into(&mut [], work, cancel)?;
+        if !work.try_charge(1) {
+            return Ok(EncodedConfigStep::Yield);
+        }
+        if sample.ordinal > self.count || self.ordinal.checked_add(1) != Some(sample.ordinal) {
+            return Err(Error::Invalid("encoded config source event order"));
+        }
+        let at = usize::try_from(
+            sample
+                .description_index
+                .checked_sub(1)
+                .ok_or(Error::Invalid("encoded config description zero"))?,
+        )
+        .map_err(|_| Error::Overflow)?;
+        let config = self
+            .configs
+            .get(at)
+            .ok_or(Error::Invalid("encoded config description absent"))?;
+        let changed = self
+            .description
+            .is_some_and(|old| old != sample.description_index);
+        self.ordinal = sample.ordinal;
+        self.description = Some(sample.description_index);
+        Ok(EncodedConfigStep::Ready(if changed {
+            Some(config.demux().extradata.clone())
+        } else {
+            None
+        }))
+    }
+}

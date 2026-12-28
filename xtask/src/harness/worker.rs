@@ -74,7 +74,7 @@ impl WorkerImage {
 
     fn write(&self, target: &Path) -> Result<(), String> {
         let slot = target.parent().ok_or("worker path has no parent")?;
-        fs::create_dir_all(slot).map_err(|e| format!("{}: {e}", slot.display()))?;
+        crate::files::make_directory(slot)?;
         let pending = slot.join(format!(".worker-{}", std::process::id()));
         let mut file =
             fs::File::create_new(&pending).map_err(|e| format!("{}: {e}", pending.display()))?;
@@ -406,10 +406,7 @@ fn signal(_: &std::process::ExitStatus) -> i64 {
 
 /// `status` of an outcome.
 pub fn status(outcome: &Value) -> &str {
-    outcome
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
+    json::string_field(outcome, "status").unwrap_or_default()
 }
 
 pub fn ok(outcome: &Value) -> bool {
@@ -481,7 +478,7 @@ mod timeout_tests {
     fn the_font_shape_and_ass_contracts_allow_their_references_slow_parity_runs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         for contract in crate::harness::features::discover(root).unwrap() {
-            let candidate = contract.document.get("candidate").and_then(Value::as_str);
+            let candidate = json::string_field(&contract.document, "candidate");
             if matches!(
                 candidate,
                 Some("font-worker" | "shape-worker" | "ass-worker")
@@ -533,7 +530,7 @@ mod tests {
         assert_eq!(json::observations(value), "1.50");
         let failed = execute(&sh("echo bad >&2; exit 3"), DEFAULT_TIMEOUT);
         assert_eq!(failed.get("exit_code"), Some(&Value::int(3)));
-        assert_eq!(failed.get("stderr").and_then(Value::as_str), Some("bad\n"));
+        assert_eq!(json::string_field(&failed, "stderr"), Some("bad\n"));
         assert_eq!(
             status(&execute(&sh("echo '[1]'"), DEFAULT_TIMEOUT)),
             "invalid-worker-output"
@@ -558,7 +555,7 @@ mod tests {
         );
         assert_eq!(status(&output), "invalid-worker-output");
         assert_eq!(
-            output.get("stdout").and_then(Value::as_str),
+            json::string_field(&output, "stdout"),
             Some("{\"elapsed_ns\": 1, \"elapsed_ns\": NaN}\n")
         );
         assert_eq!(

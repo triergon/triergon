@@ -1,0 +1,274 @@
+//! Sample tables of malformed MOV files, read as FFmpeg's MOV demuxer reads them.
+//! Run recovery ([`RunRecoveryBuilder::new`]) accepts timing runs past the sample count, a
+//! decode table one sample short and out-of-order or out-of-range sync entries; direct
+//! recovery ([`RunRecoveryBuilder::new_direct`]) also a zero first description index;
+//! description recovery ([`DescriptionRecoveryBuilder`]) invalid description indexes in
+//! any row. The raw tables stay as stated, and each table reports the original declarations.
+use crate::{
+    Access, BuildStatus, Limits, Next, Sample,
+    boxes::BoxView,
+    movie::SampleDescription,
+    table::{Acceptance, SampleCursor, SampleTable, SampleTableBuilder, TimingRunPolicy},
+};
+use triergon_core::{Budget, Error, Result, WorkBudget};
+
+pub use super::field_recovery::{
+    PartialSampleReader, PayloadBounds, RecoveredPayload, RecoveryTrackHeader,
+};
+pub use super::physical_read::{PhysicalPayload, PhysicalRead, PhysicalReader};
+pub use crate::payload::{RecoverySampleExtent, RecoverySampleRead, ShortSample};
+pub use crate::table::diagnostics::{
+    InitialDescriptionDiagnostic, RunCoverage, RunKind, SyncDiagnostic,
+};
+
+mod description;
+mod direct;
+mod walk;
+pub use description::*;
+pub use direct::*;
+
+/// Opens a whole movie with terminal media declarations preserved and legacy QuickTime
+/// data handlers, dependency flags and a zero media timescale admitted. Shares the
+/// limits and polling contract of [`crate::open::MovieOpen::new`].
+pub fn open_movie(
+    input: &triergon_core::InputCursor,
+    limits: crate::open::OpenLimits,
+) -> Result<crate::open::MovieOpen> {
+    crate::open::MovieOpen::with_recovery(
+        input,
+        limits,
+        |tkhd, mdhd, hdlr| {
+            RecoveryTrackHeader::parse(tkhd, mdhd, hdlr).map(RecoveryTrackHeader::into_source)
+        },
+        crate::fragment::SampleSizePolicy::RequireNonempty,
+    )
+}
+
+/// Builds a [`RunRecoveryTable`] from an `stbl` box whose runs overrun its sample count, as
+/// FFmpeg's MOV demuxer reads it: `stts` and `ctts` runs past the last sample are not read.
+/// An `stts` that stops one sample short is completed: its sums give the last sample's
+/// decode time (ISO/IEC 14496-12 §8.6.1.2.1), and the demuxer reports that sample with
+/// duration 0. `stss` entries out of order or past the last sample are accepted too, and
+/// every sample then has unknown access. All other checks and limits are those of
+/// [`SampleTableBuilder`]; a decode table more than one sample short and a short `ctts`
+/// stay `Error::Invalid`.
+#[derive(Debug)]
+pub struct RunRecoveryBuilder {
+    inner: SampleTableBuilder,
+}
+impl RunRecoveryBuilder {
+    /// Starts run recovery of `raw`, charging storage to `budget`.
+    /// Returns `Error::Invalid` for a box other than `stbl` and
+    /// `Error::ForeignPool` for bytes charged to a different budget.
+    pub fn new(raw: BoxView, budget: Budget, limits: Limits) -> Result<Self> {
+        let mut inner = SampleTableBuilder::with_timing_policy(
+            raw,
+            budget,
+            limits,
+            TimingRunPolicy::BoundedPrefix,
+        )?;
+        inner.set_acceptance(Acceptance::Runs);
+        Ok(Self { inner })
+    }
+    /// Advances the build. A failure other than backpressure is sticky, as is
+    /// `Error::Cancelled` once `cancel` is set.
+    pub fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<BuildStatus> {
+        self.inner.poll_with_cancel(work, cancel)
+    }
+    /// [`poll`](Self::poll), with the table once it is built.
+    pub(crate) fn poll_table(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<&SampleTable>> {
+        self.poll(work, cancel)?;
+        Ok(self.inner.built())
+    }
+    /// Returns the table once [`poll`](Self::poll) has returned [`BuildStatus::Ready`];
+    /// fails with `Error::Invalid` before that, or with the failure `poll` returned.
+    pub fn finish(self) -> Result<RunRecoveryTable> {
+        let (storage, found) = self.inner.finish_rows("run recovery builder not ready")?;
+        Ok(RunRecoveryTable {
+            storage,
+            coverage: found.coverage,
+            sync_diagnostic: found.sync_diagnostic,
+            initial_description: found.initial_description,
+        })
+    }
+}
+/// A sample table read under run or direct recovery: the raw tables, what strict parsing
+/// rejects in them, and cursors over the samples they declare. It deliberately does not
+/// convert into a [`SampleTable`], so that its samples are only read with these diagnostics
+/// at hand.
+#[derive(Debug)]
+pub struct RunRecoveryTable {
+    storage: SampleTable,
+    coverage: [Option<RunCoverage>; 2],
+    sync_diagnostic: Option<SyncDiagnostic>,
+    initial_description: Option<InitialDescriptionDiagnostic>,
+}
+impl RunRecoveryTable {
+    /// The `stbl` box as stated, unused runs included.
+    pub fn raw(&self) -> &BoxView {
+        self.storage.raw()
+    }
+    fn descriptions(&self) -> &[SampleDescription] {
+        self.storage.descriptions()
+    }
+    /// The overrun of the decode runs (`[0]`) and composition runs (`[1]`); `None` where a
+    /// table covers exactly the sample count or is absent.
+    pub fn coverage(&self) -> &[Option<RunCoverage>; 2] {
+        &self.coverage
+    }
+    /// Walks the samples the sample sizes declare, in decode order, timed by the runs that
+    /// cover them; runs past the last sample are not read. Where the `stts` runs stop one
+    /// sample short of the sample count, the last sample starts where the stated deltas end
+    /// and has duration 0; [`raw`](Self::raw) keeps the table as stated. The table is still invalid:
+    /// report [`coverage`](Self::coverage) and [`sync_diagnostic`](Self::sync_diagnostic)
+    /// with the samples.
+    pub fn source_prefix_cursor(&self) -> RecoverySourceCursor<'_> {
+        RecoverySourceCursor {
+            inner: self.storage.cursor(),
+            unknown_access: self.sync_diagnostic.is_some(),
+        }
+    }
+    /// The first `stss` entry strict parsing rejects, if any. When there is one, every
+    /// sample has [`Access::Unknown`].
+    pub fn sync_diagnostic(&self) -> Option<SyncDiagnostic> {
+        self.sync_diagnostic
+    }
+    #[cfg(feature = "reference-trace")]
+    fn stream_view_for_recovery_header(
+        &self,
+        header: &RecoveryTrackHeader,
+        major_brand: Option<[u8; 4]>,
+    ) -> Result<crate::compat::mov::view::StreamView> {
+        let entry = self
+            .storage
+            .descriptions()
+            .first()
+            .ok_or(Error::Invalid("missing recovery description"))?;
+        if self.storage.sample_count() == 0 {
+            return Err(Error::Unsupported("empty recovery stream"));
+        }
+        crate::compat::mov::view::StreamView::with_projection_base(
+            header.source(),
+            entry,
+            header.demux_projection_base()?,
+        )?
+        .with_major_brand(major_brand)
+    }
+    fn track(
+        &self,
+        track_id: u32,
+        media_base: triergon_core::TimeBase,
+    ) -> crate::compat::mov::cursor::DemuxTrack<'_> {
+        crate::compat::mov::cursor::DemuxTrack {
+            track_id,
+            table: &self.storage,
+            fragments: &[],
+            media_base,
+            edits: None,
+        }
+    }
+    /// Walks the packets FFmpeg's MOV demuxer reports for this track alone, checked against
+    /// the file's media extents `media` and timed in `header.demux_projection_base()`.
+    /// Fails with `Error::Unsupported` for a table with an
+    /// [`initial_description_diagnostic`](Self::initial_description_diagnostic); read that
+    /// one with [`direct_packet_cursor`](Self::direct_packet_cursor).
+    pub fn packet_cursor<'a>(
+        &'a self,
+        pool: &Budget,
+        header: &RecoveryTrackHeader,
+        media: &'a [std::ops::Range<u64>],
+        limits: crate::compat::mov::cursor::PacketLimits,
+    ) -> Result<RecoveryPacketCursor<'a>> {
+        if self.initial_description.is_some() {
+            return Err(Error::Unsupported(
+                "initial-description recovery requires the direct packet cursor",
+            ));
+        }
+        let inner = crate::compat::mov::cursor::PacketCursor::with_source(
+            pool,
+            &[self.track(header.source().track_id, header.demux_projection_base()?)],
+            media,
+            limits,
+            crate::compat::mov::cursor::PacketSource::COMPLETE,
+        )?;
+        Ok(RecoveryPacketCursor {
+            inner,
+            unknown_access: self.sync_diagnostic.is_some(),
+            source_timescale: header.source().timescale,
+        })
+    }
+}
+
+/// A recovered declaration whose sync rows were rejected has unknown access.
+fn recovery_access(mut source: Sample, unknown_access: bool) -> Sample {
+    if unknown_access {
+        source.access = Access::Unknown;
+    }
+    source
+}
+/// The declared samples of a recovered table, from
+/// [`RunRecoveryTable::source_prefix_cursor`].
+#[derive(Debug)]
+pub struct RecoverySourceCursor<'a> {
+    inner: SampleCursor<'a>,
+    unknown_access: bool,
+}
+impl RecoverySourceCursor<'_> {
+    /// The next declared sample, in decode order.
+    pub fn poll(&mut self, work: &mut WorkBudget) -> Result<Next<Sample>> {
+        match self.inner.poll(work)? {
+            Next::Item(source) => Ok(Next::Item(recovery_access(source, self.unknown_access))),
+            other => Ok(other),
+        }
+    }
+}
+/// One packet of a [`RecoveryPacketCursor`]: the declared sample and the packet FFmpeg
+/// reports for it.
+#[derive(Debug)]
+pub struct RecoveryOccurrence {
+    /// `track_ID` of the `tkhd` box.
+    pub track_id: u32,
+    /// The sample as the table declares it; its access is unknown when the sync table was
+    /// rejected.
+    pub source: Sample,
+    /// The packet FFmpeg reports.
+    pub demux: crate::compat::mov::view::PacketView,
+    /// The `mdhd` timescale. Zero means `source`'s ticks cannot be converted to seconds,
+    /// although the raw ticks are known.
+    pub source_timescale: u32,
+}
+/// FFmpeg's packets for a [`RunRecoveryTable`], from [`RunRecoveryTable::packet_cursor`].
+#[derive(Debug)]
+pub struct RecoveryPacketCursor<'a> {
+    inner: crate::compat::mov::cursor::PacketCursor<'a>,
+    unknown_access: bool,
+    source_timescale: u32,
+}
+impl RecoveryPacketCursor<'_> {
+    /// Advances to the next packet; take it with [`take_occurrence`](Self::take_occurrence).
+    pub fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::CursorStatus> {
+        self.inner.poll(work, cancel)
+    }
+    /// Consumes the selected packet after `CursorStatus::Ready`, or returns `None`.
+    pub fn take_occurrence(&mut self) -> Result<RecoveryOccurrence> {
+        let row = self.inner.take_occurrence()?;
+        Ok(RecoveryOccurrence {
+            source: recovery_access(row.source, self.unknown_access),
+            demux: row.demux,
+            track_id: row.track_id,
+            source_timescale: self.source_timescale,
+        })
+    }
+}

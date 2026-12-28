@@ -1,16 +1,16 @@
 //! The resumable Ogg reader.
-use crate::compat::ReferenceClock;
-use crate::mapping::{Configuration, HeaderStep, Headers, Mapping, Previous};
+use crate::compat::clock::{ReferenceClock, ReferenceLink};
+use crate::headers::{Configuration, Headers};
+use crate::mapping::{Mapping, Previous};
 use crate::packets::{Assembler, Completed, Continuity};
-use crate::page::{MAX_PAGE, Page, PageHeader, PageReader, PageStep};
+use crate::page::{CAPTURE_SCAN_LIMIT, MAX_PAGE, Page, PageHeader, PageReader, SEEK_PROBE_LIMIT};
 use crate::queue::Queue;
-use crate::seek::{Bisection, Landing, Offer, Output, Probe};
 use crate::timing::{Clock, PageClock, Slot};
 use crate::track::{Packet, Track};
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::container::{
-    ContainerReader, Event, ReaderStep, SeekMethod, SeekRequest, TrackInfo,
-};
+mod seek;
+use seek::{Approach, Bisection, Landing, Offer, Output};
+use triergon_core::container::{ContainerReader, Event, ReaderStep, SeekRequest};
 use triergon_core::{
     Backpressure, Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken,
     InputWindow, Result, Rounding, SourceCapabilities, SourceFailure, SourceId, SourceLocation,
@@ -29,8 +29,9 @@ pub struct Limits {
     /// Largest packet. Ogg allows any size; 16 MiB holds any audio packet and a
     /// comment header with cover art.
     pub packet_bytes: usize,
-    /// Largest configuration of one track, its comment header included.
-    pub header_bytes: usize,
+    /// Largest configuration of one track, its comment header included. Also the
+    /// queued packet payload threshold at which blocking open returns.
+    pub opening_bytes: usize,
     /// Logical streams in one link.
     pub streams: usize,
     /// Tracks across every link of a chained source.
@@ -49,7 +50,7 @@ impl Default for Limits {
         Limits {
             live_storage_bytes: 64 << 20,
             packet_bytes: 16 << 20,
-            header_bytes: 16 << 20,
+            opening_bytes: 16 << 20,
             streams: 64,
             tracks: 1024,
             sync_scan_bytes: 2 * MAX_PAGE as u64,
@@ -65,26 +66,40 @@ pub enum ReaderEvent {
     /// The track at this index has read its headers (or its mapping has none) and is
     /// configured; its packets follow.
     Track(usize),
-    /// A chained link starts at this source offset; its tracks follow.
-    Link { index: u32, offset: u64 },
-    /// Bytes skipped before the page at `offset + bytes`: garbage, pages with a bad CRC,
-    /// or a partial page at the end of the input.
-    Resync { offset: u64, bytes: u64 },
-    /// Pages of the track were lost before the page at this offset; the packet they
-    /// carried is dropped.
-    Lost { track: usize, page: u64 },
+    /// A chained link starts; its tracks follow.
+    Link {
+        /// The link's position in the chain; the first link is 0 and is not announced.
+        index: u32,
+        /// Source offset of the link's first page.
+        offset: u64,
+    },
+    /// Bytes skipped before a page: garbage, pages with a bad CRC, or a partial page at
+    /// the end of the input.
+    Resync {
+        /// Source offset of the first skipped byte.
+        offset: u64,
+        /// Bytes skipped; the next page, if any, starts at `offset + bytes`.
+        bytes: u64,
+    },
+    /// Pages of a track were lost; the packet they carried is dropped.
+    Lost {
+        /// The index of the track.
+        track: usize,
+        /// Source offset of the first page after the loss.
+        page: u64,
+    },
 }
 
 /// The state of one logical stream of the current link.
 #[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Stream {
-    serial: u32,
     track: Option<usize>,
-    assembler: Assembler,
-    headers: Headers,
-    previous: Previous,
     clock: Clock,
-    reference: ReferenceClock,
+    reference: Option<ReferenceClock>,
+    assembler: Assembler,
+    previous: Previous,
+    serial: u32,
 }
 
 impl Stream {
@@ -93,15 +108,16 @@ impl Stream {
             serial,
             track: None,
             assembler: Assembler::new(pool, limits.packet_bytes),
-            headers: Headers::Done,
             previous: Previous::Start,
             clock: Clock::at(None),
-            reference: ReferenceClock::default(),
+            reference: None,
         }
     }
 
-    fn configured(&self) -> bool {
-        self.track.is_some() && self.headers == Headers::Done
+    /// Whether the stream's headers are read, or ended in an invalid one.
+    fn headers_read(&self, tracks: &[Track]) -> bool {
+        self.track
+            .is_some_and(|index| matches!(tracks[index].headers, Headers::Done | Headers::Invalid))
     }
 }
 
@@ -120,6 +136,7 @@ enum Phase {
     EndScan {
         resume: u64,
         chained: bool,
+        contiguous: bool,
     },
     Ended(SourceLocation),
 }
@@ -141,11 +158,24 @@ impl AsMut<Slot> for Media {
 /// The page being processed; kept until every packet is handled, so a step that
 /// fails for want of memory resumes it.
 #[derive(Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Current {
+    stage: Stage,
     page: Page,
-    stream: Option<usize>,
-    assembled: bool,
-    next: usize,
+}
+
+#[derive(Debug)]
+#[repr(u8)]
+enum Stage {
+    Unresolved,
+    Resolved {
+        stream: usize,
+    },
+    /// The page's packets are in `Reader::completed`. `next` is the first unhandled one.
+    Assembled {
+        stream: usize,
+        next: usize,
+    },
 }
 
 /// A resumable Ogg reader. Errors other than backpressure are sticky until
@@ -178,9 +208,9 @@ pub struct Reader {
     pending: Queue<Output>,
     phase: Phase,
     landing: Option<Landing>,
-    /// The landing moved to a link being read: search it once its first media page is.
-    follow: bool,
     end_scanned: bool,
+    /// Whether tracks also carry the clock of [`crate::compat::clock`].
+    pub(crate) reference_clock: bool,
     failed: Option<Error>,
 }
 
@@ -211,8 +241,8 @@ impl Reader {
             pending: Queue::new(pool),
             phase: Phase::Pages,
             landing: None,
-            follow: false,
             end_scanned: false,
+            reference_clock: false,
             failed: None,
         })
     }
@@ -224,7 +254,18 @@ impl Reader {
 
     /// The request for the input the reader needs next.
     pub fn request(&self) -> InputRequest {
-        self.input.request()
+        let request = self.input.request();
+        if let Phase::Bisect(bisection) = &self.phase
+            && let Some(probe) = bisection.probe()
+        {
+            return probe.limit(request);
+        }
+        request
+    }
+
+    /// Whether every logical stream of the current link has read its headers.
+    pub(crate) fn headers_read(&self) -> bool {
+        !self.streams.is_empty() && self.streams.iter().all(|s| s.headers_read(&self.tracks))
     }
 
     fn advance(
@@ -239,41 +280,95 @@ impl Reader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if self.current.is_some() {
-                self.process()?;
+            // Taken out so handling it can borrow the reader; only a failure puts it back.
+            if let Some(current) = self.current.take() {
+                self.process(current)?;
                 continue;
             }
             self.pending.reserve(PAGE_EVENTS)?;
             let step = match &mut self.phase {
                 Phase::Ended(location) => return Ok(Step::End(*location)),
                 Phase::Pages => self.pages.next(&mut self.input, work, cancel)?,
-                Phase::Bisect(_) => match self.bisect(work, cancel)? {
-                    Some(step) => step,
-                    None => continue,
-                },
-                Phase::EndScan { .. } => match self.end_scan(work, cancel)? {
-                    Some(step) => step,
-                    None => continue,
-                },
+                Phase::Bisect(bisection) => {
+                    let Some(probe) = bisection.probe() else {
+                        if let Some(next) = bisection.next_probe() {
+                            self.input.request_range(next.start)?;
+                            self.pages.clear();
+                        } else {
+                            let offset = bisection.resume();
+                            if let Some(landing) = self.landing.as_mut() {
+                                landing.scanned = landing.scanned.saturating_add(bisection.scanned);
+                                landing.replays_from_start &= self
+                                    .links
+                                    .get(self.link)
+                                    .is_some_and(|link| link.start == offset);
+                            }
+                            self.resume(offset)?;
+                        }
+                        continue;
+                    };
+                    match self.pages.probe(&mut self.input, work, cancel, probe.end) {
+                        Ok(Step::Ready(page)) => {
+                            let member = self.tracks.iter().any(|track| {
+                                track.link as usize == self.link
+                                    && track.serial == page.header.serial
+                            });
+                            bisection.page(probe, &page, member, self.input.position());
+                            continue;
+                        }
+                        Ok(Step::End(_)) | Err(CAPTURE_SCAN_LIMIT | SEEK_PROBE_LIMIT) => {
+                            bisection.exhausted(probe, self.input.position());
+                            continue;
+                        }
+                        Ok(Step::NeedInput(request)) => Step::NeedInput(probe.limit(request)),
+                        step => step?,
+                    }
+                }
+                Phase::EndScan {
+                    resume,
+                    chained,
+                    contiguous,
+                } => {
+                    match self.pages.next(&mut self.input, work, cancel) {
+                        Ok(Step::Ready(page)) => {
+                            Self::end_scan_page(
+                                page.header,
+                                chained,
+                                *contiguous,
+                                &self.streams,
+                                self.tracks.as_mut_slice(),
+                            );
+                            continue;
+                        }
+                        Ok(Step::End(_)) | Err(CAPTURE_SCAN_LIMIT) => {
+                            // A scan after a jump may have begun in a later link.
+                            if *chained && !*contiguous {
+                                for track in self.tracks.iter_mut() {
+                                    track.end = None;
+                                }
+                            }
+                            self.input.request_range(*resume)?;
+                            self.pages.clear();
+                            self.phase = Phase::Pages;
+                            continue;
+                        }
+                        step => step?,
+                    }
+                }
             };
             match step {
-                PageStep::Page(page) => {
+                Step::Ready(page) => {
                     self.current = Some(Current {
                         page,
-                        stream: None,
-                        assembled: false,
-                        next: 0,
+                        stage: Stage::Unresolved,
                     });
                 }
-                PageStep::NeedInput(request) => return Ok(Step::NeedInput(request)),
-                PageStep::Yield => return Ok(Step::Yield),
-                PageStep::End { location, skipped } => {
-                    if skipped > 0 {
-                        self.pending.push(Event::Other(ReaderEvent::Resync {
-                            offset: location.offset - skipped,
-                            bytes: skipped,
-                        }))?;
-                    }
+                Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
+                Step::Yield => return Ok(Step::Yield),
+                Step::Backpressure(never) => match never {},
+                Step::End(location) => {
+                    let mut skipped = self.pages.take_skipped();
+                    self.resync_event(location.offset, &mut skipped)?;
                     if let Some(landing) = self.landing.take() {
                         landing.finish(&mut self.pending)?;
                     }
@@ -285,10 +380,7 @@ impl Reader {
 
     /// Handle the current page. A failure keeps it, so a step after backpressure
     /// resumes where it stopped.
-    fn process(&mut self) -> Result<()> {
-        let Some(mut current) = self.current.take() else {
-            return Ok(());
-        };
+    fn process(&mut self, mut current: Current) -> Result<()> {
         let page = &current.page;
         let events = page.header.completed_packets(&page.bytes) + PAGE_EVENTS;
         let result = self
@@ -304,64 +396,68 @@ impl Reader {
     fn process_page(&mut self, current: &mut Current) -> Result<()> {
         let header = current.page.header;
         let offset = current.page.offset;
-        let found = match current.stream {
-            Some(stream) => Some(stream),
-            None => self.stream_for(&header, offset)?,
-        };
-        let Some(stream) = found else {
-            return self.resync_event(&mut current.page);
-        };
-        current.stream = Some(stream);
-        if !current.assembled {
-            let s = &mut self.streams[stream];
-            let continuity = s
-                .assembler
-                .push(&header, &current.page.bytes, &mut self.completed)?;
-            current.assembled = true;
-            if continuity == Continuity::Lost {
-                s.previous = Previous::Unknown;
-                s.clock = Clock::at(None);
-            }
-            let track = s.track;
-            self.resync_event(&mut current.page)?;
-            if let (Continuity::Lost, Some(track)) = (continuity, track) {
-                self.pending.push(Event::Other(ReaderEvent::Lost {
-                    track,
-                    page: offset,
-                }))?;
+        loop {
+            match &mut current.stage {
+                Stage::Unresolved => {
+                    let Some(stream) = self.stream_for(&header, offset)? else {
+                        return self.resync_event(offset, &mut current.page.skipped);
+                    };
+                    current.stage = Stage::Resolved { stream };
+                }
+                Stage::Resolved { stream } => {
+                    let s = &mut self.streams[*stream];
+                    let continuity =
+                        s.assembler
+                            .push(&header, &current.page.bytes, &mut self.completed)?;
+                    current.stage = Stage::Assembled {
+                        stream: *stream,
+                        next: 0,
+                    };
+                    if continuity == Continuity::Lost {
+                        s.previous = Previous::Unknown;
+                        s.clock = Clock::at(None);
+                    }
+                    let track = s.track;
+                    self.resync_event(offset, &mut current.page.skipped)?;
+                    if let (Continuity::Lost, Some(track)) = (continuity, track) {
+                        self.pending.push(Event::Other(ReaderEvent::Lost {
+                            track,
+                            page: offset,
+                        }))?;
+                    }
+                }
+                Stage::Assembled { stream, next } => {
+                    while *next < self.completed.len() {
+                        self.packet(*stream, *next)?;
+                        *next += 1;
+                    }
+                    return self.finish_page(*stream, &current.page);
+                }
             }
         }
-        while current.next < self.completed.len() {
-            self.packet(stream, current.next)?;
-            current.next += 1;
-        }
-        self.finish_page(stream, &current.page)
     }
 
-    /// Report the bytes skipped before a page, once.
-    fn resync_event(&mut self, page: &mut Page) -> Result<()> {
-        let bytes = std::mem::take(&mut page.skipped);
+    /// Report the bytes skipped before `end`, once.
+    fn resync_event(&mut self, end: u64, skipped: &mut u64) -> Result<()> {
+        let bytes = std::mem::take(skipped);
         if bytes == 0 {
             return Ok(());
         }
         self.pending.push(Event::Other(ReaderEvent::Resync {
-            offset: page.offset - bytes,
+            offset: end - bytes,
             bytes,
         }))
     }
 
     /// The stream a page belongs to; a new one for a beginning-of-stream page, which
-    /// after media starts the next link. `None` ignores the page.
+    /// after media, or for a stream that has begun, starts the next link. `None` ignores
+    /// the page.
     fn stream_for(&mut self, header: &PageHeader, offset: u64) -> Result<Option<usize>> {
         let found = self.streams.iter().position(|s| s.serial == header.serial);
-        // A stream that begins again after media is a chained link reusing the serial.
-        let restarted = header.begin_of_stream() && self.link_media;
-        match found {
-            Some(index) if !restarted => return Ok(Some(index)),
-            None if !header.begin_of_stream() => return Ok(None),
-            _ => {}
+        if !header.begin_of_stream() {
+            return Ok(found);
         }
-        if self.link_media {
+        if self.link_media || found.is_some() {
             self.next_link();
         }
         if self.streams.len() >= self.limits.streams {
@@ -393,11 +489,14 @@ impl Reader {
         for stream in self.streams.iter() {
             let Some(index) = stream.track else { continue };
             let track = &mut self.tracks[index];
-            track.reference_end = stream.reference.end();
+            if let (Some(link), Some(clock)) = (&mut track.reference, &stream.reference) {
+                link.end = clock.end();
+            }
+            // A stream that ends inside its pre-skip presents nothing.
             let ticks = stream
                 .clock
                 .end()
-                .and_then(|ticks| ticks.checked_add(track.offset));
+                .and_then(|ticks| ticks.max(0).checked_add(track.offset));
             if let Some(time) =
                 ticks.and_then(|t| Time::from_ticks(i128::from(t), track.time_base).ok())
                 && track.timeline().timed()
@@ -419,44 +518,22 @@ impl Reader {
         let Some(track) = self.streams[stream].track else {
             return self.attach(stream, &payload);
         };
-        let headers = self.streams[stream].headers;
-        if headers != Headers::Done {
-            let step = headers.classify(&payload);
-            let configuring = !self.tracks[track].configured;
-            match step {
-                Ok(HeaderStep::Media) => {}
-                Ok(step) => {
-                    if configuring && self.tracks[track].header_error.is_none() {
-                        match self.tracks[track].config.header(headers, &payload) {
-                            Ok(()) => {}
-                            Err(error @ Error::Backpressure { .. }) => return Err(error),
-                            Err(error) => self.tracks[track].header_error = Some(error),
-                        }
-                    }
-                    let next = if step == HeaderStep::Last {
-                        Headers::Done
-                    } else {
-                        headers.next()
-                    };
-                    self.streams[stream].headers = next;
-                    if next == Headers::Done {
-                        self.configured(stream, track)?;
-                    }
-                    return Ok(());
-                }
-                Err(error) => {
-                    if configuring {
-                        self.tracks[track].header_error = Some(error);
-                    }
-                }
+        let view = &mut self.tracks[track];
+        if view.headers != Headers::Done {
+            let header = view.read_header(&payload)?;
+            if view.headers == Headers::Done {
+                self.configured(stream, track)?;
             }
-            self.streams[stream].headers = Headers::Done;
-            self.configured(stream, track)?;
+            if header {
+                return Ok(());
+            }
         }
         let s = &mut self.streams[stream];
-        let durations = self.tracks[track]
-            .timeline()
-            .durations(&payload, &mut s.previous);
+        let durations = self.tracks[track].timeline().durations(
+            &payload,
+            &mut s.previous,
+            s.reference.is_some(),
+        );
         self.link_media = true;
         self.media.push(Media {
             payload,
@@ -483,23 +560,23 @@ impl Reader {
             None => self.new_track(serial, link, mapping, tag, first)?,
         };
         let track = &self.tracks[index];
-        let chain_end = link
-            .checked_sub(1)
-            .and_then(|previous| {
-                self.tracks
-                    .iter()
-                    .find(|t| t.link == previous && t.position == track.position)
-            })
-            .and_then(|previous| previous.reference_end);
-        let headers = if track.header_error.is_some() {
-            Headers::Done
-        } else {
-            Headers::after_first(mapping, first)
-        };
+        let reference = track.reference.as_ref().map(|_| {
+            let chain_end = link
+                .checked_sub(1)
+                .and_then(|previous| {
+                    self.tracks
+                        .iter()
+                        .find(|t| t.link == previous && t.position == track.position)
+                })
+                .and_then(|previous| previous.reference.as_ref()?.end);
+            ReferenceClock::new(chain_end)
+        });
+        let track = &mut self.tracks[index];
+        let headers = track.config.open();
+        track.headers = headers;
         let s = &mut self.streams[stream];
         s.track = Some(index);
-        s.headers = headers;
-        s.reference = ReferenceClock::new(chain_end);
+        s.reference = reference;
         if headers == Headers::Done {
             self.configured(stream, index)?;
         }
@@ -520,7 +597,7 @@ impl Reader {
         }
         let pool = self.input.budget();
         let (config, error) =
-            match Configuration::first(pool, mapping, first, self.limits.header_bytes) {
+            match Configuration::first(pool, mapping, first, self.limits.opening_bytes) {
                 Ok(config) => (config, None),
                 Err(error @ Error::Backpressure { .. }) => return Err(error),
                 Err(error) => (Configuration::opaque(pool, 0), Some(error)),
@@ -537,9 +614,9 @@ impl Reader {
             mapping,
             tag,
             config,
-            0,
+            error,
         );
-        track.header_error = error;
+        track.reference = self.reference_clock.then(ReferenceLink::default);
         self.tracks.try_push(track).map_err(|e| e.error)?;
         Ok(self.tracks.len() - 1)
     }
@@ -571,8 +648,7 @@ impl Reader {
             && previous.link + 1 == track.link
             && previous.position == track.position
         {
-            landing.retarget(index, track)?;
-            self.follow = true;
+            landing.follow(index, track)?;
         }
         self.pending.push(Event::Other(ReaderEvent::Track(index)))
     }
@@ -598,22 +674,26 @@ impl Reader {
             };
             if self.media.is_empty() {
                 s.clock.pass(clock);
-                s.reference.header_page(granule);
+                if let Some(clock) = &mut s.reference {
+                    clock.header_page(granule);
+                }
             } else {
                 s.clock.page(&timeline, clock, &mut self.media);
-                s.reference.page(
-                    &timeline,
-                    granule,
-                    header.granule == 0,
-                    eos,
-                    &mut self.media,
-                );
+                if let Some(clock) = &mut s.reference {
+                    clock.page(
+                        &timeline,
+                        granule,
+                        header.granule == 0,
+                        eos,
+                        &mut self.media,
+                    );
+                }
                 let offset = track.offset;
                 // Only Theora's random access depends on the packet.
                 let keyed = timeline.keyframes();
                 let uniform = timeline.random_access(&[]);
                 let template = |media: Media| Packet {
-                    track: track.id(),
+                    track: track.id,
                     index,
                     random_access: if keyed {
                         timeline.random_access(&media.payload)
@@ -647,46 +727,55 @@ impl Reader {
             }
         }
         self.media.clear();
-        if let Some(index) = self.streams[stream].track {
-            self.tracks[index].reference_shift = self.streams[stream].reference.shift();
-            // A landing followed into this link searches it once the track's first page
-            // of media has fixed where its reference clock starts.
-            if self.follow && delivered && self.landing.as_ref().is_some_and(|l| l.track == index) {
-                self.follow = false;
+        if let Some(index) = s.track {
+            if let (Some(link), Some(clock)) = (&mut self.tracks[index].reference, &s.reference) {
+                link.shift = clock.shift();
+            }
+            // A landing followed into this link searches it after its first media page.
+            if delivered
+                && let Some(landing) = self.landing.as_mut()
+                && landing.approach == Approach::Followed
+                && landing.track == index
+            {
+                landing.approach = Approach::Direct;
                 again = true;
             }
         }
-        let configured = self.streams.iter().all(Stream::configured);
         if let Some(link) = self.links.get_mut(self.link)
             && link.data.is_none()
-            && configured
+            && self.streams.iter().all(|s| s.headers_read(&self.tracks))
         {
             link.data = Some(page.offset + page.bytes.len() as u64);
+        }
+        // A link's streams have all begun once a page begins none (RFC 3533 section 4),
+        // so the end scan waits for one and finds every stream's track.
+        if !self.end_scanned
+            && self.link == 0
+            && !page.header.begin_of_stream()
+            && self.links.first().is_some_and(|link| link.data.is_some())
+        {
             self.start_end_scan()?;
         }
-        if again && let Some(landing) = self.landing.take() {
-            let searched = self.search(&landing);
+        if again && let Some(mut landing) = self.landing.take() {
+            let searched = self.search(&mut landing);
             self.landing = Some(landing);
             searched?;
         }
         Ok(())
     }
 
-    /// Read the last pages of a seekable source once the first link's headers are read.
+    /// Read the last pages of a seekable source of known length once, when the first
+    /// link's headers are read and no seek is landing.
     fn start_end_scan(&mut self) -> Result<()> {
+        self.end_scanned = true;
         let capabilities = self.input.capabilities();
-        if self.end_scanned
-            || self.link != 0
-            || !capabilities.random_access
-            || self.limits.end_scan_bytes == 0
-            || self.landing.is_some()
+        if !capabilities.random_access || self.limits.end_scan_bytes == 0 || self.landing.is_some()
         {
             return Ok(());
         }
         let Some(length) = capabilities.length else {
             return Ok(());
         };
-        self.end_scanned = true;
         let resume = self.pages.position(&self.input);
         let from = length
             .saturating_sub(self.limits.end_scan_bytes)
@@ -699,199 +788,36 @@ impl Reader {
         self.phase = Phase::EndScan {
             resume,
             chained: false,
+            contiguous: from == resume,
         };
         Ok(())
     }
 
-    fn end_scan(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Option<PageStep>> {
-        let Phase::EndScan { resume, chained } = &mut self.phase else {
-            return Ok(None);
-        };
-        let resume = *resume;
-        let step = match self.pages.next(&mut self.input, work, cancel) {
-            Ok(PageStep::Page(page)) => {
-                let header = page.header;
-                if header.begin_of_stream()
-                    && !self.streams.iter().any(|s| s.serial == header.serial)
-                {
-                    *chained = true;
-                }
-                if !*chained
-                    && let Some(granule) = header.granule_position()
-                    && let Some(track) = self
-                        .tracks
-                        .iter_mut()
-                        .find(|track| track.link == 0 && track.serial == header.serial)
-                    && track.timeline().timed()
-                {
-                    track.end = track.timeline().ticks(granule).checked_add(track.offset);
-                }
-                return Ok(None);
-            }
-            Ok(PageStep::End { .. }) | Err(Error::Policy(_)) => None,
-            Ok(step @ (PageStep::NeedInput(_) | PageStep::Yield)) => return Ok(Some(step)),
-            Err(error) => return Err(error),
-        };
-        if *chained {
-            for track in self.tracks.iter_mut() {
-                track.end = None;
-            }
+    fn end_scan_page(
+        header: PageHeader,
+        chained: &mut bool,
+        contiguous: bool,
+        streams: &[Stream],
+        tracks: &mut [Track],
+    ) {
+        if header.begin_of_stream()
+            && (contiguous || !streams.iter().any(|s| s.serial == header.serial))
+        {
+            *chained = true;
         }
-        self.input.request_range(resume)?;
-        self.pages.clear();
-        self.phase = Phase::Pages;
-        Ok(step)
-    }
-
-    fn bisect(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Option<PageStep>> {
-        let Phase::Bisect(bisection) = &mut self.phase else {
-            return Ok(None);
-        };
-        if !bisection.probing() {
-            if let Some(offset) = bisection.next_probe() {
-                self.input.request_range(offset)?;
-                self.pages.clear();
-            } else {
-                let resume = bisection.resume();
-                if let Some(landing) = self.landing.as_mut() {
-                    landing.scanned += bisection.scanned;
-                }
-                self.resume(resume)?;
-            }
-            return Ok(None);
+        if !*chained
+            && let Some(granule) = header.granule_position()
+            && let Some(track) = tracks
+                .iter_mut()
+                .find(|track| track.link == 0 && track.serial == header.serial)
+            && track.timeline().timed()
+        {
+            track.end = track.timeline().ticks(granule).checked_add(track.offset);
         }
-        match self.pages.next(&mut self.input, work, cancel) {
-            Ok(PageStep::Page(page)) => {
-                let known = self.streams.iter().any(|s| s.serial == page.header.serial)
-                    || self
-                        .tracks
-                        .iter()
-                        .any(|t| t.link as usize == self.link && t.serial == page.header.serial);
-                if let Phase::Bisect(bisection) = &mut self.phase
-                    && bisection.page(&page, known) == Probe::Settled
-                {
-                    self.pages.clear();
-                }
-                Ok(None)
-            }
-            Ok(PageStep::End { .. }) | Err(Error::Policy(_)) => {
-                if let Phase::Bisect(bisection) = &mut self.phase {
-                    bisection.exhausted();
-                }
-                Ok(None)
-            }
-            Ok(step) => Ok(Some(step)),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Deliver from a page start of the current link: at the link start the headers are
-    /// read again, elsewhere every stream continues mid-stream.
-    fn resume(&mut self, offset: u64) -> Result<InputRequest> {
-        let request = self.input.request_range(offset)?;
-        self.pages.clear();
-        self.streams.clear();
-        self.current = None;
-        self.link_media = false;
-        let at_start = self
-            .links
-            .get(self.link)
-            .is_none_or(|link| link.start == offset);
-        if !at_start {
-            let link = self.link;
-            for index in 0..self.tracks.len() {
-                let track = &self.tracks[index];
-                if track.link as usize != link {
-                    continue;
-                }
-                let mut stream = Stream::new(self.input.budget(), track.serial, &self.limits);
-                stream.track = Some(index);
-                stream.previous = Previous::Unknown;
-                stream.reference = ReferenceClock::resumed(track.reference_shift);
-                self.streams.try_push(stream).map_err(|e| e.error)?;
-            }
-            self.link_media = true;
-        }
-        self.phase = Phase::Pages;
-        Ok(request)
-    }
-
-    /// Start delivery toward `landing`: bisect the link of its track for its threshold
-    /// on a random-access source of known length, or read the source again from its
-    /// start.
-    fn search(&mut self, landing: &Landing) -> Result<InputRequest> {
-        let track = &self.tracks[landing.track];
-        let capabilities = self.input.capabilities();
-        let link = track.link as usize;
-        let bounds = capabilities
-            .length
-            .filter(|_| capabilities.random_access)
-            .zip(self.links.get(link).copied());
-        let Some((length, start)) = bounds else {
-            return self.restart();
-        };
-        let end = self.links.get(link + 1).map_or(length, |next| next.start);
-        let timeline = *track.timeline();
-        // The bisection's goal only bounds the search, so it saturates.
-        let goal = landing
-            .threshold
-            .saturating_sub(track.offset)
-            .saturating_sub(timeline.longest_overlap());
-        let mut bisection = Bisection::new(
-            track.serial,
-            timeline,
-            goal,
-            start.start,
-            start.data.unwrap_or(end),
-            end,
-            self.limits.seek_probe_bytes,
-        );
-        self.link = link;
-        self.link_start = None;
-        match bisection.next_probe() {
-            Some(probe) => {
-                let request = self.input.request_range(probe)?;
-                self.pages.clear();
-                self.phase = Phase::Bisect(bisection);
-                Ok(request)
-            }
-            None => self.resume(bisection.resume()),
-        }
-    }
-
-    /// Forget every stream and read again from the source start.
-    fn restart(&mut self) -> Result<InputRequest> {
-        let request = self.input.reset(0)?;
-        self.pages.clear();
-        self.streams.clear();
-        self.current = None;
-        self.link = 0;
-        self.link_media = false;
-        self.link_start = None;
-        self.phase = Phase::Pages;
-        Ok(request)
     }
 }
 
-fn pressure(error: Error) -> Result<Step<Output, Backpressure>> {
-    match error {
-        Error::Backpressure {
-            requested,
-            available,
-        } => Ok(Step::Backpressure(Backpressure {
-            requested,
-            available,
-        })),
-        other => Err(other),
-    }
-}
-
-impl ContainerReader for Reader {
-    type Packet = Packet;
-    type Track = Track;
-    /// Track configuration, chain links, resynchronisation and lost pages.
-    type Other = ReaderEvent;
-
+impl triergon_core::source::InputReceiver for Reader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.input.provide(window)
     }
@@ -901,6 +827,14 @@ impl ContainerReader for Reader {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()> {
         self.input.fail(source, token, failure)
     }
+}
+
+impl ContainerReader for Reader {
+    type Packet = Packet;
+    type Track = Track;
+    /// Track configuration, chain links, resynchronisation and lost pages.
+    type Other = ReaderEvent;
+
     /// Keeps nothing: tracks are found again from the source start.
     fn reset(&mut self) -> Result<InputRequest> {
         let request = self.restart()?;
@@ -916,57 +850,19 @@ impl ContainerReader for Reader {
         if let Some(error) = self.failed {
             return Err(error);
         }
-        self.advance(work, cancel)
-            .or_else(|error| pressure(error).inspect_err(|error| self.failed = Some(*error)))
+        self.advance(work, cancel).or_else(|error| {
+            error
+                .into_step()
+                .inspect_err(|error| self.failed = Some(*error))
+        })
     }
-    /// Seek a configured, timed track. The target is on the physical stream's timeline;
-    /// see [`crate::seek`] for the landing, and for the track of another chain link a
-    /// target outside the track's link lands on. Packets of other tracks resume after
-    /// the landing in source order. The receipt arrives before the first packet.
+    /// Seek a configured, timed track. The target is on the physical stream's timeline:
+    /// the seek lands on the packet whose output is needed first, in the chain link that
+    /// holds the target, on the track at the requested track's position in that link
+    /// (see the crate documentation's Seeking section). Packets of other tracks resume
+    /// after the landing in source order. The receipt arrives before the first packet.
     fn request_seek(&mut self, request: SeekRequest) -> Result<InputRequest> {
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        let requested = self
-            .tracks
-            .iter()
-            .position(|track| track.id() == request.track)
-            .ok_or(Error::Invalid("seek track is not in the source"))?;
-        let track = &self.tracks[requested];
-        if !track.configured || !track.timeline().timed() {
-            return Err(Error::Unsupported("seek on a track without packet times"));
-        }
-        // The track at the same position of the last known link starting by the target.
-        let position = track.position;
-        let index = self
-            .tracks
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, t)| {
-                t.position == position
-                    && t.configured
-                    && t.timeline().timed()
-                    && Time::from_ticks(i128::from(t.offset), t.time_base)
-                        .is_ok_and(|start| start <= request.target)
-            })
-            .map_or(requested, |(index, _)| index);
-        let track = &self.tracks[index];
-        let capabilities = self.input.capabilities();
-        let method = if capabilities.random_access && capabilities.length.is_some() {
-            SeekMethod::BoundedScan
-        } else {
-            SeekMethod::Restart
-        };
-        let landing = Landing::new(index, track, request.target, request.policy, method)?;
-        self.pending
-            .retain(|output| matches!(output, Event::Other(_)));
-        self.current = None;
-        self.media.clear();
-        self.follow = false;
-        let next = self.search(&landing)?;
-        self.landing = Some(landing);
-        Ok(next)
+        self.start_seek(request)
     }
     fn track_count(&self) -> usize {
         self.tracks.len()

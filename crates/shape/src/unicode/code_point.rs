@@ -1,5 +1,6 @@
 //! HarfBuzz's Unicode functions over any `u32`, as a buffer holds code points:
 //! values that are not scalar values get HarfBuzz's defaults.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use super::{GeneralCategory, tables};
 use crate::Script;
@@ -38,16 +39,16 @@ pub(crate) fn is_extended_pictographic(cp: u32) -> bool {
 
 /// Hangul syllables, composed of a leading consonant, a vowel and optionally a
 /// trailing consonant (Unicode 3.12, Conjoining Jamo Behavior).
-mod hangul {
-    pub(super) const SYLLABLE: u32 = 0xAC00;
-    pub(super) const LEADING: u32 = 0x1100;
-    pub(super) const VOWEL: u32 = 0x1161;
+pub(crate) mod hangul {
+    pub(crate) const SYLLABLE: u32 = 0xAC00;
+    pub(crate) const LEADING: u32 = 0x1100;
+    pub(crate) const VOWEL: u32 = 0x1161;
     /// One before the first trailing consonant: index 0 means none.
-    pub(super) const TRAILING: u32 = 0x11A7;
-    pub(super) const LEADINGS: u32 = 19;
-    pub(super) const VOWELS: u32 = 21;
-    pub(super) const TRAILINGS: u32 = 28;
-    pub(super) const SYLLABLES: u32 = LEADINGS * VOWELS * TRAILINGS;
+    pub(crate) const TRAILING: u32 = 0x11A7;
+    pub(crate) const LEADINGS: u32 = 19;
+    pub(crate) const VOWELS: u32 = 21;
+    pub(crate) const TRAILINGS: u32 = 28;
+    pub(crate) const SYLLABLES: u32 = LEADINGS * VOWELS * TRAILINGS;
 }
 
 /// `hb_unicode_decompose`: the canonical decomposition of `cp` into one or two

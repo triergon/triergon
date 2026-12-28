@@ -1,0 +1,411 @@
+//! ADTS search inputs from the framing and reader corpora.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use crate::fixtures::BitWriter;
+use crate::json::{self, Value};
+
+use super::blocks::Cases;
+
+pub(super) fn adts_fixtures(root: &Path, write: bool) -> Result<(), String> {
+    let mut cases = Cases::new(root, "adts-sync");
+    let framing = crate::harness::manifest::read(
+        root,
+        &root.join("harness/features/aac-adts-frames/corpus.json"),
+    )?
+    .0;
+    let inputs = framing.text("directory")?;
+    for row in framing.list("cases")? {
+        cases.pinned(
+            row.text("id")?,
+            row.text("profile")?,
+            &format!("{inputs}/{}", row.text("file")?),
+            row.text("sha256")?,
+            row.text("rights")?,
+            &[],
+        );
+    }
+    let readers = json::read(&root.join("harness/codecs/reader-manifest.json"))?;
+    for row in readers.list("vectors")? {
+        if row.text("lane")? == "reader-aac" {
+            cases.pinned(
+                row.text("name")?,
+                "reader-aac",
+                row.text("path")?,
+                row.text("sha256")?,
+                "authored-synthetic",
+                &[],
+            );
+        }
+    }
+
+    let frame = [
+        0xff, 0xf1, 0x50, 0x80, 0x01, 0x7f, 0xfc, 0xff, 0xf1, 0x50, 0xaa,
+    ];
+    let protected = [
+        0xff, 0xf0, 0x50, 0x80, 0x01, 0x7f, 0xfc, 0x12, 0x34, 0xbb, 0xcc,
+    ];
+    let bad_length = [0xff, 0xf1, 0x50, 0x80, 0, 0x7f, 0xfc];
+    let junk = [0xde, 0xff, 0xf7, 0xbe, 0xef];
+    for (id, data) in [
+        (
+            "junk-prefix-and-sync-payload",
+            [&junk[..], &frame, &frame].concat(),
+        ),
+        ("junk-between-frames", [&frame[..], &junk, &frame].concat()),
+        (
+            "bad-length-then-frames",
+            [&bad_length[..], &frame, &frame].concat(),
+        ),
+        ("short-final-frame", [&frame[..], &frame[..8]].concat()),
+        (
+            "protected-after-junk",
+            [&junk[..], &protected, &protected].concat(),
+        ),
+    ] {
+        let (path, pin) = cases.authored(&format!("{id}.adts"), &data, write)?;
+        cases.pinned(id, "search", &path, &pin, "authored-synthetic", &[]);
+    }
+    cases.finish(write)
+}
+
+pub(super) fn fixtures(root: &Path, id: &str, write: bool) -> Result<(), String> {
+    cases(root, id, write)?.finish(write)
+}
+
+pub(crate) fn manifest(root: &Path, id: &str) -> Result<Value, String> {
+    Ok(cases(root, id, false)?.manifest())
+}
+
+fn cases<'a>(root: &'a Path, id: &'a str, write: bool) -> Result<Cases<'a>, String> {
+    let mut cases = Cases::new(root, id);
+    let mut names = BTreeSet::new();
+    let workloads = json::read(&root.join("harness/codecs/workloads.json"))?;
+    let copied_workloads = workloads
+        .list("workloads")?
+        .iter()
+        .filter(|row| {
+            row.text("origin")
+                .is_ok_and(|origin| origin.starts_with("FATE"))
+        })
+        .filter_map(|row| row.text("path").ok())
+        .collect::<BTreeSet<_>>();
+    let grade = json::read(&root.join("harness/codecs/correctness-manifest.json"))?;
+    for row in grade.list("vectors")? {
+        let lane = row.text("lane")?;
+        let path = row.text("path")?;
+        let selected = if id == "codec-layouts" {
+            matches!(
+                lane,
+                "aac" | "ac3" | "eac3" | "dts" | "flac" | "mp1" | "mp2" | "mp3" | "vorbis" | "opus"
+            )
+        } else {
+            matches!(lane, "ac3" | "eac3")
+        };
+        if !selected {
+            continue;
+        }
+        let rights = if path.starts_with(".research/fate-samples/")
+            || path.starts_with(".research/codec-derived/")
+            || path.starts_with(".research/flac-test-files/")
+            || copied_workloads.contains(path)
+        {
+            "fetched-not-redistributed"
+        } else {
+            "authored-synthetic"
+        };
+        let args: &[&str] = if id == "ac3-frame-header" {
+            &[]
+        } else {
+            &[lane]
+        };
+        let mut name = format!("{lane}-{}", row.text("name")?);
+        if !names.insert(name.clone()) {
+            let source = path
+                .strip_prefix(".research/")
+                .and_then(|path| path.split_once('/'))
+                .map_or("committed", |(directory, _)| directory);
+            name = format!("{name}-{source}");
+            if !names.insert(name.clone()) {
+                return Err(format!("duplicate audio view vector {name}"));
+            }
+        }
+        cases.pinned(&name, lane, path, row.text("sha256")?, rights, args);
+    }
+    if id == "codec-layouts" {
+        let index = json::read(&root.join("harness/evidence/sets/codec-layout-inputs.json"))?;
+        for row in index.list("files")? {
+            let path = row.text("path")?;
+            let Some(name) = path.strip_prefix(".research/codec-layout-inputs/") else {
+                continue;
+            };
+            let (lane, _) = name.split_once('-').ok_or("missing layout codec")?;
+            cases.pinned(
+                &format!("wide-{name}"),
+                "wide",
+                path,
+                row.text("sha256")?,
+                "authored-synthetic",
+                &[lane],
+            );
+        }
+    } else if id == "ac3-frame-header" {
+        let mut matrix = Vec::new();
+        for fscod in 0..=2 {
+            matrix.push((format!("fscod-{fscod}"), fscod, 12, 2, 8, false));
+        }
+        for frmsizecod in 0..38 {
+            matrix.push((
+                format!("frmsizecod-{frmsizecod:02}"),
+                1,
+                frmsizecod,
+                2,
+                8,
+                false,
+            ));
+        }
+        for acmod in 0..8 {
+            for lfe in [false, true] {
+                matrix.push((
+                    format!("acmod-{acmod}-lfe-{}", u8::from(lfe)),
+                    0,
+                    12,
+                    acmod,
+                    8,
+                    lfe,
+                ));
+            }
+        }
+        for bsid in [9, 10] {
+            matrix.push((format!("bsid-{bsid}"), 0, 12, 2, bsid, false));
+        }
+        for (name, fscod, frmsizecod, acmod, bsid, lfe) in matrix {
+            let frame = dolby_header(fscod, frmsizecod, acmod, bsid, lfe);
+            let data = [&frame[..], &frame].concat();
+            let (path, pin) = cases.authored(&format!("{name}.ac3"), &data, write)?;
+            cases.pinned(&name, "authored", &path, &pin, "authored-synthetic", &[]);
+        }
+    }
+    Ok(cases)
+}
+
+fn dolby_header(fscod: u8, frmsizecod: u8, acmod: u8, bsid: u8, lfe: bool) -> Vec<u8> {
+    // A/52 Table 5.18. For 44.1 kHz the high code rounds up by one word.
+    let rates = [
+        32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640,
+    ];
+    let rate = rates[usize::from(frmsizecod / 2)];
+    let size = 2 * match fscod {
+        0 => 2 * rate,
+        1 => 320 * rate / 147 + usize::from(frmsizecod % 2),
+        _ => 3 * rate,
+    };
+    let mut frame = vec![0; size];
+    frame[0..2].copy_from_slice(&[0x0b, 0x77]);
+    frame[4] = (fscod << 6) | frmsizecod;
+    frame[5] = bsid << 3;
+    let mut metadata = u16::from(acmod) << 13;
+    let optional = 2 * u16::from(acmod == 2)
+        + 2 * u16::from(acmod >= 4)
+        + 2 * u16::from(acmod > 1 && acmod % 2 == 1);
+    metadata |= u16::from(lfe) << (12 - optional);
+    metadata |= 31 << (7 - optional);
+    frame[6..8].copy_from_slice(&metadata.to_be_bytes());
+    frame
+}
+
+fn flat_exponents(bits: &mut BitWriter, absolute: u32, groups: usize) {
+    bits.put(absolute, 4);
+    for _ in 0..groups {
+        bits.put(62, 7);
+    }
+}
+
+fn backwards(mut register: u16) -> u16 {
+    for _ in 0..8 {
+        let feedback = register & 1;
+        register = ((register ^ (feedback * 0x8005)) >> 1) | (feedback << 15);
+    }
+    register
+}
+
+fn close_dolby_crcs(mut frame: Vec<u8>) -> Vec<u8> {
+    let words = frame.len() / 2;
+    let first_end = 2 * (words / 2 + words / 8);
+    let mut needed = 0;
+    for &byte in frame[4..first_end].iter().rev() {
+        needed = backwards(needed) ^ (u16::from(byte) << 8);
+    }
+    frame[2..4].copy_from_slice(&backwards(backwards(needed)).to_be_bytes());
+    let last = frame.len() - 2;
+    let residue = crate::fixtures::crc16(&frame[2..last], 0, 0x8005);
+    frame[last..].copy_from_slice(&residue.to_be_bytes());
+    frame
+}
+
+fn zero_width_frame(control: u8, observe: usize, coupled: bool, lfe: bool) -> Vec<u8> {
+    let mut bits = BitWriter::default();
+    for (value, width) in [
+        (0x0b77, 16),
+        (0, 16),
+        (16, 8),
+        (8, 5),
+        (0, 3),
+        (2, 3),
+        (0, 2),
+        (u32::from(lfe), 1),
+        (31, 5),
+        (0, 8),
+    ] {
+        bits.put(value, width);
+    }
+    for block in 0..6 {
+        let selected = |tag: u32| block == observe && control & (1_u8 << tag) != 0;
+        bits.put(u32::from(selected(0)) * 2, 2);
+        bits.put(u32::from(selected(1)), 2);
+        bits.flag(selected(2));
+        if selected(2) {
+            bits.put(17, 8);
+        }
+        bits.flag(block == 0); // coupling strategy
+        if block == 0 {
+            bits.flag(coupled);
+            if coupled {
+                bits.put(3, 2);
+                bits.flag(control & 32 != 0);
+                bits.put(0x11, 8); // first bin 49, end bin 85, 3 subbands
+                bits.put(1, 2); // join the last two subbands
+            }
+        }
+        if coupled {
+            for _channel in 0..2 {
+                bits.flag(block == 0);
+                if block == 0 {
+                    bits.put(0x0770, 18);
+                }
+            }
+            if block == 0 && control & 32 != 0 {
+                bits.put(2, 2);
+            }
+        }
+        bits.flag(block == 0 || selected(3));
+        if block == 0 || selected(3) {
+            bits.put(u32::from(selected(3)), if coupled { 3 } else { 4 });
+        }
+        if coupled {
+            bits.put(u32::from(block == 0), 2);
+        }
+        bits.put(if block == 0 { 5 } else { 0 }, 4);
+        if lfe {
+            bits.flag(block == 0);
+        }
+        if block == 0 {
+            if coupled {
+                flat_exponents(&mut bits, 12, 12);
+            } else {
+                bits.put(0, 12); // two 73-bin channels
+            }
+            for _channel in 0..2 {
+                flat_exponents(&mut bits, 15, if coupled { 16 } else { 24 });
+                bits.put(0, 2);
+            }
+            if lfe {
+                flat_exponents(&mut bits, 15, 2);
+            }
+        }
+        bits.flag(block == 0);
+        if block == 0 {
+            bits.put(0, 11);
+        }
+        bits.flag(block == 0);
+        if block == 0 {
+            bits.put(0, 6);
+            for _channel in 0..2 + usize::from(coupled) + usize::from(lfe) {
+                bits.put(0, 7);
+            }
+        }
+        if coupled {
+            bits.flag(block == 0);
+            if block == 0 {
+                bits.put(0, 6);
+            }
+        }
+        bits.flag(selected(4));
+        if selected(4) {
+            if coupled {
+                bits.put(2, 2);
+            }
+            bits.put(6, 4); // new segment on left, none on right
+            bits.put(0, 3); // one segment
+            bits.put(0x00c, 12); // first band length one, +6 dB
+        }
+        bits.flag(selected(6));
+        if selected(6) {
+            bits.put(2, 9);
+            bits.put(0x015a, 16);
+        }
+    }
+    bits.data.resize(512, 0);
+    close_dolby_crcs(bits.data)
+}
+
+pub(super) fn audblk_fixtures(root: &Path, write: bool) -> Result<(), String> {
+    audblk_cases(root, write)?.finish(write)
+}
+
+pub(super) fn audblk_cases(root: &Path, write: bool) -> Result<Cases<'_>, String> {
+    let mut cases = Cases::new(root, "ac3-features");
+    for (id, control, block, coupled, lfe) in [
+        ("no-flags", 0, 0, false, false),
+        ("switch-first", 1, 0, false, true),
+        ("switch-last", 1, 5, false, false),
+        ("dither-last", 2, 5, false, false),
+        ("range-last", 4, 5, false, false),
+        ("rematrix-last", 8, 5, false, false),
+        ("delta-first", 16, 0, false, true),
+        ("delta-last", 16, 5, true, false),
+        ("plain-coupling", 0, 0, true, false),
+        ("phase-flags", 32, 0, true, false),
+        ("skip-first", 64, 0, false, false),
+        ("skip-last", 64, 5, false, false),
+        ("mixed", 127, 3, true, true),
+    ] {
+        let data = zero_width_frame(control, block, coupled, lfe);
+        let (path, pin) = cases.authored(&format!("{id}.ac3"), &data, write)?;
+        cases.pinned(id, "zero-width", &path, &pin, "authored-synthetic", &[]);
+    }
+    // Two independent frames ensure the union of tools starts afresh.
+    let data = [
+        zero_width_frame(127, 5, true, true),
+        zero_width_frame(0, 0, false, false),
+    ]
+    .concat();
+    let (path, pin) = cases.authored("feature-reset.ac3", &data, write)?;
+    cases.pinned(
+        "feature-reset",
+        "zero-width",
+        &path,
+        &pin,
+        "authored-synthetic",
+        &[],
+    );
+    let listing = json::read(&root.join("harness/codecs/correctness-manifest.json"))?;
+    let vectors = listing.list("vectors")?;
+    for id in ["diatonis.ac3", "millers_crossing_4.0.ac3"] {
+        let file = format!(".research/codec-derived/ac3/{id}");
+        let vector = vectors
+            .iter()
+            .find(|row| json::string_field(row, "path") == Some(&file))
+            .ok_or_else(|| format!("missing correctness vector {file}"))?;
+        cases.pinned(
+            id,
+            "main-body",
+            &file,
+            vector.text("sha256")?,
+            "fetched-not-redistributed",
+            &[],
+        );
+    }
+    Ok(cases)
+}

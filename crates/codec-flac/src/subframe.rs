@@ -1,6 +1,6 @@
 //! Subframes (RFC 9639 section 9.2): header, warm-up, residual and prediction.
 use crate::DecodeError;
-use crate::predict::{Accumulator, MAX_ORDER, Restore, restore_fixed};
+use crate::predict::{Accumulator, MAX_ORDER, restore_fixed};
 use crate::residual;
 use crate::sample::Sample;
 use triergon_bitstream::CachedBitReader;
@@ -30,7 +30,7 @@ impl Kind {
 
 /// Decodes one subframe of a channel with `bits` bits per sample (the frame's sample size,
 /// plus one for a side channel) into `samples`, one per sample of the block.
-pub(crate) fn decode<S: Restore>(
+pub(crate) fn decode<S: Sample>(
     reader: &mut CachedBitReader<'_>,
     bits: u32,
     samples: &mut [S],
@@ -114,9 +114,9 @@ fn read_lpc(
         15 => return Err(DecodeError::Invalid("reserved LPC precision")),
         code => code + 1,
     };
-    // A negative shift is refused, as FFmpeg refuses it.
+    // RFC 9639 section 9.2.6 forbids negative predictor shifts.
     let shift = u32::try_from(reader.read_signed(5))
-        .map_err(|_| DecodeError::Unsupported("negative LPC shift"))?;
+        .map_err(|_| DecodeError::Invalid("negative LPC shift"))?;
     let mut coefficients = [0; MAX_ORDER];
     for c in &mut coefficients[..order] {
         *c = reader.read_signed(precision);

@@ -2,14 +2,17 @@
 //! split at LF; a final LF ends the last line.
 //!
 //! ```text
-//! ;@force OVERRIDE       a [Style.]Field=Value style override (at most 255)
-//! ;@extract-fonts        keep the fonts of [Fonts]
-//! ;@time MS...           the times events are walked at (at most 64)
+//! ;@force OVERRIDE         a [Style.]Field=Value style override (at most 255)
+//! ;@extract-fonts          keep the fonts of [Fonts]
+//! ;@time MS...             the times events are walked at (at most 64)
 //! ;@attach PATH            a font file a renderer is given (at most 64)
 //! ;@default-family NAME    the renderer's default font family
 //! ;@default-font PATH      the renderer's default font file
 //! ;@frames START STEP END  a whole script's frames, START to END milliseconds
 //! ```
+//!
+//! The first three belong to parsing. Rendering always extracts fonts, and
+//! refuses a fixture that names one of them.
 //!
 //! A stream fixture also holds commands, run in order on a new track:
 //!
@@ -29,7 +32,11 @@
 //! optional `-` and 1 to 18 digits after any spaces; `@chunk` without two
 //! of them is ignored, and leaves its next line to be read as a command.
 
-/// Directives bound the work of the harness itself, as the reference's
+use triergon_ass::Script;
+
+use crate::byte_lines;
+
+/// Directives bound the work of the harness itself, as the libass worker's
 /// arrays do.
 const MAX_OVERRIDES: usize = 255;
 const MAX_TIMES: usize = 64;
@@ -79,6 +86,28 @@ pub enum Command<'a> {
     Frames(Frames),
 }
 
+impl Command<'_> {
+    /// Runs a command that changes the track; `@dump` and `@frames` read it
+    /// and are the caller's.
+    pub fn apply(&self, script: &mut Script) -> triergon_core::Result<()> {
+        match self {
+            Self::Private(text) => script.process_codec_private(text)?,
+            Self::Data(text) => script.process_data(text)?,
+            Self::Styles(text) => script.process_styles(text)?,
+            Self::Chunk {
+                start,
+                duration,
+                packet,
+            } => script.process_chunk(packet, *start, *duration)?,
+            Self::Flush => script.flush_events(),
+            Self::Prune(deadline) => script.prune_events(*deadline),
+            Self::CheckReadOrder(check) => script.set_check_read_order(*check),
+            Self::Dump | Self::Frames(_) => {}
+        }
+        Ok(())
+    }
+}
+
 /// A fixture's directives and, for a stream, its commands.
 #[derive(Debug, Default)]
 pub struct Fixture<'a> {
@@ -90,15 +119,6 @@ pub struct Fixture<'a> {
     pub default_font: Option<&'a [u8]>,
     pub frames: Vec<Frames>,
     pub commands: Vec<Command<'a>>,
-}
-
-/// The lines of `data` without their LFs.
-fn lines(data: &[u8]) -> Vec<&[u8]> {
-    let mut lines: Vec<&[u8]> = data.split(|&c| c == b'\n').collect();
-    if data.is_empty() || data.ends_with(b"\n") {
-        lines.pop();
-    }
-    lines
 }
 
 /// A number at the start of `s`, and the rest.
@@ -125,7 +145,7 @@ fn number(s: &[u8]) -> Option<(i64, &[u8])> {
 pub fn frames_error(data: &[u8], stream: bool) -> Option<&'static str> {
     let prefix: &[u8] = if stream { b"@frames " } else { b";@frames " };
     let mut count = 0;
-    for line in lines(data) {
+    for line in byte_lines(data) {
         let Some(frames) = line.strip_prefix(prefix) else {
             continue;
         };
@@ -142,11 +162,15 @@ pub fn frames_error(data: &[u8], stream: bool) -> Option<&'static str> {
 }
 
 impl<'a> Fixture<'a> {
+    /// Whether it has a directive only parsing follows.
+    pub fn has_parsing_directives(&self) -> bool {
+        self.extract_fonts || !self.overrides.is_empty() || !self.times.is_empty()
+    }
+
     /// Reads the directives, and with `stream` the commands.
     pub fn read(data: &'a [u8], stream: bool) -> Self {
-        let lines = lines(data);
         let mut fixture = Fixture::default();
-        for line in &lines {
+        for line in byte_lines(data) {
             if let Some(item) = line.strip_prefix(b";@force ") {
                 if fixture.overrides.len() < MAX_OVERRIDES {
                     fixture.overrides.push(item);
@@ -177,49 +201,40 @@ impl<'a> Fixture<'a> {
             }
         }
         if stream {
-            fixture.commands = commands(&lines);
+            fixture.commands = commands(byte_lines(data));
         }
         fixture
     }
 }
 
-fn commands<'a>(lines: &[&'a [u8]]) -> Vec<Command<'a>> {
+fn commands<'a>(mut lines: impl Iterator<Item = &'a [u8]>) -> Vec<Command<'a>> {
     let mut commands = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        let block = |i: usize| {
-            let end = (i + 1..lines.len())
-                .find(|&j| lines[j].starts_with(b"@end"))
-                .unwrap_or(lines.len());
-            let text: Vec<u8> = lines[i + 1..end]
-                .iter()
-                .flat_map(|l| l.iter().copied().chain(*b"\n"))
-                .collect();
-            (text, end)
-        };
-        if line.starts_with(b"@private") {
-            let (text, end) = block(i);
-            commands.push(Command::Private(text));
-            i = end;
+    while let Some(line) = lines.next() {
+        let block: Option<fn(Vec<u8>) -> Command<'a>> = if line.starts_with(b"@private") {
+            Some(Command::Private)
         } else if line.starts_with(b"@data") {
-            let (text, end) = block(i);
-            commands.push(Command::Data(text));
-            i = end;
+            Some(Command::Data)
         } else if line.starts_with(b"@styles") {
-            let (text, end) = block(i);
-            commands.push(Command::Styles(text));
-            i = end;
+            Some(Command::Styles)
+        } else {
+            None
+        };
+        if let Some(block) = block {
+            let text = lines
+                .by_ref()
+                .take_while(|line| !line.starts_with(b"@end"))
+                .flat_map(|line| line.iter().copied().chain(*b"\n"))
+                .collect();
+            commands.push(block(text));
         } else if let Some(args) = line.strip_prefix(b"@chunk ") {
             if let Some((start, rest)) = number(args)
                 && let Some((duration, _)) = number(rest)
-                && i + 1 < lines.len()
+                && let Some(packet) = lines.next()
             {
-                i += 1;
                 commands.push(Command::Chunk {
                     start,
                     duration,
-                    packet: lines[i],
+                    packet,
                 });
             }
         } else if let Some(frames) = line.strip_prefix(b"@frames ") {
@@ -237,7 +252,6 @@ fn commands<'a>(lines: &[&'a [u8]]) -> Vec<Command<'a>> {
                 number(check).is_some_and(|(n, _)| n == 1),
             ));
         }
-        i += 1;
     }
     commands
 }
@@ -247,7 +261,7 @@ mod tests {
     use super::{Command, Fixture, frames_error, number};
 
     #[test]
-    fn directives_and_commands_read_as_the_reference_reads_them() {
+    fn directives_and_commands_read_as_the_libass_worker_reads_them() {
         assert_eq!(number(b"  -12 7"), Some((-12, &b" 7"[..])));
         assert_eq!(number(b"+1"), None);
         assert_eq!(number(b"1234567890123456789"), None);
@@ -265,6 +279,10 @@ mod tests {
         assert!(frames_error(b"[Script Info]\n", false).is_some());
         assert!(frames_error(data, true).is_some(), "@frames 0 0 9");
         assert_eq!(fixture.overrides, [&b"A=B"[..]]);
+        assert!(fixture.has_parsing_directives());
+        assert!(
+            !Fixture::read(b";@frames 0 1 2\n;@attach a.ttf\n", false).has_parsing_directives()
+        );
         assert!(matches!(
             fixture.commands[..],
             [

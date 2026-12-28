@@ -1,10 +1,10 @@
-mod common;
+use crate::common;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Error, InputCursor, InputWindow, SourceCapabilities, SourceFailure, SourceId, Step,
     WorkBudget,
 };
-use triergon_isobmff::{Access, Sample, SampleReader};
+use triergon_isobmff::{Access, Sample, payload::SampleReader};
 
 fn sample(range: std::ops::Range<u64>) -> Sample {
     Sample {
@@ -97,13 +97,8 @@ fn complete_shared_window_needs_no_packet_allocation() {
     let bytes = common::bytes(&budget, &[8, 9, 10, 11]);
     input
         .provide(
-            &InputWindow::new(
-                request.source,
-                request.token.clone(),
-                request.offset,
-                bytes.clone(),
-            )
-            .unwrap(),
+            &InputWindow::new(request.source, request.token, request.offset, bytes.clone())
+                .unwrap(),
         )
         .unwrap();
     let hold = budget.reserve(budget.available()).unwrap();

@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::child;
 use std::{
     ops::Range,
@@ -6,8 +6,13 @@ use std::{
 };
 use triergon_core::{Budget, Error, TimeBase, WorkBudget};
 use triergon_isobmff::{
-    SampleTable, TrackHeader,
-    compat::mov::packets::{CursorStatus, DemuxProfile, DemuxTrack, PacketCursor, PacketLimits},
+    CursorStatus,
+    compat::mov::packets::{
+        CompleteSource, DemuxTrack, PacketCursor, PacketLimits, PacketSource, ResumePoint,
+        TrackSelection,
+    },
+    movie::TrackHeader,
+    table::SampleTable,
 };
 
 type Table = (u32, TimeBase, SampleTable);
@@ -84,12 +89,12 @@ fn demux_cursor_exact_global_sequence_survives_tiny_work_and_held_ready() {
         (2, 6),
     ];
     for quantum in [1, 7] {
-        let mut cursor = PacketCursor::new(
+        let mut cursor = PacketCursor::with_source(
             &budget,
             &sources,
             &media,
             PacketLimits::default(),
-            DemuxProfile::NoParseNoFillin,
+            PacketSource::Partial,
         )
         .unwrap();
         assert_eq!(
@@ -167,12 +172,12 @@ fn demux_cursor_clock_context_preserves_unsigned_source_and_wire_run_distinction
         let budget = Budget::new(2 * 1024 * 1024).unwrap();
         let (tables, media) = parse(&budget, bytes);
         let sources = tracks(&tables);
-        let mut cursor = PacketCursor::new(
+        let mut cursor = PacketCursor::with_source(
             &budget,
             &sources,
             &media,
             PacketLimits::default(),
-            DemuxProfile::NoParseNoFillin,
+            PacketSource::Partial,
         )
         .unwrap();
         let mut generated = 0;
@@ -212,6 +217,66 @@ fn demux_cursor_clock_context_preserves_unsigned_source_and_wire_run_distinction
 }
 
 #[test]
+fn the_composition_shift_ignores_the_last_two_ctts_rows() {
+    // The decode shift of each file's recorded reference packets (native-followup/clock.txt).
+    for (bytes, shift) in [
+        (
+            include_bytes!("fixtures/native-followup/follow-clock-uniform-two.mov").as_slice(),
+            0i128,
+        ),
+        (
+            include_bytes!("fixtures/native-followup/follow-clock-tail-minimum-three.mov")
+                .as_slice(),
+            0,
+        ),
+        (
+            include_bytes!("fixtures/native-followup/follow-clock-tail-minimum-four.mov")
+                .as_slice(),
+            -300,
+        ),
+        (
+            include_bytes!("fixtures/native-followup/follow-clock-later-minimum-four.mov")
+                .as_slice(),
+            -100,
+        ),
+        (
+            include_bytes!("fixtures/native-followup/follow-clock-later-minimum-five.mov")
+                .as_slice(),
+            -700,
+        ),
+    ] {
+        let budget = Budget::new(2 * 1024 * 1024).unwrap();
+        let (tables, media) = parse(&budget, bytes);
+        let sources = tracks(&tables);
+        let mut cursor = PacketCursor::with_source(
+            &budget,
+            &sources,
+            &media,
+            PacketLimits::default(),
+            PacketSource::Partial,
+        )
+        .unwrap();
+        let mut packets = 0;
+        for _ in 0..100_000 {
+            match cursor
+                .poll(&mut WorkBudget::new(1 << 16), &AtomicBool::new(false))
+                .unwrap()
+            {
+                CursorStatus::Yield => {}
+                CursorStatus::End => break,
+                CursorStatus::Ready => {
+                    let occurrence = cursor.take_occurrence().unwrap();
+                    let source = occurrence.source.dts_ticks.unwrap();
+                    assert_eq!(i128::from(occurrence.demux.dts.unwrap()), source + shift);
+                    packets += 1;
+                }
+            }
+        }
+        assert_eq!(packets, 6);
+    }
+}
+
+#[test]
 fn demux_cursor_cancellation_and_budget_failure_release_all_owned_storage() {
     let budget = Budget::new(2 * 1024 * 1024).unwrap();
     let (tables, media) = parse(&budget, include_bytes!("fixtures/r-front-stco.mov"));
@@ -219,23 +284,23 @@ fn demux_cursor_cancellation_and_budget_failure_release_all_owned_storage() {
     let baseline = budget.used();
     let held = budget.reserve(budget.available()).unwrap();
     assert!(matches!(
-        PacketCursor::new(
+        PacketCursor::with_source(
             &budget,
             &sources,
             &media,
             PacketLimits::default(),
-            DemuxProfile::NoParseNoFillin
+            PacketSource::Partial
         ),
         Err(Error::Backpressure { .. })
     ));
     drop(held);
     assert_eq!(budget.used(), baseline);
-    let mut cursor = PacketCursor::new(
+    let mut cursor = PacketCursor::with_source(
         &budget,
         &sources,
         &media,
         PacketLimits::default(),
-        DemuxProfile::NoParseNoFillin,
+        PacketSource::Partial,
     )
     .unwrap();
     let cancel = AtomicBool::new(true);
@@ -262,7 +327,7 @@ fn demux_cursor_bounds_and_source_occurrence_limits_fail_before_any_packet() {
     );
     let sources = tracks(&tables);
     assert!(matches!(
-        PacketCursor::new(
+        PacketCursor::with_source(
             &budget,
             &sources,
             &media,
@@ -270,11 +335,11 @@ fn demux_cursor_bounds_and_source_occurrence_limits_fail_before_any_packet() {
                 max_source_samples: 1,
                 ..PacketLimits::default()
             },
-            DemuxProfile::NoParseNoFillin
+            PacketSource::Partial
         ),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("packet source sample count"))
     ));
-    let mut cursor = PacketCursor::new(
+    let mut cursor = PacketCursor::with_source(
         &budget,
         &sources,
         &media,
@@ -282,7 +347,7 @@ fn demux_cursor_bounds_and_source_occurrence_limits_fail_before_any_packet() {
             max_occurrences: 0,
             ..PacketLimits::default()
         },
-        DemuxProfile::NoParseNoFillin,
+        PacketSource::Partial,
     )
     .unwrap();
     let mut failed = false;
@@ -305,7 +370,7 @@ fn demux_cursor_bounds_and_source_occurrence_limits_fail_before_any_packet() {
     drop(cursor);
     let (valid_tables, valid_media) = parse(&budget, include_bytes!("fixtures/r-front-stco.mov"));
     let valid_sources = tracks(&valid_tables);
-    let mut cursor = PacketCursor::new(
+    let mut cursor = PacketCursor::with_source(
         &budget,
         &valid_sources,
         &valid_media,
@@ -313,7 +378,7 @@ fn demux_cursor_bounds_and_source_occurrence_limits_fail_before_any_packet() {
             max_occurrences: 1,
             ..PacketLimits::default()
         },
-        DemuxProfile::NoParseNoFillin,
+        PacketSource::Partial,
     )
     .unwrap();
     let mut emitted = 0;
@@ -325,7 +390,7 @@ fn demux_cursor_bounds_and_source_occurrence_limits_fail_before_any_packet() {
                 cursor.take_occurrence().unwrap();
                 emitted += 1;
             }
-            Err(Error::Limit { .. }) => {
+            Err(Error::Policy("packet occurrence count")) => {
                 limited = true;
                 break;
             }
@@ -372,12 +437,12 @@ fn demux_cursor_keeps_sparse_co64_source_addresses_above_four_gibibytes() {
         .map(|range| range.start + shift..range.end + shift)
         .collect();
     let sources = tracks(&tables);
-    let mut cursor = PacketCursor::new(
+    let mut cursor = PacketCursor::with_source(
         &budget,
         &sources,
         &media,
         PacketLimits::default(),
-        DemuxProfile::NoParseNoFillin,
+        PacketSource::Partial,
     )
     .unwrap();
     let mut samples = 0;
@@ -402,4 +467,57 @@ fn demux_cursor_keeps_sparse_co64_source_addresses_above_four_gibibytes() {
     }
     assert!(ended);
     assert_eq!(samples, 6);
+}
+
+#[test]
+fn a_track_selection_yields_only_its_tracks_and_must_fit_them() {
+    let budget = Budget::new(2 * 1024 * 1024).unwrap();
+    let (tables, media) = parse(&budget, include_bytes!("fixtures/r-multitrack.mov"));
+    let sources = tracks(&tables);
+    let open = |tracks| {
+        PacketCursor::with_source(
+            &budget,
+            &sources,
+            &media,
+            PacketLimits::default(),
+            PacketSource::Complete(CompleteSource {
+                edits: None,
+                tracks,
+            }),
+        )
+    };
+    let second = TrackSelection::new(2, |index| index == 1).unwrap();
+    let start = [ResumePoint {
+        track_id: 2,
+        occurrence: 4,
+    }];
+    let mut cursor = open(second).unwrap().resume_at(&start).unwrap();
+    let mut seen = Vec::new();
+    loop {
+        match cursor
+            .poll(&mut WorkBudget::new(64), &AtomicBool::new(false))
+            .unwrap()
+        {
+            CursorStatus::Yield => {}
+            CursorStatus::Ready => {
+                let packet = cursor.take_occurrence().unwrap();
+                seen.push((packet.track_id, packet.source.ordinal));
+            }
+            CursorStatus::End => break,
+        }
+    }
+    assert_eq!(seen, [(2, 5), (2, 6)]);
+    assert!(matches!(
+        open(second).unwrap().resume_at(&[ResumePoint {
+            track_id: 1,
+            occurrence: 0,
+        }]),
+        Err(Error::Invalid("unknown resume track"))
+    ));
+    // A selection made for three tracks leaves out one that these sources lack.
+    let wider = TrackSelection::new(3, |index| index != 2).unwrap();
+    assert!(matches!(
+        open(wider),
+        Err(Error::Invalid("track selection coverage"))
+    ));
 }

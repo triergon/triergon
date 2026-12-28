@@ -11,6 +11,7 @@
 )]
 
 mod c_long;
+pub mod compat;
 mod drawing;
 mod effect;
 mod evaluate;
@@ -31,10 +32,12 @@ pub use evaluate::{
 pub use karaoke::{KaraokeGlyph, Syllable, Syllables};
 pub use render::{
     CacheLimits, Change, Fonts, Frame, FrameMargins, Image, ImageKind, Renderer, Settings, Size,
+    Timestamp,
 };
 pub use script::{
-    Alignment, Bold, BorderStyle, ColourSlot, Colours, EmbeddedFont, Event, HAlign, Info, Italic,
-    Justify, Margins, Options, Rgba, Script, ScriptType, Style, VAlign, WrapStyle, YCbCrMatrix,
+    Alignment, Bold, BorderStyle, ColourSlot, Colours, EmbeddedFont, Encoding, Event, HAlign, Info,
+    Italic, Justify, Margins, Options, Rgba, Script, ScriptType, Style, VAlign, WrapStyle,
+    YCbCrMatrix,
 };
 pub use tags::{Clip, Fade, FontSize, Karaoke, Move, Tag, Tags, TransformTimes, VectorClip};
 
@@ -76,10 +79,8 @@ impl Limits {
 /// Charges `units` before the work is done; running out is `Error::Policy`.
 #[inline]
 pub(crate) fn charge(work: &mut WorkBudget, units: usize) -> Result<()> {
-    match u64::try_from(units) {
-        Ok(units) if work.try_charge(units) => Ok(()),
-        _ => Err(Error::Policy("ass work")),
-    }
+    let units = u64::try_from(units).map_err(|_| Error::Policy("ass work"))?;
+    work.charge(units, "ass work")
 }
 
 #[cfg(test)]

@@ -6,7 +6,6 @@ mod xll_mode_zero;
 pub use mpeg_video::author as author_mpeg_video;
 
 use super::{Codec, PID, PROGRAM, Part, R, Transport, part, source};
-use crate::corpus::write_json;
 use crate::json::{self, Value};
 use crate::sha256;
 use std::fs;
@@ -183,7 +182,12 @@ fn physical_video_seek_cases(root: &Path, reference: &Path, cases: &mut Vec<Valu
         }
         let mut ts = Transport::new();
         for _ in 0..17 {
-            ts.payload(0x1fff, &[0xff; 184]);
+            ts.append_payload(
+                0x1fff,
+                &[0xff; 184],
+                184,
+                crate::fixtures::ts::Fill::Adaptation,
+            );
         }
         for index in 0..10 {
             ts.tables(&codec, &[])?;
@@ -226,7 +230,7 @@ fn epoch_video(root: &Path, configuration: bool, m2ts: bool, equal_pts: bool) ->
     }
     let mut ts = Transport::new();
     ts.tables(&codec, &[])?;
-    ts.pcr(89_000, false);
+    ts.append_pcr(PID, 89_000, false);
     let mut boundary = 0;
     for (epoch, base) in [if equal_pts { 90_000 } else { 99_000 }, 90_000]
         .into_iter()
@@ -236,8 +240,8 @@ fn epoch_video(root: &Path, configuration: bool, m2ts: bool, equal_pts: bool) ->
             if configuration {
                 ts.tables_for_version(&[(&codec, PID, &[0x0a, 4, b'e', b'n', b'g', 0])], 1)?;
             } else {
-                ts.pcr(80_000, true);
-                ts.pcr(81_000, false);
+                ts.append_pcr(PID, 80_000, true);
+                ts.append_pcr(PID, 81_000, false);
             }
             boundary = ts.bytes.len() / 188 * if m2ts { 192 } else { 188 };
         }
@@ -406,13 +410,9 @@ fn silence(header: [u8; 4], length: usize) -> Vec<u8> {
 }
 
 fn manifest(root: &Path, feature: &str, cases: Vec<Value>) -> R<()> {
-    write_json(
+    json::write(
         &root.join(format!("harness/features/{feature}/corpus.json")),
-        &Value::object([
-            ("schema", Value::int(1)),
-            ("directory", Value::str(".")),
-            ("cases", Value::Array(cases)),
-        ]),
+        &crate::fixtures::Rows::from(cases).manifest("."),
     )
 }
 
@@ -614,14 +614,22 @@ pub fn author(root: &Path, args: &[String]) -> R<()> {
     manifest(root, feature, cases)
 }
 
-/// Rewrap the checked DTS core frames with and without a DVB descriptor.
-pub fn author_dts(root: &Path, args: &[String]) -> R<()> {
+/// The reference worker of `fixture COMMAND --record REFERENCE`.
+fn recorded_reference<'a>(args: &'a [String], command: &str) -> R<&'a str> {
     let [record, reference] = args else {
-        return Err("usage: cargo xtask fixture transport-dts --record REFERENCE".into());
+        return Err(format!(
+            "usage: cargo xtask fixture {command} --record REFERENCE"
+        ));
     };
     if record != "--record" {
         return Err("expected --record".into());
     }
+    Ok(reference)
+}
+
+/// Rewrap the checked DTS core frames with and without a DVB descriptor.
+pub fn author_dts(root: &Path, args: &[String]) -> R<()> {
+    let reference = recorded_reference(args, "transport-dts")?;
     let reference = Path::new(reference);
     const FEATURE: &str = "mpegts-dts-core";
     const SOURCE: &str = "harness/fixtures/mpegts/dts-core-mono.dts";
@@ -721,43 +729,8 @@ fn loas_aac(payload: &[u8], configured: bool) -> R<Vec<u8>> {
 }
 
 fn loas_aac_subframes(payload: &[u8], configured: bool, subframes: u8) -> R<Vec<u8>> {
-    let mut frame = vec![0x56, 0xe0, 0];
-    let mut position = 24;
-    let mut put = |value: u32, width: usize| {
-        for shift in (0..width).rev() {
-            if position % 8 == 0 {
-                frame.push(0);
-            }
-            let index = position / 8;
-            frame[index] |= ((value >> shift) as u8 & 1) << (7 - position % 8);
-            position += 1;
-        }
-    };
-    put(u32::from(!configured), 1);
-    if configured {
-        // Version zero, shared time framing, one program and layer.
-        put(1 << 13 | (u32::from(subframes) - 1) << 7, 15);
-        put(0x1188, 16); // AAC-LC mono, 48 kHz, 1,024 samples.
-        put(0, 3); // Variable payload length, one AAC layer.
-        put(255, 8); // Variable-rate buffer fullness.
-        put(0, 2); // No other data or header CRC.
-    }
-    for _ in 0..subframes {
-        for _ in 0..payload.len() / 255 {
-            put(255, 8);
-        }
-        put((payload.len() % 255) as u32, 8);
-        for &byte in payload {
-            put(u32::from(byte), 8);
-        }
-    }
-    let size = frame.len() - 3;
-    if size > 8191 {
-        return Err("fixture LOAS payload length".into());
-    }
-    frame[1] |= (size >> 8) as u8;
-    frame[2] = size as u8;
-    Ok(frame)
+    super::loas_aac(payload, configured, subframes)
+        .ok_or_else(|| "fixture LOAS payload length".into())
 }
 
 fn latm_seek_cases(root: &Path, feature: &str, reference: &Path, cases: &mut Vec<Value>) -> R<()> {
@@ -939,7 +912,12 @@ fn physical_audio_seek_cases(
         // A physical prefix has no elementary coordinates. Each later landing
         // starts at its local PAT/PMT, independently of this discarded prefix.
         for _ in 0..17 {
-            ts.payload(0x1fff, &[0xff; 184]);
+            ts.append_payload(
+                0x1fff,
+                &[0xff; 184],
+                184,
+                crate::fixtures::ts::Fill::Adaptation,
+            );
         }
         for index in 0..10 {
             // Identical CRC-checked sections bootstrap the program at every
@@ -972,12 +950,7 @@ fn physical_audio_seek_cases(
 
 /// Rewrap pinned audio frames with independently authored PES timing.
 pub fn author_audio_seek(root: &Path, args: &[String]) -> R<()> {
-    let [record, reference] = args else {
-        return Err("usage: cargo xtask fixture transport-audio-seek --record REFERENCE".into());
-    };
-    if record != "--record" {
-        return Err("expected --record".into());
-    }
+    let reference = recorded_reference(args, "transport-audio-seek")?;
 
     const FEATURE: &str = "mpegts-previous-audio";
     let pid = PID.to_string();
@@ -1141,12 +1114,7 @@ pub fn author_audio_seek(root: &Path, args: &[String]) -> R<()> {
 
 /// Exercise DTS core history and self-contained XLL seek entries.
 pub fn author_dts_seek(root: &Path, args: &[String]) -> R<()> {
-    let [record, reference] = args else {
-        return Err("usage: cargo xtask fixture transport-dts-seek --record REFERENCE".into());
-    };
-    if record != "--record" {
-        return Err("expected --record".into());
-    }
+    let reference = recorded_reference(args, "transport-dts-seek")?;
     const FEATURE: &str = "mpegts-dts-seek";
     const SOURCE: &str = "harness/fixtures/mpegts/dts-core-mono.dts";
     const SHA256: &str = "a1db20abc4bce08a504108de2998337f4d906eda3373acdc3abab39fcaaf1330";
@@ -1207,25 +1175,18 @@ fn extension_substream(index: u32, long: bool, asset_bytes: usize) -> Vec<u8> {
     let frame_bytes = header_bytes + asset_bytes;
     let mut bytes = vec![0; frame_bytes];
     bytes[..5].copy_from_slice(&[0x64, 0x58, 0x20, 0x25, 0xa5]);
-    let mut position = 40;
-    for (width, value) in [
-        (2, index),
-        (1, u32::from(long)),
-        (if long { 12 } else { 8 }, header_bytes as u32 - 1),
-        (if long { 20 } else { 16 }, frame_bytes as u32 - 1),
-    ] {
-        for bit in (0..width).rev() {
-            bytes[position / 8] |= ((value >> bit) as u8 & 1) << (7 - position % 8);
-            position += 1;
-        }
-    }
-    let mut crc: u16 = 0xffff;
-    for &byte in &bytes[5..header_bytes - 2] {
-        crc ^= u16::from(byte) << 8;
-        for _ in 0..8 {
-            crc = (crc << 1) ^ if crc & 0x8000 != 0 { 0x1021 } else { 0 };
-        }
-    }
+    let mut bits = crate::fixtures::BitWriter {
+        data: bytes,
+        count: 40,
+    };
+    bits.fields(&[
+        (index, 2),
+        (u32::from(long), 1),
+        (header_bytes as u32 - 1, if long { 12 } else { 8 }),
+        (frame_bytes as u32 - 1, if long { 20 } else { 16 }),
+    ]);
+    let mut bytes = bits.data;
+    let crc = crate::fixtures::crc16(&bytes[5..header_bytes - 2], u16::MAX, 0x1021);
     bytes[header_bytes - 2..header_bytes].copy_from_slice(&crc.to_be_bytes());
     bytes[header_bytes..header_bytes + 8]
         .copy_from_slice(&[0x11, 0x8a, 0x95, 0xe1, 0x35, 0x55, 0x8c, 0x01]);
@@ -1234,12 +1195,7 @@ fn extension_substream(index: u32, long: bool, asset_bytes: usize) -> Vec<u8> {
 
 /// Author aligned PES carrying a pinned core and opaque DTS-HD extension bodies.
 pub fn author_dts_hd(root: &Path, args: &[String]) -> R<()> {
-    let [record, reference] = args else {
-        return Err("usage: cargo xtask fixture transport-dts-hd --record REFERENCE".into());
-    };
-    if record != "--record" {
-        return Err("expected --record".into());
-    }
+    let reference = recorded_reference(args, "transport-dts-hd")?;
     const FEATURE: &str = "mpegts-dts-hd";
     const SEED: &str = "harness/fixtures/mpegts/dts-core-mono.dts";
     const SHA256: &str = "a1db20abc4bce08a504108de2998337f4d906eda3373acdc3abab39fcaaf1330";

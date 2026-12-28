@@ -1,0 +1,282 @@
+//! Small ordinary SimpleBlock transaction. Header grammar, track validation,
+//! packet time/fields, source owners and publication use the batch's helpers.
+//! Non-plain cases promote their already validated facts to the full batch.
+//! The phases that only charge work keep the batch's work units on this path.
+use super::*;
+use std::mem::size_of;
+use std::num::NonZeroU64;
+
+#[derive(Debug)]
+enum SimplePhase {
+    Header,
+    Track,
+    StartLace,
+    Reserve,
+    StartFrame,
+    Store,
+    CompleteFrames,
+    Publish,
+    Ready,
+    Done,
+    Promote,
+}
+/// This job owns a complete admitted leaf: it cannot request more input.
+/// Its progress is a scalar; the reader makes its own step from it.
+#[derive(Debug)]
+pub(crate) enum SimpleProgress {
+    Yield,
+    Ready,
+    Finished,
+    Promote,
+    Backpressure(triergon_core::Backpressure),
+}
+
+#[derive(Debug)]
+pub(crate) struct SimplePacketJob {
+    source: SharedBytes,
+    phase: SimplePhase,
+    cluster_ticks: u64,
+    scale: NonZeroU64,
+    number: u64,
+    offset: i16,
+    flags: u8,
+    payload: Range<usize>,
+    track: usize,
+    staged: Option<Packet>,
+    failed: bool,
+}
+impl SimplePacketJob {
+    pub(crate) fn new(
+        source: SharedBytes,
+        cluster_ticks: u64,
+        scale: NonZeroU64,
+        configuration: &Configuration,
+        limits: Limits,
+        pool: &Budget,
+    ) -> Result<Self> {
+        validate_batch_input(&source, configuration, limits, pool)?;
+        Ok(Self {
+            source,
+            phase: SimplePhase::Header,
+            cluster_ticks,
+            scale,
+            number: 0,
+            offset: 0,
+            flags: 0,
+            payload: 0..0,
+            track: 0,
+            staged: None,
+            failed: false,
+        })
+    }
+    pub(crate) fn needs_batch(&self) -> bool {
+        matches!(self.phase, SimplePhase::Promote)
+    }
+    /// Caller has observed Promote after the Header/Track admissions.
+    /// Infallible assembly only; no source parsing, allocation or charged work.
+    pub(crate) fn take_batch(
+        &mut self,
+        configuration: &Configuration,
+        limits: Limits,
+    ) -> PacketBatchJob {
+        PacketBatchJob {
+            source: std::mem::take(&mut self.source),
+            configuration: Some(configuration.clone()),
+            limits,
+            phase: Phase::StartLace,
+            side: SideJob::Idle,
+            lace: None,
+            frames: 0,
+            group: None,
+            configuration_change: None,
+            duration: None,
+            reference: false,
+            discard: 0,
+            cluster_ticks: self.cluster_ticks,
+            scale: self.scale,
+            number: self.number,
+            payload: std::mem::replace(&mut self.payload, 0..0),
+            offset: self.offset,
+            flags: self.flags,
+            track: self.track,
+            staged: Staged::Single(self.staged.take()),
+            publish: 0,
+            ready: SharedBytes::default(),
+            decoded_capacity: 0,
+            failed: self.failed,
+        }
+    }
+    pub(crate) fn step_compact_borrowing(
+        &mut self,
+        configuration: &Configuration,
+        prefix: Option<RecoveryCutoff>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<SimpleProgress> {
+        crate::step::finish_job_step!(
+            self,
+            SimpleProgress,
+            self.advance(configuration, prefix, work, cancel)
+        )
+    }
+    fn advance(
+        &mut self,
+        configuration: &Configuration,
+        prefix: Option<RecoveryCutoff>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<SimpleProgress> {
+        // A completed phase falls directly into its successor. Each
+        // bounded operation retains its own cancellation and work gate.
+        if matches!(self.phase, SimplePhase::Header) {
+            check(cancel)?;
+            if !work.try_charge(1) {
+                return Ok(SimpleProgress::Yield);
+            }
+            let parsed = block_prefix(&self.source)?;
+            self.number = parsed.number;
+            self.offset = parsed.offset;
+            self.flags = parsed.flags;
+            self.payload = parsed.payload_start..self.source.len();
+            self.phase = SimplePhase::Track;
+        }
+        while matches!(self.phase, SimplePhase::Track) {
+            check(cancel)?;
+            if !work.try_charge(1) {
+                return Ok(SimpleProgress::Yield);
+            }
+            let Some(track) = block_track(configuration, self.track, self.number)? else {
+                self.track += 1;
+                continue;
+            };
+            validate_track_lacing(self.flags, track)?;
+            if (self.flags >> 1) & 3 != 0
+                || track.packet_decoder.is_some()
+                || !track.packet_prefix.is_empty()
+            {
+                self.phase = SimplePhase::Promote;
+                // This is an internal handoff, consumed without exposing
+                // another Yield or Reader health/cancellation boundary.
+                return Ok(SimpleProgress::Promote);
+            }
+            self.phase = SimplePhase::StartLace;
+        }
+        if matches!(self.phase, SimplePhase::StartLace) {
+            check(cancel)?;
+            if !work.try_charge(1) {
+                return Ok(SimpleProgress::Yield);
+            }
+            self.phase = SimplePhase::Reserve;
+        }
+        if matches!(self.phase, SimplePhase::Reserve) {
+            check(cancel)?;
+            if !work.try_charge(1) {
+                return Ok(SimpleProgress::Yield);
+            }
+            self.phase = SimplePhase::StartFrame;
+        }
+        if matches!(self.phase, SimplePhase::StartFrame) {
+            check(cancel)?;
+            if !work.try_charge(1) {
+                return Ok(SimpleProgress::Yield);
+            }
+            self.source = std::mem::take(&mut self.source).into_slice(self.payload.clone())?;
+            self.phase = SimplePhase::Store;
+        }
+        if matches!(self.phase, SimplePhase::Store) {
+            check(cancel)?;
+            if !work.try_charge(1) {
+                return Ok(SimpleProgress::Yield);
+            }
+            let track = configuration.track(self.track)?;
+            let fields = FrameParameters {
+                cluster_ticks: self.cluster_ticks,
+                offset: self.offset,
+                scale: self.scale,
+                duration_ticks: None,
+                frame: 0,
+                frames: 1,
+            }
+            .fields(self.track, track, self.flags & 0x80 != 0, 0)?;
+            let storage = std::mem::take(&mut self.source);
+            let range = 0..storage.len();
+            self.staged = Some(fields.finish(PacketData { storage, range }));
+            self.phase = SimplePhase::CompleteFrames;
+        }
+        if matches!(self.phase, SimplePhase::CompleteFrames) {
+            check(cancel)?;
+            self.phase = SimplePhase::Publish;
+        }
+        if matches!(self.phase, SimplePhase::Publish) {
+            check(cancel)?;
+            if !work.try_charge(1) {
+                return Ok(SimpleProgress::Yield);
+            }
+            if let Some(cutoff) = prefix {
+                let packet = self.staged.as_ref().required("missing staged packet")?;
+                let kind = configuration.track(packet.track)?.kind;
+                if !keep_recovery_packet(kind, packet, cutoff)? {
+                    self.staged = None;
+                    self.phase = SimplePhase::Done;
+                    check(cancel)?;
+                    return Ok(SimpleProgress::Finished);
+                }
+            }
+            self.phase = SimplePhase::Ready;
+            return Ok(SimpleProgress::Ready);
+        }
+        // These also preserve cancellation on repeated ready/done/handoff polls.
+        check(cancel)?;
+        match self.phase {
+            SimplePhase::Ready => Ok(SimpleProgress::Ready),
+            SimplePhase::Done => Ok(SimpleProgress::Finished),
+            SimplePhase::Promote => Ok(SimpleProgress::Promote),
+            _ => Err(Error::Internal("unfinished SimpleBlock phase")),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn step_ready(
+        &mut self,
+        configuration: &Configuration,
+        prefix: Option<RecoveryCutoff>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<()>> {
+        Ok(
+            match self.step_compact_borrowing(configuration, prefix, work, cancel)? {
+                SimpleProgress::Yield | SimpleProgress::Promote => ParseStep::Yield,
+                SimpleProgress::Ready => ParseStep::Event(()),
+                SimpleProgress::Finished => ParseStep::Finished,
+                SimpleProgress::Backpressure(pressure) => ParseStep::Backpressure(pressure),
+            },
+        )
+    }
+    pub(crate) fn take_packet_ready(&mut self) -> Result<Packet> {
+        if self.failed {
+            return Err(Error::Closed);
+        }
+        if !matches!(self.phase, SimplePhase::Ready) {
+            self.failed = true;
+            return Err(Error::Internal("packet is not ready"));
+        }
+        let Some(packet) = self.staged.take() else {
+            self.failed = true;
+            return Err(Error::Internal("missing staged packet"));
+        };
+        self.phase = SimplePhase::Done;
+        Ok(packet)
+    }
+}
+// The absent full-batch restore/job/group/config-change fields contribute zero
+// slots on this plain path. The retained owner order is the batch's.
+crate::storage::usage::storage!(SimplePacketJob, |s| [
+    if matches!(s.phase, SimplePhase::Store) {
+        &crate::storage::EMPTY_BYTES
+    } else {
+        &s.source
+    },
+    crate::storage::usage::Packets(std::slice::from_ref(&s.staged)),
+    matches!(s.phase, SimplePhase::Store).then_some(&s.source),
+]);
+
+const _: () = assert!(size_of::<SimplePacketJob>() <= 768);

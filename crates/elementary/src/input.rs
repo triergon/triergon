@@ -6,28 +6,47 @@
 //! packets that cross windows are copied, once. Once a carried packet is taken, the few
 //! bytes left in the carry are the last bytes the cursor consumed, and the view returns
 //! to the window, starting that far back in it.
+use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
-    BudgetVec, Bytes, InputCursor, InputRequest, Result, SourceCapabilities, Step, WorkBudget,
+    BudgetVec, Bytes, Error, InputCursor, InputRequest, Result, SourceCapabilities, Step,
+    WorkBudget,
 };
 
 /// Why the view is shorter than asked for.
 #[derive(Debug)]
 pub(crate) enum Wait {
-    /// The step must return this (input request or yield).
-    Step(Step<std::convert::Infallible>),
+    Input(InputRequest),
+    /// The work budget is spent.
+    Yield,
     /// The source ended: the view holds everything that is left.
     End,
 }
 
-impl Wait {
-    pub(crate) fn from_step<T>(step: Step<T>) -> Option<Wait> {
+pub(crate) enum Flow<T> {
+    Ready(T),
+    Wait(Wait),
+}
+
+/// The value of a [`Flow`]; a wait returns to the caller's caller.
+macro_rules! ready {
+    ($flow:expr) => {
+        match $flow {
+            Flow::Ready(value) => value,
+            Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
+        }
+    };
+}
+pub(crate) use ready;
+
+impl<T> From<Step<T>> for Flow<T> {
+    fn from(step: Step<T>) -> Self {
         match step {
-            Step::Ready(_) => None,
-            Step::NeedInput(request) => Some(Wait::Step(Step::NeedInput(request))),
-            Step::Yield => Some(Wait::Step(Step::Yield)),
-            Step::End(_) => Some(Wait::End),
-            Step::Backpressure(_) => Some(Wait::Step(Step::Yield)),
+            Step::Ready(value) => Self::Ready(value),
+            Step::NeedInput(request) => Self::Wait(Wait::Input(request)),
+            Step::Yield => Self::Wait(Wait::Yield),
+            Step::End(_) => Self::Wait(Wait::End),
+            Step::Backpressure(never) => match never {},
         }
     }
 }
@@ -136,7 +155,7 @@ impl Input {
         cancel: &AtomicBool,
     ) -> Result<Option<Wait>> {
         if len > self.maximum {
-            return Err(triergon_core::Error::Limit {
+            return Err(Error::Limit {
                 requested: len,
                 maximum: self.maximum,
             });
@@ -159,7 +178,7 @@ impl Input {
             let step = self
                 .cursor
                 .read_append(&mut self.carry, len - carried, work, cancel)?;
-            if let Some(wait) = Wait::from_step(step) {
+            if let Flow::Wait(wait) = step.into() {
                 self.ended |= matches!(wait, Wait::End);
                 return Ok(Some(wait));
             }
@@ -202,16 +221,17 @@ impl Input {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Bytes>> {
-        if len == 0 {
+        let Some(length) = NonZeroUsize::new(len) else {
             return Bytes::copy_from_slice(self.cursor.budget(), &[]).map(Some);
-        }
+        };
         loop {
             let carried = self.carry.len() - self.head;
-            if carried == 0 && self.back == 0 && work.remaining() >= len as u64 {
-                return match self.cursor.read_span(len, work, cancel)? {
-                    Step::Ready(bytes) if bytes.len() == len => Ok(Some(bytes)),
-                    _ => Err(triergon_core::Error::Invalid("input view shrank")),
-                };
+            if carried == 0
+                && self.back == 0
+                && work.remaining() >= len as u64
+                && let Some(bytes) = self.cursor.take_buffered(length, work, cancel)?
+            {
+                return Ok(Some(bytes));
             }
             if carried == 0
                 && self.back > 0
@@ -243,7 +263,7 @@ impl Input {
                 let step = self
                     .cursor
                     .read_append(&mut self.carry, len, work, cancel)?;
-                if Wait::from_step(step).is_some() {
+                if matches!(Flow::from(step), Flow::Wait(_)) {
                     return Ok(None);
                 }
             }
@@ -258,10 +278,10 @@ impl Input {
         let owner = self
             .cursor
             .buffered_owner()
-            .ok_or(triergon_core::Error::Invalid("input window lost"))?;
+            .ok_or(Error::Internal("input window lost"))?;
         let consumed = owner.len() - self.cursor.buffered().len();
         self.carry
-            .try_extend_from_slice(&owner[consumed - self.back..consumed])?;
+            .extend_reserved(&owner[consumed - self.back..consumed])?;
         self.back = 0;
         Ok(())
     }
@@ -276,15 +296,13 @@ impl Input {
         let owner = self
             .cursor
             .buffered_owner()
-            .ok_or(triergon_core::Error::Invalid("input window lost"))?;
+            .ok_or(Error::Internal("input window lost"))?;
         let start = owner.len() - self.cursor.buffered().len() - self.back;
         let bytes = owner.slice(start..start + len)?;
         if len > self.back {
             let ahead = len - self.back;
-            match self.cursor.read_discard(ahead, work, cancel)? {
-                Step::Ready(count) if count == ahead => {}
-                _ => return Err(triergon_core::Error::Invalid("input view shrank")),
-            }
+            let step = self.cursor.read_discard(ahead, work, cancel)?;
+            debug_assert!(matches!(step, Step::Ready(count) if count == ahead));
             self.back = 0;
         } else {
             work.take(len as u64);
@@ -299,44 +317,39 @@ impl Input {
         len: u64,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<std::result::Result<u64, Wait>> {
-        let carried = (self.carry.len() - self.head) as u64;
-        if carried > 0 {
-            let count = work.take(len.min(carried));
+    ) -> Result<Flow<u64>> {
+        let carried = self.carry.len() - self.head;
+        let behind = carried.max(self.back);
+        if behind > 0 {
+            let count = work.take(len.min(behind as u64));
             if count == 0 {
-                return Ok(Err(Wait::Step(Step::Yield)));
+                return Ok(Flow::Wait(Wait::Yield));
             }
-            self.head += count as usize;
-            self.return_to_window();
-            return Ok(Ok(count));
-        }
-        if self.back > 0 {
-            let count = work.take(len.min(self.back as u64));
-            if count == 0 {
-                return Ok(Err(Wait::Step(Step::Yield)));
+            if carried > 0 {
+                self.head += count as usize;
+                self.return_to_window();
+            } else {
+                self.back -= count as usize;
             }
-            self.back -= count as usize;
-            return Ok(Ok(count));
+            return Ok(Flow::Ready(count));
         }
         let buffered = self.cursor.buffered().len() as u64;
-        if buffered == 0 && len > self.maximum as u64 && self.capabilities().random_access {
-            // A long skip on a seekable source jumps instead of reading.
-            let target = self.cursor.position() + len;
-            if self
-                .capabilities()
-                .length
-                .is_none_or(|length| target <= length)
-            {
-                self.cursor.request_range(target)?;
-                return Ok(Ok(len));
-            }
+        let capabilities = self.capabilities();
+        if buffered == 0
+            && len > self.maximum as u64
+            && capabilities.random_access
+            && let Some(target) = self.cursor.position().checked_add(len)
+            && capabilities.length.is_none_or(|length| target <= length)
+        {
+            self.cursor.request_range(target)?;
+            return Ok(Flow::Ready(len));
         }
         let step =
             self.cursor
                 .read_discard(usize::try_from(len).unwrap_or(usize::MAX), work, cancel)?;
-        Ok(match step {
-            Step::Ready(count) => Ok(count as u64),
-            other => Err(Wait::from_step(other).unwrap_or(Wait::Step(Step::Yield))),
+        Ok(match step.into() {
+            Flow::Ready(count) => Flow::Ready(count as u64),
+            Flow::Wait(wait) => Flow::Wait(wait),
         })
     }
 

@@ -6,6 +6,9 @@
 //! DIV truncates (`arithmetic`); control values and other font-unit values
 //! scale like outline points, rounding half away from zero (`control-values`).
 
+use crate::fixed;
+use crate::outline::Point;
+
 /// A unit vector in 2.14, x and y.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Vector {
@@ -28,6 +31,11 @@ impl Vector {
     /// The projection of `(dx, dy)` onto the vector, a 26.6 distance.
     pub(super) fn project(self, dx: i32, dy: i32) -> i32 {
         dot14(dx, self.x, dy, self.y)
+    }
+
+    /// The projection of the position of `a` relative to `b`.
+    pub(super) fn separation(self, a: Point, b: Point) -> i32 {
+        self.project(a.x.wrapping_sub(b.x), a.y.wrapping_sub(b.y))
     }
 
     /// The dot product of two unit vectors, in 2.14.
@@ -84,7 +92,7 @@ fn normalize(x: i64, y: i64) -> Option<Vector> {
         }
     };
     let (x, y) = (scale(x), scale(y));
-    let length = isqrt((x * x + y * y).unsigned_abs()) as i64;
+    let length = (x * x + y * y).unsigned_abs().isqrt() as i64;
     let unit = |v: i64| {
         let q = ((v.unsigned_abs() << 17) + (length as u64) / 2) / length as u64;
         let q = (q >> 3) as i32;
@@ -94,21 +102,6 @@ fn normalize(x: i64, y: i64) -> Option<Vector> {
         x: unit(x),
         y: unit(y),
     })
-}
-
-/// The integer square root, rounded down.
-fn isqrt(n: u64) -> u64 {
-    if n < 2 {
-        return n;
-    }
-    let mut x = 1_u64 << (64 - n.leading_zeros()).div_ceil(2);
-    loop {
-        let next = (x + n / x) / 2;
-        if next >= x {
-            return x;
-        }
-        x = next;
-    }
 }
 
 /// MUL: `a b / 64`, rounded half away from zero.
@@ -121,20 +114,10 @@ pub(super) fn div(a: i32, b: i32) -> Option<i32> {
     (b != 0).then(|| ((i64::from(a) << 6) / i64::from(b)) as i32)
 }
 
-/// `n / d`, rounded half away from zero; `d` must not be zero.
-pub(super) fn div_round(n: i64, d: i64) -> i64 {
-    let q = (n.unsigned_abs() + d.unsigned_abs() / 2) / d.unsigned_abs();
-    if (n < 0) != (d < 0) {
-        -(q as i64)
-    } else {
-        q as i64
-    }
-}
-
-/// `a b / c` in 64 bits, rounded half away from zero and wrapped to 32;
-/// `c` must not be zero.
+/// [`fixed::mul_div`] of three 32-bit values, wrapped to 32 bits; callers
+/// pass a nonzero `c`.
 pub(super) fn mul_div(a: i32, b: i32, c: i32) -> i32 {
-    div_round(i64::from(a) * i64::from(b), i64::from(c)) as i32
+    fixed::mul_div(a.into(), b.into(), c.into()) as i32
 }
 
 /// A font-unit value at a 16.16 scale, in 26.6, rounded half away from zero

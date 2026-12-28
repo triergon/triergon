@@ -5,7 +5,7 @@ use triergon_core::Bytes;
 /// Which tag a [`Tag`] holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TagKind {
-    /// ID3v2 (any version), including its footer.
+    /// ID3v2, including the optional footer when its header signals one.
     Id3v2,
     /// The 128-byte ID3v1 tag at the end of the source.
     Id3v1,
@@ -16,6 +16,7 @@ pub enum TagKind {
 /// A tag found in the source.
 #[derive(Clone, Debug)]
 pub struct Tag {
+    /// Which tag it is.
     pub kind: TagKind,
     /// Source offset of the first byte.
     pub offset: u64,
@@ -38,7 +39,6 @@ pub(crate) enum Leading {
     Tag(u64),
 }
 
-/// Whether an ID3v2 tag starts `view`.
 pub(crate) fn id3v2(view: &[u8]) -> Leading {
     let marker = view
         .get(..3)
@@ -49,19 +49,22 @@ pub(crate) fn id3v2(view: &[u8]) -> Leading {
     let Some(header) = view.get(..ID3V2_HEADER) else {
         return Leading::Short;
     };
-    let version_ok = header[3] != 0xff && header[4] != 0xff;
-    let size = &header[6..10];
-    if !version_ok || size.iter().any(|&b| b & 0x80 != 0) {
+    if header[3] == 0xff || header[4] == 0xff {
         return Leading::No;
     }
-    let body = size.iter().fold(0u64, |v, &b| (v << 7) | u64::from(b));
     // ID3v2.4 section 3.1: the footer flag adds a ten-byte copy of the header.
-    let footer = if header[3] >= 4 && header[5] & 0x10 != 0 {
-        10
-    } else {
-        0
-    };
-    Leading::Tag(ID3V2_HEADER as u64 + body + footer)
+    id3v2_extent(header, header[3] >= 4).map_or(Leading::No, |len| Leading::Tag(len as u64))
+}
+
+/// The extent stated by a complete ID3v2 header, with the caller's footer policy.
+pub(crate) fn id3v2_extent(header: &[u8], allow_footer: bool) -> Option<usize> {
+    let size = header.get(6..ID3V2_HEADER)?;
+    if size.iter().any(|&b| b & 0x80 != 0) {
+        return None;
+    }
+    let body = size.iter().fold(0usize, |v, &b| (v << 7) | usize::from(b));
+    let footer = allow_footer && header[5] & 0x10 != 0;
+    Some(body + ID3V2_HEADER * (1 + usize::from(footer)))
 }
 
 /// Bytes that decide whether a trailing tag starts at a frame boundary.
@@ -71,7 +74,6 @@ const ID3V1_LEN: u64 = 128;
 /// What starts at a frame boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Trailing {
-    /// Not a tag.
     No,
     /// More bytes, or the source length, would decide.
     Undecided,
@@ -120,11 +122,7 @@ mod tests {
         tag[5] = 0x10;
         assert_eq!(id3v2(&tag), Leading::Tag(10 + 255 + 10));
         tag[3] = 3;
-        assert_eq!(
-            id3v2(&tag),
-            Leading::Tag(10 + 255),
-            "only v2.4 has a footer"
-        );
+        assert_eq!(id3v2(&tag), Leading::Tag(10 + 255), "ID3v2.3 has no footer");
         assert_eq!(id3v2(b"ID"), Leading::Short);
         assert_eq!(id3v2(b"ID3\x04"), Leading::Short);
         assert_eq!(id3v2(b"ID3\x04\x00\x00\x80\x00\x00\x00"), Leading::No);

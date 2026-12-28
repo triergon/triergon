@@ -8,6 +8,7 @@
 //! answer depends on them: whether a lookup would substitute a glyph sequence
 //! ([`super::would_apply`]) is decided for some contextual subtables by the
 //! digest alone.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use super::data::Data;
 use super::layout::Lookup;
@@ -101,9 +102,9 @@ impl Digest {
     /// coverage record read charged to `work`.
     pub(crate) fn of_lookup(lookup: &Lookup<'_>, work: &mut WorkBudget) -> Result<Self> {
         let mut digest = Self::EMPTY;
-        for (kind, subtable) in lookup.subtables() {
+        for subtable in lookup.subtables() {
             work::charge(work, 1)?;
-            if let Some(coverage) = kind.first_coverage(subtable) {
+            if let Some(coverage) = subtable.and_then(|(kind, data)| kind.first_coverage(data)) {
                 let mut own = Self::EMPTY;
                 own.add_coverage(coverage, work)?;
                 digest.union(own);

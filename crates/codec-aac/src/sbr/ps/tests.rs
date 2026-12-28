@@ -54,11 +54,11 @@ fn coded_values_map_onto_the_configuration() {
     let mut src = [0i8; MAX_PAR];
     src[..4].copy_from_slice(&[-7, 6, -1, -2]);
     let mut out = [0i8; MAX_PAR];
-    to_config(&src, 20, true, &mut out);
+    to_config(&src, 20, Bands::ThirtyFour, &mut out);
     assert_eq!((out[1], out[4]), (0, -1));
     let mut ten = [0i8; MAX_PAR];
     ten[..10].copy_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7, -1, -2]);
-    to_config(&ten, 10, false, &mut out);
+    to_config(&ten, 10, Bands::Twenty, &mut out);
     assert_eq!(
         &out[..20],
         &[
@@ -80,7 +80,7 @@ fn ipd_of_34_bands_maps_onto_20_by_truncated_means() {
             *v = ((m * s + c) % 8) as u8;
         }
         let mut out = [0u8; MAX_PAR];
-        to_config(&src, 34, false, &mut out);
+        to_config(&src, 34, Bands::Twenty, &mut out);
         assert_eq!(&out[..11], &want);
         assert!(out[11..].iter().all(|&v| v == 0));
     }
@@ -94,8 +94,8 @@ fn class_one_borders_get_an_envelope_to_the_end() {
         class1,
         coded_env,
         borders,
-        iid: [(false, [0; MAX_PAR]); 4],
-        icc: [(false, [0; MAX_PAR]); 4],
+        iid: [Coded::frequency([0; MAX_PAR]); 4],
+        icc: [Coded::frequency([0; MAX_PAR]); 4],
         ipd: None,
     };
     let (b, n) = Ps::borders(&raw(true, 2, [4, 20, 0, 0])).unwrap();
@@ -105,4 +105,114 @@ fn class_one_borders_get_an_envelope_to_the_end() {
     let (b, n) = Ps::borders(&raw(false, 0, [0; 4])).unwrap();
     assert_eq!(&b[..n], &[31]);
     assert!(Ps::borders(&raw(true, 3, [9, 4, 31, 0])).is_none());
+}
+
+/// A frame of `coded_env` envelopes, all values index 0, with the header `header` and
+/// the IPD/OPD extension `ipd`.
+fn frame_with(header: Option<Header>, coded_env: usize, ipd: Option<PhaseData>) -> Raw {
+    Raw {
+        header,
+        class1: false,
+        coded_env,
+        borders: [0; 4],
+        iid: [Coded::frequency([0; MAX_PAR]); 4],
+        icc: [Coded::frequency([0; MAX_PAR]); 4],
+        ipd,
+    }
+}
+
+#[test]
+fn an_error_frame_resets_the_phases_and_concealment_disables_them() {
+    let header = Header {
+        iid: Some(Mode::B34),
+        icc: Some(Mode::B34),
+        ext: true,
+    };
+    // frequency-differential: the first band's index, then steps of 0
+    let mut ipd = [0u8; 17];
+    ipd[0] = 3;
+    let mut env = [[Coded::frequency([0u8; 17]); 2]; 4];
+    env[0] = [Coded::frequency(ipd); 2];
+    let without_ext = Header {
+        ext: false,
+        ..header
+    };
+    for policy in [Policy::Conceal, Policy::Reference] {
+        let mut ps = Ps::new();
+        assert!(ps.apply_raw(
+            &frame_with(
+                Some(header),
+                1,
+                Some(PhaseData {
+                    enabled: true,
+                    envelopes: env
+                })
+            ),
+            false,
+            policy
+        ));
+        assert_eq!(ps.phase[0][0][..17], [3; 17]);
+        ps.fault(Some(Fault::Read(1)), policy);
+        assert!(ps.apply_raw(&frame_with(Some(without_ext), 1, None), false, policy));
+        assert_eq!(ps.phase_on, policy == Policy::Reference);
+        assert!(ps.phase.iter().flatten().flatten().all(|&v| v == 0));
+        assert_eq!(ps.last_ipd, [[0; 17]; 2]);
+    }
+}
+
+#[test]
+fn a_time_differential_mode_change_uses_only_the_last_coded_parameters() {
+    let frame = |mode, dt, first| {
+        let header = Header {
+            iid: Some(mode),
+            ..Header::default()
+        };
+        let mut raw = frame_with(Some(header), 1, None);
+        raw.iid[0].time_differential = dt;
+        raw.iid[0].values[0] = first;
+        raw
+    };
+    for (policy, uncoded) in [(Policy::Conceal, 0), (Policy::Reference, 3)] {
+        let mut ps = Ps::new();
+        assert!(ps.apply_raw(&frame(Mode::A20, false, 3), false, policy));
+        assert!(ps.apply_raw(&frame(Mode::A10, false, -1), false, policy));
+        assert!(ps.apply_raw(&frame(Mode::A20, true, 0), false, policy));
+        assert_eq!(ps.frame.iid[0][..10], [-1; 10]);
+        assert_eq!(ps.frame.iid[0][10..20], [uncoded; 10]);
+    }
+}
+
+#[test]
+fn a_time_differential_envelope_reads_the_values_of_its_envelope_index() {
+    // probes o41 and o43: a 4-envelope 20-band frame, a 1-envelope 10-band frame, then a
+    // 20-band envelope coded time-differentially with steps of 0: above band 10 it reads
+    // what the first frame's envelope 0 wrote, not its last envelope
+    let header = |mode| Header {
+        iid: Some(mode),
+        icc: None,
+        ext: false,
+    };
+    let coded = |dt: bool, first: i8| {
+        let mut steps = [0i8; MAX_PAR];
+        steps[0] = first;
+        Coded {
+            time_differential: dt,
+            values: steps,
+        }
+    };
+    let mut ps = Ps::new();
+    let policy = Policy::Reference;
+    let mut four = frame_with(Some(header(Mode::A20)), 4, None);
+    for (e, envelope) in four.iid.iter_mut().enumerate() {
+        *envelope = coded(false, e as i8);
+    }
+    assert!(ps.apply_raw(&four, false, policy));
+    let mut ten = frame_with(Some(header(Mode::A10)), 1, None);
+    ten.iid[0] = coded(false, -1);
+    assert!(ps.apply_raw(&ten, false, policy));
+    let mut twenty = frame_with(Some(header(Mode::A20)), 1, None);
+    twenty.iid[0] = coded(true, 0);
+    assert!(ps.apply_raw(&twenty, false, policy));
+    assert_eq!(ps.frame.iid[0][..10], [-1; 10]);
+    assert_eq!(ps.frame.iid[0][10..20], [0; 10]);
 }

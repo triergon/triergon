@@ -6,6 +6,27 @@ use crate::json::Value;
 
 pub const MAXIMUM: usize = 40;
 
+/// How a difference row writes its two values.
+#[derive(Clone, Copy)]
+pub struct Shown {
+    /// A boolean against a value of another kind.
+    pub kinds: fn(&Value) -> Value,
+    /// Two unequal values of comparable kinds.
+    pub values: fn(&Value) -> Value,
+}
+
+/// Values of different kinds whole, unequal values whole while they are short.
+const BOUNDED: Shown = Shown {
+    kinds: Value::clone,
+    values: |value| {
+        if python_str_len(value, true) < 256 {
+            value.clone()
+        } else {
+            Value::str("<large value>")
+        }
+    },
+};
+
 /// Up to `MAXIMUM` differences between `actual` and `expected`, in walk order.
 pub fn differences(actual: &Value, expected: &Value) -> Vec<Value> {
     differences_at(actual, expected, "", MAXIMUM)
@@ -13,19 +34,18 @@ pub fn differences(actual: &Value, expected: &Value) -> Vec<Value> {
 
 pub fn differences_at(actual: &Value, expected: &Value, path: &str, maximum: usize) -> Vec<Value> {
     let mut found = Vec::new();
-    walk(actual, expected, path, maximum, &mut found);
+    walk(actual, expected, path, maximum, BOUNDED, &mut found);
     found
 }
 
-fn shown(value: &Value) -> Value {
-    if python_str_len(value, true) < 256 {
-        value.clone()
-    } else {
-        Value::str("<large value>")
-    }
+/// Up to `MAXIMUM` differences, each value written as `shown` gives it.
+pub fn differences_shown(actual: &Value, expected: &Value, shown: Shown) -> Vec<Value> {
+    let mut found = Vec::new();
+    walk(actual, expected, "", MAXIMUM, shown, &mut found);
+    found
 }
 
-fn walk(a: &Value, b: &Value, at: &str, maximum: usize, found: &mut Vec<Value>) {
+fn walk(a: &Value, b: &Value, at: &str, maximum: usize, shown: Shown, found: &mut Vec<Value>) {
     if found.len() >= maximum {
         return;
     }
@@ -34,8 +54,8 @@ fn walk(a: &Value, b: &Value, at: &str, maximum: usize, found: &mut Vec<Value>) 
         _ if is_bool(a) != is_bool(b) => {
             found.push(Value::object([
                 ("path", Value::str(at)),
-                ("actual", a.clone()),
-                ("expected", b.clone()),
+                ("actual", (shown.kinds)(a)),
+                ("expected", (shown.kinds)(b)),
             ]));
         }
         (Value::Object(x), Value::Object(y)) => {
@@ -53,6 +73,7 @@ fn walk(a: &Value, b: &Value, at: &str, maximum: usize, found: &mut Vec<Value>) 
                     b.get(key).expect("key"),
                     &format!("{at}/{key}"),
                     maximum,
+                    shown,
                     found,
                 );
             }
@@ -66,21 +87,21 @@ fn walk(a: &Value, b: &Value, at: &str, maximum: usize, found: &mut Vec<Value>) 
                 ]));
             }
             for (i, (left, right)) in x.iter().zip(y).enumerate() {
-                walk(left, right, &format!("{at}/{i}"), maximum, found);
+                walk(left, right, &format!("{at}/{i}"), maximum, shown, found);
             }
         }
         _ if !equal(a, b) => {
             found.push(Value::object([
                 ("path", Value::str(at)),
-                ("actual", shown(a)),
-                ("expected", shown(b)),
+                ("actual", (shown.values)(a)),
+                ("expected", (shown.values)(b)),
             ]));
         }
         _ => {}
     }
 }
 
-fn sorted_keys(members: &[(String, Value)]) -> Vec<&str> {
+pub fn sorted_keys(members: &[(String, Value)]) -> Vec<&str> {
     let mut keys: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).collect();
     keys.sort_unstable();
     keys.dedup();

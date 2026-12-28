@@ -1,15 +1,15 @@
-mod common;
+use crate::common;
 use common::{child, roots};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Error, InputCursor, SourceCapabilities, SourceId, WorkBudget};
 use triergon_isobmff::{
-    BuildStatus, FragmentBuilder, FragmentContext, FragmentIndex, ImplicitBase, Limits, Trex,
-    reference_trace::mov::fragment_clock::{
-        FragmentClockJob, FragmentClockProfile, check_signed_decode_runs,
-    },
+    BuildStatus, Limits,
+    compat::mov::clock::check_signed_decode_runs,
+    fragment::{FragmentBuilder, FragmentContext, FragmentIndex, ImplicitBase, Trex},
+    reference_trace::mov::fragment_clock::FragmentClockJob,
 };
 
-const DATA: &[u8] = include_bytes!("fixtures/native-open-v6/tfdt-control-08.mp4");
+const DATA: &[u8] = include_bytes!("fixtures/fragment-open/tfdt-control-08.mp4");
 
 fn fragment(pool: &Budget, data: &[u8]) -> FragmentIndex {
     let top = roots(pool, data).unwrap();
@@ -56,7 +56,7 @@ fn run(
     let index = fragment(&pool, &bytes);
     let mut source = input(&pool);
     let original_end = index.decode_end();
-    let mut job = FragmentClockJob::new(&index, &source, 64, FragmentClockProfile).unwrap();
+    let mut job = FragmentClockJob::new(&index, &source, 64).unwrap();
     for _ in 0..1000 {
         if job
             .poll(
@@ -115,7 +115,7 @@ fn zero_work_yields_without_cursor_or_source_progress() {
     let pool = Budget::new(1 << 20).unwrap();
     let index = fragment(&pool, DATA);
     let mut source = input(&pool);
-    let mut job = FragmentClockJob::new(&index, &source, 64, FragmentClockProfile).unwrap();
+    let mut job = FragmentClockJob::new(&index, &source, 64).unwrap();
     let mut work = WorkBudget::new(0);
     assert_eq!(
         job.poll(&mut source, &mut work, &AtomicBool::new(false))
@@ -130,7 +130,7 @@ fn cancellation_precedes_zero_work_and_is_sticky() {
     let pool = Budget::new(1 << 20).unwrap();
     let index = fragment(&pool, DATA);
     let mut source = input(&pool);
-    let mut job = FragmentClockJob::new(&index, &source, 64, FragmentClockProfile).unwrap();
+    let mut job = FragmentClockJob::new(&index, &source, 64).unwrap();
     assert_eq!(
         job.poll(&mut source, &mut WorkBudget::new(0), &AtomicBool::new(true))
             .unwrap_err(),
@@ -152,7 +152,7 @@ fn foreign_pool_never_becomes_demux_header_failure() {
     let foreign = Budget::new(1 << 20).unwrap();
     let index = fragment(&pool, DATA);
     assert!(matches!(
-        FragmentClockJob::new(&index, &input(&foreign), 64, FragmentClockProfile),
+        FragmentClockJob::new(&index, &input(&foreign), 64),
         Err(Error::ForeignPool)
     ));
 }
@@ -161,8 +161,8 @@ fn source_sample_limit_never_becomes_demux_header_failure() {
     let pool = Budget::new(1 << 20).unwrap();
     let index = fragment(&pool, DATA);
     assert!(matches!(
-        FragmentClockJob::new(&index, &input(&pool), 0, FragmentClockProfile),
-        Err(Error::Limit { .. })
+        FragmentClockJob::new(&index, &input(&pool), 0),
+        Err(Error::Policy("fragment clock sample count"))
     ));
 }
 #[test]
@@ -179,7 +179,7 @@ fn stale_generation_is_not_demux_invaliddata() {
     let pool = Budget::new(1 << 20).unwrap();
     let index = fragment(&pool, DATA);
     let mut source = input(&pool);
-    let mut job = FragmentClockJob::new(&index, &source, 64, FragmentClockProfile).unwrap();
+    let mut job = FragmentClockJob::new(&index, &source, 64).unwrap();
     source.reset(0).unwrap();
     assert!(matches!(
         job.poll(
@@ -195,7 +195,7 @@ fn range_request_is_not_a_clock_epoch() {
     let pool = Budget::new(1 << 20).unwrap();
     let index = fragment(&pool, DATA);
     let mut source = input(&pool);
-    let mut job = FragmentClockJob::new(&index, &source, 64, FragmentClockProfile).unwrap();
+    let mut job = FragmentClockJob::new(&index, &source, 64).unwrap();
     source.request_range(0).unwrap();
     assert!(matches!(
         job.poll(
@@ -211,7 +211,7 @@ fn source_transport_error_precedes_work_and_is_not_demux_invaliddata() {
     let pool = Budget::new(1 << 20).unwrap();
     let index = fragment(&pool, DATA);
     let mut source = input(&pool);
-    let mut job = FragmentClockJob::new(&index, &source, 64, FragmentClockProfile).unwrap();
+    let mut job = FragmentClockJob::new(&index, &source, 64).unwrap();
     source
         .fail(
             source.source(),
@@ -234,7 +234,7 @@ fn ready_publication_rechecks_source_transaction() {
     let pool = Budget::new(1 << 20).unwrap();
     let index = fragment(&pool, DATA);
     let mut source = input(&pool);
-    let mut job = FragmentClockJob::new(&index, &source, 64, FragmentClockProfile).unwrap();
+    let mut job = FragmentClockJob::new(&index, &source, 64).unwrap();
     while job
         .poll(
             &mut source,
@@ -257,7 +257,7 @@ fn no_workspace_allocation_and_retained_full_backing_remain_charged() {
     let mut source = input(&pool);
     let used = pool.used();
     let reservation = pool.reserve(pool.available()).unwrap();
-    let mut job = FragmentClockJob::new(&index, &source, 64, FragmentClockProfile).unwrap();
+    let mut job = FragmentClockJob::new(&index, &source, 64).unwrap();
     while job
         .poll(
             &mut source,
@@ -293,7 +293,7 @@ fn signed_decode_runs_refuse_one_tick_past_the_signed_end() {
     };
     let check = |base| {
         let index = with_base(base);
-        check_signed_decode_runs(std::slice::from_ref(&index), FragmentClockProfile)
+        check_signed_decode_runs(std::slice::from_ref(&index))
     };
     let span = with_base(0).decode_end().unwrap();
     let last = i64::MAX.unsigned_abs() - u64::try_from(span).unwrap();

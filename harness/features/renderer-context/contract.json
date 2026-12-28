@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "renderer-context",
+  "gate": "required",
+  "operation": "renderer-context",
+  "candidate": "subtitle-views-worker",
+  "worker_operation": "renderer-context-",
+  "reference": "ffmpeg-subtitle-views-native",
+  "runner": "cargo xtask report",
+  "contract": [
+    "Open Matroska, select the first ASS or SSA track and collect the header and font attachments in container order. Compare kind 2 header bytes and per font filename and data by MIME metadata. Track tags and non-font attachments reach the builder."
+  ],
+  "required_profiles": [
+    "attachments",
+    "streams",
+    "text-attachments"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ]
+}

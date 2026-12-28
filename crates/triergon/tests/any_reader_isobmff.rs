@@ -1,14 +1,16 @@
 //! ISO BMFF opens from its first bytes and reads through the neutral model.
 #![cfg(feature = "isobmff")]
+mod common;
+
 use std::sync::atomic::AtomicBool;
+use triergon::source::{ByteSource, SourceReader};
 use triergon::{
-    AnyOther, AnyPacket, AnyReader, Budget, Bytes, CodecId, ContainerReader, Error, Event,
-    InputRequest, InputWindow, MediaKind, PacketInfo, SeekPolicy, SeekRequest, SourceCapabilities,
-    SourceId, Step, Time, TrackId, WorkBudget, isobmff::ReaderEvent,
+    AnyOther, AnyPacket, AnyReader, Budget, CodecId, ContainerReader, Error, Event, MediaKind,
+    PacketInfo, SeekPolicy, SeekRequest, SourceCapabilities, SourceFormat, SourceId, Step, Time,
+    TrackId, WorkBudget, isobmff::ReaderEvent, open, open_seekable,
 };
 
-const FILE: &[u8] =
-    include_bytes!("../../isobmff/tests/fixtures/encoded-config-v3/creation-all.mp4");
+const FILE: &[u8] = include_bytes!("../../isobmff/tests/fixtures/encoded-config/creation-all.mp4");
 
 fn capabilities() -> SourceCapabilities {
     SourceCapabilities {
@@ -17,20 +19,8 @@ fn capabilities() -> SourceCapabilities {
     }
 }
 
-fn answer(reader: &mut AnyReader, pool: &Budget, request: InputRequest) {
-    let at = request.offset as usize;
-    if at >= FILE.len() {
-        reader.finish(request.source, request.token).unwrap();
-    } else {
-        let end = FILE.len().min(at + request.maximum);
-        let bytes = Bytes::copy_from_slice(pool, &FILE[at..end]).unwrap();
-        let window = InputWindow::new(request.source, request.token, request.offset, bytes);
-        reader.provide(&window.unwrap()).unwrap();
-    }
-}
-
 /// Run to the end: the packets, whether the movie event arrived, any seek landing.
-fn drain(reader: &mut AnyReader, pool: &Budget) -> (Vec<AnyPacket>, bool, Option<Time>) {
+fn drain(reader: &mut SourceReader<AnyReader, ByteSource>) -> (Vec<AnyPacket>, bool, Option<Time>) {
     let cancel = AtomicBool::new(false);
     let (mut packets, mut movie, mut landing) = (Vec::new(), false, None);
     loop {
@@ -39,7 +29,7 @@ fn drain(reader: &mut AnyReader, pool: &Budget) -> (Vec<AnyPacket>, bool, Option
             Step::Ready(Event::Seek(receipt)) => landing = Some(receipt.landing),
             Step::Ready(Event::Other(AnyOther::Isobmff(ReaderEvent::Movie))) => movie = true,
             Step::Ready(Event::Other(_)) | Step::Yield => {}
-            Step::NeedInput(request) => answer(reader, pool, request),
+            Step::NeedInput(request) => panic!("unexpected pending input: {request:?}"),
             Step::Backpressure(pressure) => panic!("{pressure:?}"),
             Step::End(_) => return (packets, movie, landing),
         }
@@ -49,8 +39,13 @@ fn drain(reader: &mut AnyReader, pool: &Budget) -> (Vec<AnyPacket>, bool, Option
 #[test]
 fn any_reader_reads_isobmff_through_the_neutral_model() {
     let pool = Budget::new(16 << 20).unwrap();
-    let mut reader = AnyReader::open(&FILE[..16], &pool, SourceId(1), capabilities()).unwrap();
-    let (packets, movie, _) = drain(&mut reader, &pool);
+    let reader = AnyReader::of(SourceFormat::Isobmff, &pool, SourceId(1), capabilities()).unwrap();
+    let mut reader = SourceReader::new(
+        reader,
+        common::byte_source(&pool, SourceId(1), FILE, usize::MAX),
+    );
+    let (packets, movie, _) = drain(&mut reader);
+    let reader = reader.reader();
     assert!(movie);
     assert_eq!(reader.track_count(), 2);
     let (video, audio) = (reader.track(0).unwrap(), reader.track(1).unwrap());
@@ -77,33 +72,103 @@ fn range(range: std::ops::Range<u64>) -> std::ops::Range<usize> {
 #[test]
 fn any_reader_seeks_isobmff() {
     let pool = Budget::new(16 << 20).unwrap();
-    let mut reader = AnyReader::open(&FILE[..16], &pool, SourceId(1), capabilities()).unwrap();
-    let (packets, _, _) = drain(&mut reader, &pool);
+    let reader = AnyReader::open(&FILE[..16], &pool, SourceId(1), capabilities()).unwrap();
+    let mut reader = SourceReader::new(
+        reader,
+        common::byte_source(&pool, SourceId(1), FILE, usize::MAX),
+    );
+    let (packets, _, _) = drain(&mut reader);
     let track = TrackId(1);
     let first = packets.iter().find(|p| p.track() == track).unwrap();
-    let target = first.pts_time().unwrap().unwrap();
+    let target = first.pts_time().unwrap();
     reader
-        .request_seek(SeekRequest {
+        .begin_seek(SeekRequest {
             track,
             target,
             policy: SeekPolicy::PreviousRandomAccess,
         })
         .unwrap();
-    let (replayed, _, landing) = drain(&mut reader, &pool);
+    let (replayed, _, landing) = drain(&mut reader);
     assert_eq!(landing, Some(target));
     let video = |list: &[AnyPacket]| list.iter().filter(|p| p.track() == track).count();
     assert_eq!(video(&replayed), video(&packets));
 }
 
 #[test]
-fn a_forward_only_isobmff_source_is_refused_at_open() {
-    let pool = Budget::new(1 << 20).unwrap();
-    let forward = SourceCapabilities {
-        length: None,
-        random_access: false,
+fn blocking_seek_returns_the_receipt_before_delivery_resumes() {
+    let pool = Budget::new(16 << 20).unwrap();
+    let mut reader = open_seekable(std::io::Cursor::new(FILE), &pool).unwrap();
+    let first = reader.next_packet().unwrap().unwrap();
+    let track = first.track();
+    let target = first.pts_time().unwrap();
+    let request = SeekRequest {
+        track,
+        target,
+        policy: SeekPolicy::PlaybackPreroll,
     };
+    let cancelled = AtomicBool::new(true);
     assert!(matches!(
-        AnyReader::open(&FILE[..16], &pool, SourceId(1), forward),
-        Err(Error::Unsupported(_))
+        reader.seek_or_cancel(request, &cancelled),
+        Err(Error::Cancelled)
     ));
+    let receipt = reader.seek(request).unwrap();
+    assert_eq!(receipt.requested, target);
+    assert_eq!(receipt.landing, target);
+    assert_eq!(receipt.discard_until, target);
+    let mut next = std::iter::from_fn(|| reader.next_packet().transpose());
+    let replayed = next
+        .find_map(|packet| {
+            let packet = packet.unwrap();
+            (packet.track() == track).then_some(packet)
+        })
+        .unwrap();
+    assert_eq!(replayed.payload(), first.payload());
+    assert!(matches!(
+        reader.next_packet_or_cancel(&cancelled),
+        Err(Error::Cancelled)
+    ));
+}
+
+#[test]
+fn a_sequential_isobmff_source_delivers_the_packets_of_a_seekable_one() {
+    // The movie box first: one file with its samples in one `mdat`, one in fragments.
+    for file in [
+        &include_bytes!("../../isobmff/tests/fixtures/r-multitrack.mov")[..],
+        &include_bytes!("../../isobmff/tests/fixtures/f-multitrack.mp4")[..],
+    ] {
+        let pool = Budget::new(16 << 20).unwrap();
+        let mut seekable = open_seekable(std::io::Cursor::new(file), &pool).unwrap();
+        let mut pipe = open(file, &pool).unwrap();
+        assert_eq!(
+            pipe.reader().capabilities(),
+            SourceCapabilities {
+                length: None,
+                random_access: false,
+            }
+        );
+        let mut packets = 0;
+        while let Some(expected) = seekable.next_packet().unwrap() {
+            let packet = pipe.next_packet().unwrap().unwrap();
+            assert_eq!(packet.track(), expected.track());
+            assert_eq!(packet.pts(), expected.pts());
+            assert_eq!(packet.dts(), expected.dts());
+            assert_eq!(packet.payload(), expected.payload());
+            packets += 1;
+        }
+        assert!(pipe.next_packet().unwrap().is_none());
+        assert_eq!(packets, 12);
+    }
+}
+
+#[test]
+fn media_before_the_movie_is_refused_on_a_sequential_source() {
+    // `FILE` holds `mdat` before `moov`: only a source that can go back reads it.
+    let pool = Budget::new(16 << 20).unwrap();
+    let mut seekable = open_seekable(std::io::Cursor::new(FILE), &pool).unwrap();
+    assert!(seekable.next_packet().unwrap().is_some());
+    let mut pipe = open(FILE, &pool).unwrap();
+    assert_eq!(
+        pipe.next_packet().unwrap_err(),
+        Error::Unsupported("progressive MP4 needs front metadata")
+    );
 }

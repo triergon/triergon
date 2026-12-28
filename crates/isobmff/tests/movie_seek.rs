@@ -1,22 +1,28 @@
-mod common;
-#[path = "support/movie.rs"]
-mod fixture;
-#[path = "support/recovery.rs"]
-mod wire;
+use crate::common;
+use crate::common::movie as fixture;
+use crate::common::recovery as wire;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Error, Time, TimeBase, WorkBudget};
 use triergon_isobmff::{
-    BuildStatus, CompositionTarget, EditList, MovieEditLocator, MoviePoint, MovieSeekClocks,
-    MovieSeekLimits, MovieSeekResult, MovieSeekStatus, MovieSourceSeekContext,
-    MovieSourceSeekPlanner, RecoveryDescriptions, RecoveryKind, RecoveryLimits,
-    RecoveryMappingOrigin, RecoveryMappings, RecoveryScope, RecoverySyntax, SampleStep,
-    SourceCompositionLookup, SourceTrack,
+    BuildStatus, Next,
+    interleave::SourceTrack,
+    movie::EditList,
+    sample_groups::{
+        RecoveryDescriptions, RecoveryKind, RecoveryLimits, RecoveryMappingOrigin,
+        RecoveryMappings, RecoveryScope, RecoverySyntax,
+    },
+    seek::{
+        CompositionTarget, MovieEditLocator, MoviePoint, MovieSeekClocks, MovieSeekLimits,
+        MovieSeekResult, MovieSeekStatus, MovieSourceSeekContext, MovieSourceSeekPlanner,
+        SourceCompositionLookup,
+    },
 };
 
 #[test]
 fn duration_scan_preserves_seek_restarts_with_a_tight_pool() {
-    use triergon_isobmff::compat::mov::packets::{
-        CursorStatus, DemuxProfile, DemuxTrack, PacketCursor, PacketLimits,
+    use triergon_isobmff::{
+        CursorStatus,
+        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
     };
     let metadata = Budget::new(1 << 20).unwrap();
     let table = fragment_sample_table(&metadata);
@@ -48,12 +54,12 @@ fn duration_scan_preserves_seek_restarts_with_a_tight_pool() {
     let cancel = AtomicBool::new(false);
     let keeps_restarts = |limit, duration| {
         let pool = Budget::new(limit).unwrap();
-        let Ok(mut cursor) = PacketCursor::new_complete_source(
+        let Ok(mut cursor) = PacketCursor::with_source(
             &pool,
             &tracks,
             media,
             PacketLimits::default(),
-            DemuxProfile::NoParseNoFillin,
+            PacketSource::COMPLETE,
         ) else {
             return false;
         };
@@ -90,10 +96,11 @@ fn duration_scan_preserves_seek_restarts_with_a_tight_pool() {
 
 #[test]
 fn complete_fragment_edit_offsets_the_packet_and_resume_clocks() {
-    use triergon_isobmff::compat::mov::packets::{
-        CursorStatus, DemuxProfile, DemuxTrack, PacketCursor, PacketLimits, ResumePoint,
-    };
     use triergon_isobmff::compat::mov::seek::{SeekJob, SeekLimits};
+    use triergon_isobmff::{
+        CursorStatus,
+        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource, ResumePoint},
+    };
     let pool = Budget::new(65536).unwrap();
     let table = fragment_sample_table(&pool);
     assert_eq!(table.sample_count(), 0);
@@ -117,17 +124,19 @@ fn complete_fragment_edit_offsets_the_packet_and_resume_clocks() {
     let extent = 1000..1006;
     let cancel = AtomicBool::new(false);
     for start in [0, 1] {
-        let mut cursor = PacketCursor::new_complete_source_at(
+        let mut cursor = PacketCursor::with_source(
             &pool,
             &tracks,
             std::slice::from_ref(&extent),
             PacketLimits::default(),
-            DemuxProfile::NoParseNoFillin,
-            &[ResumePoint {
+            PacketSource::COMPLETE,
+        )
+        .and_then(|cursor| {
+            cursor.resume_at(&[ResumePoint {
                 track_id: 7,
                 occurrence: start,
-            }],
-        )
+            }])
+        })
         .unwrap();
         cursor.enable_range_seek_checkpoints();
         let mut rows = Vec::new();
@@ -176,7 +185,6 @@ fn complete_fragment_edit_offsets_the_packet_and_resume_clocks() {
             std::slice::from_ref(&extent),
             target,
             SeekLimits::default(),
-            DemuxProfile::NoParseNoFillin,
         )
         .unwrap();
         assert!((0..512).any(|_| {
@@ -191,7 +199,7 @@ fn complete_fragment_edit_offsets_the_packet_and_resume_clocks() {
 #[test]
 fn leading_empty_fragment_edit_delays_packets_without_shifting_the_seek_query() {
     use triergon_isobmff::compat::mov::{
-        packets::{DemuxProfile, DemuxTrack},
+        packets::DemuxTrack,
         seek::{SeekJob, SeekLimits},
     };
     let pool = Budget::new(65536).unwrap();
@@ -223,7 +231,6 @@ fn leading_empty_fragment_edit_delays_packets_without_shifting_the_seek_query() 
             std::slice::from_ref(&media),
             target,
             SeekLimits::default(),
-            DemuxProfile::NoParseNoFillin,
         )
         .unwrap();
         assert!((0..512).any(|_| {
@@ -239,9 +246,12 @@ fn leading_empty_fragment_edit_delays_packets_without_shifting_the_seek_query() 
 
 #[test]
 fn checked_seek_retains_a_non_sync_fragment_prefix_without_marking_it_sync() {
-    use triergon_isobmff::compat::mov::{
-        packets::{CursorStatus, DemuxProfile, DemuxTrack, PacketCursor, PacketLimits},
-        seek::{IndexCursor, IndexLimits, SeekLimits},
+    use triergon_isobmff::{
+        CursorStatus,
+        compat::mov::{
+            packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
+            seek::{IndexCursor, IndexLimits, SeekLimits},
+        },
     };
     let pool = Budget::new(65536).unwrap();
     let table = fragment_sample_table(&pool);
@@ -263,18 +273,21 @@ fn checked_seek_retains_a_non_sync_fragment_prefix_without_marking_it_sync() {
     let extent = 1000..1006;
     let media = std::slice::from_ref(&extent);
     let cancel = AtomicBool::new(false);
-    let profile = DemuxProfile::NoParseNoFillin;
+
     let mut work = WorkBudget::new(4096);
-    let mut index =
-        IndexCursor::new_complete_source(&pool, track, media, IndexLimits::default(), profile)
-            .unwrap();
+    let mut index = IndexCursor::new(&pool, track, media, IndexLimits::default(), None).unwrap();
     assert_eq!(index.poll(&mut work, &cancel).unwrap(), CursorStatus::Ready);
     let first = index.take_entry().unwrap();
     assert_eq!((first.flags, first.min_distance), (0, 0));
 
-    let mut cursor =
-        PacketCursor::new_complete_source(&pool, &[track], media, PacketLimits::default(), profile)
-            .unwrap();
+    let mut cursor = PacketCursor::with_source(
+        &pool,
+        &[track],
+        media,
+        PacketLimits::default(),
+        PacketSource::COMPLETE,
+    )
+    .unwrap();
     cursor.enable_range_seek_checkpoints();
     for _ in 0..3 {
         assert_eq!(
@@ -291,7 +304,7 @@ fn checked_seek_retains_a_non_sync_fragment_prefix_without_marking_it_sync() {
         .unwrap();
     assert_eq!(
         prefix.poll(&mut work, &cancel),
-        Err(Error::Unsupported("native seek no observed key fallback"))
+        Err(Error::Unsupported("seek fallback is not a key packet"))
     );
     let mut at_sync = cursor
         .prepare_checked_range_seek(7, 10, SeekLimits::default())
@@ -314,10 +327,10 @@ fn checked_seek_retains_a_non_sync_fragment_prefix_without_marking_it_sync() {
     );
 }
 
-fn fragment_sample_table(pool: &Budget) -> triergon_isobmff::SampleTable {
+fn fragment_sample_table(pool: &Budget) -> triergon_isobmff::table::SampleTable {
     let boxes = common::roots(
         pool,
-        include_bytes!("fixtures/native-open-v6/tfdt-control-08.mp4"),
+        include_bytes!("fixtures/fragment-open/tfdt-control-08.mp4"),
     )
     .unwrap();
     let movie = boxes
@@ -332,10 +345,11 @@ fn fragment_sample_table(pool: &Budget) -> triergon_isobmff::SampleTable {
 
 #[test]
 fn complete_fragment_seek_preserves_the_edited_predecessor_clock_between_runs() {
-    use triergon_isobmff::compat::mov::packets::{
-        CursorStatus, DemuxProfile, DemuxTrack, PacketCursor, PacketLimits,
-    };
     use triergon_isobmff::compat::mov::seek::{SeekJob, SeekLimits};
+    use triergon_isobmff::{
+        CursorStatus,
+        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
+    };
     let pool = Budget::new(65536).unwrap();
     let table = fragment_sample_table(&pool);
     let fragments = [fixture::fragment_runs(
@@ -358,12 +372,12 @@ fn complete_fragment_seek_preserves_the_edited_predecessor_clock_between_runs() 
     let extent = 1000..1008;
     let media = std::slice::from_ref(&extent);
     let cancel = AtomicBool::new(false);
-    let mut cursor = PacketCursor::new_complete_source(
+    let mut cursor = PacketCursor::with_source(
         &pool,
         &tracks,
         media,
         PacketLimits::default(),
-        DemuxProfile::NoParseNoFillin,
+        PacketSource::COMPLETE,
     )
     .unwrap();
     cursor.enable_range_seek_checkpoints();
@@ -387,15 +401,9 @@ fn complete_fragment_seek_preserves_the_edited_predecessor_clock_between_runs() 
             .is_none()
     );
     for (target, expected) in [(22, -4), (30, 26)] {
-        let mut seek = SeekJob::new_complete_source(
-            &pool,
-            tracks[0],
-            media,
-            target,
-            SeekLimits::default(),
-            DemuxProfile::NoParseNoFillin,
-        )
-        .unwrap();
+        let mut seek =
+            SeekJob::new_complete_source(&pool, tracks[0], media, target, SeekLimits::default())
+                .unwrap();
         assert!((0..512).any(|_| {
             seek.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Ready
         }));
@@ -580,8 +588,7 @@ fn duplicate_and_unknown_source_clocks_never_produce_a_fabricated_target() {
         fixture::fragment(&pool, 2, 8192, 2, Some(0), &[0]),
     ];
     for (index, fragment) in duplicate.iter().enumerate() {
-        let SampleStep::Sample(sample) = fragment.cursor().poll(&mut WorkBudget::new(1)).unwrap()
-        else {
+        let Next::Item(sample) = fragment.cursor().poll(&mut WorkBudget::new(1)).unwrap() else {
             panic!()
         };
         assert_eq!(sample.ordinal, u64::try_from(index + 1).unwrap());
@@ -604,7 +611,7 @@ fn duplicate_and_unknown_source_clocks_never_produce_a_fabricated_target() {
     );
     let unknown = [fixture::fragment(&pool, 1, 4096, 1, None, &[0])];
     let mut source = unknown[0].cursor();
-    let SampleStep::Sample(sample) = source.poll(&mut WorkBudget::new(1)).unwrap() else {
+    let Next::Item(sample) = source.poll(&mut WorkBudget::new(1)).unwrap() else {
         panic!()
     };
     assert_eq!((sample.dts_ticks, sample.cts_ticks), (None, None));
@@ -699,9 +706,9 @@ fn repeated_movie_edit_and_roll_mapping_feed_real_source_seek_with_config_return
                 .poll(&mut WorkBudget::new(quantum), &AtomicBool::new(false))
                 .unwrap()
             {
-                SampleStep::Sample(s) => out.push(s),
-                SampleStep::Yield => {}
-                SampleStep::End => break,
+                Next::Item(s) => out.push(s),
+                Next::Yield => {}
+                Next::End => break,
             }
         }
         assert_eq!(out.iter().map(|s| s.ordinal).collect::<Vec<_>>(), [3, 4, 5]);
@@ -732,7 +739,7 @@ fn inherited_fragment_prol_drives_cross_fragment_preroll_in_original_decode_orde
         ];
         let description = RecoveryDescriptions::parse(
             wire::descriptions(&pool, RecoveryKind::Prol, 2, 2, 1, &[-2], 0),
-            RecoverySyntax::Mpeg2026Draft,
+            RecoverySyntax::Versions0To2,
             RecoveryLimits::default(),
         )
         .unwrap();
@@ -791,9 +798,9 @@ fn inherited_fragment_prol_drives_cross_fragment_preroll_in_original_decode_orde
                 .poll(&mut WorkBudget::new(quantum), &AtomicBool::new(false))
                 .unwrap()
             {
-                SampleStep::Sample(s) => out.push(s),
-                SampleStep::Yield => {}
-                SampleStep::End => break,
+                Next::Item(s) => out.push(s),
+                Next::Yield => {}
+                Next::End => break,
             }
         }
         assert_eq!(
@@ -835,10 +842,7 @@ fn unresolved_rates_zero_duration_and_work_limits_are_not_approximated() {
     );
     assert!(matches!(
         MovieEditLocator::new(Some(&valid), clock, time(1, 2), 1),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("movie edit count"))
     ));
     for rate in [(0, 0), (-1, 0), (1, 16384)] {
         let edits = fixture::edits(&pool, &[(1000, 0, rate.0, rate.1)]);
@@ -862,9 +866,6 @@ fn unresolved_rates_zero_duration_and_work_limits_are_not_approximated() {
             clock.media_base,
             1
         ),
-        Err(Error::Limit {
-            requested: 2,
-            maximum: 1
-        })
+        Err(Error::Policy("composition source sample count"))
     ));
 }

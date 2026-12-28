@@ -14,11 +14,12 @@
 //! change text output.
 
 use crate::container::{self, Result, Track};
-use crate::sink::{EventHead, RectHead, RectKind, Sink};
+use crate::sink::{EventHead, RectHead, Sink};
 use crate::{Args, At, Prepared};
 use std::path::Path;
 use triergon::CodecId;
 use triergon_core::{Budget, WorkBudget};
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::teletext::{
     Decoded, Decoder, Format, Options, PageSelection, Refusal,
 };
@@ -52,17 +53,9 @@ pub fn prepare(file: &Path, args: &Args) -> Result<Box<dyn Prepared>> {
     ])?;
     let options = options(args)?;
     let track = container::read_file_track(file, CodecId::DvbTeletext, args.stream)?;
-    let pts = track
-        .packets
-        .iter()
-        .map(|p| {
-            p.pts
-                .and_then(|pts| container::microseconds(pts, track.time_base))
-        })
-        .collect();
     Ok(Box::new(Teletext {
+        pts: track.pts_microseconds(),
         track,
-        pts,
         options,
         pool: Budget::new(POOL_BYTES)?,
     }))
@@ -105,7 +98,6 @@ impl Prepared for Teletext {
     fn run(&self, sink: &mut Sink<'_>) -> Result<()> {
         let options = self
             .options
-            .clone()
             .ok_or("teletext: txt_format=bitmap is not supported")?;
         let mut decoder = Decoder::new(&self.pool, options)?;
         let count = self.track.packets.len();
@@ -116,14 +108,18 @@ impl Prepared for Teletext {
                 None => (&[][..], None),
             };
             let mut work = WorkBudget::new(Decoder::MAX_PACKET_WORK);
-            let subtitle = match decoder.decode(data, pts, &mut work).at(index)? {
-                Decoded::Subtitle(subtitle) => subtitle,
+            let subtitle = match decoder
+                .decode(data, PacketClock::from_microseconds(pts), &mut work)
+                .at(index)?
+            {
+                Decoded::Ready(subtitle) => subtitle,
                 Decoded::Refused(refusal) => {
                     sink.refused(index, error_code(refusal))?;
                     continue;
                 }
                 Decoded::Nothing if index >= count => break,
                 Decoded::Nothing => continue,
+                Decoded::Yield => return Err("teletext packet work exhausted".into()),
             };
             sink.begin(EventHead {
                 packet: index.min(count) as u64,
@@ -134,16 +130,7 @@ impl Prepared for Teletext {
                 rects: u32::from(subtitle.ass.is_some()),
             })?;
             if let Some(ass) = subtitle.ass {
-                let head = RectHead {
-                    kind: RectKind::Ass,
-                    x: 0,
-                    y: 0,
-                    w: 0,
-                    h: 0,
-                    colors: 0,
-                    flags: 0,
-                };
-                sink.rect(head, None, None, Some(ass.as_bytes()))?;
+                sink.rect(RectHead::ASS, None, None, Some(ass.as_bytes()))?;
             }
             sink.end()?;
         }
@@ -154,8 +141,8 @@ impl Prepared for Teletext {
         &self.pool
     }
 
-    fn input(&self) -> Option<&Track> {
-        Some(&self.track)
+    fn input(&self) -> &Track {
+        &self.track
     }
 }
 

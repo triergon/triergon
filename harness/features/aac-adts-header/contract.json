@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "id": "aac-adts-header",
+  "gate": "required",
+  "operation": "aac-adts-header",
+  "candidate": "framing-views-worker",
+  "worker_operation": "adts-wire-",
+  "oracle": "adts",
+  "contract": [
+    "Read the seven-byte ADTS prefix and parse each available declared frame. Compare the source fields with a whole-buffer ISO/IEC 14496-3 syntax oracle.",
+    "Trace kind 3 with offset, all fixed and variable header fields in wire order, selected wire issues, derived single-block header length, rate and channels (zero when absent), prefix length and the exact prefix bytes.",
+    "Trace kind 1 with frame offset, CRC presence and 16-bit word (zero when absent), payload length and every payload byte. Trace kind 7 with the frame count on clean end or kind 8 with the offset on refusal."
+  ],
+  "required_profiles": [
+    "authored",
+    "fate"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "no public reference operation exposes the complete ADTS wire view"
+    },
+    {
+      "bound": "heap",
+      "cause": "no public reference operation exposes the complete ADTS wire view"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "no public reference operation exposes the complete ADTS wire view"
+    }
+  ]
+}

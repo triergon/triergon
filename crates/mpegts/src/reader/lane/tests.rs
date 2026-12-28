@@ -2,28 +2,67 @@ use super::*;
 use crate::Reader;
 use triergon_core::container::{Event, PacketInfo};
 
-#[test]
-fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_origins() {
-    let raw = include_bytes!("../../../../playback/tests/fixtures/hls/baseline-stereo.ts");
-    let pool = Budget::new(32 << 20).unwrap();
-    let mut reader = Reader::new(
+const VIDEO: &[u8] = include_bytes!("../../../../playback/tests/fixtures/hls/baseline-stereo.ts");
+
+fn reader(maximum: usize, source: u64, length: Option<u64>, window: usize) -> (Reader, Budget) {
+    let pool = Budget::new(maximum).unwrap();
+    let reader = Reader::new(
         &pool,
-        SourceId(301),
+        SourceId(source),
         SourceCapabilities {
-            length: None,
+            length,
             random_access: false,
         },
-        ReaderLimits::default(),
-        4096,
+        ReaderConfig::default(),
+        window,
     )
     .unwrap();
+    (reader, pool)
+}
+
+pub(super) fn provide(
+    reader: &mut Reader,
+    pool: &Budget,
+    raw: &[u8],
+    request: InputRequest,
+    window: usize,
+) {
+    let start = usize::try_from(request.offset).unwrap();
+    let end = raw.len().min(start + request.maximum.min(window));
+    if start == end {
+        reader.finish(request.source, request.token).unwrap();
+    } else {
+        let bytes = Bytes::copy_from_slice(pool, &raw[start..end]).unwrap();
+        reader
+            .provide(
+                &InputWindow::new(request.source, request.token, request.offset, bytes).unwrap(),
+            )
+            .unwrap();
+    }
+}
+
+pub(super) fn expect_backpressure(reader: &mut Reader, pool: &Budget, cancel: &AtomicBool) {
+    let _pressure = pool.reserve(pool.available()).unwrap();
+    for _ in 0..10_000 {
+        match reader.step(&mut WorkBudget::new(1), cancel).unwrap() {
+            Step::Yield => (),
+            Step::Backpressure(_) => return,
+            other => panic!("pending publication advanced under pressure: {other:?}"),
+        }
+    }
+    panic!("publication did not report backpressure");
+}
+
+#[test]
+fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_origins() {
+    let (mut reader, pool) = reader(32 << 20, 301, None, 4096);
     let cancel = AtomicBool::new(false);
     let mut checkpoints = 0;
     let mut expected = Vec::new();
     for _ in 0..1_000_000 {
-        let ready = reader.lanes.as_slice().iter().find_map(|lane| {
+        let ready = reader.run.lanes.as_slice().iter().find_map(|lane| {
             let build = lane.build.as_ref()?;
-            let BuildUnit::Packet(AccessUnit::Video(unit)) = &build.unit else {
+            let BuildUnit::Packet(AccessUnit::Video(unit), _) = &build.unit else {
                 return None;
             };
             let done = if checkpoints == 0 {
@@ -41,20 +80,7 @@ fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_ori
             } else {
                 assert_eq!(expected, bytes);
             }
-            let pressure = pool.reserve(pool.available()).unwrap();
-            let mut refused = false;
-            for _ in 0..10_000 {
-                match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-                    Step::Yield => (),
-                    Step::Backpressure(_) => {
-                        refused = true;
-                        break;
-                    }
-                    other => panic!("pending publication advanced under pressure: {other:?}"),
-                }
-            }
-            assert!(refused);
-            drop(pressure);
+            expect_backpressure(&mut reader, &pool, &cancel);
             checkpoints += 1;
         }
         match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
@@ -71,24 +97,58 @@ fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_ori
                 );
                 return;
             }
-            Step::NeedInput(r) => {
-                let at = r.offset as usize;
-                if at == raw.len() {
-                    reader.finish(r.source, r.token).unwrap();
-                } else {
-                    let bytes = Bytes::copy_from_slice(
-                        &pool,
-                        &raw[at..raw.len().min(at + r.maximum.min(7))],
-                    )
-                    .unwrap();
-                    reader
-                        .provide(&InputWindow::new(r.source, r.token, r.offset, bytes).unwrap())
-                        .unwrap();
-                }
-            }
+            Step::NeedInput(r) => provide(&mut reader, &pool, VIDEO, r, 7),
             Step::Yield | Step::Ready(_) => (),
             other => panic!("publication retry ended early: {other:?}"),
         }
     }
     panic!("publication checkpoints not reached");
+}
+
+#[test]
+fn a_framed_copy_that_cannot_fit_beside_its_source_is_a_limit() {
+    fn at_copy(maximum: usize) -> (Reader, Budget, usize) {
+        let (mut reader, pool) = reader(maximum, 302, Some(VIDEO.len() as u64), 188);
+        let cancel = AtomicBool::new(false);
+        for _ in 0..100_000 {
+            for lane in reader.run.lanes.as_slice() {
+                if let Some(build) = &lane.build
+                    && build.bytes.is_none()
+                    && build.nal == 0
+                    && build.copied == 0
+                    && let BuildUnit::Packet(AccessUnit::Video(unit), _) = &build.unit
+                {
+                    let size = usize::try_from(unit.range.end - unit.range.start).unwrap();
+                    return (reader, pool, size);
+                }
+            }
+            match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
+                Step::NeedInput(r) => provide(&mut reader, &pool, VIDEO, r, 188),
+                Step::Ready(_) | Step::Yield => (),
+                other => panic!("video copy was not staged: {other:?}"),
+            }
+        }
+        panic!("video copy was not staged");
+    }
+
+    let (_probe, pool, size) = at_copy(32 << 20);
+    let maximum = pool.used() + size - 1;
+    let (mut reader, pool, size) = at_copy(maximum);
+    let requested = pool.used() + size;
+    assert_eq!(requested, maximum + 1);
+    let cancel = AtomicBool::new(false);
+    for _ in 0..100_000 {
+        match reader.step(&mut WorkBudget::new(1), &cancel) {
+            Ok(Step::Yield) => (),
+            Err(Error::Limit {
+                requested: need,
+                maximum: cap,
+            }) => {
+                assert_eq!((need, cap), (requested, maximum));
+                return;
+            }
+            other => panic!("expected a permanent limit for the framed copy: {other:?}"),
+        }
+    }
+    panic!("framed copy audit did not finish");
 }

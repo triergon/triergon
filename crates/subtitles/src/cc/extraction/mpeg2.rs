@@ -8,17 +8,17 @@
 
 use super::captions::{Gathered, Mark};
 use super::queue::FrameQueue;
-use crate::cc::text::Text;
 use crate::cc::video::mpeg2::{
-    self, EXTENSION, FrameRate, GROUP, PICTURE, PictureCoding, PictureHeader, PictureStructure,
-    PictureType, SEQUENCE_HEADER, SequenceExtension, StartCode,
+    self, EXTENSION, FrameRate, GROUP, PICTURE, PictureCoding, PictureStructure, PictureType,
+    SEQUENCE_HEADER, SequenceExtension, StartCode,
 };
-use triergon_core::{Budget, BudgetVec, Result};
+use crate::text_buffer::TextBuffer as Text;
+use triergon_core::{Budget, BudgetVec, Error, Result};
 
 /// A PTS and where the stream bytes it came with start.
 #[derive(Clone, Copy, Debug)]
 struct Stamp {
-    offset: usize,
+    offset: u64,
     pts: Option<i64>,
 }
 
@@ -68,7 +68,7 @@ struct Decoding {
 pub(super) struct Mpeg2Decode {
     es: Text,
     /// Stream offset of `es[0]`.
-    base: usize,
+    base: u64,
     /// Position in `es` of the next unit.
     cursor: usize,
     /// Position in `es` from which the end of the unit at `cursor` is still
@@ -114,9 +114,15 @@ impl Mpeg2Decode {
         pts: Option<i64>,
         out: &mut FrameQueue,
     ) -> Result<()> {
+        let offset = self
+            .base
+            .checked_add(self.es.len() as u64)
+            .ok_or(Error::Overflow)?;
+        offset
+            .checked_add(data.len() as u64)
+            .ok_or(Error::Overflow)?;
         self.step(out, |decode, out| {
             if decode.decoding.time_base.is_some() {
-                let offset = decode.base + decode.es.len();
                 decode.decoding.stamp(offset, pts)?;
             }
             decode.es.put(data)?;
@@ -168,7 +174,7 @@ impl Mpeg2Decode {
     fn settle(&mut self) {
         if self.cursor > 0 && self.cursor * 2 >= self.es.len() {
             self.es.drop_front(self.cursor);
-            self.base += self.cursor;
+            self.base += self.cursor as u64;
             self.searched -= self.cursor.min(self.searched);
             self.cursor = 0;
         }
@@ -205,7 +211,7 @@ impl Mpeg2Decode {
             };
             if code == PICTURE {
                 self.decoding
-                    .picture(&es[start..end], self.base + start, out)?;
+                    .picture(&es[start..end], self.base + start as u64, out)?;
             } else {
                 self.decoding.header(StartCode {
                     offset: start,
@@ -220,13 +226,11 @@ impl Mpeg2Decode {
 }
 
 impl Decoding {
-    fn stamp(&mut self, offset: usize, pts: Option<i64>) -> Result<()> {
+    fn stamp(&mut self, offset: u64, pts: Option<i64>) -> Result<()> {
         if self.stamps.len() == self.stamps.capacity() {
             self.stamps.try_reserve_exact(self.stamps.len().max(16))?;
         }
-        self.stamps
-            .try_push(Stamp { offset, pts })
-            .map_err(|rejected| rejected.error)
+        Ok(self.stamps.try_push(Stamp { offset, pts })?)
     }
 
     /// A sequence header and the sequence extension right after it.
@@ -249,18 +253,21 @@ impl Decoding {
         progress.after_sequence_header = false;
     }
 
-    /// One picture: from its start code to the next picture, GOP or sequence
-    /// header, starting at stream offset `offset`.
-    fn picture(&mut self, picture: &[u8], offset: usize, out: &mut FrameQueue) -> Result<()> {
-        self.progress.after_sequence_header = false;
-        // A PTS belongs to the first picture starting in its PES packet.
+    /// The PTS of the picture starting at `offset`: a PTS belongs to the first
+    /// picture starting in its PES packet.
+    fn take_stamp(&mut self, offset: u64) -> Option<i64> {
         let stamps = &self.stamps.as_slice()[self.progress.stamp_head..];
         let taken = stamps.iter().take_while(|s| s.offset <= offset).count();
-        let pts = stamps[..taken].last().and_then(|stamp| stamp.pts);
         self.progress.stamp_head += taken;
+        stamps[..taken].last()?.pts
+    }
+
+    /// A picture's type and coding, its caption user data added to those
+    /// pending; `None` without a picture type.
+    fn gather(&mut self, picture: &[u8]) -> Result<Option<(PictureType, PictureCoding)>> {
         let mut units = mpeg2::start_codes(picture);
-        let Some(header) = units.next().and_then(|u| PictureHeader::parse(u.data)) else {
-            return Ok(());
+        let Some(picture_type) = units.next().and_then(|u| PictureType::of_header(u.data)) else {
+            return Ok(None);
         };
         let mut coding = PictureCoding::default();
         for unit in units.take_while(|u| !mpeg2::is_slice(u.code)) {
@@ -273,14 +280,26 @@ impl Decoding {
                 mpeg2::USER_DATA => {
                     // FFmpeg reads announced constructs up to the picture's end.
                     let available = &picture[unit.offset + 4..];
-                    let (top_field_first, pending) =
-                        (coding.top_field_first, self.progress.pending);
-                    self.captions
-                        .picture_user_data(available, top_field_first, pending)?;
+                    self.captions.picture_user_data(
+                        available,
+                        coding.top_field_first,
+                        self.progress.pending,
+                    )?;
                 }
                 _ => {}
             }
         }
+        Ok(Some((picture_type, coding)))
+    }
+
+    /// One picture: from its start code to the next picture, GOP or sequence
+    /// header, starting at stream offset `offset`.
+    fn picture(&mut self, picture: &[u8], offset: u64, out: &mut FrameQueue) -> Result<()> {
+        self.progress.after_sequence_header = false;
+        let pts = self.take_stamp(offset);
+        let Some((picture_type, coding)) = self.gather(picture)? else {
+            return Ok(());
+        };
         let time_base = self.time_base;
         let progress = &mut self.progress;
         // The second field of a frame passes its bytes on.
@@ -294,11 +313,11 @@ impl Decoding {
         let duration = progress.duration(time_base, fields);
         let decoded_at = progress.decode_time;
         progress.decode_time = progress.decode_time.saturating_add(duration.unwrap_or(0));
-        if header.picture_type == PictureType::Bidirectional && progress.references < 2 {
+        if picture_type == PictureType::Bidirectional && progress.references < 2 {
             return Ok(());
         }
         let bytes = self.captions.bytes.as_bytes();
-        if header.picture_type.is_reference() {
+        if picture_type.is_reference() {
             progress.references = progress.references.saturating_add(1);
             let frame = Held {
                 pts,
@@ -392,6 +411,16 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stream_offset_can_cross_four_gibibytes() {
+        let pool = Budget::new(1 << 20).expect("pool");
+        let mut decode = Mpeg2Decode::new(&pool, Some((1, 90_000)));
+        let mut out = FrameQueue::new(&pool);
+        decode.base = u64::from(u32::MAX - 2);
+        decode.push(&[0x55; 8], Some(1), &mut out).expect("push");
+        assert_eq!(decode.base, u64::from(u32::MAX) + 3);
+    }
 
     #[test]
     fn a_picture_arriving_in_pieces_is_searched_once() {

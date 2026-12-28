@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "id": "ts-packets",
+  "gate": "required",
+  "operation": "ts-packets",
+  "candidate": "transport-views-worker",
+  "worker_operation": "ts-packets-",
+  "contract": [
+    "Frame 188-byte and 192-byte inputs in 1-, 7- and 4096-byte windows. Compare every complete physical carrier, including a syntax-rejected carrier. Use FFmpeg 9.0.2 mpegtsraw on clock-admitted inputs and its public data demuxer with the caller's carrier width on explicit grid cases.",
+    "Fold kind 6 TS sync-byte offset, returned size and every returned byte. The mpegtsraw position is an end offset, converted by subtracting the returned packet size. For the data demuxer, verify each public fragment position and complete input coverage before projecting the TS body. For M2TS this compares the 188-byte TS body after the four-byte prefix. The field oracle compares the complete carrier and its prefix.",
+    "Kind 7 marks the end of the complete-carrier sequence. An incomplete final carrier has no boundary row. Reference refusal is kind 8. The raw demuxer can synthesize times from sparse PCR, so its packet times are outside this operation."
+  ],
+  "required_profiles": [
+    "ts188-w1",
+    "ts188-w4096",
+    "ts188-w7",
+    "ts192-w1",
+    "ts192-w4096",
+    "ts192-w7"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "reference": "ffmpeg-transport-views-raw-native",
+  "runner": "cargo xtask report",
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ]
+}

@@ -57,22 +57,61 @@ mod nal;
 mod queue;
 mod rate;
 
-use super::charge;
 use super::video::nal::{Codec, Framing};
 use mpeg2::Mpeg2Decode;
 use nal::NalDecode;
 use queue::FrameQueue;
-use triergon_core::{Budget, Result, WorkBudget};
+use triergon_core::{Budget, Bytes, Error, Result, TimeBase, WorkBudget};
 
 /// The time base of a raw MPEG video elementary stream, as FFmpeg's demuxer sets it.
-pub const RAW_MPEG2_TIME_BASE: (u32, u32) = (1, 1_200_000);
+const RAW_MPEG2_TIME_BASE: (u32, u32) = (1, 1_200_000);
 
 /// One output frame's caption bytes and times, in the extractor's time base.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptionFrame<'a> {
+    /// Presentation time in ticks; `None` when the frame has none.
     pub pts: Option<i64>,
+    /// Duration in ticks; `None` when unknown.
     pub duration: Option<i64>,
+    /// The frame's `cc_data` constructs, three bytes each, in decode order.
     pub data: &'a [u8],
+}
+
+/// The borrowed form of [`VideoInput`] accepted by the extractor.
+pub type VideoPacket<'a> = VideoInput<&'a [u8]>;
+
+impl<B: AsRef<[u8]>> VideoInput<B> {
+    /// Borrows the input bytes and keeps their clock fields as supplied.
+    #[must_use]
+    pub fn as_packet(&self) -> VideoPacket<'_> {
+        VideoInput {
+            data: self.data.as_ref(),
+            pts: self.pts,
+            dts: self.dts,
+            duration: self.duration,
+        }
+    }
+}
+
+impl VideoInput<Bytes> {
+    /// Checks an owned packet's pool and byte limit before admission.
+    /// Returns `Error::ForeignPool` or `Error::Limit` while the caller still
+    /// owns the input.
+    pub fn check_storage(&self, pool: &Budget, max_bytes: usize) -> Result<()> {
+        if !self.data.belongs_to(pool) {
+            return Err(Error::ForeignPool);
+        }
+        crate::bound_bytes(self.data.len(), max_bytes)
+    }
+}
+
+/// Whether the extractor applied an input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputProgress {
+    /// The extractor applied the input.
+    Accepted,
+    /// The work budget cannot cover the input. Retry it with more work.
+    Yield,
 }
 
 /// The coded video an extractor reads.
@@ -81,7 +120,7 @@ pub enum VideoCoding {
     /// MPEG-1/2 video timed by PES packets (MPEG-TS, MPEG-PS).
     Mpeg2Pes,
     /// A raw MPEG-1/2 video elementary stream, timed as FFmpeg's demuxer
-    /// times it, in [`RAW_MPEG2_TIME_BASE`].
+    /// times it, in 1/1200000 s.
     Mpeg2Raw,
     /// H.264 or HEVC access units.
     Nal(Codec, Framing),
@@ -94,16 +133,18 @@ pub enum VideoCoding {
 /// `duration` are not used). H.264 and HEVC: one access unit with its
 /// container times.
 #[derive(Clone, Copy, Debug)]
-pub struct VideoPacket<'a> {
-    pub data: &'a [u8],
+pub struct VideoInput<B> {
+    /// The packet's bytes, borrowed or owned by the caller.
+    pub data: B,
+    /// Presentation time in the extractor's time base, if known.
     pub pts: Option<i64>,
+    /// Decode time in the extractor's time base, if known.
     pub dts: Option<i64>,
+    /// The container's duration in the extractor's time base, if known.
     pub duration: Option<i64>,
 }
 
-// One extractor holds one variant for its stream's life; boxing the larger
-// would allocate outside the pool.
-#[allow(clippy::large_enum_variant)]
+#[expect(clippy::large_enum_variant, reason = "Decoder state stays inline.")]
 #[derive(Debug)]
 enum Decode {
     Mpeg2(Mpeg2Decode),
@@ -124,10 +165,23 @@ pub struct CaptionExtractor {
 }
 
 impl CaptionExtractor {
-    /// An extractor for `coding` whose packet times are in `time_base` (a raw
-    /// MPEG-2 stream ignores it and uses [`RAW_MPEG2_TIME_BASE`]).
-    #[must_use]
-    pub fn new(pool: &Budget, coding: VideoCoding, time_base: (u32, u32)) -> Self {
+    /// An extractor whose packet times are in `time_base`. Raw MPEG-2
+    /// uses 1/1200000 s. For other streams, returns `Error::Overflow`
+    /// when the reduced time base's numerator or denominator exceeds 32 bits.
+    #[inline(always)]
+    pub fn new(pool: &Budget, coding: VideoCoding, time_base: TimeBase) -> Result<Self> {
+        let ratio = if coding == VideoCoding::Mpeg2Raw {
+            RAW_MPEG2_TIME_BASE
+        } else {
+            (
+                u32::try_from(time_base.numerator()).map_err(|_| Error::Overflow)?,
+                u32::try_from(time_base.denominator()).map_err(|_| Error::Overflow)?,
+            )
+        };
+        Ok(Self::with_ratio(pool, coding, ratio))
+    }
+
+    fn with_ratio(pool: &Budget, coding: VideoCoding, time_base: (u32, u32)) -> Self {
         let (time_base, decode) = match coding {
             VideoCoding::Mpeg2Pes => (
                 time_base,
@@ -149,7 +203,8 @@ impl CaptionExtractor {
         }
     }
 
-    /// The time base of the frames' times.
+    /// The time base of the frames' times, as numerator and denominator in
+    /// seconds.
     #[must_use]
     pub fn time_base(&self) -> (u32, u32) {
         self.time_base
@@ -165,34 +220,41 @@ impl CaptionExtractor {
     ///
     /// # Errors
     ///
-    /// When `work` cannot cover the record or the pool cannot hold its sets;
-    /// the extractor is then as it was before the call.
-    pub fn configure(&mut self, record: &[u8], work: &mut WorkBudget) -> Result<()> {
-        charge(work, record.len())?;
-        match &mut self.decode {
-            Decode::Mpeg2(_) => Ok(()),
-            Decode::Nal(decode) => decode.configure(record),
+    /// When the pool cannot hold the parameter sets. The record remains
+    /// unapplied and no work is spent.
+    pub fn configure(&mut self, record: &[u8], work: &mut WorkBudget) -> Result<InputProgress> {
+        let cost = record.len() as u64;
+        if work.remaining() < cost {
+            return Ok(InputProgress::Yield);
         }
+        if let Decode::Nal(decode) = &mut self.decode {
+            decode.configure(record)?;
+        }
+        work.take(cost);
+        Ok(InputProgress::Accepted)
     }
 
     /// Takes the next packet in decode order. Charges one work unit per byte.
     ///
     /// # Errors
     ///
-    /// When `work` cannot cover the packet or the pool cannot hold the frames;
-    /// the extractor is then as it was before the call.
-    pub fn push(&mut self, packet: VideoPacket<'_>, work: &mut WorkBudget) -> Result<()> {
-        charge(work, packet.data.len())?;
+    /// When the pool cannot hold the frames. The input remains unapplied and
+    /// no work is spent.
+    pub fn push(
+        &mut self,
+        packet: VideoPacket<'_>,
+        work: &mut WorkBudget,
+    ) -> Result<InputProgress> {
+        let cost = packet.data.len() as u64;
+        if work.remaining() < cost {
+            return Ok(InputProgress::Yield);
+        }
         match &mut self.decode {
             Decode::Mpeg2(decode) => decode.push(packet.data, packet.pts, &mut self.output),
-            Decode::Nal(decode) => decode.push(
-                packet.data,
-                packet.pts,
-                packet.dts,
-                packet.duration,
-                &mut self.output,
-            ),
-        }
+            Decode::Nal(decode) => decode.push(packet, &mut self.output),
+        }?;
+        work.take(cost);
+        Ok(InputProgress::Accepted)
     }
 
     /// The end of the stream: settles every frame still waiting.
@@ -216,12 +278,9 @@ impl CaptionExtractor {
 
     /// The next settled frame, in output order; it stays readable until the
     /// extractor is next used. Frames without caption bytes are not output.
-    ///
-    /// # Errors
-    ///
-    /// None: taking a frame allocates nothing (the bytes of the frames taken
-    /// are dropped when frames are next added).
-    pub fn pop(&mut self) -> Result<Option<CaptionFrame<'_>>> {
-        Ok(self.output.pop_front())
+    /// Taking a frame allocates nothing: the bytes of the frames taken are
+    /// dropped when frames are next added.
+    pub fn pop(&mut self) -> Option<CaptionFrame<'_>> {
+        self.output.pop_front()
     }
 }

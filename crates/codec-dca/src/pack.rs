@@ -4,7 +4,7 @@
 //! Every packing is normalized to the canonical 16-bit big-endian bitstream before
 //! parsing. Normalization reuses a caller-owned scratch buffer.
 
-use triergon_codec::{BudgetVec, StorageError};
+use triergon_codec::{BudgetVec, Error};
 
 /// Word packing of a DTS core frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub enum Packing {
 }
 
 impl Packing {
-    /// Detect the packing from the first bytes of a frame.
+    /// Detects the packing from the first bytes of a frame.
     pub fn detect(au: &[u8]) -> Option<Self> {
         if au.len() < 6 {
             return None;
@@ -44,51 +44,51 @@ impl Packing {
     }
 }
 
-/// Normalize `au` into `scratch` (canonical 16-bit big-endian bitstream) and return
-/// the normalized frame. `scratch` only grows, charged to its budget first.
+/// Borrows canonical input directly. Other DTS packings reuse budgeted scratch.
 pub(crate) fn normalize<'a>(
-    au: &[u8],
+    au: &'a [u8],
     packing: Packing,
     scratch: &'a mut BudgetVec<u8>,
-) -> Result<&'a [u8], StorageError> {
-    let len = match packing {
-        Packing::Be16 => au.len(),
-        Packing::Le16 => au.len() / 2 * 2,
-        Packing::Be14 | Packing::Le14 => au.len() / 2 * 14 / 8,
+) -> Result<&'a [u8], Error> {
+    if packing == Packing::Be16 {
+        return Ok(au);
+    }
+    let words = au.as_chunks::<2>().0;
+    let packed = packing.is_14bit();
+    // Four words lose one byte of padding; partial output bytes are discarded.
+    let len = if packed {
+        2 * words.len() - words.len().div_ceil(4)
+    } else {
+        2 * words.len()
     };
     if scratch.len() < len {
         scratch.try_resize(len, 0)?;
     }
     let out = &mut scratch[..len];
-    match packing {
-        Packing::Be16 => out.copy_from_slice(au),
-        Packing::Le16 => {
-            for (o, w) in out.chunks_exact_mut(2).zip(au.chunks_exact(2)) {
-                o[0] = w[1];
-                o[1] = w[0];
-            }
+    if !packed {
+        for (dst, &[lo, hi]) in out.as_chunks_mut::<2>().0.iter_mut().zip(words) {
+            *dst = [hi, lo];
         }
-        Packing::Be14 | Packing::Le14 => {
-            let le = packing == Packing::Le14;
-            let mut acc: u32 = 0;
-            let mut nbits = 0u32;
-            let mut n = 0;
-            for w in au.chunks_exact(2) {
-                let word = if le {
-                    u16::from_le_bytes([w[0], w[1]])
-                } else {
-                    u16::from_be_bytes([w[0], w[1]])
-                };
-                acc = (acc << 14) | u32::from(word & 0x3FFF);
-                nbits += 14;
-                while nbits >= 8 {
-                    nbits -= 8;
-                    out[n] = (acc >> nbits) as u8;
-                    n += 1;
-                }
-                acc &= (1 << nbits) - 1;
+    } else {
+        let little_endian = packing == Packing::Le14;
+        let mut acc = 0u32;
+        let mut nbits = 0u32;
+        let mut n = 0;
+        for &word in words {
+            let word = if little_endian {
+                u16::from_le_bytes(word)
+            } else {
+                u16::from_be_bytes(word)
+            };
+            acc = (acc << 14) | u32::from(word & 0x3fff);
+            nbits += 14;
+            while nbits >= 8 {
+                nbits -= 8;
+                out[n] = (acc >> nbits) as u8;
+                n += 1;
             }
+            acc &= (1 << nbits) - 1;
         }
     }
-    Ok(&scratch[..len])
+    Ok(out)
 }

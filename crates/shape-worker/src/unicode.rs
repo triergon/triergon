@@ -2,6 +2,10 @@
 //! triergon-shape's typed API, numbered as HarfBuzz's and FriBidi's C APIs
 //! number them, in the order `harness/reference_shape.h` records them.
 
+use crate::Result;
+use crate::parse::scalar;
+use crate::record::{Record, Records};
+use triergon_harness_runner::byte_lines;
 use triergon_shape::Script;
 use triergon_shape::bidi::{self, BidiClass, Bracket, JoiningType};
 use triergon_shape::unicode::{self, Decomposition, GeneralCategory};
@@ -164,4 +168,24 @@ const fn joining_type(joining: JoiningType) -> u32 {
         JoiningType::LeftJoining => 0x6,
         JoiningType::Ignored => 0x10,
     }
+}
+
+/// The properties of every code point of the ranges, a `FIRST LAST` line each.
+pub(crate) fn shape_unicode(data: &[u8], sink: &mut impl Records) -> Result<()> {
+    for (index, line) in byte_lines(data).enumerate() {
+        let range = line.iter().position(|&b| b == b' ').and_then(|space| {
+            let (first, last) = (scalar(&line[..space])?, scalar(&line[space + 1..])?);
+            (first <= last).then_some((first, last))
+        });
+        let Some((first, last)) = range else {
+            sink.record(Record::RangeError(index))?;
+            continue;
+        };
+        sink.record(Record::Range(first, last))?;
+        for cp in first..=last {
+            sink.record(Record::Point(point(cp)))?;
+            sink.count(1, 0);
+        }
+    }
+    Ok(())
 }

@@ -10,6 +10,7 @@
 
 mod manifest;
 pub(crate) mod probe;
+mod store;
 mod tables;
 
 pub use manifest::GENERATOR;
@@ -19,12 +20,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::fetch::{self, Transport};
-use crate::json::Value;
-use crate::prepare::{output, run, verify_xz_tree};
+use crate::json::{self, Value};
+use crate::prepare::{configure, verify_release_tree};
+use crate::process::{output, run};
 use crate::sha256;
 
 pub const USAGE: &str = "usage: cargo xtask fonts prepare [--jobs N]
        cargo xtask fonts fetch
+       cargo xtask fonts store fixtures | manifest --record
        cargo xtask fonts tables [--check]
        cargo xtask fonts manifest [--record] [--output DIR]
        cargo xtask fonts compare [--all] [REPORT OPTION]...
@@ -72,13 +75,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         [command, rest @ ..] if command == "prepare" => {
-            let jobs = match rest {
-                [] => 4,
-                [flag, value] if flag == "--jobs" => {
-                    value.parse().map_err(|_| "jobs must be 1..8")?
-                }
-                _ => return Err(USAGE.into()),
-            };
+            let jobs = crate::prepare::jobs_option(rest, USAGE)?;
             let built = crate::references::build("freetype")?.prepare(root, || {
                 prepare(root, jobs, &fetch::Network).map(|p| p.display().to_string())
             })?;
@@ -95,6 +92,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
         [command, rest @ ..] if command == "manifest" => {
             GENERATOR.manifest_command(root, rest, USAGE)
         }
+        [command, rest @ ..] if command == "store" => store::main(root, rest),
         [command, rest @ ..] if command == "tables" => tables::main(root, rest),
         [command, rest @ ..] if command == "assemble" => probe::assemble_command(root, rest),
         [command, rest @ ..] if command == "probe" => probe::probe_command(root, rest),
@@ -125,7 +123,7 @@ fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, Strin
         return Err("jobs must be 1..8".into());
     }
     let cache = root.join(CACHE);
-    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    crate::files::make_directory(&cache)?;
     let archive_path = cache.join(format!("freetype-{VERSION}.tar.xz"));
     if !archive_path.exists() {
         let name = format!("freetype-{VERSION}.tar.xz");
@@ -158,31 +156,26 @@ fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, Strin
             .arg("-C")
             .arg(&cache))?;
     }
-    verify_xz_tree(&archive_path, &cache)?;
+    verify_release_tree(&archive_path, &cache)?;
     let prefix = cache.join("install");
-    let argv = configure_argv(&prefix);
-    let wanted = Value::strings(argv.iter().cloned());
-    let record = cache.join("configure-argv.json");
-    let configured = source.join("config.mk").exists();
-    if !configured || crate::checks::read_json(&record).ok().as_ref() != Some(&wanted) {
-        if configured {
-            run(Command::new("make").arg("distclean").current_dir(&source))?;
-        }
-        run(Command::new(&argv[0]).args(&argv[1..]).current_dir(&source))?;
-        crate::corpus::write_json(&record, &wanted)?;
-    }
+    let wanted = configure(
+        &source,
+        "config.mk",
+        &configure_argv(&prefix),
+        &cache.join("configure-argv.json"),
+    )?;
     run(Command::new("make")
         .arg(format!("-j{jobs}"))
         .current_dir(&source))?;
     run(Command::new("make").arg("install").current_dir(&source))?;
-    verify_xz_tree(&archive_path, &cache)?;
+    verify_release_tree(&archive_path, &cache)?;
     let libs = output(
         Command::new("pkg-config")
             .args(["--static", "--libs", "freetype2"])
             .env("PKG_CONFIG_LIBDIR", prefix.join("lib/pkgconfig")),
     )?;
     let library = prefix.join("lib/libfreetype.a");
-    let library = fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+    let library = crate::files::read(&library)?;
     let manifest = Value::object([
         ("schema", Value::int(1)),
         ("release", Value::str(VERSION)),
@@ -199,7 +192,7 @@ fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, Strin
         ),
     ]);
     let path = cache.join("build.json");
-    crate::corpus::write_json(&path, &manifest)?;
+    json::write(&path, &manifest)?;
     Ok(path)
 }
 
@@ -221,8 +214,7 @@ pub(crate) fn serves(source: &Value, lane: &str) -> bool {
 }
 
 pub(crate) fn corpus(root: &Path) -> Result<Vec<(Value, Vec<CorpusFile>)>, String> {
-    let manifest =
-        crate::checks::read_json(&root.join(CORPUS)).map_err(|e| format!("{CORPUS}: {e}"))?;
+    let manifest = json::read(&root.join(CORPUS)).map_err(|e| format!("{CORPUS}: {e}"))?;
     let sources = manifest
         .get("sources")
         .and_then(Value::as_array)
@@ -235,7 +227,7 @@ pub(crate) fn corpus(root: &Path) -> Result<Vec<(Value, Vec<CorpusFile>)>, Strin
             .ok_or("source without files")?;
         let mut list = Vec::new();
         for file in files {
-            let field = |key| file.get(key).and_then(Value::as_str).map(str::to_owned);
+            let field = |key| json::string_field(file, key).map(str::to_owned);
             let (Some(path), Some(sha256), Some(format)) =
                 (field("path"), field("sha256"), field("format"))
             else {
@@ -262,11 +254,11 @@ pub(crate) fn corpus(root: &Path) -> Result<Vec<(Value, Vec<CorpusFile>)>, Strin
 fn fetch_corpus(root: &Path, net: &dyn Transport) -> Result<usize, String> {
     let downloads = root.join(FONTS).join("downloads");
     let files = root.join(FONTS).join("files");
-    fs::create_dir_all(&downloads).map_err(|e| format!("{}: {e}", downloads.display()))?;
-    fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
+    crate::files::make_directory(&downloads)?;
+    crate::files::make_directory(&files)?;
     let mut verified = 0;
     for (source, list) in corpus(root)? {
-        if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {
+        if json::string_field(&source, "generator") == Some("authored-fonts") {
             // Written by the font crate's own builder, then checked like any file.
             run(Command::new("cargo")
                 .args([
@@ -294,12 +286,7 @@ fn fetch_corpus(root: &Path, net: &dyn Transport) -> Result<usize, String> {
             }
             continue;
         }
-        let text = |key| {
-            source
-                .get(key)
-                .and_then(Value::as_str)
-                .ok_or(format!("source without {key}"))
-        };
+        let text = |key| json::string_field(&source, key).ok_or(format!("source without {key}"));
         let (name, url, expected) = (text("name")?, text("url")?, text("sha256")?);
         if name.contains('/') || name.starts_with('.') {
             return Err(format!("invalid source name {name}"));
@@ -309,7 +296,7 @@ fn fetch_corpus(root: &Path, net: &dyn Transport) -> Result<usize, String> {
             // A GitHub release asset may also be fetched through the API, which
             // stays up when release downloads fail.
             let asset = source.get("github_asset").map(|asset| {
-                let repo = asset.get("repo").and_then(Value::as_str);
+                let repo = json::string_field(asset, "repo");
                 let id = match asset.get("id") {
                     Some(Value::Number(id)) if id.is_integer() => {
                         id.as_i128().and_then(|id| u64::try_from(id).ok())

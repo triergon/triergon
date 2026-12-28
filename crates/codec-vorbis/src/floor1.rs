@@ -3,9 +3,9 @@
 use triergon_bitstream::{LsbReader, LsbWindow};
 use triergon_codec::{Budget, BudgetVec, divide};
 
+use crate::DecodeError;
 use crate::codebook::Codebook;
 use crate::tables::INVERSE_DB;
-use crate::{DecodeError, ilog};
 
 /// X positions a floor 1 may list, the two implicit ends included.
 pub(crate) const MAX_POINTS: usize = 65;
@@ -28,7 +28,9 @@ pub(crate) struct Floor1 {
     /// Class of each partition, in order.
     partitions: BudgetVec<u8>,
     classes: [Class; 16],
-    multiplier: i32,
+    multiplier: u8,
+    y_bits: u8,
+    y_range: u16,
     /// Number of X positions.
     count: usize,
     x: [i32; MAX_POINTS],
@@ -76,7 +78,8 @@ impl Floor1 {
                 };
             }
         }
-        let multiplier = r.read(2) as i32 + 1;
+        let multiplier = r.read(2) as u8 + 1;
+        let (y_range, y_bits) = [(256, 8), (128, 7), (86, 7), (64, 6)][usize::from(multiplier - 1)];
         let range_bits = r.read(4);
         let mut x = [0; MAX_POINTS];
         x[1] = 1 << range_bits;
@@ -93,43 +96,20 @@ impl Floor1 {
         if r.overrun() {
             return Err(DecodeError::Invalid("truncated floor 1"));
         }
-        let mut order = [0u8; MAX_POINTS];
-        for (i, slot) in order[..count].iter_mut().enumerate() {
-            *slot = i as u8;
-        }
-        order[..count].sort_unstable_by_key(|&i| x[usize::from(i)]);
-        if order[..count]
-            .windows(2)
-            .any(|pair| x[usize::from(pair[0])] == x[usize::from(pair[1])])
-        {
-            return Err(DecodeError::Invalid("floor 1 repeats an X position"));
-        }
-        let mut neighbors = [(0, 0); MAX_POINTS];
-        for i in 2..count {
-            let (mut low, mut high) = (0, 1);
-            for j in 0..i {
-                if x[j] < x[i] && x[j] > x[low] {
-                    low = j;
-                }
-                if x[j] > x[i] && x[j] < x[high] {
-                    high = j;
-                }
-            }
-            neighbors[i] = (low as u8, high as u8);
-        }
+        let order =
+            ascending(&x[..count]).ok_or(DecodeError::Invalid("floor 1 repeats an X position"))?;
+        let neighbors = neighbors(&x[..count]);
         Ok(Floor1 {
             partitions,
             classes,
             multiplier,
+            y_bits,
+            y_range,
             count,
             x,
             order,
             neighbors,
         })
-    }
-
-    fn range(&self) -> i32 {
-        [256, 128, 86, 64][self.multiplier as usize - 1]
     }
 
     /// Reads the Y values of one channel (section 7.2.3). False if the channel is unused
@@ -150,7 +130,7 @@ impl Floor1 {
         y: &mut Points,
     ) -> Option<()> {
         let r = &mut LsbWindow::new(r);
-        let bits = ilog(self.range() as u32 - 1);
+        let bits = u32::from(self.y_bits);
         y[0] = r.read(bits) as i32;
         y[1] = r.read(bits) as i32;
         let mut points = y[2..].iter_mut();
@@ -174,7 +154,7 @@ impl Floor1 {
 
     /// Multiplies `spectrum` by the curve of the decoded `y` (section 7.2.4).
     pub(crate) fn apply(&self, y: &Points, spectrum: &mut [f32]) {
-        let range = self.range();
+        let range = i32::from(self.y_range);
         let count = self.count;
         // Step 1: unwrap the coded differences against the line prediction.
         let mut level = [0i32; MAX_POINTS];
@@ -215,7 +195,7 @@ impl Floor1 {
             };
         }
         // Step 2: draw the lines between the points that carry information, in X order.
-        let scale = |level: i32| level.clamp(0, range - 1) * self.multiplier;
+        let scale = |level: i32| level.clamp(0, range - 1) * i32::from(self.multiplier);
         let mut from = (0, scale(level[usize::from(self.order[0])]));
         for &i in &self.order[1..count] {
             let i = usize::from(i);
@@ -232,11 +212,56 @@ impl Floor1 {
     }
 }
 
-/// render_point (section 9.2.6).
+/// List positions in ascending X order; `None` if two positions share an X.
+fn ascending(x: &[i32]) -> Option<[u8; MAX_POINTS]> {
+    let at = |i: u8| x[usize::from(i)];
+    let mut order = core::array::from_fn(|i| i as u8);
+    let listed = &mut order[..x.len()];
+    listed.sort_unstable_by_key(|&i| at(i));
+    listed.is_sorted_by(|&a, &b| at(a) < at(b)).then_some(order)
+}
+
+/// low_neighbor and high_neighbor of each position from 2: the closest X on either side
+/// among the positions listed before it.
+fn neighbors(x: &[i32]) -> [(u8, u8); MAX_POINTS] {
+    let mut neighbors = [(0, 0); MAX_POINTS];
+    for i in 2..x.len() {
+        let (mut low, mut high) = (0, 1);
+        for j in 0..i {
+            if x[j] < x[i] && x[j] > x[low] {
+                low = j;
+            }
+            if x[j] > x[i] && x[j] < x[high] {
+                high = j;
+            }
+        }
+        neighbors[i] = (low as u8, high as u8);
+    }
+    neighbors
+}
+
+/// render_point (section 9.2.6). A coded Y value far outside the floor's range (up to a
+/// codebook's 2^24 entries) takes `|dy| (x - x0)` past `i32`, so the product is formed
+/// wider; the offset itself is at most `|dy|`.
 fn render_point(x0: i32, y0: i32, x1: i32, y1: i32, x: i32) -> i32 {
     let dy = y1 - y0;
-    let offset = divide(dy.abs() * (x - x0), x1 - x0);
+    let offset = mul_div(dy.abs(), x - x0, x1 - x0);
     if dy < 0 { y0 - offset } else { y0 + offset }
+}
+
+/// `a b / c` rounded towards zero, for `c > 0` and `|a b|` below 2^41, whose quotient
+/// fits `i32`. ARMv7 divides 64-bit integers in a library call; there the product and
+/// the quotient are exact in `f64`, as in [`divide`].
+#[inline(always)]
+fn mul_div(a: i32, b: i32, c: i32) -> i32 {
+    #[cfg(all(target_arch = "arm", target_abi = "eabihf"))]
+    {
+        (f64::from(a) * f64::from(b) / f64::from(c)) as i32
+    }
+    #[cfg(not(all(target_arch = "arm", target_abi = "eabihf")))]
+    {
+        (i64::from(a) * i64::from(b) / i64::from(c)) as i32
+    }
 }
 
 /// render_line (section 9.2.7) from `(x0, y0)` up to but excluding `x1`, applied as a
@@ -441,5 +466,37 @@ mod tests {
         assert_eq!(render_point(0, 0, 10, 5, 3), 1);
         assert_eq!(render_point(0, 5, 10, 0, 3), 4);
         assert_eq!(render_point(16, 20, 32, 120, 24), 70);
+    }
+
+    #[test]
+    fn a_y_value_far_outside_the_range_predicts_without_overflow() {
+        // Points at X 0, 32768, 16384 and 24576: point 2 codes the largest entry of a
+        // 2^24-entry codebook, point 3 is predicted between it and point 1.
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut x = [0; MAX_POINTS];
+        x[..4].copy_from_slice(&[0, 32768, 16384, 24576]);
+        let mut order = [0; MAX_POINTS];
+        order[..4].copy_from_slice(&[0, 2, 3, 1]);
+        let mut neighbors = [(0, 0); MAX_POINTS];
+        neighbors[2] = (0, 1);
+        neighbors[3] = (2, 1);
+        let floor = Floor1 {
+            partitions: BudgetVec::new(&budget),
+            classes: [Class::default(); 16],
+            multiplier: 1,
+            y_bits: 8,
+            y_range: 256,
+            count: 4,
+            x,
+            order,
+            neighbors,
+        };
+        let mut y = [0; MAX_POINTS];
+        y[2] = (1 << 24) - 1;
+        let mut spectrum = [1.0f32; 64];
+        floor.apply(&y, &mut spectrum);
+        let silent = INVERSE_DB[0].to_bits();
+        assert!(spectrum.iter().all(|v| v.to_bits() == silent));
+        assert_eq!(render_point(16384, (1 << 24) - 1, 32768, 0, 24576), 1 << 23);
     }
 }

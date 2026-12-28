@@ -5,7 +5,7 @@
 //! stream of type 0x06 whose PMT entry carries a subtitling descriptor (0x59),
 //! each PES data field cut into codec packets; or from a Matroska `S_DVBSUB`
 //! track. The configuration is five bytes per service: composition page,
-//! ancillary page, subtitling type. The operation runs [`ReceiverDecoder`] over
+//! ancillary page, subtitling type. The operation runs [`Decoder`] over
 //! every packet and reports each subtitle it outputs.
 //!
 //! Decoder options: `compute_edt` (0, 1), `compute_clut` and `dvb_substream`
@@ -21,7 +21,8 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use triergon::CodecId;
 use triergon_core::{Budget, WorkBudget};
-use triergon_subtitles::compat::dvb::{AutomaticPalette, Options, ReceiverDecoder, Status};
+use triergon_subtitles::PacketClock;
+use triergon_subtitles::compat::dvb::{AutomaticPalette, Decoder, Options, Status};
 
 /// The candidate's pool: room for the decoder's regions and output.
 const POOL_BYTES: usize = 1 << 30;
@@ -38,17 +39,9 @@ pub fn prepare(file: &Path, args: &Args) -> Result<Box<dyn Prepared>> {
     args.only(&["compute_edt", "compute_clut", "dvb_substream"])?;
     let options = options(args)?;
     let track = container::read_file_track(file, CodecId::DvbSubtitle, args.stream)?;
-    let pts = track
-        .packets
-        .iter()
-        .map(|p| {
-            p.pts
-                .and_then(|pts| container::microseconds(pts, track.time_base))
-        })
-        .collect();
     Ok(Box::new(Dvb {
+        pts: track.pts_microseconds(),
         track,
-        pts,
         options,
         pool: Budget::new(POOL_BYTES)?,
     }))
@@ -89,13 +82,13 @@ const INVALID_DATA: i32 = -1_094_995_529;
 impl Prepared for Dvb {
     fn run(&self, sink: &mut Sink<'_>) -> Result<()> {
         let cancel = AtomicBool::new(false);
-        let mut decoder = ReceiverDecoder::new(&self.pool, &self.track.configuration, self.options);
+        let mut decoder = Decoder::new(&self.pool, &self.track.configuration, self.options);
         let count = self.track.packets.len();
         sink.header(count, None)?;
         for (index, (packet, &pts)) in self.track.packets.iter().zip(&self.pts).enumerate() {
             let mut status = decoder.decode(
                 &packet.data,
-                pts,
+                PacketClock::from_microseconds(pts),
                 &mut WorkBudget::new(crate::WORK_SLICE),
                 &cancel,
             );
@@ -103,13 +96,16 @@ impl Prepared for Dvb {
                 status = decoder.resume(&mut WorkBudget::new(crate::WORK_SLICE), &cancel);
             }
             let subtitle = match status {
-                Ok(Status::Subtitle(subtitle)) => subtitle,
+                Ok(Status::Ready(subtitle)) => subtitle,
                 Ok(Status::Nothing | Status::Yield) => continue,
                 Err(triergon_core::Error::Invalid(_)) => {
                     sink.refused(index, INVALID_DATA)?;
                     continue;
                 }
-                Ok(Status::Stalled(error)) | Err(error) => return Err(error).at(index),
+                Ok(Status::Backpressure(pressure)) => {
+                    return Err(triergon_core::Error::from(pressure)).at(index);
+                }
+                Err(error) => return Err(error).at(index),
             };
             sink.begin(EventHead {
                 packet: index as u64,
@@ -149,7 +145,7 @@ impl Prepared for Dvb {
         &self.pool
     }
 
-    fn input(&self) -> Option<&Track> {
-        Some(&self.track)
+    fn input(&self) -> &Track {
+        &self.track
     }
 }

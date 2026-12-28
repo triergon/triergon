@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "text-extraction-oracle",
+  "gate": "required",
+  "operation": "text-extraction",
+  "candidate": "subtitle-views-worker",
+  "worker_operation": "text-extract-",
+  "oracle": "text-extraction",
+  "contract": [
+    "Compare the 40 source packets before container clock conversion. Fold raw and text ranges, encoding, exact times, raw source clock, decoded bytes, identifier, settings, full comments and tx3g modifier kinds and ranges."
+  ],
+  "required_profiles": [
+    "ass",
+    "tx3g",
+    "utf8",
+    "vtt"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "the independent source-fact oracle has no comparable runtime or memory workload"
+    },
+    {
+      "bound": "heap",
+      "cause": "the independent source-fact oracle has no comparable runtime or memory workload"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "the independent source-fact oracle has no comparable runtime or memory workload"
+    }
+  ]
+}

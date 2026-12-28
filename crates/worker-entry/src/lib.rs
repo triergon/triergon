@@ -25,6 +25,7 @@ const PANIC_STATUS: c_int = 101;
 /// failed. `std::env::args` still holds the command line.
 pub fn enter(run: fn() -> ExitCode) -> c_int {
     let result = panic::catch_unwind(run);
+    // `&`, not `&&`: both streams are flushed even when the first fails.
     let flushed = io::stdout().flush().is_ok() & io::stderr().flush().is_ok();
     match result {
         Ok(code) if code == ExitCode::SUCCESS && !flushed => 1,
@@ -50,8 +51,6 @@ mod tests {
         for byte in 0..=u8::MAX {
             assert_eq!(status(ExitCode::from(byte)), c_int::from(byte));
         }
-        assert_eq!(status(ExitCode::SUCCESS), 0);
-        assert_eq!(status(ExitCode::FAILURE), 1);
     }
 
     #[test]

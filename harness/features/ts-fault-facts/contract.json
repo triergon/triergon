@@ -1,0 +1,259 @@
+{
+  "schema": 1,
+  "id": "ts-fault-facts",
+  "runner": "cargo xtask report",
+  "gate": "required",
+  "operation": "ts-fault-facts",
+  "candidate": "transport-views-worker",
+  "worker_operation": "ts-facts-",
+  "reference": "ffmpeg-transport-views-native",
+  "contract": [
+    "Read the selected TS188 stream through the transport and PES fault policies, malformed-input completion or the control-only completion path, and compare their packet consequences and terminal outcomes with parser-disabled FFmpeg. Both sides select the PID's packets only while the PID belongs to the selected program. Without a selected PMT, the candidate's outcome is the malformed-input completion's zero-packet confirmation.",
+    "For each emitted packet, fold source header bytes at its physical carrier position, timing flags and applicable raw PTS, then PID, projected PTS and DTS, carrier position, corrupt flag and original payload bytes. Compare clean EOF, including genuinely empty input outcomes. Check confirmation counts and physical ends against the observed carriers and original entity length. Check discarded carriers against the original bytes, malformed wire field and typed source fault.",
+    "Header syntax is read directly from the source carrier on the reference side. FFmpeg supplies the packet and its projected fields.",
+    "Input geometry controls probe the original TS188 or M2TS192 entity and compare the resulting packet positions or refusal.",
+    "Opaque recovery replays the diagnosed AVC source on a new cursor, publishes the original bytes and clock, and proves physical end. Compare the fault type and location against the original diagnostic, require it to precede logical completion, and recover the total payload extent from original carrier ranges. The reference enables its codec parser for the same stream.",
+    "A library refusal ends the candidate's fold with one kind 8 record; a failed check of the worker's own ends the worker with an error, which no registry entry admits."
+  ],
+  "required_profiles": [
+    "forbidden-five",
+    "forbidden-zero",
+    "initial-pcr-discontinuity",
+    "marker-0",
+    "marker-2",
+    "marker-4",
+    "marker-all",
+    "marker-then-valid",
+    "pcr-and-stuffing",
+    "pcr-discontinuity-three",
+    "pcr-extension-300",
+    "pcr-extension-511",
+    "pcr-reserved-zero",
+    "scrambling-1",
+    "scrambling-2",
+    "scrambling-3",
+    "scrambling-and-forbidden",
+    "tei-and-marker",
+    "tei-and-scrambling",
+    "tei-incomplete-finite",
+    "tei-then-valid",
+    "tei",
+    "valid-control",
+    "wrong-time-prefix",
+    "opcr-without-pcr-invalid",
+    "pes-optional-header-overrun-then-valid",
+    "pes-start-prefix-invalid-then-valid",
+    "valid-pes-optional-header-overrun-then-valid",
+    "valid-pes-start-prefix-invalid-then-valid",
+    "valid-transport-adaptation-overrun-then-valid",
+    "valid-transport-afc-reserved-then-valid",
+    "valid-transport-sync-loss-then-valid",
+    "crc-control-then-valid-pes",
+    "inactive-pat-then-unrouted-pes",
+    "pes-on-declared-pmt-pid",
+    "physical-truncated-tail",
+    "pmt-control-truncated-section",
+    "tei-rejected-control",
+    "unanchored-pmt-control",
+    "unknown-pid-continuation-after-control",
+    "unknown-pid-pes-after-pat-control",
+    "pat-atomic-two-sections",
+    "pat-incomplete-version",
+    "pat-network-pid-not-track",
+    "pcr-extension-invalid",
+    "pcr-extension-preserved",
+    "pcr-timeline-discontinuity",
+    "pes-audio-zero-length-invalid",
+    "pes-finite-extra-payload",
+    "pes-finite-truncated-eof",
+    "pes-forbidden-time-flags",
+    "pes-header-every-byte",
+    "pes-multiple-ts",
+    "pes-optional-header-overrun",
+    "pes-start-prefix-invalid",
+    "pes-time-unknown",
+    "pes-timestamp-marker",
+    "pes-unbounded-definitive-eof",
+    "pes-unbounded-next-pusi",
+    "pmt-descriptor-overrun",
+    "pmt-multi-section-forbidden",
+    "pmt-opaque-language-descriptors",
+    "pmt-version-wrap-retypes-pid",
+    "psi-crc-invalid",
+    "psi-header-every-byte",
+    "psi-length-over-policy",
+    "psi-pending-not-current",
+    "psi-pointer-finishes-old-starts-new",
+    "psi-pointer-overrun",
+    "psi-stuffing-tail-invalid",
+    "psi-truncated-eof",
+    "psi-two-sections-one-payload",
+    "transport-adaptation-overrun",
+    "transport-afc-reserved",
+    "transport-null-pid",
+    "transport-partial-final-packet",
+    "transport-scrambled",
+    "transport-sync-loss",
+    "transport-tei",
+    "false188-7",
+    "opaque-PES-1-carrier-192-tail-3",
+    "original-valid-rebind-188",
+    "original-valid-rebind-192",
+    "seventh-sync-zero",
+    "opaque-transport-tei",
+    "opaque-transport-scrambled",
+    "opaque-transport-partial-final-packet",
+    "opaque-transport-sync-loss",
+    "opaque-pcr-extension-invalid",
+    "opaque-pes-timestamp-marker",
+    "opaque-pes-forbidden-time-flags",
+    "opaque-pes-finite-truncated-eof",
+    "opaque-pes-finite-extra-payload"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "The PES and access-unit contracts measure the underlying policies. This operation adds fact folds."
+    },
+    {
+      "bound": "heap",
+      "cause": "The PES and access-unit contracts measure the underlying policies. This operation adds fact folds."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "The PES and access-unit contracts measure the underlying policies. This operation adds fact folds."
+    }
+  ],
+  "open_refusals": [
+    {
+      "reason": "InputBootstrap admits a finite entity only on one sync grid",
+      "clause": "ITU-T H.222.0 (08/2023) §2.4.3.3 places sync_byte 0x47 at every packet start; the finite input binding checks every carrier",
+      "class": "unsupported",
+      "detail": "PES startup found missing sync bytes on the expected packet grid",
+      "cases": [
+        "seventh-sync-zero"
+      ]
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "compat::pes::TransportFaultRecovery recovers one fault per carrier; it declines a carrier with a second fault",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.5 (PCR fields and 0xFF adaptation stuffing_byte)",
+      "rule": "The adapter reports: rejected clock is not the sole checked source fault.",
+      "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
+      "reference_rule": "The transport comparison emits its recovery and completion records for this carrier.",
+      "compat": "none: the checked recovery policy needs an isolated fault or a complete finite PES to attribute each recovered byte to its source",
+      "detail": "rejected clock is not the sole checked source fault",
+      "cases": [
+        "pcr-and-stuffing"
+      ],
+      "states": "extracts complete finite AVC PES from TS188 carriers with one TEI or scrambling fault"
+    },
+    {
+      "policy": "compat::pes::TransportFaultRecovery recovers one fault per carrier; it declines a carrier with a second fault",
+      "undecided": "ITU-T H.222.0 (08/2023) §§2.4.3.3 and 2.4.3.7 (scrambling with PTS_DTS_flags 01)",
+      "rule": "The adapter reports: selected diagnostic additional header fault/context.",
+      "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
+      "reference_rule": "The transport comparison emits its recovery and completion records for this carrier.",
+      "compat": "none: the checked recovery policy needs an isolated fault or a complete finite PES to attribute each recovered byte to its source",
+      "detail": "selected diagnostic additional header fault/context",
+      "cases": [
+        "scrambling-and-forbidden"
+      ],
+      "states": "extracts complete finite AVC PES from TS188 carriers with one TEI or scrambling fault"
+    },
+    {
+      "policy": "compat::pes::TransportFaultRecovery recovers one fault per carrier; it declines a carrier with a second fault; PesFaultPolicy covers the PTS-only prefix 0010 alone",
+      "undecided": "ITU-T H.222.0 (08/2023) §§2.4.3.3 and 2.4.3.7 Table 2-21 (TEI with a zero marker bit; PTS prefix 0011 with PTS_DTS_flags 10)",
+      "rule": "The adapter reports: selected diagnostic additional timestamp fault/prefix.",
+      "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
+      "reference_rule": "The transport comparison emits its recovery and completion records for this carrier.",
+      "compat": "none: the checked recovery policy needs an isolated fault or a complete finite PES to attribute each recovered byte to its source",
+      "detail": "selected diagnostic additional timestamp fault/prefix",
+      "cases": [
+        "tei-and-marker",
+        "wrong-time-prefix"
+      ],
+      "states": "extracts complete finite AVC PES from TS188 carriers with one TEI or scrambling fault"
+    },
+    {
+      "policy": "compat::pes::TransportFaultRecovery recovers one fault per carrier; it declines a carrier with a second fault",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.3 (TEI and scrambling in one carrier)",
+      "rule": "The adapter reports: selected diagnostic additional transport fault/context.",
+      "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
+      "reference_rule": "The transport comparison emits its recovery and completion records for this carrier.",
+      "compat": "none: the checked recovery policy needs an isolated fault or a complete finite PES to attribute each recovered byte to its source",
+      "detail": "selected diagnostic additional transport fault/context",
+      "cases": [
+        "tei-and-scrambling"
+      ],
+      "states": "extracts complete finite AVC PES from TS188 carriers with one TEI or scrambling fault"
+    },
+    {
+      "policy": "compat::pes::TransportFaultRecovery recovers only a complete finite PES",
+      "undecided": "ITU-T H.222.0 (08/2023) §§2.4.3.3 and 2.4.3.7 (TEI and a finite PES that ends early)",
+      "rule": "The adapter reports: selected incomplete/unbounded finite PES unobserved.",
+      "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
+      "reference_rule": "The transport comparison emits its recovery and completion records for this carrier.",
+      "compat": "none: the checked recovery policy needs an isolated fault or a complete finite PES to attribute each recovered byte to its source",
+      "detail": "selected incomplete/unbounded finite PES unobserved",
+      "cases": [
+        "tei-incomplete-finite"
+      ],
+      "states": "extracts complete finite AVC PES"
+    },
+    {
+      "policy": "TransportTailConfirmation confirms a terminal transport fault only at the physical end",
+      "undecided": "ITU-T H.222.0 (08/2023) §§2.4.3.2 and 2.4.3.3 (packet geometry and sync_byte)",
+      "rule": "The adapter reports: source boundary confirmation required.",
+      "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
+      "reference_rule": "Returns the recovered packet and reaches the end without terminal fault confirmation.",
+      "compat": "none: a diagnostic inside the entity cannot prove a fault at its physical end",
+      "detail": "source boundary confirmation required",
+      "cases": [
+        "valid-transport-sync-loss-then-valid"
+      ],
+      "states": "a final partial carrier (TransportTailConfirmation)"
+    },
+    {
+      "policy": "MalformedInputCompletion confirms a zero-packet outcome only when every carrier is classified; these inputs hold payload no selected PMT routes",
+      "undecided": "ITU-T H.222.0 (08/2023) §§2.4.4.3 to 2.4.4.10 (PSI sections and program membership)",
+      "rule": "The adapter reports: malformed completion has unproved packet work.",
+      "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
+      "reference_rule": "Reports no packet and reaches the end without requiring source-completion evidence.",
+      "compat": "none: a zero packet count does not prove that the source work was fully classified",
+      "detail": "malformed completion has unproved packet work",
+      "cases": [
+        "inactive-pat-then-unrouted-pes",
+        "pes-on-declared-pmt-pid",
+        "physical-truncated-tail",
+        "pmt-control-truncated-section",
+        "tei-rejected-control",
+        "unanchored-pmt-control",
+        "unknown-pid-continuation-after-control",
+        "unknown-pid-pes-after-pat-control"
+      ],
+      "states": "MalformedInputCompletion reports AVC carriers"
+    },
+    {
+      "policy": "InputBootstrap refuses an entity on which both packet grids are plausible",
+      "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.2 (TS188) beside the four-byte M2TS prefix",
+      "rule": "The adapter reports: PES startup found a competing packet sync grid.",
+      "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
+      "reference_rule": "Reports an empty packet result without confirming a unique transport grid.",
+      "compat": "none: guessing between two plausible packet strides could bind payload to the wrong carrier positions",
+      "detail": "PES startup found a competing packet sync grid",
+      "cases": [
+        "false188-7"
+      ],
+      "states": "A finite input binding requires a unique packet grid"
+    }
+  ]
+}

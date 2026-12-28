@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "id": "carriage-trace",
+  "gate": "required",
+  "operation": "carriage-trace",
+  "candidate": "subtitle-views-worker",
+  "worker_operation": "carriage-",
+  "reference": "ffmpeg-subtitle-views-native",
+  "runner": "cargo xtask report",
+  "contract": [
+    "Compare FFmpeg format-open and terminal return codes, stream codec, time base and private data, then packet ordinal, position, PTS, DTS, duration, flags, payload and ordered side data. The candidate uses document snapshots or demuxed sample snapshots from the carriage session. For ISO BMFF, it adds the sample offset and sync flag and compares the tx3g description after the SampleEntry base fields. For Matroska, compare BlockGroup positions and key flags, use the reference demuxer without inferred clocks, and treat the two decoder names for UTF-8 plain text as the same codec. Compare exported type-1 BlockAdditional bytes before interpreting any WebVTT fields."
+  ],
+  "required_profiles": [
+    "mkv",
+    "mov",
+    "srt",
+    "vtt"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "the carriage snapshot is a comparison-only projection"
+    },
+    {
+      "bound": "heap",
+      "cause": "the carriage snapshot is a comparison-only projection"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "the carriage snapshot is a comparison-only projection"
+    }
+  ],
+  "open_deviations": [
+    {
+      "reading": "A zero-byte ASS Block is a packet",
+      "clause": "RFC 9559 section 10 frames each Block's data by the element size and sets no minimum frame size.",
+      "candidate": "Returns a key packet at offset 121 with zero bytes.",
+      "reference": "Ends after opening the ASS stream without returning the packet.",
+      "cases": [
+        "ass-empty-not-clear"
+      ]
+    },
+    {
+      "reading": "A negative Matroska Block time is kept",
+      "clause": "RFC 9559 section 11.2: the Block timestamp is signed, it SHOULD NOT be negative, and a frame with a negative timestamp MUST be decoded but not played.",
+      "candidate": "Reports PTS -715 ms and no DTS.",
+      "reference": "Reports no PTS and no DTS, with inferred timestamps disabled.",
+      "cases": [
+        "utf8-packet-negative-start"
+      ]
+    },
+    {
+      "reading": "S_TEXT/WEBVTT identifies WebVTT",
+      "clause": "Matroska codec mappings draft 21 sections 3.5.12 and 5.4.1 register S_TEXT/WEBVTT for WebVTT, with its global blocks in CodecPrivate.",
+      "candidate": "Reports codec 94226 (WebVTT) with the private bytes, packets and type-1 additions.",
+      "reference": "Reports an unknown codec (0) with the same private bytes, packets and type-1 additions.",
+      "cases": [
+        "mkv-vtt-no-addition",
+        "mkv-vtt-settings-id-comments",
+        "mkv-vtt-present-empty-fields",
+        "mkv-vtt-relative-inline-time",
+        "mkv-vtt-unknown-addition-opaque",
+        "mkv-vtt-truncated-addition"
+      ]
+    },
+    {
+      "reading": "The unsigned stts delta of 4294967295 ticks is kept",
+      "clause": "ISO/IEC 14496-12:2015 sections 8.6.1.2.2 and 8.6.1.2.3: sample_delta is an unsigned 32-bit count.",
+      "candidate": "Returns the coded duration 4294967295.",
+      "reference": "Returns a duration of one tick.",
+      "cases": [
+        "capsule-mov-text-overflow-clock"
+      ]
+    }
+  ]
+}

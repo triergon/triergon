@@ -1,4 +1,5 @@
 //! Alpha bitmaps and the blends libass combines them with.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use triergon_core::{Budget, BudgetVec, Error, Result};
 
@@ -9,14 +10,15 @@ use crate::limits::{Limits, MAX_BITMAP_BYTES};
 /// its NEON and SSE2 engines) lay bitmaps out.
 pub(crate) const ALIGNMENT: usize = 16;
 
-/// An 8-bit coverage bitmap placed at `position`. Rows are [`Bitmap::stride`]
-/// bytes apart. The bytes past the width are zero, and every operation keeps
-/// them so, as libass's C engine does.
+/// An 8-bit coverage bitmap placed at `position`, which may be changed freely;
+/// the size is fixed. Rows are [`Bitmap::stride`] bytes apart. The bytes past
+/// the width are zero, and every operation keeps them so, as libass's C engine
+/// does.
 #[derive(Debug)]
 pub struct Bitmap {
-    /// The first pixel's column and row (libass's `left` and `top`), whole
-    /// pixels, y down, relative to the origin the bitmap is placed against: the
-    /// glyph's position, or the run's for a composite.
+    /// The first pixel's column and row, whole pixels, y down, relative to
+    /// the origin the bitmap is placed against: the glyph's position, or the
+    /// run's for a composite.
     pub position: Vector,
     width: usize,
     height: usize,
@@ -29,11 +31,15 @@ impl Bitmap {
     ///
     /// # Errors
     ///
-    /// `Limit` when the bitmap would exceed
-    /// [`MAX_BITMAP_BYTES`](crate::MAX_BITMAP_BYTES), libass's bound; `Policy`
-    /// when it exceeds `limits.bitmap_bytes`; and the budget's errors.
+    /// `Limit` when the bitmap would exceed [`MAX_BITMAP_BYTES`], libass's
+    /// bound; `Policy` when it exceeds `limits.bitmap_bytes`; and the
+    /// budget's errors.
     pub fn new(budget: &Budget, width: usize, height: usize, limits: &Limits) -> Result<Self> {
         let stride = Self::stride_within(width, height, limits)?;
+        Self::with_stride(budget, width, height, stride)
+    }
+
+    fn with_stride(budget: &Budget, width: usize, height: usize, stride: usize) -> Result<Self> {
         let mut data = BudgetVec::new(budget);
         data.try_resize(stride * height, 0)?;
         Ok(Self {
@@ -71,11 +77,12 @@ impl Bitmap {
         height: usize,
         limits: &Limits,
     ) -> Result<Option<Self>> {
-        match Self::new(budget, width, height, limits) {
-            Ok(bitmap) => Ok(Some(bitmap)),
-            Err(Error::Limit { .. }) => Ok(None),
-            Err(error) => Err(error),
-        }
+        let stride = match Self::stride_within(width, height, limits) {
+            Ok(stride) => stride,
+            Err(Error::Limit { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Self::with_stride(budget, width, height, stride).map(Some)
     }
 
     /// The width in pixels.
@@ -83,7 +90,7 @@ impl Bitmap {
         self.width
     }
 
-    /// The height in pixels: the number of rows.
+    /// The nominal height in pixels, including when the width is zero.
     pub fn height(&self) -> usize {
         self.height
     }
@@ -98,18 +105,19 @@ impl Bitmap {
         self.data.as_slice()
     }
 
-    /// Row `y`, `width` bytes.
-    pub fn row(&self, y: usize) -> &[u8] {
-        &self.data.as_slice()[y * self.stride..][..self.width]
+    /// Row `y`, `width` bytes; `None` from the height on.
+    pub fn row(&self, y: usize) -> Option<&[u8]> {
+        // Within the height, `y * stride` is an offset into the data.
+        (y < self.height).then(|| &self.data.as_slice()[y * self.stride..][..self.width])
     }
 
-    /// The rows, each `width` bytes.
+    /// Stored rows in top-to-bottom order, each `width` bytes. A zero-width
+    /// bitmap has no stored rows, even when its height is positive.
     pub fn rows(&self) -> impl ExactSizeIterator<Item = &[u8]> + '_ {
         let width = self.width;
         self.data
             .as_slice()
             .chunks_exact(self.stride.max(1))
-            .take(self.height)
             .map(move |row| &row[..width])
     }
 
@@ -118,14 +126,12 @@ impl Bitmap {
         self.data.as_mut_slice()
     }
 
-    /// The rows, each `width` bytes, mutable.
-    pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut [u8]> + '_ {
+    /// Mutable stored rows, each `width` bytes. Empty when the width is zero.
+    pub fn rows_mut(&mut self) -> impl ExactSizeIterator<Item = &mut [u8]> + '_ {
         let width = self.width;
-        let height = self.height;
         self.data
             .as_mut_slice()
             .chunks_exact_mut(self.stride.max(1))
-            .take(height)
             .map(move |row| &mut row[..width])
     }
 
@@ -139,7 +145,7 @@ impl Bitmap {
     /// Adds `src` with its top-left corner at (`x`, `y`) of this bitmap,
     /// saturating at 255. The part outside this bitmap is ignored.
     pub fn add(&mut self, src: &Self, x: i32, y: i32) {
-        self.blend(src, x, y, |dst, src| {
+        self.blend::<false>(src, i64::from(x), i64::from(y), |dst, src| {
             for (d, &s) in dst.iter_mut().zip(src) {
                 *d = d.saturating_add(s);
             }
@@ -149,7 +155,7 @@ impl Bitmap {
     /// Multiplies by the inverse of `src` placed at (`x`, `y`):
     /// `d · (255 − s) + 255 >> 8`, the inverse vector clip.
     pub fn multiply_inverse(&mut self, src: &Self, x: i32, y: i32) {
-        self.blend(src, x, y, |dst, src| {
+        self.blend::<false>(src, i64::from(x), i64::from(y), |dst, src| {
             for (d, &s) in dst.iter_mut().zip(src) {
                 *d = ((u16::from(*d) * (255 - u16::from(s)) + 255) >> 8) as u8;
             }
@@ -159,17 +165,25 @@ impl Bitmap {
     /// Multiplies by `src` placed at (`x`, `y`): `d · s + 255 >> 8`, the vector
     /// clip.
     pub fn multiply(&mut self, src: &Self, x: i32, y: i32) {
-        self.blend(src, x, y, |dst, src| {
+        self.blend::<false>(src, i64::from(x), i64::from(y), |dst, src| {
             for (d, &s) in dst.iter_mut().zip(src) {
                 *d = ((u16::from(*d) * u16::from(s) + 255) >> 8) as u8;
             }
         });
     }
 
-    /// Applies `op` to the overlapping row spans of this bitmap and `src` at
-    /// (`x`, `y`).
-    fn blend(&mut self, src: &Self, x: i32, y: i32, op: impl Fn(&mut [u8], &[u8])) {
-        let Some((dst_x, src_x, width)) = overlap(x, src.width, self.width) else {
+    /// Runs `op` on each pair of rows where `src`, its top-left corner at
+    /// (`x`, `y`), overlaps this bitmap: over their widths, or with `PADDED`
+    /// over their whole strides.
+    fn blend<const PADDED: bool>(
+        &mut self,
+        src: &Self,
+        x: i64,
+        y: i64,
+        op: impl Fn(&mut [u8], &[u8]),
+    ) {
+        let width = |bitmap: &Self| if PADDED { bitmap.stride } else { bitmap.width };
+        let Some((dst_x, src_x, width)) = overlap(x, width(src), width(self)) else {
             return;
         };
         let Some((dst_y, src_y, height)) = overlap(y, src.height, self.height) else {
@@ -189,25 +203,13 @@ impl Bitmap {
     /// positions, changes; rows overlap over their whole strides, as libass
     /// computes it.
     pub fn subtract_fill(&mut self, glyph: &Self) {
-        let (sl, st) = (i64::from(self.position.x), i64::from(self.position.y));
-        let (gl, gt) = (i64::from(glyph.position.x), i64::from(glyph.position.y));
-        let (l, t) = (sl.max(gl), st.max(gt));
-        let r = (sl + self.stride as i64).min(gl + glyph.stride as i64);
-        let b = (st + self.height as i64).min(gt + glyph.height as i64);
-        if r <= l || b <= t {
-            return;
-        }
-        let width = (r - l) as usize;
-        let (ox, oy) = ((l - sl) as usize, (t - st) as usize);
-        let (gx, gy) = ((l - gl) as usize, (t - gt) as usize);
-        let stride = self.stride;
-        for row in 0..(b - t) as usize {
-            let o = &mut self.data.as_mut_slice()[(oy + row) * stride + ox..][..width];
-            let g = &glyph.data()[(gy + row) * glyph.stride + gx..][..width];
-            for (o, &g) in o.iter_mut().zip(g) {
+        let x = i64::from(glyph.position.x) - i64::from(self.position.x);
+        let y = i64::from(glyph.position.y) - i64::from(self.position.y);
+        self.blend::<true>(glyph, x, y, |border, fill| {
+            for (o, &g) in border.iter_mut().zip(fill) {
                 *o = if *o > g { *o - g / 2 } else { 0 };
             }
-        }
+        });
     }
 
     /// Moves the bitmap by the 26.6 `offset`, as libass moves shadows: its
@@ -236,7 +238,7 @@ impl Bitmap {
                 }
             }
         }
-        if shift_y != 0 && self.height > 1 {
+        if shift_y != 0 && self.height > 1 && self.width != 0 {
             let (width, stride) = (self.width, self.stride);
             let data = self.data.as_mut_slice();
             for y in (1..self.height).rev() {
@@ -252,16 +254,72 @@ impl Bitmap {
     }
 }
 
-/// The overlap of a span of `len` at `offset` with `0..extent`, as
-/// (start in the extent, start in the span, length).
-fn overlap(offset: i32, len: usize, extent: usize) -> Option<(usize, usize, usize)> {
-    let start = i64::from(offset).max(0);
-    let end = (i64::from(offset) + len as i64).min(extent as i64);
+/// Overlap starts in destination and source, followed by its length.
+fn overlap(offset: i64, len: usize, extent: usize) -> Option<(usize, usize, usize)> {
+    let start = offset.max(0);
+    let end = (offset + len as i64).min(extent as i64);
     (end > start).then(|| {
         (
             start as usize,
-            (start - i64::from(offset)) as usize,
+            (start - offset) as usize,
             (end - start) as usize,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use triergon_core::Budget;
+
+    use super::Bitmap;
+    use crate::{Limits, Vector};
+
+    fn row(budget: &Budget, values: &[u8]) -> Bitmap {
+        let mut bitmap = Bitmap::new(budget, values.len(), 1, &Limits::default()).unwrap();
+        bitmap
+            .rows_mut()
+            .for_each(|row| row.copy_from_slice(values));
+        bitmap
+    }
+
+    #[test]
+    fn blends_combine_the_overlap_only() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let src = row(&budget, &[100, 128, 128]);
+        let mut sum = row(&budget, &[200, 200, 200]);
+        sum.add(&src, 1, 0);
+        assert_eq!(sum.row(0).unwrap(), [200, 255, 255]);
+        let mut product = row(&budget, &[255, 255, 255]);
+        product.multiply(&src, 1, 0);
+        assert_eq!(product.row(0).unwrap(), [255, 100, 128]);
+        let mut inverse = row(&budget, &[255, 255, 255]);
+        inverse.multiply_inverse(&src, -1, 0);
+        assert_eq!(inverse.row(0).unwrap(), [127, 127, 255]);
+        assert_eq!(inverse.data()[3..], [0; 13]);
+    }
+
+    #[test]
+    fn a_row_past_the_height_is_none() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let bitmap = row(&budget, &[1, 2, 3]);
+        assert_eq!(bitmap.row(0), Some(&[1, 2, 3][..]));
+        assert_eq!([bitmap.row(1), bitmap.row(usize::MAX)], [None, None]);
+    }
+
+    #[test]
+    fn the_fill_is_taken_out_where_the_border_exceeds_it() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut border = row(&budget, &[200, 100, 50]);
+        border.subtract_fill(&row(&budget, &[100, 150, 0]));
+        assert_eq!(border.row(0).unwrap(), [150, 0, 50]);
+    }
+
+    #[test]
+    fn a_shift_moves_whole_pixels_and_passes_on_the_fraction() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut bitmap = row(&budget, &[200, 0, 0]);
+        bitmap.shift_by(Vector::new(3 * 64 + 32, -64));
+        assert_eq!(bitmap.position, Vector::new(3, -1));
+        assert_eq!(bitmap.row(0).unwrap(), [100, 100, 0]);
+    }
 }

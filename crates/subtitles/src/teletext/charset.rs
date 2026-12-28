@@ -6,6 +6,10 @@
 //! code points common to teletext software (`U+E606`.., `U+E800`).
 
 /// A national option subset of the Latin G0 set (EN 300 706 table 36).
+///
+/// Table 36 draws the letters at 0x5C and 0x7E of Lettish/Lithuanian with the
+/// same mark, the cedilla of `ç`. The reference prints them as `ȩ`, with a
+/// cedilla, and `į`, with an ogonek.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NationalSubset {
     English,
@@ -89,23 +93,21 @@ impl CharacterSet {
         let with_g2 = |g0, g2| Self { g0, g2 };
         Some(match code {
             0 | 16 => latin(N::English),
-            1 | 9 | 17 => latin(N::German),
+            1 | 9 | 17 | 33 => latin(N::German),
             2 | 10 | 18 => latin(N::SwedishFinnishHungarian),
             3 | 11 | 19 => latin(N::Italian),
             4 | 12 | 20 => latin(N::French),
             5 | 21 => latin(N::PortugueseSpanish),
-            6 | 14 => latin(N::CzechSlovak),
+            6 | 14 | 38 => latin(N::CzechSlovak),
             8 => latin(N::Polish),
             22 | 54 => latin(N::Turkish),
             29 => latin(N::SerbianCroatianSlovenian),
             31 => latin(N::Rumanian),
             32 => with_g2(G0::Cyrillic1, G2::Cyrillic),
-            33 => with_g2(G0::Latin(N::German), G2::Cyrillic),
-            34 => with_g2(G0::Latin(N::Estonian), G2::Cyrillic),
-            35 => with_g2(G0::Latin(N::LettishLithuanian), G2::Cyrillic),
+            34 => latin(N::Estonian),
+            35 => latin(N::LettishLithuanian),
             36 => with_g2(G0::Cyrillic2, G2::Cyrillic),
             37 => with_g2(G0::Cyrillic3, G2::Cyrillic),
-            38 => with_g2(G0::Latin(N::CzechSlovak), G2::Cyrillic),
             55 => with_g2(G0::Greek, G2::Greek),
             64 => with_g2(G0::Latin(N::English), G2::Arabic),
             68 => with_g2(G0::Latin(N::French), G2::Arabic),
@@ -179,8 +181,8 @@ const NATIONAL_SUBSETS: [[char; 13]; 14] = [
     chars("#ůčťžýířéáěúš"),
     chars("#ńąƵŚŁćóężśłź"),
     chars("\u{e800}ğİŞÖÇÜĞışöçü"),
-    chars("#ËČĆŽÐŠëčćžðš"),
-    chars("#¤ŢÂŞǍÍıţâşǎî"),
+    chars("#ËČĆŽĐŠëčćžđš"),
+    chars("#¤ŢÂŞĂÎıţâşăî"),
     chars("#õŠÄÖŽÜÕšäöžü"),
     chars("#$ŠėȩŽčūšąųžį"),
     chars("#¤@[\\]^_`{¦}~"),
@@ -205,7 +207,7 @@ const CYRILLIC_2_G0: [char; 96] = chars(concat!(
 ));
 
 const CYRILLIC_3_G0: [char; 96] = chars(concat!(
-    " !\"#$%ï'()*+,-./0123456789:;<=>?",
+    " !\"#$%ї'()*+,-./0123456789:;<=>?",
     "ЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬІЗШЄЩЧЇ",
     "юабцдефгхийклмнопярстужвьізшєщч■",
 ));
@@ -229,7 +231,7 @@ const ARABIC_G0: [char; 96] = chars(concat!(
 ));
 
 const HEBREW_G0: [char; 96] = chars(concat!(
-    " !\"#$%&'()*+,-./0123456789:;<=>?",
+    " !\"£$%&'()*+,-./0123456789:;<=>?",
     "@ABCDEFGHIJKLMNOPQRSTUVWXYZ←½→↑#",
     "אבגדהוזחטיךכלםמןנסעףפץצקרשת₪‖¾÷■",
 ));
@@ -241,7 +243,7 @@ const LATIN_G2: [char; 96] = chars(concat!(
 ));
 
 const CYRILLIC_G2: [char; 96] = chars(concat!(
-    "\u{a0}¡¢£ ¥#§ ‘“«←↑→↓°±²³×µ¶·÷’”»¼½¾¿",
+    "\u{a0}¡¢£$¥ § ‘“«←↑→↓°±²³×µ¶·÷’”»¼½¾¿",
     " ˋˊˆ˜ˉ˘˙¨.˚ˏˍ˝˛ˇ—¹®©™♪₠‰ɑŁłß⅛⅜⅝⅞",
     "DEFGIJKLNQRSUVWZdefgijklnqrsuvwz",
 ));
@@ -321,7 +323,63 @@ mod tests {
         let english = CharacterSet::from_designation(16).expect("English");
         assert_eq!(english.g0_char(0x23), '£');
         assert_eq!(english.g0_char(0x7F), '■');
+        let lettish = CharacterSet::from_designation(35).expect("Lettish/Lithuanian");
+        assert_eq!(lettish.g0_char(0x5C), '\u{229}');
         assert_eq!(CharacterSet::from_designation(7), None);
+    }
+
+    /// EN 300 706 table 32: only the Cyrillic G0 sets of group 0100 come with
+    /// the Cyrillic G2 set.
+    #[test]
+    fn table_32_pairs_latin_sets_of_the_cyrillic_group_with_latin_g2() {
+        let g2 = |code| CharacterSet::from_designation(code).map(|set| set.g2);
+        for code in [33, 34, 35, 38] {
+            assert_eq!(g2(code), Some(G2::Latin), "designation {code}");
+        }
+        for code in [32, 36, 37] {
+            assert_eq!(g2(code), Some(G2::Cyrillic), "designation {code}");
+        }
+    }
+
+    /// EN 300 706 table 36: D with stroke, as at 7/2 of table 37, not eth.
+    #[test]
+    fn table_36_gives_serbian_croatian_slovenian_d_with_stroke() {
+        let set = CharacterSet::from_designation(29).expect("Serbian/Croatian/Slovenian");
+        assert_eq!(set.g0_char(0x5D), '\u{110}');
+        assert_eq!(set.g0_char(0x7D), '\u{111}');
+    }
+
+    /// EN 300 706 table 36: A with breve and I with circumflex.
+    #[test]
+    fn table_36_gives_the_rumanian_letters() {
+        let set = CharacterSet::from_designation(31).expect("Rumanian");
+        assert_eq!(set.g0_char(0x5D), '\u{102}');
+        assert_eq!(set.g0_char(0x5E), '\u{ce}');
+        assert_eq!(set.g0_char(0x7D), '\u{103}');
+        assert_eq!(set.g0_char(0x7E), '\u{ee}');
+    }
+
+    /// EN 300 706 table 40: 2/6 is the small letter of 5/F, Cyrillic yi.
+    #[test]
+    fn table_40_gives_ukrainian_yi_in_both_cases() {
+        let set = CharacterSet::from_designation(37).expect("Ukrainian");
+        assert_eq!(set.g0_char(0x26), '\u{457}');
+        assert_eq!(set.g0_char(0x5F), '\u{407}');
+    }
+
+    /// EN 300 706 table 41: 2/4 is the dollar sign, and 2/6 holds no character.
+    #[test]
+    fn table_41_gives_cyrillic_g2_the_dollar_sign_and_leaves_2_6_blank() {
+        let set = CharacterSet::from_designation(37).expect("Ukrainian");
+        assert_eq!(set.g2_char(0x24), '$');
+        assert_eq!(set.g2_char(0x26), ' ');
+    }
+
+    /// EN 300 706 table 46: 2/3 is the pound sign.
+    #[test]
+    fn table_46_gives_hebrew_the_pound_sign() {
+        let set = CharacterSet::from_designation(85).expect("Hebrew");
+        assert_eq!(set.g0_char(0x23), '£');
     }
 
     #[test]

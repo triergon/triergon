@@ -1,0 +1,833 @@
+//! Atomic typed packet-batch publication; source leaf storage is already bounded.
+use super::{
+    PacketFields,
+    block_group::{BlockGroupSource, GroupJob, GroupLocation},
+    lace::LaceJob,
+};
+use crate::configuration::{Configuration, StateChangeJob, StateCopyJob};
+use crate::step::{Required, check};
+use crate::zlib::restore::{COPY_CHUNK_BYTES, RestoreJob, RestorePlan};
+use crate::{
+    Error, Limits, Result, ebml,
+    packet::{Packet, PacketData},
+    seek::plan::BlockClock,
+    step::ParseStep,
+    storage::SharedBytes,
+    timing::BlockTiming,
+    track::Track,
+};
+use std::num::NonZeroU64;
+use std::{ops::Range, sync::atomic::AtomicBool};
+use triergon_core::{Budget, BudgetVec, Bytes, Time, WorkBudget};
+
+/// Shared Block/SimpleBlock syntax. A caller may supply just the actual prefix;
+/// the same failure is retained until full-body parsing by the scan controller.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BlockPrefix {
+    pub number: u64,
+    pub offset: i16,
+    pub flags: u8,
+    pub payload_start: usize,
+}
+pub(crate) fn block_prefix(bytes: &[u8]) -> Result<BlockPrefix> {
+    if let [track @ 0x80..=0xff, high, low, flags, ..] = bytes {
+        return Ok(BlockPrefix {
+            number: u64::from(*track & 0x7f),
+            offset: i16::from_be_bytes([*high, *low]),
+            flags: *flags,
+            payload_start: 4,
+        });
+    }
+    let (number, width, _) = ebml::vint(bytes, false)?;
+    let header = bytes.get(width..width + 3).ok_or(Error::Truncated)?;
+    Ok(BlockPrefix {
+        number,
+        offset: i16::from_be_bytes([header[0], header[1]]),
+        flags: header[2],
+        payload_start: width + 3,
+    })
+}
+pub(crate) fn block_track(
+    configuration: &Configuration,
+    at: usize,
+    number: u64,
+) -> Result<Option<&Track>> {
+    let Some(track) = configuration.tracks().get(at) else {
+        return Err(Error::Invalid("unregistered block track"));
+    };
+    Ok((track.number == number).then_some(track))
+}
+
+/// Format-private eligibility; source restoration stays in the packet module.
+pub(crate) fn scan_track_is_plain(track: &Track) -> bool {
+    track.packet_decoder.is_none() && track.packet_prefix.is_empty()
+}
+
+/// Source parameters only; all timestamp/duration validation is in the
+/// PacketFields constructor, including its nullable rounded PTS view.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrameParameters {
+    pub cluster_ticks: u64,
+    pub offset: i16,
+    pub scale: NonZeroU64,
+    pub duration_ticks: Option<u64>,
+    pub frame: u16,
+    pub frames: u16,
+}
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScanPacketFields {
+    pub track: usize,
+    pub pts_ns: Option<i64>,
+    pub keyframe: bool,
+}
+impl FrameParameters {
+    fn timing(self, track: &Track) -> BlockTiming {
+        BlockTiming {
+            timestamp_ticks: i128::from(self.cluster_ticks) + i128::from(self.offset),
+            scale_ns: self.scale,
+            codec_delay_ns: track.codec_delay_ns,
+            default_duration_ns: track.default_duration_ns,
+            duration_ticks: self.duration_ticks,
+            frame: self.frame,
+            frames: self.frames,
+        }
+    }
+    fn fields(
+        self,
+        index: usize,
+        track: &Track,
+        keyframe: bool,
+        discard: i64,
+    ) -> Result<PacketFields> {
+        PacketFields::new(index, self.timing(track), keyframe, discard)
+    }
+    // Keep the timing projection outside the scan prefix dispatcher.
+    #[inline(never)]
+    pub(crate) fn scan_fields(
+        self,
+        index: usize,
+        track: &Track,
+        keyframe: bool,
+    ) -> Result<ScanPacketFields> {
+        if self.frames == 1 && self.frame == 0 && self.duration_ticks.is_none() {
+            // A single frame starts at the integral block timestamp. Its
+            // optional u64 default duration is already representable in ns.
+            let timing = self.timing(track);
+            let pts_ns = timing
+                .integral_frame_pts(timing.source_base_ns()?)?
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| Error::Overflow)?;
+            return Ok(ScanPacketFields {
+                track: index,
+                pts_ns,
+                keyframe,
+            });
+        }
+        let fields = self.fields(index, track, keyframe, 0)?;
+        Ok(ScanPacketFields {
+            track: fields.track,
+            pts_ns: fields.pts_ns,
+            keyframe: fields.keyframe,
+        })
+    }
+}
+
+mod simple;
+pub(crate) use simple::{SimplePacketJob, SimpleProgress};
+
+fn validate_batch_input(
+    source: &SharedBytes,
+    configuration: &Configuration,
+    limits: Limits,
+    pool: &Budget,
+) -> Result<()> {
+    if !source.belongs_to(pool) || !configuration.belongs_to(pool) {
+        return Err(Error::ForeignPool);
+    }
+    crate::step::check_byte_limit(source.len(), limits.block_bytes)
+}
+fn validate_track_lacing(flags: u8, track: &Track) -> Result<()> {
+    if (flags >> 1) & 3 != 0 && !track.lacing {
+        return Err(Error::Invalid("lacing forbidden by track"));
+    }
+    Ok(())
+}
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RecoveryCutoff {
+    pub(crate) lower_ns: i64,
+    /// Selects audio by whole Block: a cutoff on this clock.
+    pub(crate) blocks: Option<(&'static BlockClock, i64)>,
+}
+
+fn keep_recovery_packet(kind: u64, packet: &Packet, cutoff: RecoveryCutoff) -> Result<bool> {
+    let lower = cutoff.lower_ns;
+    if kind == Track::AUDIO
+        && let Some((clock, cutoff_ticks)) = cutoff.blocks
+    {
+        return (clock.keeps_block)(packet.timing, cutoff_ticks);
+    }
+    let Some(pts) = packet.pts_ns else {
+        return Ok(true);
+    };
+    if kind != Track::AUDIO {
+        return Ok(kind == Track::SUBTITLE || pts >= lower);
+    }
+    let mut timing = packet.timing;
+    // A zero BlockDuration says nothing; DefaultDuration does.
+    let zero_block_duration = timing.duration_ticks == Some(0);
+    if zero_block_duration {
+        timing.duration_ticks = None;
+    }
+    let Some(duration) = timing
+        .duration_ticks
+        .or(timing.default_duration_ns)
+        .filter(|&value| value != 0)
+    else {
+        // The Block timestamp locates only the first frame in a lace
+        // (RFC 9559 §10.3.5). Keep untimed laces and their anchor together.
+        return Ok(pts >= lower || timing.frames > 1);
+    };
+    if packet.discard_padding_ns < 0 && timing.frames > 1 {
+        // Leading DiscardPadding covers the whole Block (RFC 9559 §5.1.3.5.7).
+        // Keep the earlier frames of an overlapping lace so the decoder has
+        // their sample counts when applying the trim.
+        let start = timing.source_base_ns()?;
+        let multiplier = if timing.duration_ticks.is_some() {
+            timing.scale_ns.get()
+        } else {
+            u64::from(timing.frames)
+        };
+        let end = i128::from(duration)
+            .checked_mul(i128::from(multiplier))
+            .and_then(|duration| start.checked_add(duration))
+            .ok_or(Error::Overflow)?;
+        return Ok(end > i128::from(lower));
+    }
+    if zero_block_duration {
+        return recovery_overlaps(timing, lower);
+    }
+    let duration = packet
+        .duration_ns
+        .required("missing timed audio duration")?;
+    let rounded_delta = i128::from(pts) + i128::from(duration) - i128::from(lower);
+    // Rounding the start and duration can move their sum by up to 1 ns.
+    if !(0..=1).contains(&rounded_delta) {
+        return Ok(rounded_delta > 0);
+    }
+    recovery_overlaps(timing, lower)
+}
+
+fn recovery_overlaps(timing: BlockTiming, lower: i64) -> Result<bool> {
+    let source = timing.source()?;
+    let pts = source.pts.required("missing timed audio start")?;
+    let duration = source.duration.required("missing timed audio duration")?;
+    let end = Time::new(pts.numerator(), u128::from(pts.denominator()))?.checked_add(Time::new(
+        duration.numerator(),
+        u128::from(duration.denominator()),
+    )?)?;
+    Ok(end > Time::new(i128::from(lower), 1)?)
+}
+
+/// A packet with the track configuration it was read under and the side data of
+/// its BlockGroup.
+#[derive(Clone, Debug)]
+pub struct TypedPacket {
+    /// The frame, its timing and payload.
+    pub packet: Packet,
+    /// The configuration in effect for this packet, CodecState changes included.
+    pub configuration: Configuration,
+    /// Shared BlockGroup wire facts; all laces share one complete source owner.
+    pub group: Option<BlockGroupSource>,
+}
+impl TypedPacket {
+    /// The exact presentation time from [`BlockTiming::source`] as a [`Time`] in
+    /// seconds; `None` when the frame has no derivable PTS. Fails as that does.
+    pub fn source_pts(&self) -> Result<Option<Time>> {
+        self.packet
+            .timing
+            .source()?
+            .pts
+            .map(|value| {
+                Time::new(
+                    value.numerator(),
+                    u128::from(value.denominator()) * 1_000_000_000,
+                )
+            })
+            .transpose()
+    }
+}
+/// Where the block's own steps stand: its header, its track, its lace and then each
+/// frame, before the packets are handed out.
+#[derive(Clone, Copy, Debug)]
+enum Phase {
+    Header,
+    Track,
+    StartLace,
+    Lace,
+    Reserve,
+    StartFrame,
+    Store,
+    Publish,
+    Ready,
+    Done,
+    CompleteFrames,
+}
+/// The ordinary one-frame batch needs no pointer-vector allocation. Laced
+/// batches keep a precharged arena and validate every frame first.
+#[derive(Debug)]
+enum Staged {
+    Single(Option<Packet>),
+    Laced(BudgetVec<Option<Packet>>),
+}
+impl Staged {
+    fn len(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Laced(packets) => packets.len(),
+        }
+    }
+    /// Keep the restored bytes on a capacity rejection so the frame can be retried.
+    #[inline(always)]
+    fn push(
+        &mut self,
+        packet: Packet,
+    ) -> std::result::Result<(), triergon_core::Refused<SharedBytes>> {
+        match self {
+            Self::Single(slot) => {
+                *slot = Some(packet);
+                Ok(())
+            }
+            Self::Laced(packets) => {
+                packets
+                    .try_push(Some(packet))
+                    .map_err(|rejected| triergon_core::Refused {
+                        value: rejected
+                            .value
+                            .map_or_else(SharedBytes::default, |packet| packet.data.storage),
+                        error: rejected.error,
+                    })
+            }
+        }
+    }
+
+    fn peek(&self, index: usize) -> Result<&Packet> {
+        let slots = match self {
+            Self::Single(slot) => std::slice::from_ref(slot),
+            Self::Laced(packets) => packets.as_slice(),
+        };
+        slots
+            .get(index)
+            .and_then(Option::as_ref)
+            .required("missing staged packet")
+    }
+
+    fn take(&mut self, index: usize) -> Result<Packet> {
+        let slots = match self {
+            Self::Single(slot) => std::slice::from_mut(slot),
+            Self::Laced(packets) => packets.as_mut_slice(),
+        };
+        slots
+            .get_mut(index)
+            .and_then(Option::take)
+            .required("missing staged packet")
+    }
+}
+/// A job that must finish before the block's own steps continue: the BlockGroup's
+/// children before the Block header, and a CodecState's copy and the configuration
+/// it changes before the packets are handed
+/// out. It is one inline workspace, with no allocation of its own.
+// An explicit tag byte: with the tag in a niche of the group job the frame loop ran
+// up to 0.12% more instructions.
+#[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "variant sizes vary by target and one inline workspace preserves the packet budget"
+)]
+#[repr(u8)]
+enum SideJob {
+    /// No side job: the block's own steps run.
+    Idle,
+    Group(GroupJob),
+    Restore(RestoreJob) = 2,
+    StateCopy(StateCopyJob) = 3,
+    StateChange(StateChangeJob) = 4,
+}
+#[derive(Debug)]
+pub(crate) struct PacketBatchJob {
+    source: SharedBytes,
+    // The block's last packet takes it, so a block of one frame counts no reference.
+    configuration: Option<Configuration>,
+    limits: Limits,
+    phase: Phase,
+    side: SideJob,
+    // `None` for a block of one frame; `frames` is set once the lace is read.
+    lace: Option<LaceJob>,
+    frames: usize,
+    group: Option<BlockGroupSource>,
+    configuration_change: Option<Configuration>,
+    duration: Option<u64>,
+    reference: bool,
+    discard: i64,
+    cluster_ticks: u64,
+    scale: NonZeroU64,
+    number: u64,
+    payload: Range<usize>,
+    offset: i16,
+    flags: u8,
+    track: usize,
+    staged: Staged,
+    publish: usize,
+    ready: SharedBytes,
+    decoded_capacity: usize,
+    failed: bool,
+}
+impl PacketBatchJob {
+    /// A batch over one SimpleBlock (`simple`) or BlockGroup payload; `location` is
+    /// where a BlockGroup lies in its source, when its side data is to say so.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one block's bytes, kind, place, clock, configuration and bounds"
+    )]
+    #[inline(always)]
+    pub(crate) fn new(
+        source: SharedBytes,
+        simple: bool,
+        location: Option<GroupLocation>,
+        cluster_ticks: u64,
+        scale: NonZeroU64,
+        configuration: Configuration,
+        limits: Limits,
+        pool: &Budget,
+    ) -> Result<Self> {
+        validate_batch_input(&source, &configuration, limits, pool)?;
+        let side = if simple {
+            SideJob::Idle
+        } else {
+            SideJob::Group(GroupJob::new(source.clone(), location, limits, pool)?)
+        };
+        Ok(Self {
+            source,
+            configuration: Some(configuration),
+            limits,
+            phase: Phase::Header,
+            side,
+            lace: None,
+            frames: 0,
+            group: None,
+            configuration_change: None,
+            duration: None,
+            reference: false,
+            discard: 0,
+            cluster_ticks,
+            scale,
+            number: 0,
+            payload: 0..0,
+            offset: 0,
+            flags: 0,
+            track: 0,
+            staged: Staged::Single(None),
+            publish: 0,
+            ready: SharedBytes::default(),
+            decoded_capacity: 0,
+            failed: false,
+        })
+    }
+    #[inline(always)]
+    pub(crate) fn take_configuration_change(&mut self) -> Option<Configuration> {
+        self.configuration_change.take()
+    }
+    #[inline(always)]
+    fn live_configuration(&self) -> Result<&Configuration> {
+        self.configuration
+            .as_ref()
+            .required("missing packet configuration")
+    }
+    fn frame_range(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Range<usize>>> {
+        match &mut self.lace {
+            None => Ok(Some(self.payload.clone())),
+            Some(lace) => lace.frame_range(work, cancel),
+        }
+    }
+    pub(crate) fn step(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<TypedPacket>> {
+        match self.step_ready(None, work, cancel)? {
+            ParseStep::Event(()) => Ok(ParseStep::Event(self.take_ready()?)),
+            other => crate::step::pending(other),
+        }
+    }
+    /// The validated packet stays in Staged; return progress without moving a
+    /// TypedPacket through the batch parser's Result/ParseStep return slot.
+    pub(crate) fn step_ready(
+        &mut self,
+        prefix: Option<RecoveryCutoff>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<()>> {
+        crate::step::finish_job_step!(self, ParseStep, self.advance(prefix, work, cancel))
+    }
+    fn advance(
+        &mut self,
+        prefix: Option<RecoveryCutoff>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<()>> {
+        'side: loop {
+            if !matches!(self.side, SideJob::Idle) {
+                check(cancel)?;
+                match &mut self.side {
+                    SideJob::Idle => {}
+                    SideJob::Group(job) => match job.step(work, cancel)? {
+                        ParseStep::Event(group) => {
+                            self.duration = group.duration_ticks();
+                            self.reference = !group.references().is_empty();
+                            self.discard = group.discard_padding_ns().unwrap_or(0);
+                            self.group = Some(group);
+                            self.side = SideJob::Idle;
+                        }
+                        other => return crate::step::pending(other),
+                    },
+                    SideJob::Restore(job) => match job.step(work, cancel)? {
+                        ParseStep::Event(bytes) => {
+                            self.ready = bytes;
+                            self.side = SideJob::Idle;
+                            self.phase = Phase::Store;
+                        }
+                        other => return crate::step::pending(other),
+                    },
+                    SideJob::StateCopy(job) => match job.step(work, cancel)? {
+                        ParseStep::Event(state) => {
+                            self.side = SideJob::StateChange(StateChangeJob::new(
+                                self.live_configuration()?.clone(),
+                                self.track,
+                                Some(state),
+                                self.live_configuration()?.budget(),
+                            )?);
+                        }
+                        other => return crate::step::pending(other),
+                    },
+                    SideJob::StateChange(job) => match job.step(work, cancel)? {
+                        ParseStep::Event(configuration) => {
+                            self.configuration = Some(configuration.clone());
+                            self.configuration_change = Some(configuration);
+                            self.side = SideJob::Idle;
+                            // All laces, checksums and configuration allocations
+                            // succeeded before this transaction handoff.
+                            return Ok(ParseStep::Yield);
+                        }
+                        other => return crate::step::pending(other),
+                    },
+                }
+                continue;
+            }
+            // The block's own steps: the frame loop dispatches on `phase` alone and
+            // leaves only when a step starts a side job.
+            loop {
+                check(cancel)?;
+                match self.phase {
+                    Phase::Header => {
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        let block = match &self.group {
+                            Some(group) => group.block(),
+                            None => 0..self.source.len(),
+                        };
+                        let b = &self.source[block.clone()];
+                        let prefix = block_prefix(b)?;
+                        self.number = prefix.number;
+                        self.offset = prefix.offset;
+                        self.flags = prefix.flags;
+                        self.payload = block
+                            .start
+                            .checked_add(prefix.payload_start)
+                            .ok_or(Error::Overflow)?
+                            ..block.end;
+                        self.phase = Phase::Track;
+                    }
+                    Phase::Track => {
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        let configuration = self.live_configuration()?;
+                        let Some(track) = block_track(configuration, self.track, self.number)?
+                        else {
+                            self.track += 1;
+                            continue;
+                        };
+                        validate_track_lacing(self.flags, track)?;
+                        if let Some(group) = &self.group {
+                            let maximum = group.max_addition_id();
+                            if maximum != 0 {
+                                configuration.validate_additions(track, group, maximum)?;
+                            }
+                        }
+                        self.phase = Phase::StartLace;
+                    }
+                    Phase::StartLace => {
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        let mode = (self.flags >> 1) & 3;
+                        if mode == 0 {
+                            self.frames = 1;
+                            self.phase = Phase::Reserve;
+                        } else {
+                            self.lace = Some(LaceJob::new(
+                                self.source.clone(),
+                                self.payload.clone(),
+                                mode,
+                            )?);
+                            self.phase = Phase::Lace;
+                        }
+                    }
+                    Phase::Lace => {
+                        let lace = self.lace.as_mut().required("missing lace")?;
+                        match lace.step_descriptors(work, cancel)? {
+                            ParseStep::Event(frames) => {
+                                self.frames = frames;
+                                self.phase = Phase::Reserve;
+                            }
+                            other => return crate::step::pending(other),
+                        }
+                    }
+                    Phase::Reserve => {
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        let frames = self.frames;
+                        if frames != 1 {
+                            let mut staged = BudgetVec::new(self.live_configuration()?.budget());
+                            staged.try_reserve_exact(frames)?;
+                            self.staged = Staged::Laced(staged);
+                        }
+                        self.phase = Phase::StartFrame;
+                    }
+                    Phase::StartFrame => {
+                        let frames = self.frames;
+                        let Some(range) = self.frame_range(work, cancel)? else {
+                            return Ok(ParseStep::Yield);
+                        };
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        let track = self.live_configuration()?.track(self.track)?;
+                        let laced = frames != 1;
+                        let plain = scan_track_is_plain(track);
+                        if !laced && plain {
+                            // A plain frame can retain its immutable source span.
+                            self.ready = std::mem::take(&mut self.source).into_slice(range)?;
+                            self.phase = Phase::Store;
+                            continue;
+                        }
+                        let limit = if laced {
+                            crate::step::byte_allowance(
+                                self.limits.block_bytes,
+                                self.decoded_capacity,
+                            )?
+                        } else {
+                            self.limits.block_bytes
+                        };
+                        let size = range.len();
+                        if plain
+                            && size <= limit.min(COPY_CHUNK_BYTES)
+                            && work.remaining() >= size as u64 + 3
+                            && let Some(input) = self.source.get(range.clone())
+                        {
+                            check(cancel)?;
+                            if let Ok(bytes) =
+                                Bytes::copy_from_slice(self.live_configuration()?.budget(), input)
+                            {
+                                // Charge transform admission, reserve, bytes and freeze.
+                                // Each lace still owns exactly its restored payload.
+                                work.take(size as u64 + 3);
+                                self.ready = SharedBytes::from_core(bytes);
+                                self.phase = Phase::Store;
+                                continue;
+                            }
+                        }
+                        let plan = if let Some(decoder) = &track.packet_decoder {
+                            RestorePlan::from_decoder(decoder)
+                                .borrow_single_stored(!laced && decoder.is_zlib_only())
+                        } else {
+                            RestorePlan::header(track.packet_prefix.clone())
+                        };
+                        self.side = SideJob::Restore(RestoreJob::new(
+                            self.source.slice(range)?,
+                            plan,
+                            self.limits,
+                            limit,
+                            self.live_configuration()?.budget(),
+                        )?);
+                        continue 'side;
+                    }
+                    Phase::Store => {
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        self.store_frame()?;
+                    }
+                    Phase::CompleteFrames => {
+                        self.source = SharedBytes::default();
+                        self.lace = None;
+                        if let Some(group) = self
+                            .group
+                            .as_ref()
+                            .filter(|group| group.codec_state().is_some())
+                        {
+                            self.side = SideJob::StateCopy(StateCopyJob::new(
+                                group,
+                                self.limits.block_bytes,
+                                self.live_configuration()?.budget(),
+                            )?);
+                            self.phase = Phase::Publish;
+                            continue 'side;
+                        }
+                        self.phase = Phase::Publish;
+                    }
+                    Phase::Publish => {
+                        if self.publish == self.staged.len() {
+                            self.phase = Phase::Done;
+                            continue;
+                        }
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        if let Some(cutoff) = prefix {
+                            let packet = self.staged.peek(self.publish)?;
+                            let kind = self.live_configuration()?.track(packet.track)?.kind;
+                            // Consumer recovery selection at the real replay input
+                            // boundary. Every subtitle packet in this prefix is kept,
+                            // including known ends before the cutoff. This is not a visibility test:
+                            // None and every source timestamp/duration stay intact.
+                            let keep = keep_recovery_packet(kind, packet, cutoff)?;
+                            if !keep {
+                                drop(self.staged.take(self.publish)?);
+                                self.publish += 1;
+                                continue;
+                            }
+                        }
+                        self.phase = Phase::Ready;
+                        return Ok(ParseStep::Event(()));
+                    }
+                    Phase::Ready => return Ok(ParseStep::Event(())),
+                    Phase::Done => return Ok(ParseStep::Finished),
+                }
+            }
+        }
+    }
+    #[inline]
+    fn store_frame(&mut self) -> Result<()> {
+        let frames = self.frames;
+        let track = self.live_configuration()?.track(self.track)?;
+        let capacity = if frames != 1 {
+            self.decoded_capacity
+                .checked_add(self.ready.retained_capacity())
+                .ok_or(Error::Overflow)?
+        } else {
+            0
+        };
+        crate::step::check_byte_limit(capacity, self.limits.block_bytes)?;
+        let fields = FrameParameters {
+            cluster_ticks: self.cluster_ticks,
+            offset: self.offset,
+            scale: self.scale,
+            duration_ticks: self.duration,
+            frame: self.lace.as_ref().map_or(0, LaceJob::frame) as u16,
+            frames: frames as u16,
+        }
+        .fields(
+            self.track,
+            track,
+            // Only a SimpleBlock carries the flag; a Block refers to others or not.
+            if self.group.is_none() {
+                self.flags & 0x80 != 0
+            } else {
+                !self.reference
+            },
+            self.discard,
+        )?;
+        let storage = std::mem::take(&mut self.ready);
+        let range = 0..storage.len();
+        let packet = fields.finish(PacketData { storage, range });
+        if let Err(rejected) = self.staged.push(packet) {
+            self.ready = rejected.value;
+            return Err(rejected.error);
+        }
+        self.decoded_capacity = capacity;
+        self.phase = if self.lace.as_mut().is_some_and(LaceJob::advance_frame) {
+            Phase::StartFrame
+        } else {
+            Phase::CompleteFrames
+        };
+        Ok(())
+    }
+
+    /// Move the published packet and its configuration out of the batch.
+    #[inline(always)]
+    pub(crate) fn take_ready(&mut self) -> Result<TypedPacket> {
+        if self.failed {
+            return Err(Error::Closed);
+        }
+        let packet = self.publish_ready();
+        self.failed = packet.is_err();
+        packet
+    }
+    #[inline(always)]
+    fn publish_ready(&mut self) -> Result<TypedPacket> {
+        if !matches!(self.phase, Phase::Ready) {
+            return Err(Error::Internal("packet is not ready"));
+        }
+        let packet = self.staged.take(self.publish)?;
+        self.publish += 1;
+        let (configuration, group) = if self.publish == self.staged.len() {
+            (self.configuration.take(), self.group.take())
+        } else {
+            (self.configuration.clone(), self.group.clone())
+        };
+        self.phase = Phase::Publish;
+        Ok(TypedPacket {
+            packet,
+            configuration: configuration.required("missing packet configuration")?,
+            group,
+        })
+    }
+}
+
+// Preserve the charge traversal order during a suspended frame restore.
+crate::storage::usage::storage!(PacketBatchJob, |s| [
+    s.source,
+    s.configuration,
+    s.staged,
+    match &s.side {
+        SideJob::Restore(job) => Some(job),
+        _ => None,
+    },
+    matches!(s.phase, Phase::Store).then_some(&s.ready),
+    s.side,
+    s.lace,
+    s.group,
+    s.configuration_change
+]);
+
+crate::storage::usage::storage_union!(Staged {
+    Self::Single(packet) => [crate::storage::usage::Packets(std::slice::from_ref(packet))],
+    Self::Laced(packets) => [packets, crate::storage::usage::Packets(packets.as_slice())],
+});
+
+crate::storage::usage::storage_union!(SideJob {
+    Self::Idle | Self::Restore(_) => [],
+    Self::Group(job) => [job],
+    Self::StateCopy(job) => [job],
+    Self::StateChange(job) => [job],
+});
+
+#[cfg(test)]
+mod tests;

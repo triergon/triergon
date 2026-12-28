@@ -1,9 +1,9 @@
 //! DVB subtitle PES envelopes (EN 300 743, §§6.2 and 7.2).
-use super::{Piece, pes_storage::Storage};
-use crate::Pes;
+use super::{Piece, SpanCursor, pes_storage::Output};
+use crate::pes::{Pes, stream_id};
 use crate::reader::{DvbSubtitleTailPolicy, DvbSubtitleUnit};
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{BudgetVec, Bytes, Error, Result, WorkBudget};
+use triergon_core::{BudgetVec, Error, Result, WorkBudget};
 
 const WRAPPER: [u8; 2] = [0x20, 0x00];
 const SEGMENT_SYNC: u8 = 0x0f;
@@ -12,6 +12,17 @@ const END_MARKER: u8 = 0xff;
 pub(super) struct Reader {
     policy: DvbSubtitleTailPolicy,
     pending: Option<Envelope>,
+}
+
+/// The outcome of one [`Reader::step`].
+pub(super) enum Scan {
+    /// `work` is spent.
+    Yield,
+    /// The PES carries no segment before its end marker; `pes_end` is its elementary end.
+    Empty {
+        pes_end: u64,
+    },
+    Unit(DvbSubtitleUnit),
 }
 
 impl Reader {
@@ -27,45 +38,62 @@ impl Reader {
         pieces: &BudgetVec<Piece>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Option<DvbSubtitleUnit>> {
-        let piece = pieces.as_slice().last().expect("pending DVB subtitle PES");
+    ) -> Result<Scan> {
+        let piece = pieces
+            .as_slice()
+            .last()
+            .ok_or(Error::Internal("pending DVB subtitle PES"))?;
         let pes = piece.source.pes();
-        if self.pending.is_none() {
+        let envelope = if let Some(envelope) = &mut self.pending {
+            envelope
+        } else {
             if !work.try_charge(1) {
-                return Ok(None);
+                return Ok(Scan::Yield);
             }
-            if pes.header.stream_id != 0xbd
+            if pes.header.stream_id != stream_id::PRIVATE_STREAM_1
                 || pes.header.declared_packet_length == 0
                 || !pes.header.data_alignment_indicator
                 || pes.header.pts_raw33.is_none()
             {
                 return Err(Error::Invalid("DVB subtitle PES header"));
             }
-            self.pending = Some(Envelope::new());
-        }
-        let envelope = self.pending.as_mut().expect("DVB subtitle envelope");
-        if !envelope.scan(pes, self.policy, work, cancel)? {
-            return Ok(None);
-        }
-        let Some(bytes) = envelope.materialize(pes, pieces, work, cancel)? else {
-            return Ok(None);
+            self.pending.insert(Envelope::new())
         };
-        let envelope = self.pending.take().expect("materialized subtitle envelope");
-        Ok(Some(DvbSubtitleUnit {
+        if !envelope.scan(pes, self.policy, work, cancel)? {
+            return Ok(Scan::Yield);
+        }
+        if envelope.segments == 0 {
+            self.pending = None;
+            return Ok(Scan::Empty {
+                pes_end: piece.range.end,
+            });
+        }
+        let Some(bytes) = envelope.output.step::<{ WRAPPER.len() }>(
+            pes,
+            pieces,
+            envelope.complete_end,
+            work,
+            cancel,
+        )?
+        else {
+            return Ok(Scan::Yield);
+        };
+        let unit = DvbSubtitleUnit {
             bytes,
             range: piece.range.start + WRAPPER.len() as u64
                 ..piece.range.start + envelope.complete_end as u64,
             pes_end: piece.range.end,
             segment_count: envelope.segments,
             truncated: envelope.truncated,
-        }))
+        };
+        self.pending = None;
+        Ok(Scan::Unit(unit))
     }
 }
 
 #[derive(Default)]
 struct Cursor {
-    span: usize,
-    offset: usize,
+    bytes: SpanCursor,
     position: usize,
 }
 
@@ -79,20 +107,21 @@ impl Cursor {
         if work.remaining() == 0 {
             return Ok(None);
         }
-        let span = pes.spans().get(self.span).ok_or(Error::Truncated)?.as_ref();
-        let available = span.len() - self.offset;
+        let span = pes
+            .spans()
+            .get(self.bytes.span)
+            .ok_or(Error::Truncated)?
+            .as_ref();
+        let available = span.len() - self.bytes.offset;
         if available == 0 {
-            return Err(Error::Invalid("empty DVB subtitle PES span"));
+            return Err(Error::Internal("empty DVB subtitle PES span"));
         }
-        let count = work.take(count.min(available).min(4096) as u64) as usize;
-        let start = self.offset;
-        self.offset += count;
-        self.position += count;
-        if self.offset == span.len() {
-            self.span += 1;
-            self.offset = 0;
-        }
-        Ok(Some(&span[start..start + count]))
+        let Some(part) = self.bytes.take(span, count.min(4096), work) else {
+            return Ok(None);
+        };
+        self.bytes.advance(part.len(), span.len());
+        self.position += part.len();
+        Ok(Some(part))
     }
 }
 
@@ -113,8 +142,7 @@ struct Envelope {
     segments: usize,
     complete_end: usize,
     truncated: bool,
-    storage: Option<Storage>,
-    buffer: Option<BudgetVec<u8>>,
+    output: Output,
 }
 
 impl Envelope {
@@ -127,8 +155,7 @@ impl Envelope {
             segments: 0,
             complete_end: WRAPPER.len(),
             truncated: false,
-            storage: None,
-            buffer: None,
+            output: Output::default(),
         }
     }
 
@@ -174,7 +201,7 @@ impl Envelope {
                         .checked_add(length)
                         .ok_or(Error::Overflow)?;
                     if end > pes.payload_len {
-                        if self.segments == 0 || policy == DvbSubtitleTailPolicy::RejectTruncated {
+                        if self.segments == 0 || policy == DvbSubtitleTailPolicy::Refuse {
                             return Err(Error::Truncated);
                         }
                         self.truncated = true;
@@ -189,9 +216,7 @@ impl Envelope {
                     };
                     match part[0] {
                         SEGMENT_SYNC => self.phase = Phase::Header,
-                        END_MARKER
-                            if self.segments != 0 && self.cursor.position == pes.payload_len =>
-                        {
+                        END_MARKER if self.cursor.position == pes.payload_len => {
                             self.phase = Phase::Done;
                         }
                         _ => return Err(Error::Invalid("DVB subtitle segment or end marker")),
@@ -211,73 +236,6 @@ impl Envelope {
                     }
                 }
                 Phase::Done => return Ok(true),
-            }
-        }
-    }
-
-    fn materialize(
-        &mut self,
-        pes: &Pes,
-        pieces: &BudgetVec<Piece>,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<Bytes>> {
-        let first = pes.spans().first().ok_or(Error::Truncated)?;
-        let contiguous = first.as_ref().len() >= self.complete_end;
-        let size = self.complete_end - WRAPPER.len();
-        let pool = pieces.budget();
-        if self.storage.is_none() {
-            self.storage = Some(Storage::new(pes, pieces, (!contiguous).then_some(size))?);
-            self.cursor = Cursor::default();
-        }
-        let storage = self.storage.as_mut().expect("DVB subtitle storage check");
-        if !storage.step(pes, work, cancel)? {
-            return Ok(None);
-        }
-        storage.check_limit(pool)?;
-        if contiguous {
-            if !work.try_charge(1) {
-                return Ok(None);
-            }
-            return Ok(Some(
-                first
-                    .payload_bytes()?
-                    .slice(WRAPPER.len()..self.complete_end)?,
-            ));
-        }
-        if self.buffer.is_none() {
-            if !work.try_charge(1) {
-                return Ok(None);
-            }
-            let mut bytes = BudgetVec::new(pool);
-            bytes.try_reserve_exact(size)?;
-            self.buffer = Some(bytes);
-        }
-        while self.cursor.position < self.complete_end {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let start = self.cursor.position;
-            let Some(part) = self.cursor.take(pes, self.complete_end - start, work)? else {
-                return Ok(None);
-            };
-            let skip = WRAPPER.len().saturating_sub(start).min(part.len());
-            self.buffer
-                .as_mut()
-                .expect("DVB subtitle buffer")
-                .try_extend_from_slice(&part[skip..])?;
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        if !work.try_charge(1) {
-            return Ok(None);
-        }
-        match self.buffer.take().expect("DVB subtitle buffer").freeze() {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) => {
-                self.buffer = Some(error.buffer);
-                Err(error.error)
             }
         }
     }

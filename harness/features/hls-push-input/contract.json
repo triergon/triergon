@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "id": "hls-push-input",
+  "runner": "cargo xtask report",
+  "gate": "required",
+  "operation": "hls-push-input",
+  "candidate": "playback-views-worker",
+  "worker_operation": "hls-views-",
+  "reference": "ffmpeg-playback-views-native",
+  "contract": [
+    "Push every HLS segment through the media reader in 1-, 188- and 4096-byte windows. Also push the AVC/AAC subset through the AVC/AAC segment reader at every window size. The reference caps its forward TS input reads at the same window size.",
+    "Fold video in decode order with its 90 kHz PTS and DTS, random access, raster and complete feed bytes from the borrowed spans. A missing time uses a zero presence and zero value word.",
+    "Fold AAC segment-reader clocks as exact presentation and decode rationals, anchor origin, 90 kHz tick and duration and complete ADTS bytes. For the media reader, fold the application presentation time and duration in nanoseconds and the complete audio bytes.",
+    "Fold the maximum video PTS and the final audio presentation (90 kHz for the segment reader, nanoseconds for the media reader) and clean end. Input loading is outside the operation. Refusal is a single kind 8 record."
+  ],
+  "required_profiles": [
+    "media-avc-aac-1",
+    "media-avc-aac-188",
+    "media-avc-aac-4096",
+    "media-avc-ac3-1",
+    "media-avc-ac3-188",
+    "media-avc-ac3-4096",
+    "media-avc-eac3-1",
+    "media-avc-eac3-188",
+    "media-avc-eac3-4096",
+    "media-hevc-aac-1",
+    "media-hevc-aac-188",
+    "media-hevc-aac-4096",
+    "media-hevc-ac3-1",
+    "media-hevc-ac3-188",
+    "media-hevc-ac3-4096",
+    "media-hevc-eac3-1",
+    "media-hevc-eac3-188",
+    "media-hevc-eac3-4096",
+    "segment-avc-aac-1",
+    "segment-avc-aac-188",
+    "segment-avc-aac-4096"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ]
+}

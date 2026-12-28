@@ -1,12 +1,11 @@
 //! The packets, track and limits every elementary reader shares.
-use crate::syntax::SeekBasis;
-use crate::syntax::TrackFacts;
+use crate::syntax::{SeekBasis, TrackFacts};
 use triergon_core::container::{
     CodecId, MediaKind, PacketInfo, RandomAccess, SeekReceipt, TrackId, TrackInfo, Trim,
 };
 use triergon_core::{Bytes, TimeBase};
 
-/// The one track of an elementary stream: index 0, as FFmpeg numbers it.
+/// The identifier of the single audio track.
 pub const TRACK: TrackId = TrackId(0);
 
 /// Resource limits of a reader. Every input-dependent allocation is charged to the
@@ -25,8 +24,6 @@ pub struct Limits {
     /// Bytes searched for a frame sync before the first frame, after a seek and
     /// between damaged frames.
     pub sync_scan_bytes: u64,
-    /// Largest input window requested.
-    pub input_window: usize,
     /// FLAC seek points kept from a SEEKTABLE; a longer table is ignored.
     pub seek_points: usize,
     /// Jumps a bisecting seek may make.
@@ -40,7 +37,6 @@ impl Default for Limits {
             frame_bytes: 4 << 20,
             retained_metadata_bytes: 4 << 20,
             sync_scan_bytes: 1 << 20,
-            input_window: 64 << 10,
             seek_points: 1 << 16,
             seek_probes: 64,
         }
@@ -55,7 +51,7 @@ pub struct Track {
 }
 
 impl Track {
-    /// Samples per second of the first frame; the packet time base is its inverse.
+    /// Coded samples per second of the active sequence.
     pub fn sample_rate(&self) -> u32 {
         self.facts.sample_rate
     }
@@ -69,6 +65,8 @@ impl Track {
     pub fn duration(&self) -> Option<u64> {
         self.facts.duration
     }
+    /// The track's packet clock. One coded sample until an ADTS sample rate change,
+    /// then one tick of a clock that represents every ADTS sample period exactly.
     pub fn time_base(&self) -> TimeBase {
         self.time_base
     }
@@ -86,13 +84,12 @@ impl TrackInfo for Track {
     fn codec_tag(&self) -> &[u8] {
         self.facts.codec_tag
     }
-    fn codec(&self) -> CodecId<'_> {
+    fn codec(&self) -> CodecId {
         self.facts.codec
     }
-    /// FLAC: `fLaC`, STREAMINFO and the VORBIS_COMMENT block when the stream has one
-    /// (FFmpeg keeps STREAMINFO as extradata and applies the comment's channel mask),
-    /// empty for a stream without STREAMINFO. Empty for the other formats, whose frames
-    /// describe themselves.
+    /// FLAC: `fLaC`, STREAMINFO and the VORBIS_COMMENT block when the stream has one,
+    /// whose channel mask a decoder applies; empty for a stream without STREAMINFO.
+    /// Empty for the other formats, whose frames describe themselves.
     fn configuration(&self) -> &[u8] {
         &self.facts.configuration
     }
@@ -100,7 +97,7 @@ impl TrackInfo for Track {
 
 /// One access unit.
 ///
-/// Times are samples (`1/sample_rate`). Audio frames decode in presentation order, so
+/// Times are ticks of the packet's own time base. Audio frames decode in presentation order, so
 /// the decode time is the presentation time.
 #[derive(Clone, Debug)]
 pub struct Packet {
@@ -118,11 +115,14 @@ impl Packet {
     pub fn offset(&self) -> u64 {
         self.offset
     }
+    /// Shared payload storage, without copying.
     pub fn bytes(&self) -> &Bytes {
         &self.data
     }
     /// `false` for the last packet when the input ended inside its frame, or when it
-    /// holds bytes after the last frame that start no frame (FFmpeg delivers both).
+    /// holds trailing bytes that do not start a frame. A FLAC or free-format MPEG audio
+    /// frame does not state its length: it counts as cut short only when it has no room
+    /// for the smallest frame its header allows.
     pub fn is_complete(&self) -> bool {
         self.complete
     }
@@ -147,7 +147,7 @@ impl PacketInfo for Packet {
     }
     #[inline]
     fn dts(&self) -> Option<i64> {
-        Some(self.pts)
+        None
     }
     #[inline]
     fn duration(&self) -> Option<i64> {
@@ -169,11 +169,15 @@ impl PacketInfo for Packet {
 pub enum ReaderEvent {
     /// The track is known; it comes before the first packet.
     Opened,
+    /// The ADTS track's coded configuration changed. The track now describes the
+    /// new sequence, whose packets follow this event.
+    SequenceChanged,
 }
 
 /// What the last seek did, beyond the neutral receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeekDetail {
+    /// The receipt the seek delivered.
     pub receipt: SeekReceipt,
     /// Whether the landing time is exact or estimated, and from what.
     pub basis: SeekBasis,

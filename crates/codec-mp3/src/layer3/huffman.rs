@@ -7,9 +7,18 @@ use std::sync::LazyLock;
 use triergon_bitstream::CachedBitReader;
 
 use super::bands::Bands;
-use super::huffman_tables::*;
-use super::requantize::{MAX_MAGNITUDE, pow_4_3};
+use super::huffman_tables::{
+    CodeTable, TABLE_1, TABLE_2, TABLE_3, TABLE_5, TABLE_6, TABLE_7, TABLE_8, TABLE_9, TABLE_10,
+    TABLE_11, TABLE_12, TABLE_13, TABLE_15, TABLE_16, TABLE_24, TABLE_A, TABLE_B,
+};
 use super::side_info::GranuleChannel;
+
+/// The largest quantized magnitude: table value 15 plus 13 linbits.
+const MAX_MAGNITUDE: usize = 15 + (1 << 13) - 1;
+
+/// `|is|^(4/3)` for every magnitude a stream can code.
+static POW_4_3: LazyLock<Box<[f32; MAX_MAGNITUDE + 1]>> =
+    LazyLock::new(|| Box::new(core::array::from_fn(|i| (i as f64).powf(4.0 / 3.0) as f32)));
 
 /// Codeword bits a lookup resolves in its first step.
 const ROOT_BITS: u8 = 8;
@@ -58,13 +67,12 @@ struct Lookup {
 
 impl Lookup {
     fn new(table: &CodeTable) -> Lookup {
-        let codes: Vec<(u32, u8, u8)> = table
+        let codes = table
             .codes
             .iter()
-            .zip(table.lengths)
-            .enumerate()
-            .map(|(index, (&code, &length))| (u32::from(code), length, table.symbols.symbol(index)))
-            .collect();
+            .copied()
+            .map(u32::from)
+            .zip(table.lengths.iter().copied());
         let root_bits = table
             .lengths
             .iter()
@@ -74,7 +82,7 @@ impl Lookup {
             .min(ROOT_BITS);
         // The subtable width of each root prefix that starts longer codewords.
         let mut widths = vec![0u8; 1 << root_bits];
-        for &(code, length, _) in codes.iter().filter(|c| c.1 > root_bits) {
+        for (code, length) in codes.clone().filter(|&(_, length)| length > root_bits) {
             let rest = length - root_bits;
             let width = &mut widths[(code >> rest) as usize];
             *width = (*width).max(rest);
@@ -86,18 +94,18 @@ impl Lookup {
                 entries.resize(entries.len() + (1 << bits), Entry::default());
             }
         }
-        for &(code, length, symbol) in &codes {
-            let leaf = Entry::leaf(symbol, length);
-            if length <= root_bits {
-                let first = (code << (root_bits - length)) as usize;
-                entries[first..first + (1 << (root_bits - length))].fill(leaf);
+        for (index, (code, length)) in codes.enumerate() {
+            let (first, free_bits) = if length <= root_bits {
+                let free = root_bits - length;
+                ((code << free) as usize, u32::from(free))
             } else {
                 let rest = length - root_bits;
                 let (offset, bits) = entries[(code >> rest) as usize].subtable();
-                let first =
-                    offset + (((code & ((1 << rest) - 1)) << (bits - u32::from(rest))) as usize);
-                entries[first..first + (1 << (bits - u32::from(rest)))].fill(leaf);
-            }
+                let free = bits - u32::from(rest);
+                (offset + ((code & ((1 << rest) - 1)) << free) as usize, free)
+            };
+            entries[first..first + (1 << free_bits)]
+                .fill(Entry::leaf(table.symbols.symbol(index), length));
         }
         Lookup {
             root_bits: u32::from(root_bits),
@@ -118,7 +126,7 @@ impl Lookup {
         entry.decoded()
     }
 
-    /// Read the next symbol.
+    /// Reads the next symbol.
     #[inline(always)]
     fn decode(&self, reader: &mut CachedBitReader<'_>) -> u8 {
         let (symbol, length) = self.find(reader.peek32());
@@ -134,42 +142,25 @@ const PAIR_TABLES: [&CodeTable; 15] = [
 ];
 
 /// The code table (an index into [`PAIR_TABLES`]) and `linbits` of each `table_select`.
-/// Selection 0 codes nothing; 4 and 14 are not used by the specification and are
-/// decoded as 0 too.
-const SELECTIONS: [Option<(usize, u32)>; 32] = [
-    None,
-    Some((0, 0)),
-    Some((1, 0)),
-    Some((2, 0)),
-    None,
-    Some((3, 0)),
-    Some((4, 0)),
-    Some((5, 0)),
-    Some((6, 0)),
-    Some((7, 0)),
-    Some((8, 0)),
-    Some((9, 0)),
-    Some((10, 0)),
-    Some((11, 0)),
-    None,
-    Some((12, 0)),
-    Some((13, 1)),
-    Some((13, 2)),
-    Some((13, 3)),
-    Some((13, 4)),
-    Some((13, 6)),
-    Some((13, 8)),
-    Some((13, 10)),
-    Some((13, 13)),
-    Some((14, 4)),
-    Some((14, 5)),
-    Some((14, 6)),
-    Some((14, 7)),
-    Some((14, 8)),
-    Some((14, 9)),
-    Some((14, 11)),
-    Some((14, 13)),
-];
+/// Selection 0 codes nothing; 4 and 14 are reserved.
+const SELECTIONS: [Option<(usize, u32)>; 32] = {
+    const LINBITS16: [u32; 8] = [1, 2, 3, 4, 6, 8, 10, 13];
+    const LINBITS24: [u32; 8] = [4, 5, 6, 7, 8, 9, 11, 13];
+    let mut table = [None; 32];
+    let mut select = 0;
+    while select < table.len() {
+        table[select] = match select {
+            0 | 4 | 14 => None,
+            1..=3 => Some((select - 1, 0)),
+            5..=13 => Some((select - 2, 0)),
+            15 => Some((12, 0)),
+            16..=23 => Some((13, LINBITS16[select - 16])),
+            _ => Some((14, LINBITS24[select - 24])),
+        };
+        select += 1;
+    }
+    table
+};
 
 #[derive(Debug)]
 struct Codebooks {
@@ -183,9 +174,11 @@ static CODEBOOKS: LazyLock<Codebooks> = LazyLock::new(|| Codebooks {
     quads: [Lookup::new(&TABLE_A), Lookup::new(&TABLE_B)],
 });
 
-/// Decode the Huffman-coded spectrum of one granule and channel, which ends at bit
+/// Decodes the Huffman-coded spectrum of one granule and channel, which ends at bit
 /// `end`, into `out` as `sign(is) |is|^(4/3)`, the first half of requantization.
-/// Returns the number of lines that may be nonzero; the rest are 0.
+/// Returns the number of lines that may be nonzero. The rest are zero.
+/// With `strict`, returns `None` when scalefactors or big values exceed that extent or a
+/// coded region selects a reserved table; otherwise a reserved table codes zeros.
 ///
 /// A count1 quadruple that runs past `end` is dropped (ISO/IEC 11172-3 2.4.3.4.4 ends
 /// the region at `part2_3_length`).
@@ -195,10 +188,11 @@ pub(crate) fn read_spectrum(
     g: &GranuleChannel,
     bands: &Bands,
     out: &mut [f32; 576],
-) -> usize {
+    strict: bool,
+) -> Option<usize> {
     // A local copy keeps the reader's state in registers through the loops.
     let mut reader = *bits;
-    let lines = read_lines(&mut reader, end, g, bands, out);
+    let lines = read_lines(&mut reader, end, g, bands, out, strict);
     *bits = reader;
     lines
 }
@@ -210,18 +204,25 @@ fn read_lines(
     g: &GranuleChannel,
     bands: &Bands,
     out: &mut [f32; 576],
-) -> usize {
+    strict: bool,
+) -> Option<usize> {
     let books = &*CODEBOOKS;
-    let pow = pow_4_3();
+    let pow = &**POW_4_3;
     let mut line = 0;
     for (region_end, &select) in g.region_ends(bands).into_iter().zip(&g.table_select) {
         let region = &mut out[line..region_end.max(line)];
         line += region.len();
         let Some((table, linbits)) = SELECTIONS[usize::from(select)] else {
+            if strict && select != 0 && !region.is_empty() {
+                return None;
+            }
             region.fill(0.0);
             continue;
         };
         read_pairs(reader, &books.pairs[table], linbits, pow, region);
+    }
+    if strict && reader.position() > end {
+        return None;
     }
     let quads = &books.quads[usize::from(g.count1_table_b)];
     while line + 4 <= out.len() && reader.position() < end {
@@ -239,7 +240,7 @@ fn read_lines(
         line += 4;
     }
     out[line..].fill(0.0);
-    line
+    Some(line)
 }
 
 /// The pairs of one big-value region, coded with `lookup` and `linbits`. Kept out of
@@ -362,6 +363,33 @@ mod tests {
     }
 
     #[test]
+    fn a_reserved_table_is_refused_only_where_it_codes_lines() {
+        let bands = Bands::for_rate(44_100).unwrap();
+        let spectrum = |table_select, strict| {
+            let g = GranuleChannel {
+                big_values: 1,
+                table_select,
+                ..GranuleChannel::default()
+            };
+            let mut out = [7.0; 576];
+            read_spectrum(
+                &mut CachedBitReader::new(&[]),
+                0,
+                &g,
+                bands,
+                &mut out,
+                strict,
+            )
+            .map(|lines| (lines, out[..2] == [0.0; 2]))
+        };
+        for reserved in [4, 14] {
+            assert_eq!(spectrum([reserved, 0, 0], true), None);
+            assert_eq!(spectrum([reserved, 0, 0], false), Some((2, true)));
+            assert_eq!(spectrum([0, reserved, reserved], true), Some((2, true)));
+        }
+    }
+
+    #[test]
     fn linbits_and_signs_follow_each_value() {
         // Table 16 with one linbit, x = 1 and y = 15 (symbol index 31).
         let g = GranuleChannel {
@@ -381,7 +409,7 @@ mod tests {
         let mut reader = CachedBitReader::new(&writer.bytes);
         let mut out = [7.0; 576];
         let bands = Bands::for_rate(44_100).unwrap();
-        let lines = read_spectrum(&mut reader, end, &g, bands, &mut out);
+        let lines = read_spectrum(&mut reader, end, &g, bands, &mut out, true).unwrap();
         assert_eq!(&out[..3], &[-1.0, (16f64.powf(4.0 / 3.0)) as f32, 0.0]);
         assert_eq!(lines, 2);
         assert!(out[2..].iter().all(|&v| v == 0.0));

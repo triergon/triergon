@@ -1,5 +1,6 @@
 //! Script shapers: what HarfBuzz does differently for some scripts around the
 //! common pipeline.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 mod arabic;
 mod arabic_fallback;
@@ -10,7 +11,7 @@ mod khmer;
 mod myanmar;
 mod syllabic;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod thai;
 mod universal;
 
@@ -49,8 +50,8 @@ pub(crate) enum Pause {
     Arabic(arabic::Step),
     Indic(indic::Step),
     Universal(universal::Step),
-    Khmer(khmer::Step),
-    Myanmar(myanmar::Step),
+    Khmer(syllabic::SyllableStep),
+    Myanmar(syllabic::SyllableStep),
 }
 
 /// When mark advances are zeroed, by their GDEF class.
@@ -63,7 +64,8 @@ pub(crate) enum ZeroMarks {
 }
 
 impl Shaper {
-    /// `hb_ot_shaper_categorize`.
+    /// The shaper HarfBuzz gives `script` in `direction`, with the GSUB script
+    /// tag the plan chose.
     pub(crate) fn categorize(script: Script, direction: Direction, gsub: Option<Tag>) -> Self {
         let dflt = gsub == Some(Tag::new(b"DFLT"));
         let latn = gsub == Some(Tag::new(b"latn"));
@@ -218,14 +220,14 @@ impl Shaper {
         }
     }
 
-    /// Runs a pause the shaper added; whether it changed glyphs.
+    /// Runs a pause the shaper added, which may change any glyph.
     pub(crate) fn pause(
         pause: Pause,
         plan: &Plan,
         face: &Face<'_>,
         buffer: &mut Buffer,
         font: &Scaled<'_>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         match pause {
             Pause::Arabic(step) => arabic::pause(step, plan, face, buffer, font),
             Pause::Indic(step) => indic::pause(step, plan, face, buffer, font),
@@ -235,15 +237,11 @@ impl Shaper {
         }
     }
 
-    pub(crate) fn postprocess_glyphs(
-        self,
-        plan: &Plan,
-        buffer: &mut Buffer,
-        font: &Scaled<'_>,
-    ) -> Result<()> {
-        if self == Self::Arabic {
-            arabic::postprocess_glyphs(plan, buffer, font)?;
+    /// The shaper's last step, after positioning.
+    pub(crate) fn postprocess_glyphs(self, buffer: &Buffer) -> Result<()> {
+        match self {
+            Self::Arabic => arabic::postprocess_glyphs(buffer),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }

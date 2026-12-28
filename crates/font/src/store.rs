@@ -10,6 +10,7 @@ use triergon_core::{Budget, Reservation, Result};
 /// A key of the [`Store`]: an identity that is never a reusable address, and the
 /// type of value it names. Keys of different types never collide.
 pub trait StoreKey: Hash + Eq + Send + Sync + 'static {
+    /// What the key names.
     type Value: Send + Sync + 'static;
 }
 
@@ -17,21 +18,25 @@ pub trait StoreKey: Hash + Eq + Send + Sync + 'static {
 /// budget already charges, such as the bytes of a parsed face's input.
 #[derive(Debug)]
 pub struct Built<V> {
+    /// The value to share.
     pub value: V,
+    /// The bytes it retains beyond its own budget's charges.
     pub bytes: usize,
 }
 
 /// Values shared under one [`Budget`].
 ///
 /// [`Store::get_or_build`] returns the value held for a key or builds it. A new
-/// value's bytes, plus a fixed bookkeeping estimate, are reserved from the budget;
-/// when that fails, the least recently used values that only the store holds are
-/// dropped until it succeeds, oldest first, so eviction does not scan every value.
-/// A value someone else still holds is never dropped.
-/// A value that still does not fit is returned without being kept.
+/// value's bytes and a fixed bookkeeping estimate are reserved from the budget.
+/// If the reservation fails, the store evicts values it holds alone in age order.
+/// The store keeps a shared value while another caller holds it. The cache
+/// reservation lasts until the entry leaves the store or the store drops.
+/// Returned values can outlive the store. A value that still does not fit is
+/// returned without a cache entry or reservation.
 ///
-/// The store is `Send + Sync`. Building happens outside its lock, so two threads
-/// may build one key at once; the first to finish is kept.
+/// The store is `Send + Sync`. Building happens outside its lock. Concurrent
+/// calls may return separately built values, and later lookups use the first
+/// value the store inserted for that key.
 #[derive(Debug)]
 pub struct Store {
     budget: Budget,
@@ -66,6 +71,7 @@ impl std::fmt::Debug for Entry {
 const ENTRY_OVERHEAD: usize = 2 * size_of::<Entry>();
 
 impl Store {
+    /// An empty store whose values are reserved from `budget`.
     pub fn new(budget: &Budget) -> Self {
         Self {
             budget: budget.clone(),
@@ -73,7 +79,7 @@ impl Store {
         }
     }
 
-    /// Bytes the store's values hold reserved.
+    /// Bytes reserved for entries currently in this store.
     pub fn retained_bytes(&self) -> usize {
         let inner = self.lock();
         inner
@@ -103,7 +109,8 @@ impl Store {
     }
 
     /// The value held for `key`, or the one `build` returns, which is kept if
-    /// its bytes can be reserved.
+    /// its bytes can be reserved. The returned share can outlive the store
+    /// and its cache reservation.
     ///
     /// # Errors
     ///
@@ -235,7 +242,8 @@ mod tests {
 
     #[test]
     fn builds_once_shares_and_separates_key_types() {
-        let store = Store::new(&budget(2, 11));
+        let budget = budget(2, 11);
+        let store = Store::new(&budget);
         let a = store.get_or_build(Key(1), || built(10)).unwrap();
         let b = store
             .get_or_build(Key(1), || panic!("built twice"))
@@ -251,6 +259,10 @@ mod tests {
             .unwrap();
         assert_eq!(text.as_str(), "x");
         assert_eq!(store.retained_bytes(), 2 * ENTRY_OVERHEAD + 11);
+        drop(store);
+        assert_eq!(budget.used(), Budget::control_storage_bytes());
+        assert_eq!(a.len(), 10);
+        assert_eq!(text.as_str(), "x");
     }
 
     #[test]

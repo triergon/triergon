@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "id": "h264-stream-inspection",
+  "gate": "required",
+  "operation": "h264-stream-inspection",
+  "candidate": "codec-views-worker",
+  "worker_operation": "h264-inspect-",
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-codec-views-native",
+  "contract": [
+    "Compare the parsed stream features with the trace_headers filter over the packets of the H.264 demuxer. Parse its published syntax element log and apply H.264 inference for fields that are not coded.",
+    "Emit kind 3 records in StreamFeatures order. Each field emits its tag and number of values, then sorted tag/value/auxiliary rows. Coded size and bitstream restriction use value pairs. Parse error presence is folded; implementation-specific diagnostic text is not compared."
+  ],
+  "required_profiles": [
+    "h264"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "parity_timeout_seconds": 240,
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "The reference publishes these syntax fields through a formatted trace log."
+    },
+    {
+      "bound": "heap",
+      "cause": "The reference publishes these syntax fields through a formatted trace log."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "The reference publishes these syntax fields through a formatted trace log."
+    }
+  ],
+  "open_deviations": [
+    {
+      "reading": "A slice group is valid syntax for stream inspection",
+      "clause": "ITU-T H.264 (08/2024) sections 7.3.2.2 and 7.4.2.2 and section 8.2.2 define slice group signalling and mapping.",
+      "candidate": "returns the SPS, PPS and slice fact sets without a scan error",
+      "reference": "returns the same syntax fact sets and sets the trace filter error flag",
+      "cases": [
+        "FM1_BT_B.h264",
+        "FM2_SVA_B.264",
+        "FM2_SVA_C.264"
+      ]
+    }
+  ]
+}

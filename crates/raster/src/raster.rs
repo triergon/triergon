@@ -1,6 +1,6 @@
 //! The rasterising context: the scratch every stage reuses.
 
-use triergon_core::{Budget, Result, WorkBudget};
+use triergon_core::{Budget, Error, Result, WorkBudget};
 
 use crate::bitmap::Bitmap;
 use crate::blur::Blur;
@@ -9,24 +9,21 @@ use crate::outline::Outline;
 use crate::rasterizer::Rasterizer;
 use crate::shape::Shape;
 use crate::stroke::{Pen, stroke};
+use crate::transform::BitmapTransform;
 
-/// libass's outline and bitmap stages with the scratch they reuse: the
-/// rasteriser's segment buffers, transformed and stroked shapes and the blur's
-/// planes, all
-/// charged to one [`Budget`]. Every operation takes the [`WorkBudget`] of the
-/// frame it belongs to; running out of it, or a size beyond [`Limits`], is
-/// `Error::Policy`.
+/// The stroker, the rasteriser and the blur with the scratch they reuse: the
+/// rasteriser's segment buffers, transformed and stroked shapes and the
+/// blur's planes, all charged to one [`Budget`]. Every operation takes the
+/// [`WorkBudget`] of the frame it belongs to; running out of it, or a size
+/// beyond [`Limits`], is `Error::Policy`.
 #[derive(Debug)]
 pub struct Raster {
     pub(crate) budget: Budget,
     pub(crate) limits: Limits,
     pub(crate) rasterizer: Rasterizer,
     pub(crate) transformed: Shape,
-    /// The border being stroked, grown as the stroker goes.
     pub(crate) stroked: Shape,
     pub(crate) blur: Blur,
-    /// The unit square every opaque box is drawn from, once one is.
-    pub(crate) unit_box: Option<Shape>,
 }
 
 impl Raster {
@@ -39,22 +36,11 @@ impl Raster {
             transformed: Shape::new(budget),
             stroked: Shape::new(budget),
             blur: Blur::new(budget),
-            unit_box: None,
         }
     }
 
-    /// Bytes of scratch storage currently charged.
-    pub fn retained_bytes(&self) -> usize {
-        self.rasterizer.retained_bytes()
-            + self.transformed.retained_bytes()
-            + self.stroked.retained_bytes()
-            + self.blur.retained_bytes()
-            + self.unit_box.as_ref().map_or(0, Shape::retained_bytes)
-    }
-
-    /// Strokes `outline` with `pen`, as libass strokes borders
-    /// (`ass_outline_stroke`), writing the outer (+offset) and inner (−offset)
-    /// border outlines into `border`, which is cleared first.
+    /// Strokes `outline` with `pen`, writing the outer (+offset) and inner
+    /// (−offset) border outlines into `border`, which is cleared first.
     ///
     /// # Errors
     ///
@@ -73,12 +59,12 @@ impl Raster {
     }
 
     /// Rasterises `shape`, the union of its outlines each filled with the
-    /// nonzero rule, as libass does (`ass_outline_to_bitmap`, 16×16 tiles),
-    /// into a bitmap of whole tiles placed at its pixel origin. The bitmap
-    /// covers the polyline's bounds widened by 1/64 pixel on the top-left and a
-    /// pixel on the bottom-right. Returns `None` when there is nothing to draw,
-    /// or the bitmap would exceed [`MAX_BITMAP_BYTES`](crate::MAX_BITMAP_BYTES),
-    /// as libass draws nothing then.
+    /// nonzero rule, in 16×16 tiles, into a bitmap of whole tiles placed at
+    /// its pixel origin. The bitmap covers the polyline's bounds widened by
+    /// 1/64 pixel on the top-left and a pixel on the bottom-right. Returns
+    /// `None` when there is nothing to draw, or the bitmap would exceed
+    /// [`MAX_BITMAP_BYTES`](crate::MAX_BITMAP_BYTES), as libass draws nothing
+    /// then.
     ///
     /// # Errors
     ///
@@ -87,15 +73,46 @@ impl Raster {
         self.rasterizer.rasterize(shape, &self.limits, work)
     }
 
-    /// Blurs `bitmap` as libass does (`ass_synth_blur`): with the Gaussian of
-    /// `variance` (x and y, in pixels²) when either exceeds 0.001, which
-    /// replaces the bitmap by a larger one covering the blur's reach, then with
-    /// `be` passes of the 3×3 box blur in place.
+    /// Rasterises `shape` under the quantised `transform`, as
+    /// [`Raster::rasterize`] does, into a bitmap placed against the
+    /// transform's [`position`](crate::Quantized::position). An outline that
+    /// leaves the coordinate range under the transform is dropped. `None`
+    /// when nothing is drawn.
     ///
     /// # Errors
     ///
-    /// `Policy` when `work` or the limits run out, and the budget's errors; the
-    /// bitmap is then unchanged or blurred by the Gaussian only.
+    /// `Policy` when `work` or the limits run out, and the budget's errors.
+    pub fn draw(
+        &mut self,
+        shape: &Shape,
+        transform: &BitmapTransform,
+        work: &mut WorkBudget,
+    ) -> Result<Option<Bitmap>> {
+        let m = transform.restore(shape.cbox());
+        let projection = transform.projection();
+        self.transformed.rebuild(|outputs| {
+            for (source, out) in shape.outlines().iter().zip(outputs) {
+                match source.transform_into(&m, projection, out) {
+                    Ok(()) | Err(Error::Invalid(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        })?;
+        self.rasterizer
+            .rasterize(&self.transformed, &self.limits, work)
+    }
+
+    /// Blurs `bitmap`: with the Gaussian of `variance` (x and y, in pixels²)
+    /// when either exceeds 0.001, which replaces the bitmap by a larger one
+    /// covering the blur's reach, then with `be` passes of the 3×3 box blur
+    /// in place.
+    ///
+    /// # Errors
+    ///
+    /// `Policy` when `work` or the limits run out, `Overflow` when the blur's
+    /// scratch size is unrepresentable, and the budget's errors. The bitmap
+    /// is then unchanged or blurred by the Gaussian only.
     pub fn blur(
         &mut self,
         bitmap: &mut Bitmap,
@@ -104,5 +121,51 @@ impl Raster {
         work: &mut WorkBudget,
     ) -> Result<()> {
         self.blur.apply(bitmap, be, variance, &self.limits, work)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{OUTLINE_MAX, Vector};
+    use crate::outline::SegmentKind;
+
+    #[test]
+    fn invalid_pen_clears_the_previous_border() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut raster = Raster::new(&budget, Limits::default());
+        let mut border = Shape::unit_box(&budget).unwrap();
+        let outline = Outline::new(&budget);
+        let pen = Pen {
+            width: Vector::new(0, 0),
+            tolerance: 1,
+        };
+        let result = raster.stroke(&outline, &pen, &mut border, &mut WorkBudget::new(1024));
+        assert_eq!(result, Err(Error::Invalid("border size out of range")));
+        assert!(border.is_empty());
+    }
+
+    #[test]
+    fn a_closing_join_cannot_move_a_border_point_out_of_range() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut raster = Raster::new(&budget, Limits::default());
+        let mut border = Shape::new(&budget);
+        let mut outline = Outline::new(&budget);
+        let x = OUTLINE_MAX - 100;
+        for point in [
+            Vector::new(x, 0),
+            Vector::new(x - 300, 1500),
+            Vector::new(x - 300, -1500),
+        ] {
+            outline.push_segment(SegmentKind::Line, &[point]).unwrap();
+        }
+        outline.close_contour();
+        let pen = Pen {
+            width: Vector::new(100, 100),
+            tolerance: 10,
+        };
+        let result = raster.stroke(&outline, &pen, &mut border, &mut WorkBudget::new(1024));
+        assert_eq!(result, Err(Error::Invalid("outline point out of range")));
+        assert!(border.is_empty());
     }
 }

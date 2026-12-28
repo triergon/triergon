@@ -5,9 +5,10 @@ use core::f32::consts::PI;
 use triergon_bitstream::LsbReader;
 use triergon_codec::{Budget, BudgetVec};
 
+use crate::DecodeError;
 use crate::codebook::Codebook;
-use crate::window::Block;
-use crate::{DecodeError, ilog, push};
+use crate::setup::{ilog, push};
+use crate::window::{Block, Blocks};
 
 /// The highest LSP order the 8-bit field allows.
 pub(crate) const MAX_ORDER: usize = 255;
@@ -25,7 +26,7 @@ pub(crate) struct Floor0 {
     books: BudgetVec<u8>,
     /// The spectral lines of the short and long block in runs that share one Bark map
     /// value (section 6.2.3).
-    bands: [BudgetVec<Band>; 2],
+    bands: Blocks<BudgetVec<Band>>,
 }
 
 /// Consecutive spectral lines with one map value and so one curve value.
@@ -101,7 +102,7 @@ impl Floor0 {
             amplitude_offset: amplitude_offset as f32,
             amplitude_step: f64::from(amplitude_offset) / (2f64.powi(amplitude_bits as i32) - 1.0),
             books,
-            bands,
+            bands: Blocks(bands),
         })
     }
 
@@ -156,7 +157,7 @@ impl Floor0 {
         let cos_lsp = &cos_lsp[..self.order];
         let level = (amplitude as f64 * self.amplitude_step) as f32;
         let mut values = spectrum;
-        for band in self.bands[block as usize].iter() {
+        for band in self.bands[block].iter() {
             if values.is_empty() {
                 break;
             }

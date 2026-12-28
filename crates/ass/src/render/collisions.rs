@@ -1,56 +1,114 @@
-//! Collision handling (libass's `fix_collisions`): events of one layer that
-//! are placed by their margins move up or down out of each other's way, and
-//! keep the place they were given on later frames.
+//! Collision handling: events of one layer that are placed by their margins
+//! move up or down out of each other's way, and keep the place they were
+//! given on later frames.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Charged, Result, WorkBudget};
 
 use super::images::Image;
-use crate::{Event, EventState, VAlign, charge};
+use crate::{Event, EventState, Script, VAlign, charge};
 
-/// Where an event was placed by collision handling, kept with the event
-/// across frames (libass's `ASS_RenderPriv`). A record made by another
-/// renderer counts as none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Placed {
-    renderer: u32,
-    rect: Rect,
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Placement {
+    ordinal: u64,
+    pub(super) rect: Rect,
 }
 
-impl Placed {
-    /// The record for `renderer`, reset when another renderer made it.
-    fn for_renderer(&mut self, renderer: u32) -> &mut Self {
-        if self.renderer != renderer {
-            *self = Self {
-                renderer,
-                ..Self::default()
-            };
+#[derive(Debug)]
+pub(super) struct History {
+    script: Arc<Charged<AtomicBool>>,
+    revision: (u64, usize),
+    placements: BudgetVec<Placement>,
+}
+
+/// Align saved placements with the retained events after an append or prune.
+fn update(history: &mut History, script: &Script) -> Result<()> {
+    let placements = &mut history.placements;
+    let previous_len = placements.len();
+    let events = script.events();
+    if events.len() > previous_len {
+        placements.try_resize(events.len(), Placement::default())?;
+    }
+    let mut previous = 0;
+    for (index, event) in events.iter().enumerate() {
+        while previous < previous_len && placements[previous].ordinal < event.ordinal {
+            previous += 1;
         }
-        self
+        // Retained events can only move earlier, so no unread slot is overwritten.
+        let rect = if previous < previous_len && placements[previous].ordinal == event.ordinal {
+            previous += 1;
+            placements[previous - 1].rect
+        } else {
+            Rect::default()
+        };
+        placements[index] = Placement {
+            ordinal: event.ordinal,
+            rect,
+        };
     }
-
-    fn clear(&mut self) {
-        self.rect = Rect::default();
-    }
+    placements.truncate(events.len());
+    history.revision = script.event_revision();
+    Ok(())
 }
 
-/// One rendered event's box and images (libass's `EventImages`).
+pub(super) fn history<'h>(
+    histories: &'h mut BudgetVec<History>,
+    script: &Script,
+    budget: &Budget,
+) -> Result<&'h mut [Placement]> {
+    let lifetime = script.lifetime();
+    let index = if let Some(index) = histories
+        .iter()
+        .position(|h| Arc::ptr_eq(&h.script, lifetime))
+    {
+        index
+    } else {
+        let mut live = 0;
+        for index in 0..histories.len() {
+            if histories[index].script.load(Ordering::Relaxed) {
+                histories.swap(live, index);
+                live += 1;
+            }
+        }
+        histories.truncate(live);
+        histories.try_push(History {
+            script: Arc::clone(lifetime),
+            revision: (0, 0),
+            placements: BudgetVec::new(budget),
+        })?;
+        live
+    };
+    let history = &mut histories[index];
+    if history.revision != script.event_revision() {
+        update(history, script)?;
+    }
+    Ok(history.placements.as_mut_slice())
+}
+
 #[derive(Debug)]
 pub(super) struct EventBox {
     pub event: usize,
     pub layer: i32,
     pub read_order: i32,
     pub rect: Rect,
-    pub detect_collisions: bool,
+    collision: Collision,
     /// Bottom-aligned events move up, others down.
     pub moves_up: bool,
     pub images: Range<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Collision {
+    Keep,
+    Find,
+    Publish,
+}
+
 impl EventBox {
-    /// The box of event `index`, `event` of its script, in its state after
-    /// its text, at `rect`, with its `images`.
     pub(super) fn new(
         index: usize,
         event: &Event,
@@ -63,22 +121,25 @@ impl EventBox {
             layer: event.layer,
             read_order: event.read_order,
             rect,
-            detect_collisions: state.detect_collisions,
+            collision: if state.detect_collisions && rect.height() != 0 && rect.width() != 0 {
+                Collision::Find
+            } else {
+                Collision::Keep
+            },
             moves_up: state.alignment.vertical == VAlign::Bottom,
             images,
         }
     }
 
-    /// Whether collision handling moves the event: it detects collisions and
-    /// has an area.
-    pub(super) fn takes_part(&self) -> bool {
-        self.detect_collisions && self.rect.height() != 0 && self.rect.width() != 0
+    /// Publishes a new placement once the frame can be returned.
+    pub(super) fn publish(&self, saved: &mut [Placement]) {
+        if self.collision == Collision::Publish {
+            saved[self.event].rect = self.rect;
+        }
     }
 }
 
-/// An event's box in frame pixels, as libass keeps it: a top and left edge
-/// with a height and width, whose far sides it adds in `int` arithmetic.
-/// The far sides are exclusive.
+/// A half-open box in frame pixels, with wrapping 32-bit far sides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Rect {
     pub y0: i32,
@@ -88,8 +149,6 @@ pub(super) struct Rect {
 }
 
 impl Rect {
-    /// The box from `top` and `left` over `height` and `width`, its far
-    /// sides added in wrapping `int` arithmetic as libass adds them.
     pub(super) const fn new(top: i32, height: i32, left: i32, width: i32) -> Self {
         Self {
             y0: top,
@@ -99,17 +158,14 @@ impl Rect {
         }
     }
 
-    /// The height libass keeps, which the sides give back exactly.
     pub(super) const fn height(&self) -> i32 {
         self.y1.wrapping_sub(self.y0)
     }
 
-    /// The width libass keeps.
     pub(super) const fn width(&self) -> i32 {
         self.x1.wrapping_sub(self.x0)
     }
 
-    /// The box moved down by `rows`.
     const fn shifted(self, rows: i32) -> Self {
         Self {
             y0: self.y0.wrapping_add(rows),
@@ -122,8 +178,8 @@ impl Rect {
         !(self.y0 >= other.y1 || other.y0 >= self.y1 || self.x0 >= other.x1 || other.x0 >= self.x1)
     }
 
-    /// `cmp_rect_y0`: the difference of the tops in `int`, which wraps for
-    /// tops 2³¹ or more apart.
+    /// The difference of the tops in `int`, which wraps for tops 2³¹ or
+    /// more apart.
     const fn cmp_y0(&self, other: &Self) -> i32 {
         self.y0.wrapping_sub(other.y0)
     }
@@ -145,21 +201,19 @@ impl Fixed {
         }
     }
 
-    /// Empties the boxes and reserves room for `events` of them and for the
-    /// sort's scratch.
+    /// Reserves one box per event and scratch for the sort's first half.
     fn reset(&mut self, events: usize) -> Result<()> {
         self.boxes.clear();
         self.merge.clear();
         self.boxes.try_reserve_exact(events)?;
-        self.merge.try_resize(events, Rect::default())
+        self.merge.try_resize(events / 2, Rect::default())
     }
 
-    /// Adds `rect` after the boxes, unsorted.
     fn push(&mut self, rect: Rect) -> Result<()> {
         self.boxes.try_push(rect).map_err(|e| e.error)
     }
 
-    /// Sorts the boxes as libass does on glibc: `qsort` with `cmp_rect_y0`,
+    /// Sorts the boxes as libass does on glibc: `qsort` by [`Rect::cmp_y0`],
     /// which glibc runs as a stable merge sort. While no two tops lie 2³¹ or
     /// more apart that orders them by value, boxes with equal tops in the
     /// order they were added; otherwise the order follows the sort's splits
@@ -169,12 +223,13 @@ impl Fixed {
         let n = boxes.len();
         if n > 1 {
             charge(work, n.saturating_mul(n.ilog2() as usize + 1))?;
-            merge_sort(boxes, &mut self.merge.as_mut_slice()[..n]);
+            merge_sort(boxes, self.merge.as_mut_slice());
         }
         Ok(())
     }
 
-    /// Adds `rect` and sorts the boxes (`fit_rect`).
+    /// Adds a box and sorts them all again: where tops lie 2³¹ or more apart,
+    /// merging one box in would leave another order.
     fn insert(&mut self, rect: Rect, work: &mut WorkBudget) -> Result<()> {
         self.push(rect)?;
         self.sort(work)
@@ -228,7 +283,6 @@ fn merge_sort(boxes: &mut [Rect], scratch: &mut [Rect]) {
     boxes[k..j].copy_from_slice(&first[i..]);
 }
 
-/// `shift_event`.
 fn shift(event: &mut EventBox, images: &mut [Image], shift: i32, frame_height: i32) {
     for image in &mut images[event.images.clone()] {
         image.shift(shift, frame_height);
@@ -236,90 +290,72 @@ fn shift(event: &mut EventBox, images: &mut [Image], shift: i32, frame_height: i
     event.rect = event.rect.shifted(shift);
 }
 
-/// `fit_rect`: the shift that moves `s` clear of every fixed box it meets,
-/// down or up; the moved box joins them.
+/// The shift that moves `s` clear of every fixed box it meets, down or up;
+/// the moved box joins them.
 fn fit(s: Rect, fixed: &mut Fixed, up: bool, work: &mut WorkBudget) -> Result<i32> {
-    let mut shift: i32 = 0;
-    let meets = |f: &Rect, shift: i32| {
-        !(s.y1.wrapping_add(shift) <= f.y0
-            || s.y0.wrapping_add(shift) >= f.y1
-            || s.x1 <= f.x0
-            || s.x0 >= f.x1)
+    let mut shift = 0;
+    let clear = |fixed: &Rect| {
+        if s.shifted(shift).overlaps(fixed) {
+            shift = if up {
+                fixed.y0.wrapping_sub(s.y1)
+            } else {
+                fixed.y1.wrapping_sub(s.y0)
+            };
+        }
     };
-    let boxes = fixed.as_slice();
     if up {
-        for f in boxes.iter().rev() {
-            if meets(f, shift) {
-                shift = f.y0.wrapping_sub(s.y1);
-            }
-        }
+        fixed.as_slice().iter().rev().for_each(clear);
     } else {
-        for f in boxes {
-            if meets(f, shift) {
-                shift = f.y1.wrapping_sub(s.y0);
-            }
-        }
+        fixed.as_slice().iter().for_each(clear);
     }
     fixed.insert(s.shifted(shift), work)?;
     Ok(shift)
 }
 
-/// `fix_collisions` over the events of one layer and their records: those
+/// Collision handling over the events of one layer and their records: those
 /// placed before keep their place unless it changed height or now overlaps,
 /// the others move clear of them. Charged each event against those placed
-/// before it, and the sorts. `used` is reserved for every event before any
-/// record changes, so a refused reservation leaves the records as they were.
+/// before it, and the sorts. The saved placements stay intact until the
+/// frame is ready to publish.
 pub(super) fn fix(
     events: &mut [EventBox],
-    placed: &mut [Placed],
+    saved: &[Placement],
     images: &mut [Image],
     used: &mut Fixed,
-    renderer: u32,
     frame_height: i32,
     work: &mut WorkBudget,
 ) -> Result<()> {
-    let taking_part = events.iter().filter(|e| e.takes_part()).count();
+    let taking_part = events
+        .iter()
+        .filter(|e| e.collision == Collision::Find)
+        .count();
     charge(work, taking_part.saturating_mul(taking_part))?;
     // Each event joins the boxes at most once.
     used.reset(events.len())?;
-    for (event, record) in events.iter_mut().zip(placed.iter_mut()) {
-        if !event.takes_part() {
+    for event in events.iter_mut().filter(|e| e.collision == Collision::Find) {
+        let record = saved[event.event].rect;
+        let height = record.height();
+        if height == 0
+            || (height > 0
+                && (height != event.rect.height()
+                    || used.as_slice().iter().any(|u| record.overlaps(u))))
+        {
             continue;
         }
-        let record = record.for_renderer(renderer);
-        if record.rect.height() <= 0 {
-            continue;
-        }
-        let s = record.rect;
-        if record.rect.height() != event.rect.height() {
-            record.clear();
-        }
-        if used.as_slice().iter().any(|u| s.overlaps(u)) {
-            record.clear();
-        }
-        if record.rect.height() > 0 {
-            used.push(record.rect)?;
-            let by = record.rect.y0.wrapping_sub(event.rect.y0);
+        event.collision = Collision::Keep;
+        if height > 0 {
+            used.push(record)?;
+            let by = record.y0.wrapping_sub(event.rect.y0);
             shift(event, images, by, frame_height);
         }
     }
     used.sort(work)?;
-    for (event, record) in events.iter_mut().zip(placed.iter_mut()) {
-        if !event.takes_part() {
-            continue;
-        }
-        let record = record.for_renderer(renderer);
-        if record.rect.height() != 0 {
-            continue;
-        }
+    for event in events.iter_mut().filter(|e| e.collision == Collision::Find) {
         let by = fit(event.rect, used, event.moves_up, work)?;
         if by != 0 {
             shift(event, images, by, frame_height);
         }
-        *record = Placed {
-            renderer,
-            rect: event.rect,
-        };
+        event.collision = Collision::Publish;
     }
     Ok(())
 }
@@ -337,7 +373,7 @@ mod tests {
 
     #[test]
     fn tops_far_apart_sort_as_glibc_merges_them() {
-        // `cmp_rect_y0` wraps between the last box and the second, which
+        // `Rect::cmp_y0` wraps between the last box and the second, which
         // then compares below it: glibc's merge sort leaves the order as it
         // is, where sorting by value would move the last box first.
         let mut boxes = tops([-2_147_482_658, 989, -2_147_482_736]);

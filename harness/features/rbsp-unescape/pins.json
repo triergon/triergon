@@ -1,0 +1,14 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "c4b89d706ede3b1b783c418113e00e54d6a0a404224f0fd4d9d05956e81045d2",
+  "pins": {
+    "emulation-prevention": {"expected": {"trace_sha256": "29c12a817fabf02ff3c3d7a1b6d521ac2d7596cc76a505a0b5256ec2723a5006"}},
+    "seeded-payloads": {"expected": {"trace_sha256": "3b46ce72c696c6c95ba82582ba80ae202b7874754885660c75c8f5c3ff43b09d"}},
+    "avc-aud0": {"expected": {"trace_sha256": "18ca6fa83e2dd5b7421f3ea09556adf2fcebf562be2123190a167b516976e131"}},
+    "avc-aud1": {"expected": {"trace_sha256": "9461840d155fe0f25b8b2cb9fd084cc0b3784dc86eba59d2532e4d06887fcc65"}},
+    "hevc-aud0": {"expected": {"trace_sha256": "b1eba81c8cf789d0cd8b5efb77e455da16b6133de324e0999bfa516cae1fe435"}},
+    "hevc-aud1": {"expected": {"trace_sha256": "0db33ed8071ef8b3a30655d24fd139accb02a1d32663d03de67917a4a82e9cc5"}},
+    "hevc-eos": {"expected": {"trace_sha256": "604e4647cea45450442a802f3d59ccbfa2af9cfd83b0c725aed7d848083b4dcd"}},
+    "mixed-prefixes": {"expected": {"trace_sha256": "ecdf21d11dc7dfaa413a24b8d07f5e87dc48012aede26b74f84092de4ef79911"}}
+  }
+}

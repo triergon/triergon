@@ -1,11 +1,12 @@
 //! Outlines: closed contours of lines and quadratic and cubic splines with
 //! points in 26.6 fixed point, y down.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use triergon_core::{Budget, BudgetVec, Error, Result, round_ties_even_i32};
+use triergon_core::{Budget, BudgetVec, Error, Result};
 use triergon_font::{OutlinePoint, Point, PointKind};
 
 use crate::fp;
-use crate::geometry::{OUTLINE_MAX, Rect, Vector};
+use crate::geometry::{OUTLINE_MAX, Rect, Vector, round_ties_even_i32};
 use crate::transform::{Matrix, Projection};
 
 const OUT_OF_RANGE: Error = Error::Invalid("outline point out of range");
@@ -13,20 +14,18 @@ const OUT_OF_RANGE: Error = Error::Invalid("outline point out of range");
 /// The order of one outline segment: how many points it owns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SegmentKind {
-    /// A straight line (`OUTLINE_LINE_SEGMENT`): one point, its start.
+    /// A straight line: one point, its start.
     Line = 1,
-    /// A quadratic spline (`OUTLINE_QUADRATIC_SPLINE`): its start and one
-    /// control point.
+    /// A quadratic spline: its start and one control point.
     Quadratic = 2,
-    /// A cubic spline (`OUTLINE_CUBIC_SPLINE`): its start and two control
-    /// points.
+    /// A cubic spline: its start and two control points.
     Cubic = 3,
 }
 
 impl SegmentKind {
     /// The points the segment owns: its start and its control points. Its end is
     /// the next segment's start, or the contour's first point when it closes it.
-    pub const fn points(self) -> usize {
+    pub(crate) const fn points(self) -> usize {
         self as usize
     }
 }
@@ -36,8 +35,7 @@ impl SegmentKind {
 pub struct Segment {
     /// The segment's order, which fixes how many points it owns.
     pub kind: SegmentKind,
-    /// The segment ends at its contour's first point (libass's
-    /// `OUTLINE_CONTOUR_END` flag).
+    /// The segment ends at its contour's first point.
     pub closes_contour: bool,
 }
 
@@ -105,22 +103,6 @@ impl Outline {
         })
     }
 
-    /// Gives back the storage beyond the points and segments it holds.
-    ///
-    /// # Errors
-    ///
-    /// The budget's errors; the outline is then unchanged.
-    pub fn shrink_to_fit(&mut self) -> Result<()> {
-        self.points.try_shrink_to(self.points.len())?;
-        self.segments.try_shrink_to(self.segments.len())
-    }
-
-    /// Bytes of storage currently charged.
-    pub fn retained_bytes(&self) -> usize {
-        self.points.capacity() * size_of::<Vector>()
-            + self.segments.capacity() * size_of::<Segment>()
-    }
-
     /// The segments with their points. A trailing contour that is not closed, or
     /// a segment without its points, ends the walk.
     pub(crate) fn curves(&self) -> Curves<'_> {
@@ -142,13 +124,6 @@ impl Outline {
             rect.include_point(point);
         }
         rect
-    }
-
-    /// Replaces the outline with a copy of `other`.
-    pub fn copy_from(&mut self, other: &Self) -> Result<()> {
-        self.clear();
-        self.points.try_extend_from_slice(other.points())?;
-        self.segments.try_extend_from_slice(other.segments())
     }
 
     /// Appends a segment of `kind` with the `kind.points()` points it owns, as a
@@ -190,7 +165,8 @@ impl Outline {
     }
 
     /// Appends one point within ±[`OUTLINE_MAX`], starting a segment of
-    /// `starts` there: how the stroker emits border points.
+    /// `starts` there: how the stroker emits border points. A budget error may
+    /// leave the point without its segment; the stroker then drops the outline.
     pub(crate) fn push_point(&mut self, point: Vector, starts: Option<SegmentKind>) -> Result<()> {
         if !point.in_outline_range() {
             return Err(OUT_OF_RANGE);
@@ -206,11 +182,15 @@ impl Outline {
         Ok(())
     }
 
-    /// Overwrites point `index`, if there is one.
-    pub(crate) fn set_point(&mut self, index: usize, point: Vector) {
+    /// Overwrites point `index`, if there is one and the new point is in range.
+    pub(crate) fn set_point(&mut self, index: usize, point: Vector) -> Result<()> {
         if let Some(slot) = self.points.as_mut_slice().get_mut(index) {
+            if !point.in_outline_range() {
+                return Err(OUT_OF_RANGE);
+            }
             *slot = point;
         }
+        Ok(())
     }
 
     /// Makes the last segment close its contour; without segments, nothing.
@@ -247,11 +227,12 @@ impl Outline {
 
     /// Appends a glyph's contours from the points and exclusive contour ends of
     /// a 26.6 font outline, y up (`triergon_font::Outline::points` and
-    /// `contour_ends`), as libass converts them (`ass_outline_convert`): y is
+    /// `contour_ends`), as libass converts them: y is
     /// negated, a contour that starts on a quadratic control point starts at its
     /// last point (or midway to it), implied on-curve points are made explicit
     /// with an arithmetic halving, and contours of one or two points are dropped.
-    /// A glyph without points adds nothing. The font's own segment walk starts a
+    /// Points past the last contour end belong to no contour and are ignored; a
+    /// glyph without points adds nothing. The font's own segment walk starts a
     /// contour at its first on-curve point, as FreeType decomposes it; libass
     /// starts at the first point, which this keeps.
     ///
@@ -294,6 +275,7 @@ impl Outline {
             return Err(Error::Invalid("rotated outline out of range"));
         }
         for point in self.points.as_mut_slice() {
+            // Every point was found to stay in range.
             *point = rotate(*point).unwrap_or(*point);
         }
         Ok(())
@@ -304,8 +286,8 @@ impl Outline {
     ///
     /// # Errors
     ///
-    /// `Invalid` when a scaled point would leave ±[`OUTLINE_MAX`]; `out` is then
-    /// empty.
+    /// `Invalid` when a scaled point would leave ±[`OUTLINE_MAX`], with `out`
+    /// empty; and the budget's errors, with `out` in no particular state.
     pub(crate) fn scale_pow2_into(&self, out: &mut Self, order: [i32; 2]) -> Result<()> {
         out.clear();
         if self.is_empty() {
@@ -340,7 +322,8 @@ impl Outline {
     ///
     /// # Errors
     ///
-    /// `Invalid` when a point lands outside ±[`OUTLINE_MAX`]; `out` is then empty.
+    /// `Invalid` when a point lands outside ±[`OUTLINE_MAX`], with `out` empty;
+    /// and the budget's errors, with `out` in no particular state.
     pub fn transform_into(&self, m: &Matrix, projection: Projection, out: &mut Self) -> Result<()> {
         out.clear();
         out.points
@@ -366,7 +349,7 @@ impl Outline {
 
     /// The smaller of `min_x` and the least x of the points under the
     /// perspective transform `m`, clamped to ±[`OUTLINE_MAX`]; points whose x is
-    /// NaN are ignored. libass times `\kf` karaoke from it.
+    /// NaN are ignored. A renderer times `\kf` karaoke from it.
     pub fn min_transformed_x(&self, m: &Matrix, mut min_x: i32) -> i32 {
         let limit = f64::from(OUTLINE_MAX);
         for p in self.points() {
@@ -381,8 +364,8 @@ impl Outline {
     }
 }
 
-/// libass's conversion of font contours (`ass_outline_convert`): a state
-/// machine over each contour's point kinds.
+/// The conversion of font contours: a state machine over each contour's
+/// point kinds.
 struct Converter<'a> {
     out: &'a mut Outline,
 }
@@ -576,27 +559,16 @@ impl<'a> Iterator for Contours<'a> {
     fn next(&mut self) -> Option<Contour<'a>> {
         let (points, segments) = (self.points, self.segments);
         let start = *points.first()?;
-        let count = segments
-            .iter()
-            .position(|segment| segment.closes_contour)
-            .map_or(segments.len(), |last| last + 1);
-        let (own, rest) = segments.split_at_checked(count)?;
-        let closes = own.last()?.closes_contour;
-        let owned = own.iter().map(|segment| segment.kind.points()).sum();
-        let after = points
-            .split_at_checked(owned)
-            .filter(|_| closes)
-            .map(|(_, after)| after);
-        *self = match after {
-            Some(after) => Self {
-                points: after,
-                segments: rest,
-            },
-            None => Self {
-                points: &[],
-                segments: &[],
-            },
-        };
+        let mut owned = 0;
+        let closing = segments.iter().position(|segment| {
+            owned += segment.kind.points();
+            segment.closes_contour
+        });
+        let (own, rest) = segments.split_at(closing.map_or(segments.len(), |last| last + 1));
+        own.first()?;
+        let after = closing.and_then(|_| points.get(owned..));
+        self.points = after.unwrap_or_default();
+        self.segments = if after.is_some() { rest } else { &[] };
         Some(Contour {
             start,
             curves: Curves::new(points, own),
@@ -614,22 +586,6 @@ mod tests {
             point: Point::new(x, y),
             kind: PointKind::On,
         }
-    }
-
-    #[test]
-    fn a_fitted_outline_keeps_only_what_it_holds() {
-        let budget = Budget::new(1 << 16).unwrap();
-        let mut outline = Outline::new(&budget);
-        for x in 0..20 {
-            outline
-                .push_rect(Vector::new(x, 0), Vector::new(x + 1, 1))
-                .unwrap();
-        }
-        let points = outline.points().to_vec();
-        outline.shrink_to_fit().unwrap();
-        assert_eq!(outline.points(), points.as_slice());
-        let held = size_of_val(outline.points()) + size_of_val(outline.segments());
-        assert_eq!(outline.retained_bytes(), held);
     }
 
     #[test]
@@ -656,6 +612,23 @@ mod tests {
             ]
         );
         assert!(outline.segments()[2].closes_contour);
+    }
+
+    #[test]
+    fn a_quarter_turn_keeps_the_outline_in_range_or_unchanged() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut outline = Outline::new(&budget);
+        outline
+            .push_rect(Vector::new(0, 0), Vector::new(64, 128))
+            .unwrap();
+        outline.rotate_90(Vector::new(10, 20)).unwrap();
+        assert_eq!(
+            outline.points(),
+            [(10, 20), (10, -44), (138, -44), (138, 20)].map(|(x, y)| Vector::new(x, y))
+        );
+        let turned = outline.points().to_vec();
+        assert!(outline.rotate_90(Vector::new(OUTLINE_MAX, 0)).is_err());
+        assert_eq!(outline.points(), turned.as_slice());
     }
 
     #[test]

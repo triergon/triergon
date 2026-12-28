@@ -1,10 +1,11 @@
 //! Numbers in DICT data and charstrings (TN 5176 Table 3, TN 5177 3.2): the
-//! integer encodings both share, and DICT numbers read into 16.16 as FreeType's
-//! DICT parser reads them (`cff_parse_integer`, `cff_parse_real`, `do_fixed`,
-//! `cff_parse_fixed_dynamic` and `cff_parse_num`).
+//! integer encodings both share, and DICT numbers read into 16.16 with 32-bit
+//! integer arithmetic, as FreeType reads them on 32-bit ARM.
+//! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use crate::fixed::div_fix;
-use crate::read::Reader;
+use crate::read::{Reader, TRUNCATED};
+use crate::type2::{Operand as Decoded, dict_integer as decode_integer};
 use triergon_core::{Error, Result};
 
 pub(super) const POWER_TENS: [i64; 10] = [
@@ -20,57 +21,52 @@ pub(super) const POWER_TENS: [i64; 10] = [
     1_000_000_000,
 ];
 
-/// `10^n`; FreeType's readings keep `n` within the table.
+/// `10^n`; the readings of a real keep `n` within the table.
 fn ten(n: i64) -> i64 {
     POWER_TENS[usize::try_from(n).unwrap_or(0).min(9)]
 }
 
-/// The integer that `byte` introduces: 28 is a 16-bit integer, 32 to 246 one byte,
-/// 247 to 254 two bytes. `None` for the bytes whose meaning differs between DICT
-/// data and charstrings.
-pub(super) fn shared_integer(byte: u8, r: &mut Reader<'_>) -> Result<Option<i32>> {
-    Ok(Some(match byte {
-        28 => i32::from(r.i16()?),
-        32..=246 => i32::from(byte) - 139,
-        247..=250 => (i32::from(byte) - 247) * 256 + i32::from(r.u8()?) + 108,
-        251..=254 => -(i32::from(byte) - 251) * 256 - i32::from(r.u8()?) - 108,
-        _ => return Ok(None),
-    }))
-}
-
-/// `cff_parse_integer` as GCC builds it for 32-bit ARM, where `FT_Long` has
-/// 32 bits: a DICT integer, the five-byte form signed. It reads 27, which no
-/// format defines, as a one-byte number.
+/// A DICT integer in 32 bits, the five-byte form signed. 27, which no format
+/// defines, reads as a one-byte number.
 fn dict_integer(byte: u8, r: &mut Reader<'_>) -> Result<i32> {
-    match byte {
-        27 => Ok(i32::from(byte) - 139),
-        29 => r.i32(),
-        _ => shared_integer(byte, r)?.ok_or(Error::Invalid("reserved CFF DICT byte")),
+    if byte == 27 {
+        return Ok(i32::from(byte) - 139);
+    }
+    let (code, at) = r.cursor();
+    match decode_integer(byte, code, at) {
+        Decoded::Number(value) => Ok(value),
+        Decoded::ShortInteger | Decoded::ShortFixed => Err(TRUNCATED),
+        Decoded::Operator => Err(Error::Invalid("reserved CFF DICT byte")),
     }
 }
 
-/// `(FT_Long)((FT_ULong)v << 16)` with a 32-bit `FT_Long`: an integer in
-/// 16.16, wrapping.
+/// An integer in 16.16, wrapping in 32 bits.
 const fn to_fixed(v: i32) -> i64 {
     ((v.cast_unsigned() << 16).cast_signed()) as i64
 }
 
-/// `FT_LONG_MAX / 10^scaling` with a 32-bit `FT_Long`.
+/// The largest value that times `10^scaling` fits 32 bits.
 fn power_ten_limit(scaling: usize) -> i32 {
     (i64::from(i32::MAX) / POWER_TENS[scaling.min(9)]) as i32
 }
 
-/// The digits of a real number as `cff_parse_real` collects them.
+/// The power of ten a real number is written with.
+enum Exponent {
+    /// The written exponent plus the digits that did not fit the number.
+    Of(i64),
+    /// Written past 1000.
+    Overflow,
+    /// Written past -1000.
+    Underflow,
+}
+
+/// The digits of a real number, as its nibbles give them.
 struct Real {
     negative: bool,
     number: i64,
     integer_length: i64,
     fraction_length: i64,
-    /// The written exponent plus the digits that did not fit `number`.
-    exponent: i64,
-    /// The written exponent ran past 1000: an overflow, or an underflow when
-    /// it is negative.
-    overflow: Option<bool>,
+    exponent: Exponent,
 }
 
 impl Real {
@@ -108,7 +104,7 @@ impl Real {
                 }
             }
         }
-        let mut overflow = false;
+        let mut past = false;
         let negative_exponent = nib == 0xc;
         if nib == 0xb || nib == 0xc {
             loop {
@@ -117,13 +113,10 @@ impl Real {
                     break;
                 }
                 if exponent > 1000 {
-                    overflow = true;
+                    past = true;
                 } else {
                     exponent = exponent * 10 + nib;
                 }
-            }
-            if negative_exponent {
-                exponent = -exponent;
             }
         }
         Self {
@@ -131,8 +124,12 @@ impl Real {
             number,
             integer_length,
             fraction_length,
-            exponent: exponent + exponent_add,
-            overflow: overflow.then_some(negative_exponent),
+            exponent: match (past, negative_exponent) {
+                (true, true) => Exponent::Underflow,
+                (true, false) => Exponent::Overflow,
+                (false, true) => Exponent::Of(exponent_add - exponent),
+                (false, false) => Exponent::Of(exponent_add + exponent),
+            },
         }
     }
 
@@ -140,17 +137,16 @@ impl Real {
         if self.negative { -v } else { v }
     }
 
-    /// `cff_parse_real` without a scale: 16.16, times `10^power_ten`.
+    /// The real in 16.16, times `10^power_ten`, saturating at ±`0x7fffffff`.
     fn fixed(self, power_ten: i64) -> i64 {
         if self.number == 0 {
             return 0;
         }
-        match self.overflow {
-            Some(true) => return 0,
-            Some(false) => return self.sign(0x7fff_ffff),
-            None => {}
-        }
-        let exponent = self.exponent + power_ten;
+        let exponent = match self.exponent {
+            Exponent::Of(exponent) => exponent + power_ten,
+            Exponent::Overflow => return self.sign(0x7fff_ffff),
+            Exponent::Underflow => return 0,
+        };
         let integer_length = self.integer_length + exponent;
         let mut fraction_length = self.fraction_length - exponent;
         if integer_length > 5 {
@@ -185,20 +181,18 @@ impl Real {
         self.sign(result)
     }
 
-    /// `cff_parse_real` with a dynamic scale: the significant digits as 16.16
-    /// and the power of ten that scales them. Exponents past 1000 saturate.
+    /// The real's significant digits as 16.16 and the power of ten that
+    /// scales them. Exponents past 1000 saturate.
     fn dynamic(self) -> (i64, i64) {
         if self.number == 0 {
             return (0, 0);
         }
-        if let Some(negative_exponent) = self.overflow {
-            return (
-                self.sign(if negative_exponent { 0 } else { 0x7fff_ffff }),
-                0,
-            );
-        }
+        let mut exponent = match self.exponent {
+            Exponent::Of(exponent) => exponent + self.integer_length,
+            Exponent::Overflow => return (self.sign(0x7fff_ffff), 0),
+            Exponent::Underflow => return (0, 0),
+        };
         let mut number = self.number;
-        let mut exponent = self.exponent + self.integer_length;
         let fraction_length = self.fraction_length + self.integer_length;
         let (result, scaling) = if fraction_length <= 5 {
             if number > 0x7fff {
@@ -252,8 +246,8 @@ impl Nibbles<'_, '_> {
     }
 }
 
-/// `cff_parse_fixed_dynamic`: a DICT number as a 16.16 value and the power of
-/// ten that scales it, keeping as many digits as fit.
+/// A DICT number as a 16.16 value and the power of ten that scales it,
+/// keeping as many digits as fit.
 pub(super) fn fixed_dynamic(r: &mut Reader<'_>) -> Result<(i64, i64)> {
     let byte = r.u8()?;
     let number = match byte {
@@ -272,8 +266,8 @@ pub(super) fn fixed_dynamic(r: &mut Reader<'_>) -> Result<(i64, i64)> {
     })
 }
 
-/// A DICT operand as FreeType's parser holds it: its encoding, or the 16.16
-/// result of a CFF2 `blend`, which it pushes as a 32-bit number.
+/// A DICT operand: its encoding, or the 16.16 result of a CFF2 `blend`, held
+/// as a 32-bit number.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Operand<'a> {
     /// The bytes from the operand's first on.
@@ -288,9 +282,8 @@ impl Default for Operand<'_> {
 }
 
 impl Operand<'_> {
-    /// `do_fixed` as GCC builds it for 32-bit ARM: the operand in 16.16,
-    /// times `10^scaling`, saturating as FreeType saturates. Its limit tests
-    /// shift and compare 32-bit values, wrapping as they do there.
+    /// The operand in 16.16, times `10^scaling`, saturating at ±`0x7fffffff`.
+    /// The limit tests shift and compare 32-bit values, which wrap.
     pub(crate) fn fixed(self, scaling: usize) -> i64 {
         let power = POWER_TENS[scaling.min(9)] as i32;
         let limit = power_ten_limit(scaling);
@@ -329,14 +322,14 @@ impl Operand<'_> {
         }
     }
 
-    /// The operand as an offset, count or index FreeType stores in an
-    /// unsigned field: `cff_parse_num`, cast to 32 bits.
+    /// The operand as an offset, count or index: [`Self::integer`], cast to
+    /// 32 bits unsigned.
     pub(crate) fn unsigned(self) -> usize {
         self.integer() as u32 as usize
     }
 
-    /// `cff_parse_num`: the operand as an integer, a real truncated toward
-    /// negative infinity and a blend rounded to 16 bits.
+    /// The operand as an integer, a real truncated toward negative infinity
+    /// and a blend rounded to 16 bits.
     pub(crate) fn integer(self) -> i64 {
         match self {
             Self::Encoded(bytes) => {
@@ -376,23 +369,8 @@ pub(super) fn number_length(bytes: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Operand, fixed_dynamic, shared_integer};
+    use super::{Operand, fixed_dynamic};
     use crate::read::Reader;
-
-    #[test]
-    fn one_two_and_three_byte_integers() {
-        let decode =
-            |bytes: &[u8]| shared_integer(bytes[0], &mut Reader::new(&bytes[1..])).unwrap();
-        assert_eq!(decode(&[32]), Some(-107));
-        assert_eq!(decode(&[246]), Some(107));
-        assert_eq!(decode(&[247, 0]), Some(108));
-        assert_eq!(decode(&[250, 255]), Some(1131));
-        assert_eq!(decode(&[251, 0]), Some(-108));
-        assert_eq!(decode(&[254, 255]), Some(-1131));
-        assert_eq!(decode(&[28, 0x80, 0]), Some(-32768));
-        assert_eq!(decode(&[29, 0, 0, 0, 1]), None);
-        assert_eq!(decode(&[255, 0, 1, 0, 0]), None);
-    }
 
     #[test]
     fn dict_operands_read_as_freetype_reads_them() {
@@ -433,10 +411,10 @@ mod tests {
         assert_eq!(operand(&[29, 0, 1, 0, 0]).fixed(9), -0x7fff_ffff);
         // 70000 × 10: the shifted value wraps, but stays above the limit.
         assert_eq!(operand(&[29, 0, 1, 0x11, 0x70]).fixed(1), 0x7fff_ffff);
-        // A blend checks its 16.16 value against FT_LONG_MAX / 10^s in 32 bits.
+        // A blend checks its 16.16 value against (2^31 - 1) / 10^s in 32 bits.
         assert_eq!(Operand::Blended(0x0021_0000).fixed(3), 0x7fff_ffff);
         assert_eq!(Operand::Blended(0x0020_0000).fixed(3), 0x0020_0000 * 1000);
-        // `cff_parse_fixed_dynamic` shifts an integer into 16.16 in 32 bits.
+        // `fixed_dynamic` shifts an integer into 16.16 in 32 bits.
         let mut r = Reader::new(&[29, 0xff, 0xfe, 0x79, 0x60]);
         assert_eq!(fixed_dynamic(&mut r), Ok((2_036_334_592, 0)));
     }

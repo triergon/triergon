@@ -6,23 +6,29 @@ mod aac_access_units;
 mod aac_ps_tables;
 mod aac_sources;
 pub mod correctness;
+mod damage;
 pub mod derived;
+pub(crate) mod dsp;
 pub mod equivalence;
 pub mod fuzz;
 pub mod isobmff_reader;
 pub mod memory;
+mod pins;
 pub mod readers;
 pub mod summary;
 pub mod timing;
 
 use std::path::{Path, PathBuf};
 
-use crate::json::Value;
+use crate::json::{self, Value};
 
 pub(crate) const INITIALIZED_AAC_REFERENCE: &str = "ffmpeg-aac-initialized-pcm";
 
 pub const USAGE: &str = "usage: cargo xtask codecs <command>
 
+  dsp --output DIR [--record-pins]
+                 compare inverse transforms with the public reference and the cosine definition;
+                 --record-pins records both outputs of each case listed as a deviation
   aac-access-units --out DIR [--record]
                  prepare the configured AAC-LC workloads and compare every native PCM plane
   aac-ps-tables [--check] [--ffmpeg FF] [--python PY] [--work DIR]
@@ -38,6 +44,8 @@ pub const USAGE: &str = "usage: cargo xtask codecs <command>
                  hash every vector of each lane (h264, hevc, ac3, eac3, aac, aac-mov, dts, flac,
                  mp3, mp2, mp1, vorbis, opus; reader-ogg, reader-flac, reader-mp3,
                  reader-aac, reader-ac3, reader-eac3)
+  variant-pins --manifest F --root R --ffprobe FP --strip-dither S [--scratch DIR]
+                 record generated codec variant pins from their pinned source inputs
   grade --manifest M.json --root R --bin DIR --ffmpeg FF --ffprobe FP --codec-worker W
         [--codec-worker-for OPERATION=W2 ...] --reference R2 --out OUT.jsonl [--scratch DIR]
         [--only SUBSTR,...] [--lanes LANE,...]
@@ -47,21 +55,24 @@ pub const USAGE: &str = "usage: cargo xtask codecs <command>
   compare-hevc --decoder EXE --ffmpeg FF --ffprobe FP FILE...
                  stream individual files through the same planar decoder comparison as grade;
                  print one JSON row per file and return success only for exact matches
-  summarize RUN.jsonl OUT.json [--require-pass]
+  summarize RUN.jsonl OUT.json [--require-pass] [--record-pins]
                  classify a grading run against the declared lane selection; with
-                 --require-pass fail on any vector that fails and is not a listed open case
+                 --require-pass fail on any vector that fails and is not a listed open case;
+                 a listed vector must show what harness/codecs/open-pins.json pins of
+                 both sides, and --record-pins records the run's instead
   readers --manifest M.json --root R --ffprobe FP --codec-worker W --out OUT.jsonl
-          [--seeks S.json] [--only SUBSTR,...]
+          [--seeks S.json] [--views-worker W] [--only SUBSTR,...]
                  compare every packet the container readers emit, and Ogg's compat view,
                  with ffprobe by harness/codecs/reader-rules.json and the reviewed
-                 difference lists of reader-differences.json, and the packets after
-                 each seek case of S.json (lane reader-ogg-seek); appends one row per
-                 case, writes the observed lists to OUT.differences.json, and fails
-                 when a case fails
+                 difference digests of reader-differences.json, and the packets after
+                 each seek case of S.json; appends one row per case and writes
+                 the observed lists to OUT.differences.json. Push, sequential Ogg
+                 and elementary seek lanes use --views-worker. Reviewed seek
+                 differences must reproduce their recorded observations.
   isobmff-reader --ffprobe FP --codec-worker W --out OUT.jsonl [--only SUBSTR,...]
                  compare every packet the neutral ISO BMFF reader emits, read through and
                  after a seek, with ffprobe by harness/features/isobmff-reader/rules.json and
-                 the reviewed difference lists of its differences.json; appends one row per
+                 the reviewed difference digests of its differences.json; appends one row per
                  case, writes the observed lists to OUT.differences.json and fails on a
                  failing case
   time --candidate W [--candidate-for OPERATION=W2 ...] --reference W --workloads F
@@ -82,52 +93,145 @@ pub const USAGE: &str = "usage: cargo xtask codecs <command>
                  cargo xtask fuzz campaign over the lane's vectors: release and checked
                  codec-worker builds decode each mutation whole (4 rounds, seed 280, 30 s)";
 
+/// The workload list, selected workers and report directory for codec measurements.
+struct MeasurementInputs {
+    repository: PathBuf,
+    candidates: Candidates,
+    reference: PathBuf,
+    workloads: PathBuf,
+    root: PathBuf,
+    out: PathBuf,
+    only: Option<String>,
+    early_stop: bool,
+}
+
+impl MeasurementInputs {
+    fn parse(repository: &Path, args: &Args) -> Result<Self, String> {
+        Ok(Self {
+            repository: repository.to_path_buf(),
+            candidates: Candidates::parse(args, "candidate")?,
+            reference: args.path("reference")?,
+            workloads: args.path("workloads")?,
+            root: args.path("root")?,
+            out: args.path("out")?,
+            only: args
+                .get("only")
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+            early_stop: args.get("no-early-stop").is_none(),
+        })
+    }
+
+    fn create_output(&self) -> Result<(), String> {
+        crate::files::make_directory(&self.out)
+    }
+
+    fn build_admission(&self) -> (Vec<&Path>, Vec<String>) {
+        let candidates: Vec<_> = self
+            .candidates
+            .roles()
+            .into_iter()
+            .map(|(_, worker)| worker)
+            .collect();
+        let refusals = crate::harness::gate_build::workers_refusals(
+            &self.repository,
+            &candidates,
+            &self.reference,
+        );
+        for reason in &refusals {
+            println!("no gate result: {reason}");
+        }
+        (candidates, refusals)
+    }
+
+    fn finish(
+        &self,
+        manifest: &Value,
+        mode: &str,
+        collected: &[(String, bool)],
+        unmeasured: &[String],
+    ) -> Result<(), String> {
+        let name = memory::list_name(&self.workloads);
+        let (lines, failed) = bounds(manifest, &name, mode, collected, memory::gate_target()?)?;
+        for line in &lines {
+            println!("{line}");
+        }
+        println!("DONE");
+        memory::measured_all(mode, unmeasured)?;
+        if failed {
+            return Err(format!("{name} {mode}: a gated bound failed"));
+        }
+        Ok(())
+    }
+
+    fn selected(&self, id: &str) -> bool {
+        self.only
+            .as_deref()
+            .is_none_or(|only| only.split(',').any(|named| named == id))
+    }
+
+    fn only_value(&self) -> Value {
+        self.only.as_deref().map_or(Value::Null, Value::str)
+    }
+
+    fn workloads(manifest: &Value) -> Result<&[Value], String> {
+        manifest
+            .get("workloads")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "workloads file without workloads".into())
+    }
+
+    fn grade_before_measuring(
+        &self,
+        manifest: &Value,
+    ) -> Result<Option<aac_access_units::MeasurementParity>, String> {
+        aac_access_units::measurement_parity(
+            &self.repository,
+            &self.candidates,
+            &self.reference,
+            &self.workloads,
+            &self.root,
+            manifest,
+        )
+    }
+}
+
 /// A measuring codec command as a gate step ([`crate::harness::reuse`]): its key
 /// binds the workload list and every input it names, and every worker.
 struct Gate<'a> {
     command: &'static str,
     settings: Value,
-    workloads: &'a Path,
-    root: &'a Path,
-    candidates: &'a Candidates,
-    reference: &'a Path,
-    out: &'a Path,
+    inputs: &'a MeasurementInputs,
 }
 
 impl Gate<'_> {
     /// Reuse the cited result unless `full`, else run and record the step.
-    fn run(
-        self,
-        repository: &Path,
-        full: bool,
-        run: impl FnOnce() -> Result<(), String>,
-    ) -> Result<i32, String> {
-        let list = crate::checks::read_json(self.workloads)?;
-        let mut inputs = vec![self.workloads.to_path_buf()];
-        for workload in list
-            .get("workloads")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
-            if let Some(path) = workload.get("path").and_then(Value::as_str) {
-                inputs.push(self.root.join(path));
+    fn run(self, full: bool, run: impl FnOnce() -> Result<(), String>) -> Result<i32, String> {
+        let input = self.inputs;
+        let list = json::read(&input.workloads)?;
+        let mut inputs = vec![input.workloads.clone()];
+        for workload in json::items(&list, "workloads") {
+            if let Some(path) = json::string_field(workload, "path") {
+                inputs.push(input.root.join(path));
             }
         }
         let files: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
-        let mut workers = self.candidates.roles();
-        workers.push(("reference".to_owned(), self.reference));
+        let mut workers = input.candidates.roles();
+        workers.push(("reference".to_owned(), input.reference.as_path()));
         let workers: Vec<(&str, &Path)> = workers
             .iter()
             .map(|(role, worker)| (role.as_str(), *worker))
             .collect();
         let key = crate::harness::reuse::Key::new(
-            repository,
+            &input.repository,
             self.command,
             self.settings,
             &files,
             &workers,
         )?;
-        crate::harness::reuse::step(repository, self.out, &key, full, || run().map(|()| 0))
+        crate::harness::reuse::step(&input.repository, &input.out, &key, full, || {
+            run().map(|()| 0)
+        })
     }
 }
 
@@ -215,12 +319,12 @@ pub fn open_workloads<'a>(list: &'a Value, target: &str) -> Result<Vec<&'a str>,
     let ids: Vec<&str> = array(list, "workloads")
         .unwrap_or_default()
         .iter()
-        .filter_map(|workload| workload.get("id").and_then(Value::as_str))
+        .filter_map(|workload| json::string_field(workload, "id"))
         .collect();
     let mut listed = Vec::new();
     let mut open = Vec::new();
     for entry in array(list, "open_workloads").unwrap_or_default() {
-        let text = |key| entry.get(key).and_then(Value::as_str);
+        let text = |key| json::string_field(entry, key);
         let (Some(id), Some(cause)) = (text("id"), text("cause")) else {
             return Err("an open workload needs an id and a cause".into());
         };
@@ -396,9 +500,35 @@ pub fn main(root: &Path, args: &[String]) -> Result<i32, String> {
             let a = Args::parse(rest, &["out"], &[])?;
             aac_sources::run(root, &a.path("out")?)?;
         }
+        "dsp" => {
+            let a = Args::parse(rest, &["output"], &["record", "record-pins"])?;
+            let record = a.get("record").is_some();
+            let output = if record {
+                PathBuf::new()
+            } else {
+                a.path("output")?
+            };
+            return dsp::main(root, &output, record, a.get("record-pins").is_some());
+        }
         "derive" => {
             let a = Args::parse(rest, &["ffmpeg"], &[])?;
             derived::run(root, &a.path("ffmpeg")?)?;
+        }
+        "variant-pins" => {
+            let a = Args::parse(
+                rest,
+                &["manifest", "root", "ffprobe", "strip-dither", "scratch"],
+                &[],
+            )?;
+            damage::record(
+                &damage::FixtureTools {
+                    root: &a.path("root")?,
+                    ffprobe: a.required("ffprobe")?,
+                    strip_dither: &a.path("strip-dither")?,
+                },
+                &a.path("manifest")?,
+                a.get("scratch").map(Path::new),
+            )?;
         }
         "manifest" => {
             let a = Args::parse(rest, &["out"], &[])?;
@@ -464,6 +594,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<i32, String> {
                     "root",
                     "ffprobe",
                     "codec-worker",
+                    "views-worker",
                     "out",
                     "only",
                     "seeks",
@@ -475,6 +606,7 @@ pub fn main(root: &Path, args: &[String]) -> Result<i32, String> {
                 root: a.path("root")?,
                 ffprobe: a.required("ffprobe")?.to_owned(),
                 codec_worker: a.path("codec-worker")?,
+                views_worker: a.get("views-worker").map(PathBuf::from),
                 out: a.path("out")?,
                 only: a.get("only").filter(|o| !o.is_empty()).map(str::to_owned),
                 rules: readers::Rules::load(root)?,
@@ -512,50 +644,41 @@ pub fn main(root: &Path, args: &[String]) -> Result<i32, String> {
                 &["full", "no-early-stop"],
             )?;
             let options = memory::Options {
-                repository: root.to_path_buf(),
-                candidates: Candidates::parse(&a, "candidate")?,
-                reference: a.path("reference")?,
-                workloads: a.path("workloads")?,
-                root: a.path("root")?,
-                out: a.path("out")?,
+                inputs: MeasurementInputs::parse(root, &a)?,
                 pairs: a.number("pairs")?.unwrap_or(memory::PAIRS),
                 seed: a.number("seed")?.map_or(memory::SEED, |s| s as u64),
-                only: a.get("only").filter(|o| !o.is_empty()).map(str::to_owned),
                 part: a.get("part").map(crate::gate::parse_part).transpose()?,
-                early_stop: a.get("no-early-stop").is_none(),
             };
             let settings = collection_settings(
                 [
                     ("pairs", Value::int(options.pairs as i64)),
                     ("part", a.get("part").map_or(Value::Null, Value::str)),
                     ("seed", Value::int(options.seed)),
-                    (
-                        "only",
-                        options.only.as_deref().map_or(Value::Null, Value::str),
-                    ),
+                    ("only", options.inputs.only_value()),
                     (
                         "kernel_bound",
                         std::env::var("TRIERGON_RSS_KERNEL_BOUND").map_or(Value::Null, Value::str),
                     ),
                 ],
-                options.early_stop,
+                options.inputs.early_stop,
             );
             let gate = Gate {
                 command: "codecs memory",
                 settings,
-                workloads: &options.workloads,
-                root: &options.root,
-                candidates: &options.candidates,
-                reference: &options.reference,
-                out: &options.out,
+                inputs: &options.inputs,
             };
-            return gate.run(root, a.get("full").is_some(), || memory::run(&options));
+            return gate.run(a.get("full").is_some(), || memory::run(&options));
         }
         "summarize" => {
-            let a = Args::parse(rest, &[], &["require-pass"])?;
+            let a = Args::parse(rest, &[], &["require-pass", "record-pins"])?;
             match a.positional.as_slice() {
                 [run, out] => {
-                    summary::summarize(run, Path::new(out), a.get("require-pass").is_some())?;
+                    summary::summarize(
+                        run,
+                        Path::new(out),
+                        a.get("require-pass").is_some(),
+                        a.get("record-pins").is_some(),
+                    )?;
                 }
                 _ => return Err(USAGE.to_owned()),
             }
@@ -577,37 +700,23 @@ pub fn main(root: &Path, args: &[String]) -> Result<i32, String> {
                 &["full", "no-early-stop"],
             )?;
             let options = timing::Options {
-                repository: root.to_path_buf(),
-                candidates: Candidates::parse(&a, "candidate")?,
-                reference: a.path("reference")?,
-                workloads: a.path("workloads")?,
-                root: a.path("root")?,
+                inputs: MeasurementInputs::parse(root, &a)?,
                 ledger: a.path("ledger")?,
-                out: a.path("out")?,
                 label: a.required("label")?.to_owned(),
-                only: a.get("only").filter(|o| !o.is_empty()).map(str::to_owned),
-                early_stop: a.get("no-early-stop").is_none(),
             };
             let settings = collection_settings(
                 [
                     ("label", Value::str(&options.label)),
-                    (
-                        "only",
-                        options.only.as_deref().map_or(Value::Null, Value::str),
-                    ),
+                    ("only", options.inputs.only_value()),
                 ],
-                options.early_stop,
+                options.inputs.early_stop,
             );
             let gate = Gate {
                 command: "codecs time",
                 settings,
-                workloads: &options.workloads,
-                root: &options.root,
-                candidates: &options.candidates,
-                reference: &options.reference,
-                out: &options.out,
+                inputs: &options.inputs,
             };
-            return gate.run(root, a.get("full").is_some(), || timing::run(&options));
+            return gate.run(a.get("full").is_some(), || timing::run(&options));
         }
         "equivalence" => {
             let a = Args::parse(rest, &["output", "compare", "jobs"], &[])?;

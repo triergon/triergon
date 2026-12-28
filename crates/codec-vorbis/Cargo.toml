@@ -11,11 +11,13 @@ publish.workspace = true
 [dependencies]
 triergon-bitstream = { path = "../bitstream" }
 triergon-codec = { path = "../codec" }
-triergon-core = { path = "../core" }
 triergon-framing = { path = "../framing" }
 
 [dev-dependencies]
+triergon-codec = { path = "../codec", features = ["reference-trace"] }
 triergon = { path = "../triergon", features = ["ogg"] }
+triergon-harness-protocol = { path = "../harness-protocol" }
+triergon-harness-test-support = { path = "../harness-protocol/test-support" }
 
 [lints]
 workspace = true

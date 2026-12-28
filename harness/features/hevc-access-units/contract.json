@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "hevc-access-units",
+  "gate": "required",
+  "operation": "hevc-access-units",
+  "candidate": "codec-views-worker",
+  "worker_operation": "hevc-access-units-",
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-codec-views-native",
+  "contract": [
+    "Compare every byte of each Annex B access unit returned by AccessUnitSplitter with the HEVC av_parser_parse2 output, including the final drained packet.",
+    "The splitter accepts a whole buffer. The window argument feeds the reference the whole buffer or advances by 4096 bytes to compare its packet boundaries independently of chunking. Fold one kind 1 record per unit, byte count followed by the exact bytes."
+  ],
+  "required_profiles": [
+    "hevc"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ]
+}

@@ -15,205 +15,72 @@
 //! 1280 × 1024 pixels, or a segment longer than the packet stops the packet:
 //! the rest of it is not decoded, and the display set is not presented at
 //! its end.
+mod automatic;
 mod epoch;
 mod memory;
+mod options;
 mod palette;
 mod pixels;
+mod presentation;
 mod segment;
 
-use crate::dvb::{Depth, Size};
-use epoch::{Epoch, Region, RegionHoldings};
-use palette::{Census, DEFAULT};
+use crate::PacketClock;
+use crate::dvb::Size;
+use automatic::Census;
+use epoch::{Epoch, RegionHoldings};
+use options::Pages;
+use presentation::{Presented, Slot};
 use segment::{
     ClutDefinition, DisplayDefinition, Kind, ObjectData, PageComposition, Placement,
     RegionComposition, Segment, Segments,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
+use triergon_core::{Backpressure, Budget, BudgetVec, Error, Result, WorkBudget};
 
-/// When a region's palette is replaced by the automatic one (`compute_clut`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AutomaticPalette {
-    /// Never: regions keep their CLUT, or the default CLUT.
-    Never,
-    /// For regions whose CLUT was never defined (`compute_clut` −1).
-    #[default]
-    WithoutClut,
-    /// For every region.
-    Always,
-    /// For regions whose CLUT was never defined, computed when such a region
-    /// is first presented and kept while the region lasts: drawing, filling,
-    /// resizing or changing its depth leaves the palette as it was, and only
-    /// a new epoch (an acquisition point or a mode change) starts it afresh
-    /// (`compute_clut` −2).
-    WithoutClutOnce,
-}
+pub use options::{AutomaticPalette, Options};
+pub use presentation::{Rect, Subtitle};
 
-/// The decoder options that change its output.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Options {
-    /// Present each display set at the next page composition, ending where
-    /// that one starts (`compute_edt`).
-    pub end_from_next: bool,
-    pub automatic_palette: AutomaticPalette,
-    /// Decode only the composition and ancillary pages of this service of the
-    /// stream configuration, or of its first service when it has fewer
-    /// (`dvb_substream`). `None` decodes every page.
-    pub service: Option<usize>,
-}
-
-/// What a [`ReceiverDecoder::decode`] call did.
+/// What a [`Decoder::decode`] call did.
 #[derive(Clone, Copy, Debug)]
 pub enum Status<'a> {
     /// The packet is decoded and presented this subtitle.
-    Subtitle(Subtitle<'a>),
+    Ready(Subtitle<'a>),
     /// The packet is decoded and presented nothing.
     Nothing,
     /// The work budget ran out before the packet's next segment, which is
     /// not decoded yet. The decoder keeps the packet, and the work left over
     /// counts towards its next segment:
-    /// [`resume`](ReceiverDecoder::resume) or
-    /// [`abandon`](ReceiverDecoder::abandon) it.
+    /// [`resume`](Decoder::resume) or
+    /// [`abandon`](Decoder::abandon) it.
     Yield,
-    /// The pool refused memory a segment needed after the packet's check
-    /// admitted it: another user of the pool took it in between. The segments
-    /// before it stay decoded and the decoder keeps the packet from that
-    /// segment on, as for [`Yield`](Self::Yield): resume it once the pool has
-    /// room, or abandon it.
-    Stalled(Error),
+    /// The pool has insufficient room. After releasing storage, resume if
+    /// [`Decoder::has_kept_packet`] is true, or submit the packet again.
+    Backpressure(Backpressure),
 }
 
 impl<'a> Status<'a> {
     /// The presented subtitle, if any.
     pub fn subtitle(self) -> Option<Subtitle<'a>> {
         match self {
-            Self::Subtitle(subtitle) => Some(subtitle),
-            Self::Nothing | Self::Yield | Self::Stalled(_) => None,
-        }
-    }
-}
-
-/// One presented subtitle; valid until the next call.
-#[derive(Clone, Copy, Debug)]
-pub struct Subtitle<'a> {
-    /// Microseconds; `None` when unknown.
-    pub pts: Option<i64>,
-    /// Milliseconds after `pts`. With [`Options::end_from_next`] the end is
-    /// one millisecond before the next display set, `u32::MAX` when that
-    /// starts within the same millisecond.
-    pub start_display_ms: u32,
-    pub end_display_ms: u32,
-    /// The display size rectangle positions refer to, as the receiver keeps
-    /// it: the first display definition's, or 720 × 576 once a packet held a
-    /// page, a region and an object segment without one; `None` before.
-    pub display_size: Option<Size>,
-    slots: &'a [Slot],
-    epoch: &'a Epoch,
-}
-
-impl<'a> Subtitle<'a> {
-    /// The rectangles, bottom of the page's region list first.
-    pub fn rects(self) -> impl ExactSizeIterator<Item = Rect<'a>> {
-        let epoch = self.epoch;
-        self.slots.iter().map(move |slot| Rect {
-            x: slot.x,
-            y: slot.y,
-            width: slot.width,
-            height: slot.height,
-            palette: &slot.palette[..1 << slot.depth.bits()],
-            colours: &slot.palette,
-            pixels: match slot.region {
-                Some(index) => epoch.region_at(index).pixels(),
-                None => slot.pixels.as_slice(),
-            },
-        })
-    }
-}
-
-/// One region's bitmap on the page.
-#[derive(Clone, Copy, Debug)]
-pub struct Rect<'a> {
-    pub x: i32,
-    pub y: i32,
-    pub width: u16,
-    pub height: u16,
-    /// ARGB words, alpha in the top byte; `1 << depth` of them.
-    pub palette: &'a [u32],
-    /// The colour of every pixel value, `palette` first. A region recomposed
-    /// at a smaller depth without a fill keeps pixel values past `palette`;
-    /// as in the reference, they are transparent, or under the automatic
-    /// palette take the levels it ranked them at.
-    pub colours: &'a [u32; 256],
-    /// `width * height` indices into `colours`, row by row.
-    pub pixels: &'a [u8],
-}
-
-/// A presented rectangle. Its pixels stay in the region until a later
-/// segment of the same packet changes the epoch; they are copied then.
-#[derive(Debug)]
-struct Slot {
-    x: i32,
-    y: i32,
-    width: u16,
-    height: u16,
-    depth: Depth,
-    palette: [u32; 256],
-    /// The epoch region holding the pixels, or `None` once copied.
-    region: Option<usize>,
-    pixels: BudgetVec<u8>,
-}
-
-/// The pages whose segments are decoded.
-#[derive(Clone, Copy, Debug)]
-enum Pages {
-    All,
-    Service { composition: u16, ancillary: u16 },
-}
-
-impl Pages {
-    /// The configuration holds five bytes per service: composition page,
-    /// ancillary page, subtitling type.
-    fn select(configuration: &[u8], service: Option<usize>) -> Self {
-        let Some(service) = service else {
-            return Self::All;
-        };
-        let at = service
-            .checked_mul(5)
-            .filter(|&at| {
-                configuration
-                    .len()
-                    .checked_sub(5)
-                    .is_some_and(|last| at <= last)
-            })
-            .unwrap_or(0);
-        match configuration.get(at..at + 4) {
-            Some(&[c0, c1, a0, a1]) => Self::Service {
-                composition: u16::from_be_bytes([c0, c1]),
-                ancillary: u16::from_be_bytes([a0, a1]),
-            },
-            _ => Self::All,
-        }
-    }
-
-    fn admit(self, page: u16) -> bool {
-        match self {
-            Self::All => true,
-            Self::Service {
-                composition,
-                ancillary,
-            } => page == composition || page == ancillary,
+            Self::Ready(subtitle) => Some(subtitle),
+            Self::Nothing | Self::Yield | Self::Backpressure(_) => None,
         }
     }
 }
 
 /// A packet whose decoding stopped before a segment, to continue there. Its
-/// bytes are in [`ReceiverDecoder::held_packet`].
+/// bytes are in [`Decoder::held_packet`].
 #[derive(Clone, Copy, Debug)]
 struct Suspended {
     pts: Option<i64>,
     /// Where the next segment starts; the packet length once only the
     /// end-of-packet presentation remains.
     offset: usize,
+    /// Work granted to calls on the packet and left unspent.
+    credit: u64,
+    /// The work of the packet's memory plan until it is charged, before the
+    /// first segment.
+    owed: u64,
 }
 
 /// How far a call decoded its packet.
@@ -234,21 +101,23 @@ enum Progress {
 enum Halt {
     /// The work ran out.
     Yield,
-    Cancelled,
-    /// The segment's memory was refused.
-    Refused(Error),
+    /// The call was cancelled, or the segment's memory was refused.
+    Failed(Error),
 }
 
-/// A segment of a selected page as the receiver reads it; `None` where it
-/// cannot be read.
+/// A segment of a selected page as the receiver reads it.
 #[derive(Clone, Copy, Debug)]
 enum Parsed<'a> {
     Page(PageComposition<'a>),
-    Region(Option<RegionComposition<'a>>),
-    Clut(Option<ClutDefinition<'a>>),
-    Object(Option<ObjectData<'a>>),
-    Display(Option<DisplayDefinition>),
+    Region(RegionComposition<'a>),
+    Clut(ClutDefinition<'a>),
+    Object(ObjectData<'a>),
+    Display(DisplayDefinition),
     End,
+    /// A region, object or display definition too short to read, which ends
+    /// the packet.
+    Unreadable,
+    /// A segment the receiver passes over, a CLUT too short to read included.
     Other,
 }
 
@@ -256,10 +125,16 @@ impl<'a> Parsed<'a> {
     fn of(segment: &Segment<'a>) -> Self {
         match segment.kind {
             Kind::PageComposition => Self::Page(PageComposition::parse(segment)),
-            Kind::RegionComposition => Self::Region(RegionComposition::parse(segment.body)),
-            Kind::ClutDefinition => Self::Clut(ClutDefinition::parse(segment)),
-            Kind::ObjectData => Self::Object(ObjectData::parse(segment.body).ok()),
-            Kind::DisplayDefinition => Self::Display(DisplayDefinition::parse(segment.body)),
+            Kind::RegionComposition => {
+                RegionComposition::parse(segment.body).map_or(Self::Unreadable, Self::Region)
+            }
+            Kind::ClutDefinition => ClutDefinition::parse(segment).map_or(Self::Other, Self::Clut),
+            Kind::ObjectData => {
+                ObjectData::parse(segment.body).map_or(Self::Unreadable, Self::Object)
+            }
+            Kind::DisplayDefinition => {
+                DisplayDefinition::parse(segment.body).map_or(Self::Unreadable, Self::Display)
+            }
             Kind::EndOfDisplaySet => Self::End,
             Kind::Other => Self::Other,
         }
@@ -288,23 +163,6 @@ struct Page {
     display: Option<DisplayDefinition>,
 }
 
-/// The display size before any display definition.
-const DEFAULT_DISPLAY: Size = Size {
-    width: 720,
-    height: 576,
-};
-
-/// The subtitle of the current call: its clock and the rectangles in use.
-#[derive(Clone, Copy, Debug)]
-struct Presented {
-    pts: Option<i64>,
-    end_display_ms: u32,
-    rects: usize,
-    /// The subtitle is output; one built only for its automatic palettes is
-    /// not.
-    output: bool,
-}
-
 /// The segment kinds a packet held, for the end-of-packet presentation.
 #[derive(Clone, Copy, Debug, Default)]
 struct Held {
@@ -321,7 +179,7 @@ impl Held {
 
 /// The decoder. Memory is charged to the budget it was created with.
 #[derive(Debug)]
-pub struct ReceiverDecoder {
+pub struct Decoder {
     options: Options,
     pages: Pages,
     epoch: Epoch,
@@ -342,53 +200,53 @@ pub struct ReceiverDecoder {
     held_packet: BudgetVec<u8>,
     /// The regions a packet's memory plan changes.
     planned: BudgetVec<RegionHoldings>,
-    /// Work granted to calls on the current packet and left unspent.
-    credit: u64,
-    /// The work of the current packet's memory plan, charged before its
-    /// first segment.
-    owed: u64,
     budget: Budget,
 }
 
-impl ReceiverDecoder {
-    /// `configuration` is the stream's codec configuration (the services'
-    /// page ids), read when [`Options::service`] selects one.
-    pub fn new(budget: &Budget, configuration: &[u8], options: Options) -> Self {
+impl Decoder {
+    /// `configuration` holds a five-byte record for each service (its
+    /// composition and ancillary page ids and its subtitling type), as
+    /// [`SourceConfiguration::service_private_view`] returns them, and is read
+    /// when [`Options::service`] selects one. The bytes of a subtitling
+    /// descriptor start with a language code and select the wrong pages.
+    ///
+    /// [`SourceConfiguration::service_private_view`]: crate::dvb::SourceConfiguration::service_private_view
+    pub fn new(pool: &Budget, configuration: &[u8], options: Options) -> Self {
         Self {
             options,
             pages: Pages::select(configuration, options.service),
             epoch: Epoch::new(
-                budget,
+                pool,
                 options.automatic_palette == AutomaticPalette::WithoutClutOnce,
             ),
             page: Page {
                 version: None,
                 timeout: 0,
-                placements: BudgetVec::new(budget),
+                placements: BudgetVec::new(pool),
                 display: None,
             },
             previous_pts: None,
             display_size: None,
             held: Held::default(),
-            census: Census::new(budget),
-            slots: BudgetVec::new(budget),
+            census: Census::new(pool),
+            slots: BudgetVec::new(pool),
             presented: None,
             suspended: None,
-            held_packet: BudgetVec::new(budget),
-            planned: BudgetVec::new(budget),
-            credit: 0,
-            owed: 0,
-            budget: budget.clone(),
+            held_packet: BudgetVec::new(pool),
+            planned: BudgetVec::new(pool),
+            budget: pool.clone(),
         }
     }
 
-    /// Decode one codec packet with its presentation time in microseconds.
+    /// Decode one codec packet. The presentation timestamp is rounded to
+    /// microseconds with ties away from zero. A timestamp outside that
+    /// range returns `Error::Overflow` before admission.
     /// A packet of a segment header or less, or one that does not start with
     /// a segment, is refused (`Error::Invalid`) and changes nothing.
     ///
     /// The memory the packet's segments may allocate, and room to keep the
     /// packet, are checked against the pool before any segment is decoded: a
-    /// packet the pool cannot hold now is refused (`Error::Backpressure`),
+    /// packet the pool cannot hold now returns [`Status::Backpressure`],
     /// one it could never hold beside what the decoder holds
     /// (`Error::Limit`), and either changes nothing but the work of the
     /// check. Each segment's work, one unit per byte, per
@@ -400,14 +258,25 @@ impl ReceiverDecoder {
     /// over counts towards the next segment, or [`abandon`](Self::abandon) it.
     /// Cancellation is checked before each segment and each object placement,
     /// and a cancelled packet is kept the same way, as is one whose memory
-    /// another user of the pool took after the check ([`Status::Stalled`]).
+    /// another user of the pool took after the check ([`Status::Backpressure`]).
     /// `decode` refuses another packet while one is kept.
     ///
     /// The leftover work of a yielded call is banked whole, and a segment is
     /// charged at once from what is banked: a DVB segment's work is bounded
     /// by its region, unlike a DVD control sequence's, which the DVD receiver
     /// pays for in parts.
+    #[inline]
     pub fn decode(
+        &mut self,
+        packet: &[u8],
+        clock: PacketClock,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Status<'_>> {
+        self.decode_microseconds(packet, clock.pts_microseconds()?, work, cancel)
+    }
+
+    fn decode_microseconds(
         &mut self,
         packet: &[u8],
         pts: Option<i64>,
@@ -424,7 +293,11 @@ impl ReceiverDecoder {
         }
         self.presented = None;
         self.held = Held::default();
-        let plan = self.packet_memory(packet)?;
+        let plan = match self.packet_memory(packet) {
+            Ok(plan) => plan,
+            Err(Error::Backpressure(pressure)) => return Ok(Status::Backpressure(pressure)),
+            Err(error) => return Err(error),
+        };
         // Room to keep the packet, while what the copy replaces is held.
         let kept = if packet.len() > self.held_packet.capacity() {
             packet.len()
@@ -441,10 +314,10 @@ impl ReceiverDecoder {
             Some(if requested > maximum {
                 Error::Limit { requested, maximum }
             } else {
-                Error::Backpressure {
+                Error::Backpressure(Backpressure {
                     requested,
                     available,
-                }
+                })
             })
         } else {
             self.held_packet.clear();
@@ -453,20 +326,27 @@ impl ReceiverDecoder {
         // The check's work is spent whether or not the packet is admitted.
         if let Some(error) = refusal {
             work.take(plan.work);
-            return Err(error);
+            return match error {
+                Error::Backpressure(pressure) => Ok(Status::Backpressure(pressure)),
+                _ => Err(error),
+            };
         }
-        self.credit = 0;
-        self.owed = plan.work;
-        self.step(Some(packet), 0, pts, work, cancel)
+        let whole = Suspended {
+            pts,
+            offset: 0,
+            credit: 0,
+            owed: plan.work,
+        };
+        self.step(Some(packet), whole, work, cancel)
     }
 
     /// Continue the kept packet before its next segment.
     pub fn resume(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status<'_>> {
-        let Suspended { pts, offset } = self
+        let kept = self
             .suspended
             .take()
             .ok_or(Error::Invalid("DVB receiver: no kept packet"))?;
-        self.step(None, offset, pts, work, cancel)
+        self.step(None, kept, work, cancel)
     }
 
     /// Whether a packet is kept for [`resume`](Self::resume).
@@ -478,57 +358,59 @@ impl ReceiverDecoder {
     /// offers each packet until it is decoded, to resume it rather than
     /// decode another.
     pub fn keeps(&self, packet: &[u8], pts: Option<i64>) -> bool {
-        self.suspended
-            .is_some_and(|kept| kept.pts == pts && self.held_packet.as_slice() == packet)
+        self.suspended.is_some_and(|kept| kept.pts == pts) && self.held_packet.as_slice() == packet
     }
 
     /// Drop the rest of the kept packet. The segments decoded before it
     /// stopped stay decoded.
     pub fn abandon(&mut self) {
         self.suspended = None;
-        self.credit = 0;
-        self.owed = 0;
     }
 
-    /// Run `packet`, or the kept packet, from `start`, and keep it if it
+    /// Run `packet`, or the kept packet, on from `rest`, and keep it if it
     /// stops before its end.
     fn step(
         &mut self,
         packet: Option<&[u8]>,
-        start: usize,
-        pts: Option<i64>,
+        mut rest: Suspended,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Status<'_>> {
         let granted = work.remaining();
-        let mut banked = WorkBudget::new(granted.saturating_add(self.credit));
+        let mut banked = WorkBudget::new(granted.saturating_add(rest.credit));
         let progress = if let Some(packet) = packet {
-            self.run(packet, start, pts, &mut banked, cancel)
+            self.run(packet, &mut rest, &mut banked, cancel)
         } else {
             let held = std::mem::replace(&mut self.held_packet, BudgetVec::new(&self.budget));
-            let progress = self.run(held.as_slice(), start, pts, &mut banked, cancel);
+            let progress = self.run(held.as_slice(), &mut rest, &mut banked, cancel);
             self.held_packet = held;
             progress
         };
         let Progress::Halted { at, why, paid } = progress else {
-            work.take(banked.spent().saturating_sub(self.credit));
-            self.credit = 0;
-            self.owed = 0;
+            work.take(banked.spent().saturating_sub(rest.credit));
             return Ok(self.status());
+        };
+        let status = match why {
+            Halt::Yield => Ok(Status::Yield),
+            Halt::Failed(Error::Cancelled) => Err(Error::Cancelled),
+            Halt::Failed(Error::Backpressure(pressure)) => Ok(Status::Backpressure(pressure)),
+            Halt::Failed(error) => {
+                work.take(banked.spent().saturating_sub(rest.credit));
+                return Err(error);
+            }
         };
         // The packet is kept, with the work left over and the work of the
         // segment it stopped at, which that segment is charged again.
         work.take(granted);
-        self.credit = banked.remaining().saturating_add(paid);
         if let Some(packet) = packet {
-            self.held_packet.try_extend_from_slice(packet)?;
+            self.held_packet.extend_reserved(packet)?;
         }
-        self.suspended = Some(Suspended { pts, offset: at });
-        match why {
-            Halt::Yield => Ok(Status::Yield),
-            Halt::Cancelled => Err(Error::Cancelled),
-            Halt::Refused(error) => Ok(Status::Stalled(error)),
-        }
+        self.suspended = Some(Suspended {
+            offset: at,
+            credit: banked.remaining().saturating_add(paid),
+            ..rest
+        });
+        status
     }
 
     /// The bytes the decoder holds, all of which stay held while a packet
@@ -543,43 +425,28 @@ impl ReceiverDecoder {
             + bytes(&self.slots)
             + slots
             + self.census.bytes()
-            + bytes(&self.held_packet)
+            + self.held_packet.capacity()
             + bytes(&self.planned)
     }
 
-    /// What the packet presented, once it is decoded.
-    fn status(&self) -> Status<'_> {
-        match self.presented {
-            Some(p) if p.output => Status::Subtitle(Subtitle {
-                pts: p.pts,
-                start_display_ms: 0,
-                end_display_ms: p.end_display_ms,
-                display_size: self.display_size,
-                slots: &self.slots.as_slice()[..p.rects],
-                epoch: &self.epoch,
-            }),
-            _ => Status::Nothing,
-        }
-    }
-
-    /// Decode the segments from `start` on, each once `work` pays for it,
-    /// then present the packet as the receiver does at its end.
+    /// Decode the segments left in `rest`, each once `work` pays for it, then
+    /// present the packet as the receiver does at its end.
     fn run(
         &mut self,
         packet: &[u8],
-        start: usize,
-        pts: Option<i64>,
+        rest: &mut Suspended,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Progress {
         let halt = |at, why, paid| Progress::Halted { at, why, paid };
+        let (start, pts) = (rest.offset, rest.pts);
         if cancel.load(Ordering::Relaxed) {
-            return halt(start, Halt::Cancelled, 0);
+            return halt(start, Halt::Failed(Error::Cancelled), 0);
         }
-        if !work.try_charge(self.owed) {
+        if !work.try_charge(rest.owed) {
             return halt(start, Halt::Yield, 0);
         }
-        self.owed = 0;
+        rest.owed = 0;
         let mut segments = Segments::new(&packet[start..]);
         loop {
             let at = packet.len() - segments.remaining();
@@ -587,7 +454,7 @@ impl ReceiverDecoder {
                 break;
             };
             if cancel.load(Ordering::Relaxed) {
-                return halt(at, Halt::Cancelled, 0);
+                return halt(at, Halt::Failed(Error::Cancelled), 0);
             }
             let Ok(segment) = segment else {
                 return Progress::Done;
@@ -604,8 +471,7 @@ impl ReceiverDecoder {
             match self.apply(parsed, pts, cancel) {
                 Ok(Flow::Continue) => {}
                 Ok(Flow::Stop) => return Progress::Done,
-                Err(Error::Cancelled) => return halt(at, Halt::Cancelled, cost),
-                Err(error) => return halt(at, Halt::Refused(error), cost),
+                Err(error) => return halt(at, Halt::Failed(error), cost),
             }
         }
         let presents = self.held.display_set() && !self.options.end_from_next;
@@ -613,11 +479,9 @@ impl ReceiverDecoder {
         if !work.try_charge(cost) {
             return halt(packet.len(), Halt::Yield, 0);
         }
-        if self.held.display_set() {
-            self.display_size.get_or_insert(DEFAULT_DISPLAY);
-        }
+        self.settle_display_size();
         if presents && let Err(error) = self.present(pts, self.timeout_ms(), true) {
-            return halt(packet.len(), Halt::Refused(error), cost);
+            return halt(packet.len(), Halt::Failed(error), cost);
         }
         self.previous_pts = pts;
         Progress::Done
@@ -640,10 +504,10 @@ impl ReceiverDecoder {
                     if self.options.end_from_next && self.page.version != Some(page.version) =>
                 {
                     let (palettes, pixels) = self.present_work();
-                    palettes + if page.state.starts_epoch() { pixels } else { 0 }
+                    palettes + if page.starts_epoch { pixels } else { 0 }
                 }
-                Parsed::Region(Some(region)) => self.epoch.composition_work(region),
-                Parsed::Object(Some(object)) => self.epoch.drawing_work(object),
+                Parsed::Region(region) => self.epoch.composition_work(region),
+                Parsed::Object(object) => self.epoch.drawing_work(object),
                 Parsed::End if !self.options.end_from_next => self.present_work().0,
                 _ => 0,
             }
@@ -664,41 +528,27 @@ impl ReceiverDecoder {
                 self.compose_page(&page, pts)?;
             }
             Parsed::Region(region) => {
-                let Some(region) = region else {
-                    return Ok(Flow::Stop);
-                };
                 if self.epoch.compose_region(&region)? == Flow::Stop {
                     return Ok(Flow::Stop);
                 }
                 self.held.region = true;
             }
-            Parsed::Clut(clut) => {
-                if let Some(clut) = clut {
-                    self.epoch.define_clut(&clut)?;
-                }
-            }
+            Parsed::Clut(clut) => self.epoch.define_clut(&clut)?,
             Parsed::Object(object) => {
-                let Some(object) = object else {
-                    return Ok(Flow::Stop);
-                };
                 if self.epoch.draw_object(&object, cancel)? == Flow::Stop {
                     return Ok(Flow::Stop);
                 }
                 self.held.object = true;
             }
-            Parsed::Display(display) => match display {
+            Parsed::Display(display) => {
                 // A repeated version changes nothing.
-                Some(display)
-                    if self
-                        .page
-                        .display
-                        .is_some_and(|d| d.version == display.version) => {}
-                Some(display) => {
+                let known = self.page.display.map(|display| display.version);
+                if known != Some(display.version) {
                     self.display_size.get_or_insert(display.size);
                     self.page.display = Some(display);
                 }
-                None => return Ok(Flow::Stop),
-            },
+            }
+            Parsed::Unreadable => return Ok(Flow::Stop),
             Parsed::End if !self.options.end_from_next => {
                 self.present(pts, self.timeout_ms(), true)?;
             }
@@ -721,16 +571,16 @@ impl ReceiverDecoder {
         if self.options.end_from_next {
             let previous = self.previous_pts;
             let end = previous.map_or(-1, |previous| {
-                millis(pts.unwrap_or(i64::MIN).wrapping_sub(previous)) - 1
+                crate::milliseconds(pts.unwrap_or(i64::MIN).wrapping_sub(previous)) - 1
             });
             // The receiver's display time is 32 bits: a negative end wraps.
             self.present(previous, end as u32, previous.is_some())?;
         }
-        let starts_epoch = page.state.starts_epoch();
+        let starts_epoch = page.starts_epoch;
         if starts_epoch {
             self.detach()?;
         }
-        let regions = page.regions().count().min(256);
+        let regions = page.regions().len().min(256);
         self.page
             .placements
             .try_reserve_exact(regions.saturating_sub(self.page.placements.len()))?;
@@ -749,123 +599,6 @@ impl ReceiverDecoder {
         }
         Ok(())
     }
-
-    /// Whether `region` is presented with the automatic palette.
-    fn automatic(&self, region: &Region) -> bool {
-        match self.options.automatic_palette {
-            AutomaticPalette::Never => false,
-            AutomaticPalette::WithoutClut | AutomaticPalette::WithoutClutOnce => {
-                self.epoch.tables(region.clut).is_none()
-            }
-            AutomaticPalette::Always => true,
-        }
-    }
-
-    /// The work of presenting the page now: the automatic palettes to
-    /// compute, and the pixels of its rectangles.
-    fn present_work(&self) -> (u64, u64) {
-        if self.page.version.is_none() || self.presented.is_some() {
-            return (0, 0);
-        }
-        self.page
-            .placements
-            .as_slice()
-            .iter()
-            .filter_map(|placement| self.epoch.drawn_region(placement.region))
-            .fold((0, 0), |(palettes, pixels), (_, region)| {
-                let palette = if self.automatic(region) {
-                    region.automatic_palette_work()
-                } else {
-                    0
-                };
-                (palettes + palette, pixels + region.pixels().len() as u64)
-            })
-    }
-
-    /// Present the page as it stands, unless no page was composed yet or this
-    /// packet presented already. Without `output` the subtitle is built, its
-    /// automatic palettes computed, but not output.
-    fn present(&mut self, pts: Option<i64>, end_display_ms: u32, output: bool) -> Result<()> {
-        if self.page.version.is_none() || self.presented.is_some() {
-            return Ok(());
-        }
-        if self.held.display_set() {
-            self.display_size.get_or_insert(DEFAULT_DISPLAY);
-        }
-        let (dx, dy) = self.page.display.map_or((0, 0), |d| d.offset);
-        let mut count = 0;
-        for placement in self.page.placements.as_slice().iter().rev() {
-            let Some((index, region)) = self.epoch.drawn_region(placement.region) else {
-                continue;
-            };
-            if count == self.slots.len() {
-                let slot = Slot {
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 0,
-                    depth: Depth::Two,
-                    palette: [0; 256],
-                    region: None,
-                    pixels: BudgetVec::new(&self.budget),
-                };
-                push_exact(&mut self.slots, slot)?;
-            }
-            let automatic = self.automatic(region);
-            let table = self
-                .epoch
-                .tables(region.clut)
-                .unwrap_or(&DEFAULT)
-                .get(region.depth);
-            let slot = &mut self.slots.as_mut_slice()[count];
-            slot.x = i32::from(placement.x) + i32::from(dx);
-            slot.y = i32::from(placement.y) + i32::from(dy);
-            slot.width = region.width;
-            slot.height = region.height;
-            slot.depth = region.depth;
-            slot.region = Some(index);
-            if automatic {
-                slot.palette = *self.epoch.automatic_palette(index, &mut self.census)?;
-            } else {
-                let (defined, rest) = slot.palette.split_at_mut(table.len());
-                defined.copy_from_slice(table);
-                rest.fill(0);
-            }
-            count += 1;
-        }
-        self.presented = Some(Presented {
-            pts,
-            end_display_ms,
-            rects: count,
-            output,
-        });
-        Ok(())
-    }
-
-    /// The work of [`detach`](Self::detach): the pixels it copies.
-    fn detach_work(&self) -> u64 {
-        let count = self.presented.map_or(0, |p| p.rects);
-        self.slots.as_slice()[..count]
-            .iter()
-            .filter_map(|slot| slot.region)
-            .map(|index| self.epoch.region_at(index).pixels().len() as u64)
-            .sum()
-    }
-
-    /// Copy the presented pixels out of the regions before a segment of the
-    /// same packet changes them.
-    fn detach(&mut self) -> Result<()> {
-        let count = self.presented.map_or(0, |p| p.rects);
-        for slot in &mut self.slots.as_mut_slice()[..count] {
-            if let Some(index) = slot.region {
-                slot.pixels.clear();
-                slot.pixels
-                    .try_extend_from_slice(self.epoch.region_at(index).pixels())?;
-                slot.region = None;
-            }
-        }
-        Ok(())
-    }
 }
 
 fn push<T>(vec: &mut BudgetVec<T>, value: T) -> Result<()> {
@@ -877,13 +610,6 @@ fn push<T>(vec: &mut BudgetVec<T>, value: T) -> Result<()> {
 fn push_exact<T>(vec: &mut BudgetVec<T>, value: T) -> Result<()> {
     vec.try_reserve_exact(1)?;
     push(vec, value)
-}
-
-/// Microseconds to milliseconds, rounded to nearest with ties away from zero.
-fn millis(us: i64) -> i64 {
-    let us = i128::from(us);
-    // Within 64 bits: a thousandth of a 64-bit value.
-    ((us + if us < 0 { -500 } else { 500 }) / 1000) as i64
 }
 
 #[cfg(test)]
@@ -983,11 +709,16 @@ mod tests {
         ] {
             let pool = Budget::new(1 << 22).unwrap();
             let cancel = AtomicBool::new(false);
-            let mut decoder = ReceiverDecoder::new(&pool, &[], options);
+            let mut decoder = Decoder::new(&pool, &[], options);
             for (i, packet) in packets.iter().enumerate() {
                 let mut work = WorkBudget::new(u64::MAX);
                 decoder
-                    .decode(packet, Some(i as i64 * 1_000_000), &mut work, &cancel)
+                    .decode(
+                        packet,
+                        PacketClock::from_microseconds(Some(i as i64 * 1_000_000)),
+                        &mut work,
+                        &cancel,
+                    )
                     .unwrap();
                 let held = pool.used() - Budget::control_storage_bytes();
                 assert_eq!(decoder.retained(), held, "packet {i}, {options:?}");
@@ -1000,14 +731,19 @@ mod tests {
     fn palettes(options: Options, packets: &[Vec<u8>]) -> Vec<Vec<u32>> {
         let pool = Budget::new(1 << 22).unwrap();
         let cancel = AtomicBool::new(false);
-        let mut decoder = ReceiverDecoder::new(&pool, &[], options);
+        let mut decoder = Decoder::new(&pool, &[], options);
         packets
             .iter()
             .enumerate()
             .map(|(i, packet)| {
                 let mut work = WorkBudget::new(u64::MAX);
                 let status = decoder
-                    .decode(packet, Some(i as i64 * 1_000_000), &mut work, &cancel)
+                    .decode(
+                        packet,
+                        PacketClock::from_microseconds(Some(i as i64 * 1_000_000)),
+                        &mut work,
+                        &cancel,
+                    )
                     .unwrap();
                 let rect = status.subtitle().unwrap().rects().next().unwrap();
                 rect.palette.to_vec()

@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "id": "bridge-bitmap-subtitles",
+  "gate": "required",
+  "runner": "cargo xtask report",
+  "operation": "subtitle-bridge",
+  "candidate": "playback-views-worker",
+  "worker_operation": "subtitle-bridge-",
+  "reference": "ffmpeg-playback-subtitle-views-native",
+  "contract": [
+    "Play Matroska, MOV/MP4, TS188 and M2TS192 through Player and the PGS, DVD and DVB subtitle bridges. The pinned FFmpeg subtitles build demuxes the same track and calls avcodec_decode_subtitle2. The plain link serves future measurement.",
+    "Fold each published bitmap event, its presentation clock, rectangle count, geometry, forced flag, every declared ARGB palette entry and every visible index row. DVD also compares start and end display offsets. The DVB queue exposes its presentation clock without a display duration; Matroska block DTS is absent at the source boundary, so the reference's inferred DTS is diagnostic only.",
+    "For Matroska DVB, buffer through the first selected packet, replay it through the startup clock, then continue with the live clock. Require matching selection, packet identity, payload and known presentation time against the direct Matroska binding. Decode and grade the clock-projected packets.",
+    "Check the PGS queue action against the paired decoder event and original packet clock, including show and clear. Check PGS and DVD resets with a pending real packet, a zero work grant, refusal and return of the previous-generation packet, and admission of the new generation.",
+    "Compare DVB through the bitmap queue boundary: the first eight decoder rectangles in order, zero for the unanchored queue clock, and the first encoded 33-bit epoch for transport DVB. The trace retains the uncapped decoded event and its clock.",
+    "Unprobed Matroska PGS playback compares clocks before generic stream discovery and timestamp fill-in.",
+    "Compare MP4 DVD packet clocks on the sample-table timeline with edit mapping disabled in the reference.",
+    "Matroska PGS startup cases fold the projected packet clock, duration and complete bytes before decode. The reference consumes public pre-probe packet clocks and applies the same caller-selected prefix boundary and duration-based clock projection. Raw packet clocks remain in the trace. Include explicit selections for both DVB service descriptor arrangements.",
+    "Preload the container on both sides. Opening and reading the container, decoding, folding and teardown are inside the operation."
+  ],
+  "required_profiles": [
+    "dvd-mkv-dvd",
+    "mkv-bitmap-mkv-dvb",
+    "mkv-bitmap-mkv-pgs",
+    "mkv-bitmap-probe-mkv-pgs",
+    "mp4-dvd-mov-dvd",
+    "pgs-mkv-pgs",
+    "ts-dvb-ts-dvb",
+    "ts-pgs-m2ts-pgs",
+    "ts-pgs-ts-pgs"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ],
+  "measurement_reference": "ffmpeg-playback-subtitle-views-plain-native",
+  "open_deviations": [
+    {
+      "reading": "Only the signalled service's composition and ancillary pages are decoded",
+      "clause": "ETSI EN 300 468 V1.18.1 section 6.2.41: the subtitling descriptor names the composition page and the ancillary page of each service; the PMT here signals one service.",
+      "candidate": "Uses the ancillary page that follows the signalled composition page and emits one rectangle (5 10 10 24 4 0 16); emits nothing for the other-page and unsignalled-page sources.",
+      "reference": "Without a dvb_substream option decodes every page: a clear with no rectangle for the ancillary-after and other-page sources, a picture from the unsignalled page 7/8/9. With dvb_substream=0 it agrees with the candidate on all three files.",
+      "cases": [
+        "dvb-pages-ancillary-after-ts",
+        "dvb-pages-other-first-ts",
+        "dvb-pages-unsignalled-ts"
+      ]
+    },
+    {
+      "reading": "The first of two DVB subtitling descriptors stays selectable; the reference cannot be asked for it",
+      "clause": "ETSI EN 300 468 V1.18.1 section 6.2.41: each subtitling descriptor of the PMT signals a service; nothing makes a later descriptor replace an earlier one.",
+      "candidate": "With descriptor 0 and dvb_substream=0 decodes the first descriptor's service: clears at 1, 2, 3 and 4 s.",
+      "reference": "Keeps only the later descriptor in the stream's extradata, so dvb_substream=0 decodes the second descriptor's service, which has no events (descriptor 1 gives nothing on both sides): the two sides decode different services.",
+      "cases": [
+        "dvb-source-separate-descriptors-service-0"
+      ]
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "Triergon's strict PES reader discards a DVB subtitle PES whose PES_packet_length is 0, and DvbTsBridge reports it as DvbStep::Discarded",
+      "undecided": "ITU-T H.222.0 (08/2023) section 2.4.3.7: a PES_packet_length of 0 is allowed only in PES packets whose payload is a video elementary stream carried in transport stream packets.",
+      "rule": "Reports each of the two PES as discarded with Error::Invalid and publishes nothing (9 0).",
+      "documented": "crates/bridge/README.md#subtitles",
+      "reference_rule": "Ends each PES at the next unit start and decodes pictures at 1000000 and 2000000 us.",
+      "compat": "none: an unbounded subtitle PES can consume bytes beyond its declared carriage; the strict path reports the discard with its source fault",
+      "cases": [
+        "dvb-pes-unbounded-ts"
+      ],
+      "states": "a PES the player discards (an unbounded one, for example)"
+    },
+    {
+      "policy": "The default DVB binding needs one subtitling service",
+      "undecided": "ETSI EN 300 468 V1.18.1 section 6.2.41 lists every subtitling service of a PID and leaves the choice to the receiver; DvbTsBridge::new requires a single service descriptor for the PID and refuses otherwise with Unsupported; DvbTsBridge::new_for_service decodes one service a caller identifies.",
+      "rule": "Refuses the binding as unsupported: DVB bridge requires one subtitling service",
+      "reference_rule": "Decodes the subtitles of the PID",
+      "documented": "crates/bridge/README.md#subtitles",
+      "compat": "none: assuming a service can attach a different language or page, so the caller names the one it wants",
+      "cases": [
+        "dvb-services-two-ts",
+        "dvb-services-two-ordered-ts",
+        "dvb-source-combined-services",
+        "dvb-source-separate-descriptors"
+      ],
+      "detail": "DVB bridge requires one subtitling service",
+      "states": "DvbTsBridge::new binds a PID whose PMT entry names one subtitling service"
+    }
+  ]
+}

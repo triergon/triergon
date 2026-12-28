@@ -12,7 +12,8 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use triergon::{Budget, CodecId, ContainerReader, MediaKind, PacketInfo};
-use triergon_codec_flac::{AudioFrame, ChannelLayout, CrcPolicy, Decoder};
+use triergon_codec_flac::CrcPolicy;
+use triergon_codec_flac::{AudioFrame, ChannelLayout, Decoder};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -31,7 +32,7 @@ fn main() -> ExitCode {
         .map_err(|e| e.to_string())
         .and_then(|file| {
             let pool = Budget::new(256 << 20).map_err(|e| e.to_string())?;
-            triergon::open_blocking(std::io::BufReader::new(file), &pool).map_err(|e| e.to_string())
+            triergon::open_seekable(std::io::BufReader::new(file), &pool).map_err(|e| e.to_string())
         });
     let mut source = match opened {
         Ok(source) => source,
@@ -76,7 +77,7 @@ fn main() -> ExitCode {
                 .map_err(|e| e.to_string())
                 .and_then(|pool| {
                     let mut configuration = triergon_codec::BudgetVec::new(&pool);
-                    triergon_framing::canonical_flac_configuration(
+                    triergon_framing::flac::canonical_configuration(
                         track.configuration(),
                         &mut configuration,
                     )
@@ -98,7 +99,7 @@ fn main() -> ExitCode {
         if packet.track() != *track {
             continue;
         }
-        match decoder.decode_float(packet.payload(), &mut frame) {
+        match decoder.decode(packet.payload(), &mut frame) {
             Ok(info) => {
                 if per_frame {
                     eprintln!(
@@ -111,13 +112,17 @@ fn main() -> ExitCode {
                 first.get_or_insert((info.sample_rate, info.layout));
                 decoded += 1;
                 samples += frame.samples_per_channel;
-                interleaved.clear();
-                for i in 0..frame.samples_per_channel {
-                    for plane in &frame.planes {
-                        interleaved.extend_from_slice(&plane[i].to_le_bytes());
-                    }
+                let bytes = frame.samples_per_channel * frame.planes.len() * size_of::<f32>();
+                if bytes > interleaved.capacity() {
+                    interleaved.clear();
+                    interleaved.reserve(bytes);
                 }
-                if let Err(error) = out.write_all(&interleaved) {
+                if let Err(error) = triergon_harness_protocol::pcm::write_f32le(
+                    &frame.planes,
+                    frame.samples_per_channel,
+                    &mut interleaved,
+                    &mut out,
+                ) {
                     eprintln!("{output}: {error}");
                     return ExitCode::FAILURE;
                 }

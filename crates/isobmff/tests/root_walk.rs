@@ -1,6 +1,5 @@
-#[path = "common/transport_cases.rs"]
-mod cases;
-mod common;
+use crate::common;
+use crate::common::transport_cases as cases;
 use common::{child, roots};
 use std::{
     ops::Range,
@@ -8,19 +7,18 @@ use std::{
 };
 use triergon_core::{Budget, Error, WorkBudget};
 use triergon_isobmff::{
-    BoxHeader, BoxView, BuildStatus, Limits,
+    BuildStatus, CursorStatus, Limits,
+    boxes::{BoxHeader, BoxView},
     compat::mov::{
-        packets::{CursorStatus, PacketLimits},
+        packets::PacketLimits,
         recovery::{
             DescriptionContext, DescriptionRead, DescriptionRecoveryBuilder,
-            DescriptionRecoveryProfile, DescriptionRecoveryTable, RecoveryTrackHeader,
-            RunRecoveryProfile,
+            DescriptionRecoveryTable, RecoveryTrackHeader,
         },
         seek::IndexLimits,
     },
     reference_trace::mov::transport::{
-        RawVideoTransportBuilder, RawVideoTransportProfile, RootWalkTransportBuilder,
-        RootWalkTransportModel, RootWalkTransportProfile,
+        RawVideoTransportBuilder, RootWalkTransportBuilder, RootWalkTransportModel,
     },
 };
 
@@ -56,17 +54,11 @@ impl Source {
             &child(&trak, b"tkhd").unwrap(),
             &child(&mdia, b"mdhd").unwrap(),
             &child(&mdia, b"hdlr").unwrap(),
-            RunRecoveryProfile,
         )
         .unwrap();
         let raw = child(&child(&mdia, b"minf").unwrap(), b"stbl").unwrap();
-        let mut build = DescriptionRecoveryBuilder::new(
-            raw,
-            pool.clone(),
-            Limits::default(),
-            DescriptionRecoveryProfile,
-        )
-        .unwrap();
+        let mut build =
+            DescriptionRecoveryBuilder::new(raw, pool.clone(), Limits::default()).unwrap();
         while build
             .poll(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap()
@@ -88,6 +80,12 @@ impl Source {
             length: bytes.len() as u64,
         }
     }
+    fn context(&self, read: usize) -> DescriptionContext {
+        DescriptionContext {
+            physical_length: self.length,
+            custom_read_maximum: read,
+        }
+    }
     fn builder(&self, read: usize) -> Result<RootWalkTransportBuilder<'_>, Error> {
         RootWalkTransportBuilder::new(
             self.ftyp.clone(),
@@ -95,11 +93,7 @@ impl Source {
             &self.headers,
             &self.table,
             &self.pool,
-            DescriptionContext {
-                physical_length: self.length,
-                custom_read_maximum: read,
-            },
-            RootWalkTransportProfile,
+            self.context(read),
         )
     }
     fn model(&self, read: usize, work: u64) -> Result<RootWalkTransportModel, Error> {
@@ -174,11 +168,12 @@ fn original_terminal_only_refusal_is_unchanged() {
             physical_length: source.length,
             custom_read_maximum: 64,
         },
-        RawVideoTransportProfile,
     );
     assert!(matches!(
         old,
-        Err(Error::Unsupported("v3 media is not terminal"))
+        Err(Error::Unsupported(
+            "raw-video transport media is not terminal"
+        ))
     ));
     assert!(source.model(64, 1).is_ok());
 }
@@ -195,7 +190,6 @@ fn modeled_read_does_not_repair_the_invalid_source_range_or_clock() {
             &source.media,
             PacketLimits::default(),
             &model,
-            RootWalkTransportProfile,
         )
         .unwrap();
     while cursor
@@ -381,7 +375,6 @@ fn unrepresentable_or_discontinuous_source_roots_remain_refused() {
                 physical_length: i64::MAX as u64 + 1,
                 custom_read_maximum: 64
             },
-            RootWalkTransportProfile
         ),
         Err(Error::Unsupported(_))
     ));
@@ -405,7 +398,6 @@ fn foreign_pool_and_changed_root_or_media_binding_fail_closed() {
                 physical_length: source.length,
                 custom_read_maximum: 64
             },
-            RootWalkTransportProfile
         ),
         Err(Error::ForeignPool)
     ));
@@ -418,7 +410,6 @@ fn foreign_pool_and_changed_root_or_media_binding_fail_closed() {
             std::slice::from_ref(&media_extent),
             PacketLimits::default(),
             &model,
-            RootWalkTransportProfile
         ),
         Err(Error::Unsupported(_))
     ));
@@ -469,15 +460,15 @@ fn retained_model_keeps_exact_source_bytes_after_close_then_releases_backings() 
 fn all_demux_index_declarations_survive_even_when_initial_packet_is_eof() {
     let source = Source::new(&footer(0, 1));
     let model = source.model(64, 1).unwrap();
+    assert!(model.models_initial_eof(755..767));
     let mut index = source
         .table
-        .root_walk_index_cursor(
+        .physical_index_cursor(
             &source.pool,
             &source.track,
             &source.media,
             IndexLimits::default(),
-            &model,
-            RootWalkTransportProfile,
+            source.context(64),
         )
         .unwrap();
     let mut entries = Vec::new();
@@ -504,17 +495,16 @@ fn all_demux_index_declarations_survive_even_when_initial_packet_is_eof() {
     assert!(matches!(
         source
             .table
-            .root_walk_index_cursor(
+            .physical_index_cursor(
                 &source.pool,
                 &source.track,
                 &source.media,
                 limits,
-                &model,
-                RootWalkTransportProfile
+                source.context(64),
             )
             .unwrap()
             .poll(&mut WorkBudget::new(64), &AtomicBool::new(false)),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("MOV index entry count"))
     ));
 }
 
@@ -530,7 +520,6 @@ fn cancelled_pending_event_cannot_be_published_after_resetting_cancel() {
             &source.media,
             PacketLimits::default(),
             &model,
-            RootWalkTransportProfile,
         )
         .unwrap();
     let cancel = AtomicBool::new(false);

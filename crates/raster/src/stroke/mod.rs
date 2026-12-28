@@ -13,6 +13,7 @@
 //! the positive-winding area. Closing a contour joins its end to its start
 //! and moves the first point to the merged normal. Two outlines come out
 //! because a self-intersecting source needs both offsets.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 mod border;
 mod cubic;
@@ -34,11 +35,10 @@ use segment::{Segment, Tolerances};
 /// in outline units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Pen {
-    /// The border's half widths along x and y (libass's `xbord` and `ybord`);
-    /// the larger must lie in `tolerance..=OUTLINE_MAX`.
+    /// The border's half widths along x and y; the larger must lie in
+    /// `tolerance..=OUTLINE_MAX`.
     pub width: Vector,
-    /// The largest error the offset curves may have (libass's `eps`), at
-    /// least 1.
+    /// The largest error the offset curves may have, at least 1.
     pub tolerance: i32,
 }
 
@@ -53,6 +53,7 @@ pub(crate) fn stroke(
 ) -> Result<()> {
     let radius = pen.width.x.max(pen.width.y);
     if pen.tolerance < 1 || radius < pen.tolerance || radius > OUTLINE_MAX {
+        border.clear();
         return Err(Error::Invalid("border size out of range"));
     }
     let result = border.rebuild(|outlines| {
@@ -126,7 +127,8 @@ impl Stroker<'_> {
     /// Offsets `segment` on both sides, joined to the offset before it.
     fn offset(&mut self, segment: Segment) -> Result<()> {
         let sides = Sides::both();
-        self.join(segment.start(), segment.start_normal(), sides)?;
+        let ([start, end], normal) = segment.endpoints_with_start_normal();
+        self.join(start, normal, sides)?;
         match &segment {
             Segment::Line(line) => {
                 self.resume(SegmentKind::Line, line.from, sides)?;
@@ -135,7 +137,7 @@ impl Stroker<'_> {
             Segment::Quadratic(spline) => self.offset_spline(spline, sides)?,
             Segment::Cubic(spline) => self.offset_spline(spline, sides)?,
         }
-        self.pen = segment.end();
+        self.pen = end;
         Ok(())
     }
 
@@ -165,7 +167,8 @@ impl Stroker<'_> {
         )?;
         if self.contour.normal != normal {
             let points = self.tolerances.offsets(start, self.contour.normal);
-            self.border.move_first_point(points, ending.minus(skipped));
+            self.border
+                .move_first_point(points, ending.minus(skipped))?;
         }
         self.contour = Contour::default();
         self.border.close_contour(sides);

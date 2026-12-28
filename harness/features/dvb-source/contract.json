@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "dvb-source",
+  "gate": "required",
+  "operation": "dvb-source",
+  "candidate": "subtitle-views-worker",
+  "worker_operation": "dvb-source-",
+  "reference": "ffmpeg-subtitle-views-native",
+  "runner": "cargo xtask report",
+  "contract": [
+    "Open TS or Matroska and compare the first DVB track: the reference time base, each service's composition and ancillary page and type, the language list and each demuxed packet's raw PTS, DTS, duration and bytes. DTS is reported where the source codes it: from a PES header with PTS_DTS_flags 11 (H.222.0 \u00a72.4.3.7); a Matroska block carries one timestamp and no DTS (RFC 9559 \u00a7\u00a710.1, 10.2 and 11.2). The reference reads the coded flags at its packet's carrier."
+  ],
+  "required_profiles": [
+    "descriptors",
+    "mkv",
+    "ts"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ]
+}

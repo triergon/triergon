@@ -77,8 +77,7 @@ fn short_filtered_frames_against_reference() {
 #[test]
 #[ignore = "requires the pinned capture reference worker for this target"]
 fn capture_resolutions_against_reference() {
-    use triergon_capture::pixel::Orientation;
-    use triergon_capture::{Session, SessionConfig};
+    use triergon_capture::{FrameRate, Orientation, SessionConfig, compat::ffmpeg};
 
     let reference = PathBuf::from(env::var_os("CAPTURE_REFERENCE").expect("set CAPTURE_REFERENCE"));
     let mut root = PathBuf::from(env::var_os("CAPTURE_PROBE_DIR").expect("set CAPTURE_PROBE_DIR"));
@@ -95,7 +94,7 @@ fn capture_resolutions_against_reference() {
         }
         let input = root.join(format!("{w}x{h}.rgba"));
         fs::write(&input, &rgba).unwrap();
-        let cfg = SessionConfig::with_rate_rule(w, h, 2_500_000);
+        let cfg = SessionConfig::new(w, h, 2_500_000, FrameRate::Fps30);
         for (flip, orientation) in [(0, Orientation::TopDown), (1, Orientation::BottomUp)] {
             let output = root.join(format!("{w}x{h}-flip{flip}.yuv"));
             let status = Command::new(&reference)
@@ -107,12 +106,7 @@ fn capture_resolutions_against_reference() {
                 .unwrap();
             assert!(status.success(), "{w}x{h}, flip {flip}: {status}");
 
-            let mut candidate = if cfg!(target_arch = "aarch64") {
-                Session::open_filtered(&cfg)
-            } else {
-                Session::open(&cfg)
-            }
-            .unwrap();
+            let mut candidate = ffmpeg::open(&cfg).unwrap();
             candidate
                 .encode(&rgba, orientation, &mut Vec::new())
                 .unwrap();

@@ -1,0 +1,143 @@
+//! Inputs and reference pins for the framing and ISO BMFF views workers.
+
+mod adts;
+pub(crate) mod config;
+pub(crate) mod dts;
+pub(crate) mod nal;
+mod obu;
+
+use crate::DECODER;
+use crate::harness::view_corpus;
+use std::path::Path;
+
+use crate::fixtures::{Rows, Writer};
+use crate::json::Value;
+
+pub(crate) fn prepare(
+    root: &Path,
+    id: &str,
+    drafts: bool,
+) -> Result<Option<&'static [&'static str]>> {
+    if id == "streams" || (!drafts && stream_feature(id)) {
+        stream_fixtures(root, drafts)?;
+        return Ok((id == "streams").then_some(&[]));
+    }
+    let paths = crate::corpus::Paths::at(root);
+    if id == "config" || (!drafts && config::IDS.contains(&id)) {
+        println!("{}", config::fixtures(&paths, drafts)?);
+        if !drafts {
+            config::ensure_fetched(root)?;
+        }
+        return Ok((id == "config").then_some(&config::IDS));
+    }
+    if id == "nal" || (!drafts && nal::IDS.contains(&id)) {
+        println!("{}", nal::fixtures(&paths, drafts)?);
+        return Ok((id == "nal").then_some(&nal::IDS));
+    }
+    if drafts {
+        return Err(crate::views::USAGE.into());
+    }
+    if id == "dts" {
+        dts::fixtures(root)?;
+        return Ok(Some(&dts::IDS));
+    }
+    Ok(None)
+}
+
+pub(crate) fn record_dts_order() -> impl Iterator<Item = &'static str> {
+    ["dts-unpacking"]
+        .into_iter()
+        .chain(dts::IDS.into_iter().filter(|id| *id != "dts-unpacking"))
+}
+
+type Result<T, E = String> = std::result::Result<T, E>;
+const STREAM_DIRECTORY: &str = "stream-parser-fixtures";
+
+struct StreamCorpus {
+    writer: Writer,
+    cases: Rows,
+}
+
+fn verify_hash(path: &Path, pin: &str) -> Result<()> {
+    let actual = crate::files::sha256(path)?;
+    if actual != pin {
+        return Err(format!(
+            "{}: expected SHA-256 {pin}, found {actual}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Author the stream parser input controls for static gate preflight.
+pub(crate) fn stream_controls(paths: &crate::corpus::Paths) -> Result<()> {
+    let mut corpus = StreamCorpus {
+        writer: Writer::new(paths.fixtures(STREAM_DIRECTORY)?, ""),
+        cases: Rows::default(),
+    };
+    obu::authored(paths, &mut corpus)?;
+    adts::authored(paths, &mut corpus)
+}
+
+pub(crate) fn stream_feature(id: &str) -> bool {
+    obu::IDS.contains(&id) || adts::IDS.contains(&id)
+}
+
+fn stream_cases(paths: &crate::corpus::Paths, prepare: bool) -> Result<[StreamCorpus; 2]> {
+    let directory = paths.fixtures(STREAM_DIRECTORY)?;
+    let mut av1 = StreamCorpus {
+        writer: Writer::new(directory.clone(), ""),
+        cases: Rows::default(),
+    };
+    obu::authored(paths, &mut av1)?;
+    obu::encoded(&paths.root, &mut av1, prepare)?;
+    let mut adts = StreamCorpus {
+        writer: Writer::new(directory, ""),
+        cases: Rows::default(),
+    };
+    adts::authored(paths, &mut adts)?;
+    adts::fate(&paths.root, &mut adts, prepare)?;
+    Ok([av1, adts])
+}
+
+fn stream_rows(id: &str, corpus: &StreamCorpus) -> Rows {
+    let cases: Vec<_> = corpus
+        .cases
+        .0
+        .iter()
+        .filter(|case| {
+            // The wire oracle exercises every authored OBU at all
+            // three window sizes. The packet filter has no such input
+            // boundary, so one representative suffices for each.
+            id != obu::IDS[0]
+                || !crate::json::string_field(case, "profile")
+                    .is_some_and(|profile| profile.starts_with("authored-"))
+                || crate::json::string_field(case, "id").is_some_and(|id| id.ends_with("-w1"))
+        })
+        .cloned()
+        .collect();
+    Rows::from(cases)
+}
+
+pub(crate) fn stream_manifest(paths: &crate::corpus::Paths, id: &str) -> Result<Value> {
+    let [av1, adts] = stream_cases(paths, false)?;
+    let corpus = if obu::IDS.contains(&id) { &av1 } else { &adts };
+    Ok(stream_rows(id, corpus).manifest(&format!(".research/{STREAM_DIRECTORY}")))
+}
+
+fn stream_fixtures(root: &Path, drafts: bool) -> Result<()> {
+    let paths = crate::corpus::Paths::at(root);
+    let [av1, adts] = stream_cases(&paths, true)?;
+    for (ids, corpus) in [(obu::IDS, av1), (adts::IDS, adts)] {
+        for id in ids {
+            let cases = stream_rows(id, &corpus);
+            let count = cases.0.len();
+            let manifest = cases.manifest(&format!(".research/{STREAM_DIRECTORY}"));
+            view_corpus::publish(root, &corpus.writer.path(""), id, manifest, drafts)?;
+            if !drafts {
+                println!("verified {count} cases for {id}");
+            }
+        }
+    }
+    Ok(())
+}

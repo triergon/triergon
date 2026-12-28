@@ -5,28 +5,36 @@
 use crate::runner::{Invocation, Refusal, Result, Totals, measure, measure_repeated};
 use crate::ts::{au_recovery, confirm_control_only_entity, fold_payload};
 use crate::ts_input::{self, FIRST_SOURCE, Request};
+use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use triergon_core::container::{
-    ContainerReader, Event, PacketInfo, RandomAccess, TrackId, TrackInfo,
-};
+use triergon_core::container::{Event, RandomAccess, TrackId, TrackInfo};
+use triergon_core::source::InputReceiver;
 use triergon_core::{
     Budget, BudgetVec, Error, InputCursor, InputWindow, Rounding, SourceCapabilities, SourceId,
     SourceLocation, Step, TimeBase, WorkBudget,
 };
-use triergon_framing::{Ac3Family, Ac3FrameHeader, MpegLayer};
+use triergon_framing::{
+    ac3::{Ac3Family, Ac3FrameHeader},
+    mpeg_audio::MpegLayer,
+};
 use triergon_harness_protocol::digest::signed;
+use triergon_harness_runner::RefusalCause;
 use triergon_mpegts::compat::adts::{PacketPolicy, PesPolicy};
 use triergon_mpegts::compat::annex_b::{ContinuityEvent, ContinuityReader, ContinuityResidue};
+use triergon_mpegts::compat::input::PositionBasis;
 use triergon_mpegts::compat::input::{InputBootstrap, InputStep};
 use triergon_mpegts::compat::latm;
-use triergon_mpegts::compat::pes::{DemuxClock, UnframedAudioPolicy};
-use triergon_mpegts::reference_trace::input::PositionBasis;
-use triergon_mpegts::{
-    AccessUnit, AudioEofPolicy, DvbSubtitleTailPolicy, EntityTransition, FaultKind,
-    IncompleteVideo, Packet, PacketClock, PacketFormat, PayloadSource, ReaderEvent, ReaderLimits,
-    SourceEpochs, TraceEvent, UnframedAudio,
+use triergon_mpegts::compat::pes::DemuxClock;
+use triergon_mpegts::reader::FramedSource;
+use triergon_mpegts::reader::SourceEventView;
+use triergon_mpegts::reader::{
+    AudioEofPolicy, DvbSubtitleTailPolicy, EntityTransition, PacketClock, PayloadSource,
+    UnframedAudio, UnframedVideo,
 };
+use triergon_mpegts::reader::{LatmPes, UnframedAudioPolicy};
+use triergon_mpegts::stream::{FaultKind, TraceEvent};
+use triergon_mpegts::{AccessUnit, PacketFormat, ReaderConfig, ReaderEvent, SourceEpochs};
 
 mod malformed;
 
@@ -40,22 +48,52 @@ enum SourceProof {
     ControlOnly,
     ReportedMalformed(malformed::Diagnostic),
     OpaqueRecovery(au_recovery::Trigger),
+    /// A recovery replay after an access-unit observation ended the reader's attempt:
+    /// should the replay fail, the refusal names that observation.
+    ObservedRecovery(au_recovery::Trigger),
 }
 
 struct TrackProjection {
     id: TrackId,
-    pending_ac3: Option<Packet>,
+    pending_ac3: Option<FramedSource>,
     ac3_duration_known: bool,
     mpeg_audio_seen: bool,
 }
 
-#[derive(Clone, Copy)]
-struct PacketPosition<'a, const TRACE: bool> {
-    request: &'a Request,
-    basis: PositionBasis,
+trait Observation: Copy {
+    type Output: Observation; // Giving the explanation its own packet fold cost up to +0.114%.
+    const TRACE: bool = false;
+    const EXPLAIN: bool = false;
 }
 
-impl<const TRACE: bool> PacketPosition<'_, TRACE> {
+#[derive(Clone, Copy)]
+struct Fold;
+impl Observation for Fold {
+    type Output = Self;
+}
+
+#[derive(Clone, Copy)]
+struct Trace;
+impl Observation for Trace {
+    type Output = Self;
+    const TRACE: bool = true;
+}
+
+#[derive(Clone, Copy)]
+struct Explain;
+impl Observation for Explain {
+    type Output = Fold;
+    const EXPLAIN: bool = true;
+}
+
+#[derive(Clone, Copy)]
+struct PacketPosition<'a, Policy: Observation> {
+    request: &'a Request,
+    basis: PositionBasis,
+    policy: PhantomData<Policy>,
+}
+
+impl<Policy: Observation> PacketPosition<'_, Policy> {
     fn at(self, entity: SourceId, offset: u64) -> Result<i64> {
         let carrier = match self.request.format {
             PacketFormat::Ts188 => offset / 188 * 188,
@@ -76,7 +114,7 @@ impl<const TRACE: bool> PacketPosition<'_, TRACE> {
     }
 }
 
-fn is_ac3(packet: &Packet) -> bool {
+fn is_ac3(packet: &FramedSource) -> bool {
     match packet.access_unit() {
         AccessUnit::Ac3(_) => true,
         // Unfinished private audio keeps the fragment projection.
@@ -87,17 +125,17 @@ fn is_ac3(packet: &Packet) -> bool {
     }
 }
 
-fn ac3_header(packet: &Packet) -> Option<Ac3FrameHeader> {
+fn ac3_header(packet: &FramedSource) -> Option<Ac3FrameHeader> {
     match packet.access_unit() {
         AccessUnit::Ac3(frame) => Some(frame.facts().header),
         AccessUnit::IncompleteAudio { bytes, .. } if is_ac3(packet) => {
-            triergon_framing::probe_ac3_header(bytes.as_ref()).ok()
+            triergon_framing::ac3::probe_header(bytes.as_ref()).ok()
         }
         _ => None,
     }
 }
 
-fn ac3_duration(packet: &Packet, known: bool) -> Result<i64> {
+fn ac3_duration(packet: &FramedSource, known: bool) -> Result<i64> {
     if !known {
         return Ok(0);
     }
@@ -185,10 +223,10 @@ fn refused(mut totals: Totals, error: &dyn std::fmt::Display, at: SourceLocation
     totals.refusal.get_or_insert_with(|| {
         Box::new(Refusal {
             reason: error.to_string(),
-            cause: format!(
+            cause: RefusalCause::from_json(format!(
                 "{{\"phase\":\"access_units\",\"source\":{},\"input_window_offset\":{}}}",
                 at.source.0, at.offset,
-            ),
+            )),
         })
     });
     totals
@@ -207,7 +245,7 @@ enum Payload<'a> {
         bytes: &'a [u8],
         position: PositionSource,
     },
-    PreservedPes(&'a latm::PesPacket),
+    PreservedPes(&'a LatmPes),
 }
 
 struct PacketProjection<'a> {
@@ -218,8 +256,8 @@ struct PacketProjection<'a> {
     flags: u64,
 }
 
-impl<'a> From<&'a Packet> for PacketProjection<'a> {
-    fn from(packet: &'a Packet) -> Self {
+impl<'a> From<&'a FramedSource> for PacketProjection<'a> {
+    fn from(packet: &'a FramedSource) -> Self {
         let (flags, position) = match packet.access_unit() {
             AccessUnit::Video(unit) => (
                 u64::from(unit.random_access),
@@ -258,8 +296,8 @@ impl<'a> From<&'a Packet> for PacketProjection<'a> {
     }
 }
 
-impl<'a> From<&'a IncompleteVideo> for PacketProjection<'a> {
-    fn from(video: &'a IncompleteVideo) -> Self {
+impl<'a> From<&'a UnframedVideo> for PacketProjection<'a> {
+    fn from(video: &'a UnframedVideo) -> Self {
         Self {
             pid: video.track_info().stream().pid,
             clock: video.clock(),
@@ -274,8 +312,8 @@ impl<'a> From<&'a IncompleteVideo> for PacketProjection<'a> {
     }
 }
 
-impl<'a> From<&'a latm::PesPacket> for PacketProjection<'a> {
-    fn from(packet: &'a latm::PesPacket) -> Self {
+impl<'a> From<&'a LatmPes> for PacketProjection<'a> {
+    fn from(packet: &'a LatmPes) -> Self {
         let pes = packet.pes();
         Self {
             pid: pes.pid,
@@ -303,11 +341,12 @@ impl<'a> From<&'a UnframedAudio> for PacketProjection<'a> {
     }
 }
 
-fn fold_packet<const TRACE: bool>(
+// One function on purpose: the fold of each access unit inside the timed loop; a split is a hot-path change not yet measured.
+fn fold_packet<Policy: Observation>(
     totals: &mut Totals,
     packet: PacketProjection<'_>,
     index: usize,
-    position: PacketPosition<'_, TRACE>,
+    position: PacketPosition<'_, Policy>,
     duration: i64,
     clock: &mut DemuxClock,
     cancel: &AtomicBool,
@@ -319,14 +358,7 @@ fn fold_packet<const TRACE: bool>(
         }
         (Payload::PreservedPes(packet), _) => Some(&packet.pes().header),
         (_, Some(anchor)) if anchor.quarantined => return Err("unresolved source clock".into()),
-        (_, Some(anchor)) => Some(
-            &anchor
-                .pes
-                .event()
-                .pes_source()
-                .ok_or("packet clock has no PES")?
-                .header,
-        ),
+        (_, Some(anchor)) => Some(&anchor.pes.pes().header),
         (_, None) => None,
     };
     let time = clock
@@ -342,17 +374,11 @@ fn fold_packet<const TRACE: bool>(
             position: source,
         } => {
             let first = sources.first().ok_or("packet has no source PES")?;
-            let pes = first
-                .pes
-                .event()
-                .pes_source()
-                .ok_or("packet payload has no PES")?;
+            let pes = first.pes.pes();
             let position_pes = match source {
                 PositionSource::AlignedPayload => (first.payload_range.start == 0).then_some(pes),
                 PositionSource::FirstPes => Some(pes),
-                PositionSource::ClockAnchor => packet
-                    .clock
-                    .and_then(|clock| clock.pes.event().pes_source()),
+                PositionSource::ClockAnchor => packet.clock.map(|clock| clock.pes.pes()),
             };
             (pes, position_pes, bytes.len())
         }
@@ -382,7 +408,7 @@ fn fold_packet<const TRACE: bool>(
         bytes as u64,
     ];
     let stream_id = pes.header.stream_id;
-    if TRACE {
+    if Policy::TRACE {
         use std::io::Write;
         let mut out = std::io::stdout().lock();
         write!(
@@ -423,19 +449,19 @@ fn fold_packet<const TRACE: bool>(
     }
 }
 
-fn diagnostic_refusal(fault: &triergon_mpegts::TraceFault) -> Refusal {
+fn diagnostic_refusal(fault: &triergon_mpegts::stream::TraceFault) -> Refusal {
     Refusal {
         reason: format!("source diagnostic: {:?}", fault.kind),
-        cause: format!(
+        cause: RefusalCause::from_json(format!(
             "{{\"phase\":\"diagnostic\",\"source\":{},\"offset\":{}}}",
             fault.location.source.0, fault.location.offset,
-        ),
+        )),
     }
 }
 
-fn fold_continuity<const TRACE: bool>(
+fn fold_continuity<Policy: Observation>(
     residue: &ContinuityResidue,
-    position: PacketPosition<'_, TRACE>,
+    position: PacketPosition<'_, Policy>,
 ) -> Result<Totals> {
     let first = residue
         .chunks()
@@ -466,7 +492,26 @@ fn fold_continuity<const TRACE: bool>(
     Ok(totals)
 }
 
-fn operation<const TRACE: bool>(
+/// The replay that proves again the unframed run `event` reports, when a recoverable source
+/// fault ended that run.
+#[cold]
+#[inline(never)]
+fn replay_of_ended_run(event: &ReaderEvent) -> Option<au_recovery::Trigger> {
+    let ended_by = match event {
+        ReaderEvent::UnframedVideo(video) => video.ended_by(),
+        ReaderEvent::UnframedAudio(audio) => audio.ended_by(),
+        _ => None,
+    }?;
+    match ended_by.event() {
+        SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
+            au_recovery::Trigger::from_fault(fault)
+        }
+        _ => None,
+    }
+}
+
+// One function on purpose: the timed loop of every access-unit workload; a split is a hot-path change not yet measured.
+fn operation<Policy: Observation>(
     pool: &Budget,
     request: &Request,
     cancel: &AtomicBool,
@@ -480,21 +525,22 @@ fn operation<const TRACE: bool>(
         Ok(basis) => basis,
         Err(error) => return Ok(refused(totals, error.as_ref(), at)),
     };
-    let position = PacketPosition::<TRACE> { request, basis };
-    let limits = ReaderLimits {
-        format: request.format,
-        program: Some(request.program),
-        descriptor_namespace: request.namespace,
+    let position = PacketPosition::<Policy::Output> {
+        request,
+        basis,
+        policy: PhantomData,
+    };
+    let limits = ReaderConfig {
         unlabelled_dts_core: request.unlabelled_dts_core,
         probe_unlabelled_dts_core: request.probe_dts_core,
         pcr_policy: request.pcr_policy,
-        audio_eof_policy: AudioEofPolicy::ReportIncomplete,
-        unframed_audio_policy: UnframedAudioPolicy::ReportAtEof,
+        audio_eof_policy: AudioEofPolicy::Report,
+        unframed_audio_policy: UnframedAudioPolicy::Report,
         adts_packet_policy: PacketPolicy::ReportFragments,
         adts_pes_policy: PesPolicy::ReportUnbounded,
         latm_packet_policy: latm::PacketPolicy::PreservePes,
-        dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::ReportCompletePrefix,
-        ..ReaderLimits::default()
+        dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
+        ..request.reader_config()
     };
     let mut reader = ContinuityReader::new(
         pool,
@@ -524,15 +570,19 @@ fn operation<const TRACE: bool>(
         };
         match step {
             Step::Ready(
-                Event::Packet(packet)
-                | Event::Other(ContinuityEvent::Source(
-                    ReaderEvent::VideoHeaders(packet)
-                    | ReaderEvent::IncompleteAudio(packet)
-                    | ReaderEvent::DvbSubtitlePrefix(packet)
-                    | ReaderEvent::AdtsFragment(packet)
-                    | ReaderEvent::RecoveredAdts(packet),
-                )),
+                event @ (Event::Packet(_)
+                | Event::Other(ContinuityEvent::Source(ReaderEvent::FramedObservation {
+                    ..
+                }))),
             ) => {
+                let packet = match event {
+                    Event::Packet(packet) => packet.into_framed_source(),
+                    Event::Other(ContinuityEvent::Source(ReaderEvent::FramedObservation {
+                        source,
+                        ..
+                    })) => source,
+                    _ => return Err("framed output lost its source".into()),
+                };
                 if let Some(original) = deferred_continuity {
                     return Ok(original);
                 }
@@ -608,11 +658,21 @@ fn operation<const TRACE: bool>(
                 }
             }
             Step::Ready(Event::Other(ContinuityEvent::Source(
-                event @ (ReaderEvent::IncompleteVideo(_) | ReaderEvent::UnframedAudio(_)),
+                event @ (ReaderEvent::UnframedVideo(_) | ReaderEvent::UnframedAudio(_)),
             ))) => {
                 observed_media = true;
+                // The replay proves a run that a recoverable fault ended again, with the
+                // bytes the fault cut. Should it fail, the rerun folds the run as it is.
+                if !Policy::EXPLAIN
+                    && single_entity
+                    && request.format == PacketFormat::Ts188
+                    && totals.packets == 0
+                    && let Some(trigger) = replay_of_ended_run(&event)
+                {
+                    break (SourceProof::ObservedRecovery(trigger), totals);
+                }
                 let (id, projection) = match &event {
-                    ReaderEvent::IncompleteVideo(video) => (video.track_info().id(), video.into()),
+                    ReaderEvent::UnframedVideo(video) => (video.track_info().id(), video.into()),
                     ReaderEvent::UnframedAudio(audio) => (audio.track_info().id(), audio.into()),
                     _ => unreachable!("unframed observation"),
                 };
@@ -659,7 +719,8 @@ fn operation<const TRACE: bool>(
                 if deferred_continuity.is_none() {
                     let mut original = std::mem::take(&mut totals);
                     if let ReaderEvent::Source(source) = &event
-                        && let TraceEvent::Diagnostic(fault) = source.event()
+                        && let SourceEventView::Other(TraceEvent::Diagnostic(fault)) =
+                            source.event()
                     {
                         original
                             .refusal
@@ -688,7 +749,7 @@ fn operation<const TRACE: bool>(
                     continue;
                 }
                 match source.event() {
-                    TraceEvent::Diagnostic(fault) => {
+                    SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
                         let startup_pointer = single_entity
                             && !observed_media
                             && tracks.is_empty()
@@ -728,7 +789,7 @@ fn operation<const TRACE: bool>(
                         }
                         return Ok(totals);
                     }
-                    TraceEvent::ProgramMap {
+                    SourceEventView::ProgramMap {
                         map, active: true, ..
                     } => {
                         for stream in map.streams.as_slice() {
@@ -745,7 +806,7 @@ fn operation<const TRACE: bool>(
                             }
                         }
                     }
-                    TraceEvent::Discontinuity { .. } => {
+                    SourceEventView::Other(TraceEvent::Discontinuity { .. }) => {
                         // The parser drops the frame still waiting for lookahead.
                         for track in tracks.as_mut_slice() {
                             track.pending_ac3 = None;
@@ -758,7 +819,10 @@ fn operation<const TRACE: bool>(
             Step::Ready(Event::Other(ContinuityEvent::Source(ReaderEvent::Interrupted {
                 cause,
                 ..
-            }))) if matches!(cause.event(), TraceEvent::Discontinuity { .. }) => (),
+            }))) if matches!(
+                cause.event(),
+                SourceEventView::Other(TraceEvent::Discontinuity { .. })
+            ) => {}
             Step::Ready(Event::Other(ContinuityEvent::Source(event))) => {
                 if let Some(original) = deferred_continuity {
                     return Ok(original);
@@ -784,7 +848,7 @@ fn operation<const TRACE: bool>(
                             && totals.packets == 0 =>
                     {
                         match cause.event() {
-                            TraceEvent::Diagnostic(fault) => {
+                            SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
                                 au_recovery::Trigger::from_fault(fault)
                             }
                             _ => None,
@@ -792,12 +856,22 @@ fn operation<const TRACE: bool>(
                     }
                     _ => None,
                 };
+                // Holding the event for a failed replay cost up to +0.078% as a local and +0.154% boxed.
+                // The rerun formats it only when the replay fails.
+                if !Policy::TRACE
+                    && !Policy::EXPLAIN
+                    && let Some(trigger) = recovery
+                {
+                    break (SourceProof::ObservedRecovery(trigger), totals);
+                }
                 let refusal = refused(
                     totals,
                     &format!("incomplete access-unit observation: {event:?}"),
                     at,
                 );
-                if let Some(trigger) = recovery {
+                if !Policy::EXPLAIN
+                    && let Some(trigger) = recovery
+                {
                     break (SourceProof::OpaqueRecovery(trigger), refusal);
                 }
                 return Ok(refusal);
@@ -847,16 +921,8 @@ fn operation<const TRACE: bool>(
                 }
             }
             Step::Backpressure(pressure) => {
-                return Ok(deferred_continuity.unwrap_or_else(|| {
-                    refused(
-                        totals,
-                        &Error::Backpressure {
-                            requested: pressure.requested,
-                            available: pressure.available,
-                        },
-                        at,
-                    )
-                }));
+                return Ok(deferred_continuity
+                    .unwrap_or_else(|| refused(totals, &Error::Backpressure(pressure), at)));
             }
             Step::End(end) => {
                 if end.source != source
@@ -904,7 +970,21 @@ fn operation<const TRACE: bool>(
     // completed reader attempt before reserving storage for the replay.
     drop(reader);
     drop(tracks);
-    Ok(prove_source(pool, request, proof, cancel)?.unwrap_or(reader_refusal))
+    let observed = matches!(proof, SourceProof::ObservedRecovery(_));
+    match prove_source(pool, request, proof, cancel)? {
+        Some(totals) => Ok(totals),
+        None if observed => explain(pool, request, cancel),
+        None => Ok(reader_refusal),
+    }
+}
+
+/// The reader's attempt run again without its recovery, for the refusal of an
+/// observation whose recovery replay failed: the refusal the attempt writes when it does
+/// not recover.
+#[cold]
+#[inline(never)]
+fn explain(pool: &Budget, request: &Request, cancel: &AtomicBool) -> Result<Totals> {
+    operation::<Explain>(pool, request, cancel)
 }
 
 #[cold]
@@ -922,7 +1002,7 @@ fn prove_source(
         SourceProof::ReportedMalformed(diagnostic) => {
             Ok(malformed::confirm(pool, request, diagnostic, cancel)?.map(|_| Totals::default()))
         }
-        SourceProof::OpaqueRecovery(trigger) => {
+        SourceProof::OpaqueRecovery(trigger) | SourceProof::ObservedRecovery(trigger) => {
             au_recovery::project(pool, request, trigger, cancel)
         }
     }
@@ -951,9 +1031,9 @@ pub fn run(args: &[String]) -> Result<()> {
         ts_input::parse_access_units(&pool, Path::new(invocation.path), invocation.arguments)?;
     // Select a monomorphization before measurement; ordinary folds carry no trace flag.
     let operation = if invocation.mode == triergon_harness_runner::Mode::Trace {
-        operation::<true>
+        operation::<Trace>
     } else {
-        operation::<false>
+        operation::<Fold>
     };
     let name = if eac3 {
         "mpegts-atsc-eac3-six-block"
@@ -976,12 +1056,11 @@ pub fn run(args: &[String]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Request, Totals, operation, ts_input};
+    use super::{Fold, Request, Totals, operation, ts_input};
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
-    use triergon_core::{Budget, BudgetVec, Bytes};
-    use triergon_mpegts::PacketFormat;
-    use triergon_mpegts::psi::DescriptorNamespace;
+    use triergon_core::Budget;
+    use triergon_mpegts::compat::pes::PcrPolicy;
 
     const MALFORMED_ENTITIES: [&[u8]; 4] = [
         include_bytes!("../../mpegts/tests/data/transport-afc-reserved.ts"),
@@ -992,18 +1071,9 @@ mod tests {
 
     fn fold_single(input: &[u8]) -> Totals {
         let pool = Budget::new(1 << 20).unwrap();
-        let request = Request {
-            input: Bytes::copy_from_slice(&pool, input).unwrap(),
-            format: PacketFormat::Ts188,
-            program: 1,
-            namespace: DescriptorNamespace::Unspecified,
-            unlabelled_dts_core: None,
-            probe_dts_core: false,
-            pcr_policy: triergon_mpegts::compat::pes::PcrPolicy::Strict,
-            following: BudgetVec::new(&pool),
-        };
+        let request = Request::single_ts188(&pool, input);
         let baseline = pool.used();
-        let totals = operation::<false>(&pool, &request, &AtomicBool::new(false)).unwrap();
+        let totals = operation::<Fold>(&pool, &request, &AtomicBool::new(false)).unwrap();
         assert_eq!(pool.used(), baseline);
         totals
     }
@@ -1021,19 +1091,15 @@ mod tests {
             .expect("first source DTS sync");
         input[sync] = 0;
         let request = Request {
-            input: Bytes::copy_from_slice(&pool, &input).unwrap(),
-            format: PacketFormat::Ts188,
             program: 7,
-            namespace: DescriptorNamespace::Unspecified,
-            unlabelled_dts_core: None,
             probe_dts_core: true,
-            pcr_policy: triergon_mpegts::compat::pes::PcrPolicy::IgnoreReservedBits,
-            following: BudgetVec::new(&pool),
+            pcr_policy: PcrPolicy::IgnoreReservedBits,
+            ..Request::single_ts188(&pool, &input)
         };
         let retained = pool.used();
         let mut first = None;
         for _ in 0..50 {
-            let totals = operation::<false>(&pool, &request, &AtomicBool::new(false)).unwrap();
+            let totals = operation::<Fold>(&pool, &request, &AtomicBool::new(false)).unwrap();
             assert_eq!((totals.packets, totals.bytes, totals.digest), (0, 0, 0));
             let refusal = totals.refusal.expect("malformed DTS remains unsupported");
             assert!(
@@ -1089,7 +1155,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let totals = operation::<false>(&pool, &request, &AtomicBool::new(false)).unwrap();
+        let totals = operation::<Fold>(&pool, &request, &AtomicBool::new(false)).unwrap();
         assert_eq!(totals.packets, 0);
         assert_eq!(totals.refusal.unwrap().reason, "source diagnostic: Psi");
     }
@@ -1115,7 +1181,7 @@ mod tests {
             assert_eq!(totals.packets, 0);
             let refusal = totals.refusal.unwrap();
             assert!(refusal.reason.starts_with("source diagnostic:"));
-            assert!(refusal.cause.contains("\"phase\":\"diagnostic\""));
+            assert!(refusal.cause.as_json().contains("\"phase\":\"diagnostic\""));
         }
     }
 
@@ -1171,13 +1237,17 @@ mod tests {
         assert_eq!(totals.digest, 16_203_249_262_521_375_477);
 
         let mut raw = input.to_vec();
-        // Put a start code across the retained PES and its headerless continuation.
+        // Put a start code across the last two carriers of the finite PES. The source view
+        // delivers that PES before it reports the surplus, so the reader refuses its bytes.
         let next_carrier = 4 * 188;
         let continuation = next_carrier + 5 + usize::from(raw[next_carrier + 4]);
         raw[next_carrier - 2..next_carrier].fill(0);
         raw[continuation..continuation + 2].copy_from_slice(&[1, 0x65]);
         let totals = fold_single(&raw);
         assert_eq!(totals.packets, 0);
-        assert_eq!(totals.refusal.unwrap().reason, "source diagnostic: Pes");
+        assert_eq!(
+            totals.refusal.unwrap().reason,
+            "invalid data: Annex B leading bytes"
+        );
     }
 }

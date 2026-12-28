@@ -2,12 +2,12 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
-use triergon::{Budget, CodecId, ContainerReader, PacketInfo, RandomAccess, open_sequential};
+use triergon::{Budget, CodecId, ContainerReader, PacketInfo, RandomAccess, open};
 use triergon_harness_protocol::digest::{fold, fold_bytes, fold_framed};
 use triergon_harness_runner::{Invocation, Mode, Result, Totals, measure_with};
 use triergon_session::{
-    AudioCodec, AudioSession, FeedError, PcmBlock, QueueLimits, SessionState, VideoCodec,
-    VideoSession, audio_decoder, video_decoder,
+    AudioCodec, AudioSession, Error, PcmBlock, QueueLimits, SessionState, VideoCodec, VideoSession,
+    audio_decoder, video_decoder,
 };
 
 #[derive(Clone, Copy)]
@@ -18,7 +18,7 @@ enum Codec {
 }
 
 impl Codec {
-    fn id(self) -> CodecId<'static> {
+    fn id(self) -> CodecId {
         match self {
             Self::Ac3 => CodecId::Ac3,
             Self::Aac => CodecId::Aac,
@@ -47,7 +47,7 @@ impl Input {
             _ => return Err("expected ac3, aac, avc or avc-repeat".into()),
         };
         let pool = Budget::new(32 << 20)?;
-        let mut reader = open_sequential(file, &pool)?;
+        let mut reader = open(file, &pool)?;
         let mut payloads = Vec::new();
         while let Some(packet) = reader.next_packet()? {
             let catalogue = reader.reader();
@@ -123,7 +123,7 @@ impl Session {
         match codec {
             Codec::Avc => {
                 let mut video = VideoSession::new(limits);
-                video.load(video_decoder(VideoCodec::H264));
+                video.load(Some(video_decoder(VideoCodec::H264)));
                 Ok(Self::Video(video))
             }
             Codec::Aac | Codec::Ac3 => {
@@ -133,13 +133,13 @@ impl Session {
                     AudioCodec::Ac3
                 };
                 let mut audio = AudioSession::new(limits);
-                audio.load(Some(audio_decoder(kind, &[]).map_err(|e| e.0)?));
+                audio.load(Some(audio_decoder(kind, &[])?));
                 Ok(Self::Audio(audio, PcmBlock::default()))
             }
         }
     }
 
-    fn feed(&mut self, bytes: &[u8], pts: i64) -> std::result::Result<(), FeedError> {
+    fn feed(&mut self, bytes: &[u8], pts: i64) -> std::result::Result<(), Error> {
         match self {
             Self::Audio(s, _) => s.feed(bytes, Some(pts)),
             Self::Video(s) => s.feed(bytes, Some(pts)),
@@ -155,8 +155,8 @@ impl Session {
 
     fn end(&mut self) {
         match self {
-            Self::Audio(s, _) => s.end_of_stream(),
-            Self::Video(s) => s.end_of_stream(),
+            Self::Audio(s, _) => s.finish(),
+            Self::Video(s) => s.finish(),
         }
     }
 
@@ -191,8 +191,8 @@ impl Session {
                 }
             }
         }
-        if let SessionState::Failed(reason) = self.state() {
-            return Err(reason.into());
+        if let SessionState::Failed(error) = self.state() {
+            return Err(format!("{error:?}").into());
         }
         Ok(())
     }
@@ -212,7 +212,10 @@ fn run(input: &Input, stage: &str, held: &mut Option<Session>) -> Result<Totals>
         for (i, unit) in input.units().enumerate() {
             feed(session, unit, (start + i) as i64)?;
         }
-        if session.feed(&input.payloads[0], (start + n) as i64) != Err(FeedError::Backpressure) {
+        if !matches!(
+            session.feed(&input.payloads[0], (start + n) as i64),
+            Err(Error::Backpressure(_))
+        ) {
             return Err("queue admitted a payload beyond the total byte limit".into());
         }
         Ok(())

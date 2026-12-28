@@ -2,15 +2,16 @@
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{
     CodecId, ContainerReader, Event, MediaKind, PacketInfo, RandomAccess, SeekMethod, SeekPolicy,
-    SeekRequest, TrackInfo, Trim,
+    SeekRequest, TrackId, TrackInfo, Trim,
 };
+use triergon_core::source::InputReceiver;
 use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceId, Step, Time,
     WorkBudget,
 };
-use triergon_framing::{VorbisHeaders, flac_stream_info};
-use triergon_ogg::compat::clock::{ReferenceTiming, packet_timing};
-use triergon_ogg::page::{BEGIN_OF_STREAM, CONTINUED, END_OF_STREAM, write_page};
+use triergon_framing::{flac, vorbis::VorbisHeaders};
+use triergon_ogg::compat::clock::{self, ReferenceTiming, packet_timing};
+use triergon_ogg::page::{BEGIN_OF_STREAM, CONTINUED, END_OF_STREAM, PageHeader, write_page};
 use triergon_ogg::{Limits, Packet, Reader, ReaderEvent};
 
 /// Lays out packets on pages the way an Ogg muxer does.
@@ -141,7 +142,7 @@ fn read_with(
         length: random_access.then_some(file.len() as u64),
         random_access,
     };
-    let mut reader = Reader::new(&pool, SourceId(1), capabilities, limits, window).unwrap();
+    let mut reader = clock::reader(&pool, SourceId(1), capabilities, limits, window).unwrap();
     let mut events = Vec::new();
     let error = drive(&mut reader, &pool, file, work, &mut events, None).err();
     (reader, events, error)
@@ -185,12 +186,12 @@ fn supply(
     let start = usize::try_from(request.offset).unwrap().min(file.len());
     let end = (start + request.maximum).min(file.len());
     if start == end {
-        return reader.finish(request.source, request.token.clone());
+        return reader.finish(request.source, request.token);
     }
     let bytes = Bytes::copy_from_slice(pool, &file[start..end])?;
     reader.provide(&InputWindow::new(
         request.source,
-        request.token.clone(),
+        request.token,
         request.offset,
         bytes,
     )?)
@@ -225,7 +226,7 @@ fn summary(events: &[Event<Packet, ReaderEvent>]) -> Vec<Summary> {
                 p.pts(),
                 p.duration(),
                 p.trim(),
-                packet_timing(p),
+                packet_timing(p).unwrap(),
             )
         })
         .collect()
@@ -254,7 +255,7 @@ fn opus_packets_are_timed_from_granules_with_pre_skip_and_end_trim() {
     assert_eq!(packets.len(), 23);
     for (n, packet) in packets.iter().enumerate() {
         assert_eq!(packet.pts(), Some(960 * n as i64 - 312), "packet {n}");
-        assert_eq!(packet.dts(), packet.pts());
+        assert_eq!(packet.dts(), None);
         assert_eq!(packet.duration(), Some(960));
         assert_eq!(packet.payload(), opus_packet(n, 20 + n % 7));
     }
@@ -272,9 +273,9 @@ fn opus_packets_are_timed_from_granules_with_pre_skip_and_end_trim() {
             end: Some(100)
         }
     );
-    assert_eq!(packet_timing(packets[0]).skip_samples, 312);
-    assert_eq!(packet_timing(packets[22]).discard_padding, 100);
-    assert_eq!(packet_timing(packets[22]).duration, Some(860));
+    assert_eq!(packet_timing(packets[0]).unwrap().skip_samples, 312);
+    assert_eq!(packet_timing(packets[22]).unwrap().discard_padding, 100);
+    assert_eq!(packet_timing(packets[22]).unwrap().duration, Some(860));
 }
 
 #[test]
@@ -320,13 +321,60 @@ fn truncation_at_every_byte_ends_cleanly_with_a_prefix_of_the_packets() {
 fn corrupt_bytes_never_panic() {
     let mut file = Vec::new();
     opus_stream(5, 5, 2, 30, &mut file);
+    let pages = page_offsets(&file);
     for at in 0..file.len() {
         for flip in [0x01, 0x80, 0xff] {
             let mut bad = file.clone();
             bad[at] ^= flip;
-            // Rewrite the CRC sometimes so the damage reaches the parsers.
             let _ = read_with(&bad, 13, 1 << 20, false, Limits::default());
+            // The same damage under a valid CRC reaches the parsers and the clocks.
+            let start = pages[pages.partition_point(|&page| page <= at) - 1];
+            if let Some(fixed) = with_crc(&bad, start) {
+                let _ = read_with(&fixed, 13, 1 << 20, false, Limits::default());
+            }
         }
+    }
+}
+
+/// `file` with the page at `start` written again under its own CRC, when it still
+/// parses as a page.
+fn with_crc(file: &[u8], start: usize) -> Option<Vec<u8>> {
+    let page = &file[start..];
+    let header = PageHeader::parse(page).ok()?;
+    let end = start + header.page_len();
+    let body = file.get(start + header.header_len()..end)?;
+    let mut fixed = file[..start].to_vec();
+    let lacing = header.lacing(page);
+    write_page(
+        header.flags,
+        header.granule,
+        header.serial,
+        header.sequence,
+        lacing,
+        body,
+        &mut fixed,
+    );
+    fixed.extend_from_slice(&file[end..]);
+    Some(fixed)
+}
+
+#[test]
+fn extreme_granule_positions_leave_times_unknown_without_panicking() {
+    for granule in [i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX] {
+        let mut file = Vec::new();
+        let mut muxer = Muxer::new(3);
+        muxer.packet(&opus_head(312), 0, &mut file);
+        muxer.flush(false, &mut file);
+        muxer.packet(b"OpusTags\0\0\0\0\0\0\0\0", 0, &mut file);
+        muxer.flush(false, &mut file);
+        for (n, page_granule) in [granule, granule, granule].into_iter().enumerate() {
+            muxer.packet(&opus_packet(2 * n, 20), page_granule, &mut file);
+            muxer.packet(&opus_packet(2 * n + 1, 20), page_granule, &mut file);
+            muxer.flush(n == 2, &mut file);
+        }
+        let (_, events, error) = read_with(&file, 1 << 16, 1 << 20, false, Limits::default());
+        assert_eq!(error, None, "granule {granule}");
+        assert_eq!(packets(&events).len(), 6, "granule {granule}");
     }
 }
 
@@ -353,7 +401,10 @@ fn long_empty_and_255_multiple_packets_survive_the_lacing() {
         let (reader, events, error) = read_with(&file, window, 1 << 20, false, Limits::default());
         assert_eq!(error, None);
         let track = &reader.tracks()[0];
-        assert_eq!(track.codec(), CodecId::Other(b"\x00unknown"));
+        assert_eq!(
+            (track.codec(), track.codec_tag()),
+            (CodecId::Other, &b"\x00unknown"[..])
+        );
         assert_eq!(track.configuration(), b"\x00unknown mapping head");
         let got: Vec<Vec<u8>> = packets(&events)
             .iter()
@@ -413,9 +464,7 @@ fn page_offsets(file: &[u8]) -> Vec<usize> {
     let mut at = 0;
     while at < file.len() {
         offsets.push(at);
-        at += triergon_ogg::PageHeader::parse(&file[at..])
-            .unwrap()
-            .page_len();
+        at += PageHeader::parse(&file[at..]).unwrap().page_len();
     }
     offsets.push(at);
     offsets
@@ -480,7 +529,7 @@ fn chained_links_follow_each_other() {
     assert_eq!(link[0].pts(), Some(end - 312));
     assert_eq!(link[0].trim().start, Some(312));
     // FFmpeg continues at the previous link's last packet end, ignoring pre-skip.
-    assert_eq!(packet_timing(link[0]).pts, Some(9600 - 312 - 200));
+    assert_eq!(packet_timing(link[0]).unwrap().pts, Some(9600 - 312 - 200));
 }
 
 /// A Vorbis setup header with two modes, short (0) and long (1).
@@ -558,29 +607,82 @@ fn vorbis_durations_follow_the_block_sizes() {
     // FFmpeg's clock: the first packet states 128, the short block after a long one 128.
     let reference: Vec<_> = packets
         .iter()
-        .map(|p| packet_timing(p).duration.unwrap())
+        .map(|p| packet_timing(p).unwrap().duration.unwrap())
         .collect();
     assert_eq!(reference, [128, 576, 1024, 128, 128, 576]);
-    assert_eq!(packet_timing(packets[0]).pts, Some(-128));
+    assert_eq!(packet_timing(packets[0]).unwrap().pts, Some(-128));
 }
 
 /// A FLAC frame header for `block` samples at frame number `n`.
 fn flac_frame(n: u8, block: u16) -> Vec<u8> {
     let mut frame = vec![0xff, 0xf8, 0x79, 0x18, n];
     frame.extend_from_slice(&(block - 1).to_be_bytes());
-    frame.push(triergon_bitstream::crc::crc8(0, &frame));
+    frame.push(triergon_bitstream::crc::Crc8::of(&frame));
     frame.extend_from_slice(&[0x11; 9]);
     frame
 }
 
-#[test]
-fn ogg_flac_rebuilds_the_native_stream_header() {
+fn ogg_flac_streaminfo() -> Vec<u8> {
     let mut info = [0u8; 34];
     info[..4].copy_from_slice(&[0x10, 0, 0x10, 0]);
     let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36) | 0x2710;
     info[10..18].copy_from_slice(&packed.to_be_bytes());
     let mut first = b"\x7fFLAC\x01\x00\x00\x01fLaC\x00\x00\x00\x22".to_vec();
     first.extend_from_slice(&info);
+    first
+}
+
+#[test]
+fn ogg_flac_checks_each_metadata_header_packet_extent() {
+    let valid = ogg_flac_streaminfo();
+    let mut wrong_length = valid.clone();
+    wrong_length[16] += 1;
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    let correct_comment = b"\x84\x00\x00\x08\x04\0\0\0abcd";
+    for (first, next, expected) in [
+        (
+            &wrong_length[..],
+            &correct_comment[..],
+            "Ogg FLAC STREAMINFO",
+        ),
+        (&trailing, &correct_comment[..], "Ogg FLAC STREAMINFO"),
+        (
+            &valid,
+            &correct_comment[..11],
+            "Ogg FLAC metadata block length",
+        ),
+        (
+            &valid,
+            &b"\x84\x00\x00\x07\x04\0\0\0abcd"[..],
+            "Ogg FLAC metadata block length",
+        ),
+        (&valid, &valid[13..], "duplicate FLAC STREAMINFO"),
+    ] {
+        let mut file = Vec::new();
+        let mut muxer = Muxer::new(4);
+        muxer.packet(first, 0, &mut file);
+        muxer.flush(false, &mut file);
+        muxer.packet(next, 0, &mut file);
+        muxer.flush(false, &mut file);
+        muxer.packet(&flac_frame(0, 4096), 4096, &mut file);
+        muxer.flush(true, &mut file);
+        let (reader, events, error) = read_with(&file, 1, 256, false, Limits::default());
+        assert_eq!(error, None);
+        let track = &reader.tracks()[0];
+        assert_eq!(track.header_error(), Some(Error::Invalid(expected)));
+        if expected == "Ogg FLAC STREAMINFO" {
+            assert!(track.configuration().is_empty());
+        } else {
+            assert!(!track.is_configured());
+            assert!(packets(&events).is_empty());
+        }
+    }
+}
+
+#[test]
+fn ogg_flac_rebuilds_the_native_stream_header() {
+    let first = ogg_flac_streaminfo();
     let comment = b"\x84\x00\x00\x08\x04\0\0\0abcd".to_vec();
     let mut file = Vec::new();
     let mut muxer = Muxer::new(4);
@@ -605,7 +707,7 @@ fn ogg_flac_rebuilds_the_native_stream_header() {
     let configuration = track.configuration();
     assert!(configuration.starts_with(b"fLaC\x00\x00\x00\x22"));
     assert!(configuration.ends_with(&comment));
-    assert_eq!(flac_stream_info(configuration).unwrap().sample_rate, 44100);
+    assert_eq!(flac::stream_info(configuration).unwrap().sample_rate, 44100);
     assert_eq!(track.comments(), Some(&comment[4..]));
     let delivered = packets(&events);
     let times: Vec<_> = delivered
@@ -637,7 +739,7 @@ fn seeks_land_before_the_target_and_resume_the_linear_packets() {
                 random_access,
             };
             let mut reader =
-                Reader::new(&pool, SourceId(1), capabilities, Limits::default(), 4096).unwrap();
+                clock::reader(&pool, SourceId(1), capabilities, Limits::default(), 4096).unwrap();
             let mut events = Vec::new();
             drive(&mut reader, &pool, &file, 1 << 20, &mut events, Some(30)).unwrap();
             let track = reader.tracks()[0].id();
@@ -662,6 +764,7 @@ fn seeks_land_before_the_target_and_resume_the_linear_packets() {
                 SeekMethod::Restart
             };
             assert_eq!(receipt.method, method);
+            assert_eq!(receipt.replays_from_start, target <= 1);
             let packets = summary(&after);
             if target >= 48_000 * 100 {
                 assert!(packets.is_empty());
@@ -707,6 +810,93 @@ fn seeks_land_before_the_target_and_resume_the_linear_packets() {
 }
 
 #[test]
+fn a_seek_probe_stops_before_a_page_that_crosses_its_byte_limit() {
+    let mut file = Vec::new();
+    opus_stream(5, 4000, 6, 0, &mut file);
+    let limit = 32;
+    for window in [1, 13, 4096] {
+        let pool = Budget::new(64 << 20).unwrap();
+        let capabilities = SourceCapabilities {
+            length: Some(file.len() as u64),
+            random_access: true,
+        };
+        let limits = Limits {
+            seek_probe_bytes: limit,
+            end_scan_bytes: 0,
+            ..Limits::default()
+        };
+        let mut reader = Reader::new(&pool, SourceId(1), capabilities, limits, window).unwrap();
+        drive(
+            &mut reader,
+            &pool,
+            &file,
+            64 << 10,
+            &mut Vec::new(),
+            Some(30),
+        )
+        .unwrap();
+
+        let request = reader
+            .request_seek(SeekRequest {
+                track: reader.tracks()[0].id(),
+                target: Time::new(50, 1).unwrap(),
+                policy: SeekPolicy::PreviousRandomAccess,
+            })
+            .unwrap();
+        assert!(request.offset > 0);
+        assert_eq!(request.maximum, window.min(limit as usize));
+        assert_eq!(reader.request().maximum, request.maximum);
+        supply(&mut reader, &pool, &file, &request).unwrap();
+        let mut events = Vec::new();
+        drive(&mut reader, &pool, &file, 64 << 10, &mut events, None).unwrap();
+        let receipt = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Seek(receipt) => Some(receipt),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(receipt.scanned_bytes, limit);
+        assert_eq!(receipt.landing, Time::new(2_399_688, 48_000).unwrap());
+    }
+}
+
+#[test]
+fn a_seek_that_cannot_start_keeps_the_first_queued_packet() {
+    let mut file = Vec::new();
+    opus_stream(5, 10, 4, 0, &mut file);
+    let mut reader =
+        triergon_ogg::BlockingReader::open_seekable(std::io::Cursor::new(file), Limits::default())
+            .unwrap();
+    let request = SeekRequest {
+        track: reader.tracks()[0].id(),
+        target: Time::new(0, 1).unwrap(),
+        policy: SeekPolicy::PreviousRandomAccess,
+    };
+    let cancel = AtomicBool::new(false);
+    assert_eq!(
+        reader.seek(request, &AtomicBool::new(true)).unwrap_err(),
+        Error::Cancelled,
+    );
+    assert_eq!(
+        reader
+            .seek(
+                SeekRequest {
+                    track: TrackId(u64::MAX),
+                    ..request
+                },
+                &cancel
+            )
+            .unwrap_err(),
+        Error::Invalid("seek track is not in the source"),
+    );
+    assert_eq!(
+        reader.next_packet(&cancel).unwrap().unwrap().pts(),
+        Some(-312)
+    );
+}
+
+#[test]
 fn a_vorbis_seek_lands_on_the_block_before_the_target() {
     let mut file = Vec::new();
     let mut muxer = Muxer::new(3);
@@ -727,7 +917,8 @@ fn a_vorbis_seek_lands_on_the_block_before_the_target() {
     }
     muxer.flush(true, &mut file);
     let mut blocking =
-        triergon_ogg::BlockingReader::open(std::io::Cursor::new(file), Limits::default()).unwrap();
+        triergon_ogg::BlockingReader::open_seekable(std::io::Cursor::new(file), Limits::default())
+            .unwrap();
     let cancel = AtomicBool::new(false);
     let track = blocking.tracks()[0].id();
     let target = Time::new(1_000_000, 44_100).unwrap();
@@ -779,7 +970,7 @@ fn budgets_and_limits_refuse_without_panicking() {
         "{error:?}"
     );
     let limits = Limits {
-        header_bytes: 10,
+        opening_bytes: 10,
         ..Limits::default()
     };
     let (reader, events, error) = read_with(&file, 1 << 16, 1 << 20, false, limits);
@@ -857,7 +1048,7 @@ fn seek_after(
         random_access,
     };
     let mut reader =
-        Reader::new(&pool, SourceId(1), capabilities, Limits::default(), 4096).unwrap();
+        clock::reader(&pool, SourceId(1), capabilities, Limits::default(), 4096).unwrap();
     let mut events = Vec::new();
     drive(&mut reader, &pool, file, 1 << 20, &mut events, prefix).unwrap();
     let track = reader.tracks()[track].id();
@@ -921,6 +1112,193 @@ fn chained_seeks_land_in_the_link_holding_the_target() {
                 "{case}: lands at {pts}"
             );
             assert_eq!(receipt.landing, Time::new(i128::from(pts), 48_000).unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_link_without_media_ends_where_its_stream_begins_again() {
+    let mut file = Vec::new();
+    let mut muxer = Muxer::new(1);
+    muxer.packet(&opus_head(312), 0, &mut file);
+    muxer.flush(false, &mut file);
+    muxer.packet(b"OpusTags\0\0\0\0\0\0\0\0", 0, &mut file);
+    muxer.flush(true, &mut file);
+    let second = file.len() as u64;
+    opus_stream(1, 10, 5, 0, &mut file);
+    let (reader, events, error) = read_with(&file, 1 << 16, 1 << 20, true, Limits::default());
+    assert_eq!(error, None);
+    let tracks: Vec<_> = reader
+        .tracks()
+        .iter()
+        .map(|t| (t.link(), t.offset(), t.header_error()))
+        .collect();
+    assert_eq!(tracks, [(0, 0, None), (1, 0, None)]);
+    assert!(events.iter().any(
+        |e| matches!(e, Event::Other(ReaderEvent::Link { index: 1, offset }) if *offset == second)
+    ));
+    let packets = packets(&events);
+    assert_eq!(packets.len(), 10);
+    assert_eq!(packets[0].pts(), Some(-312));
+}
+
+/// Damage the body of the `index`th page after `start`, so that its CRC fails.
+fn damage_page(file: &mut [u8], start: usize, index: usize) {
+    let mut at = start;
+    for _ in 0..index {
+        at += PageHeader::parse(&file[at..]).unwrap().page_len();
+    }
+    at += PageHeader::parse(&file[at..]).unwrap().header_len();
+    file[at] ^= 1;
+}
+
+/// The compatibility clock's packet times.
+fn reference_times(file: &[u8]) -> Vec<Option<i64>> {
+    let (_, events, error) = read_with(file, 1 << 16, 1 << 20, true, Limits::default());
+    assert_eq!(error, None);
+    packets(&events)
+        .into_iter()
+        .map(|packet| packet_timing(packet).unwrap().pts)
+        .collect()
+}
+
+#[test]
+fn the_compat_clock_starts_at_the_first_opus_page_read() {
+    let mut file = Vec::new();
+    opus_stream(1, 20, 5, 0, &mut file);
+    let whole = reference_times(&file);
+    assert_eq!(whole[0], Some(-312));
+    // The first five packets are lost with their page.
+    damage_page(&mut file, 0, 2);
+    assert_eq!(reference_times(&file), whole[5..]);
+    assert_eq!(whole[5], Some(5 * 960 - 312));
+}
+
+#[test]
+fn the_compat_clock_keeps_a_later_link_in_place_when_its_first_page_is_lost() {
+    let mut file = Vec::new();
+    opus_stream(1, 20, 5, 0, &mut file);
+    let second = file.len();
+    opus_stream(2, 20, 5, 0, &mut file);
+    let whole = reference_times(&file);
+    let end = 20 * 960 - 312;
+    assert_eq!(whole[20], Some(end));
+    damage_page(&mut file, second, 2);
+    let damaged = reference_times(&file);
+    assert_eq!(damaged.len(), 35);
+    assert_eq!(damaged[..20], whole[..20]);
+    // The first packet read follows the link before; from the next page on, every packet
+    // keeps the time it has in the whole file.
+    assert_eq!(damaged[20], Some(end));
+    assert_eq!(damaged[25..], whole[30..]);
+    assert_eq!(whole[30], Some(end + 10 * 960));
+}
+
+#[test]
+fn pages_after_a_header_that_runs_past_the_end_are_read() {
+    let mut file = Vec::new();
+    let mut muxer = Muxer::new(1);
+    muxer.packet(&opus_head(312), 0, &mut file);
+    muxer.flush(false, &mut file);
+    muxer.packet(b"OpusTags\0\0\0\0\0\0\0\0", 0, &mut file);
+    muxer.flush(false, &mut file);
+    let mut junk = 0;
+    for n in 0..20 {
+        if n == 12 {
+            // A page header that states the largest body.
+            junk = file.len() as u64;
+            file.extend_from_slice(b"OggS");
+            file.resize(file.len() + 22, 0);
+            file.resize(file.len() + 256, 255);
+        }
+        muxer.packet(&opus_packet(n, 20), 960 * (n as i64 + 1), &mut file);
+        muxer.flush(n == 19, &mut file);
+    }
+    for window in [1, 100, 1 << 16] {
+        for random_access in [true, false] {
+            let (reader, events, error) =
+                read_with(&file, window, 1 << 20, random_access, Limits::default());
+            let case = format!("{window} {random_access}");
+            assert_eq!(error, None, "{case}");
+            assert_eq!(packets(&events).len(), 20, "{case}");
+            let end = random_access.then_some(20 * 960 - 312);
+            assert_eq!(reader.tracks()[0].end(), end, "{case}");
+            let skipped: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Other(ReaderEvent::Resync { offset, bytes }) => Some((*offset, *bytes)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(skipped, [(junk, 282)], "{case}");
+        }
+    }
+    let pool = Budget::new(1 << 20).unwrap();
+    let all = triergon_ogg::read_packets(&pool, &file, 1 << 16).unwrap();
+    assert_eq!(all.len(), 22);
+}
+
+#[test]
+fn a_seek_stays_in_its_link_before_the_next_is_known() {
+    // Both links start at granule position 0 and code their media at one rate; the
+    // second's comment header and page lengths vary.
+    let link = |serial, packets: usize, per_page: usize, comment: usize, out: &mut Vec<u8>| {
+        let mut muxer = Muxer::new(serial);
+        muxer.packet(&opus_head(312), 0, out);
+        muxer.flush(false, out);
+        let mut tags = b"OpusTags\0\0\0\0\0\0\0\0".to_vec();
+        tags.resize(tags.len() + comment, 0);
+        muxer.packet(&tags, 0, out);
+        muxer.flush(false, out);
+        for n in 0..packets {
+            muxer.packet(&opus_packet(n, 1200), 960 * (n as i64 + 1), out);
+            if (n + 1) % per_page == 0 || n + 1 == packets {
+                muxer.flush(n + 1 == packets, out);
+            }
+        }
+    };
+    let cases = [
+        (1000, 1000, 5, 0),
+        // The second link is shorter.
+        (1000, 400, 5, 0),
+        (1000, 900, 5, 0),
+        // The second link is longer, and the first ends within the search's first steps.
+        (1000, 1500, 5, 0),
+        (400, 1000, 5, 0),
+        (100, 1000, 5, 0),
+        (56, 1000, 5, 0),
+        (42, 1000, 5, 0),
+        (30, 1000, 5, 0),
+        // Its page numbers rise faster than the first's, so only its granules fall.
+        (223, 1000, 1, 0),
+        // Probes land among its header pages, which state no granule position or 0.
+        (400, 1000, 5, 300_000),
+    ];
+    // The next link reuses the serial number 7, or has its own.
+    let serials = [7, 8];
+    for (serial, (first, second, per_page, comment)) in serials
+        .into_iter()
+        .flat_map(|serial| cases.map(|case| (serial, case)))
+    {
+        let mut file = Vec::new();
+        link(7, first, 5, 0, &mut file);
+        link(serial, second, per_page, comment, &mut file);
+        let (_, linear, _) = read_with(&file, 1 << 16, 1 << 20, true, Limits::default());
+        let linear = summary(&linear);
+        for at in [3, first / 3, first / 2, first - 7, first - 1] {
+            let target = 960 * at as i64 - 312;
+            let (receipt, packets) = seek_after(
+                &file,
+                true,
+                Some(10),
+                0,
+                Time::new(i128::from(target), 48_000).unwrap(),
+                SeekPolicy::PreviousRandomAccess,
+            );
+            let case = format!("{serial} {first} {second} {per_page} {comment} {at}");
+            assert_eq!(packets.len(), linear.len() - at, "{case}");
+            assert_eq!(packets[0], linear[at], "{case}");
+            assert_eq!(receipt.method, SeekMethod::BoundedScan, "{case}");
         }
     }
 }
@@ -1019,11 +1397,11 @@ fn theora_frames_are_timed_from_split_granules_and_seeks_land_on_keyframes() {
 }
 
 /// A Speex header (Speex manual, Ogg file format) for 8 kHz narrowband, two 160-sample
-/// frames a packet.
-fn speex_header() -> Vec<u8> {
+/// frames a packet, stating `extra` headers after the comment header.
+fn speex_header(extra: u32) -> Vec<u8> {
     let mut header = b"Speex   1.2.1".to_vec();
     header.resize(28, 0);
-    for value in [1, 80, 8000, 0, 4, 1, u32::MAX, 160, 0, 2, 0, 0, 0] {
+    for value in [1, 80, 8000, 0, 4, 1, u32::MAX, 160, 0, 2, extra, 0, 0] {
         header.extend_from_slice(&value.to_le_bytes());
     }
     header
@@ -1033,7 +1411,7 @@ fn speex_header() -> Vec<u8> {
 fn speex_packets_are_timed_from_the_header_frames_with_granule_trims() {
     let mut file = Vec::new();
     let mut muxer = Muxer::new(4);
-    muxer.packet(&speex_header(), 0, &mut file);
+    muxer.packet(&speex_header(0), 0, &mut file);
     muxer.flush(false, &mut file);
     muxer.packet(b"comment", 0, &mut file);
     muxer.flush(false, &mut file);
@@ -1058,7 +1436,7 @@ fn speex_packets_are_timed_from_the_header_frames_with_granule_trims() {
         (track.codec(), track.sample_rate(), track.channels()),
         (CodecId::Speex, Some(8000), Some(1))
     );
-    assert_eq!(track.configuration(), speex_header());
+    assert_eq!(track.configuration(), speex_header(0));
     assert_eq!(track.comments(), Some(&b"comment"[..]));
     let packets = packets(&events);
     assert_eq!(packets.len(), 20);
@@ -1068,4 +1446,209 @@ fn speex_packets_are_timed_from_the_header_frames_with_granule_trims() {
     }
     assert_eq!(packets[0].trim().start, Some(100));
     assert_eq!(packets[19].trim().end, Some(70));
+}
+
+#[test]
+fn speex_extra_headers_past_the_opening_limit_make_the_stream_invalid() {
+    let mut file = Vec::new();
+    let mut muxer = Muxer::new(4);
+    muxer.packet(&speex_header(u32::MAX), 0, &mut file);
+    muxer.flush(false, &mut file);
+    muxer.packet(b"comment", 0, &mut file);
+    muxer.flush(false, &mut file);
+    for n in 0..100i64 {
+        muxer.packet(&[n as u8; 9], 320 * (n + 1), &mut file);
+        if n % 5 == 4 {
+            muxer.flush(n == 99, &mut file);
+        }
+    }
+    let limits = Limits {
+        opening_bytes: 500,
+        ..Limits::default()
+    };
+    let (reader, events, error) = read_with(&file, 1 << 16, 1 << 20, true, limits);
+    assert_eq!(error, None);
+    let track = &reader.tracks()[0];
+    // 80 bytes of header, 7 of comment and 46 packets of 9 bytes exceed 500.
+    assert_eq!(
+        track.header_error(),
+        Some(Error::Limit {
+            requested: 501,
+            maximum: 500
+        })
+    );
+    assert!(!track.is_configured());
+    assert!(packets(&events).is_empty());
+}
+
+#[test]
+fn an_invalid_stream_stays_invalid_when_a_seek_reads_its_headers_again() {
+    let mut file = Vec::new();
+    let mut valid = Muxer::new(1);
+    let mut invalid = Muxer::new(2);
+    for (muxer, comment) in [
+        (&mut valid, &b"OpusTags\0\0\0\0\0\0\0\0"[..]),
+        (&mut invalid, b"not-a-tag"),
+    ] {
+        muxer.packet(&opus_head(312), 0, &mut file);
+        muxer.flush(false, &mut file);
+        muxer.packet(comment, 0, &mut file);
+    }
+    valid.flush(false, &mut file);
+    invalid.flush(false, &mut file);
+    for n in 0..10 {
+        for muxer in [&mut valid, &mut invalid] {
+            muxer.packet(&opus_packet(n, 20), 960 * (n as i64 + 1), &mut file);
+            muxer.flush(n == 9, &mut file);
+        }
+    }
+    for random_access in [true, false] {
+        let (_, after) = seek_after(
+            &file,
+            random_access,
+            None,
+            0,
+            Time::new(0, 1).unwrap(),
+            SeekPolicy::PreviousRandomAccess,
+        );
+        assert_eq!(after.len(), 10);
+        assert!(after.iter().all(|packet| packet.0 == 1));
+    }
+}
+
+#[test]
+fn request_names_the_current_input_after_a_short_window() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let mut reader = Reader::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: None,
+            random_access: false,
+        },
+        Limits::default(),
+        64,
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    for (offset, byte) in b"Og".iter().enumerate() {
+        let Step::NeedInput(needed) = reader.step(&mut WorkBudget::new(100), &cancel).unwrap()
+        else {
+            panic!("expected a byte request");
+        };
+        let request = reader.request();
+        assert_eq!(
+            (
+                request.source,
+                &request.token,
+                request.offset,
+                request.maximum
+            ),
+            (needed.source, &needed.token, offset as u64, needed.maximum)
+        );
+        let bytes = Bytes::copy_from_slice(&pool, std::slice::from_ref(byte)).unwrap();
+        reader
+            .provide(
+                &InputWindow::new(request.source, request.token, request.offset, bytes).unwrap(),
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn open_keeps_the_first_link_end_after_scanning_a_chain() {
+    for second_serial in [5, 6] {
+        let mut source = Vec::new();
+        opus_stream(5, 5, 2, 100, &mut source);
+        opus_stream(second_serial, 3, 2, 0, &mut source);
+        let reader = triergon_ogg::BlockingReader::open_seekable(
+            std::io::Cursor::new(source),
+            Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(reader.tracks()[0].end(), Some(5 * 960 - 100 - 312));
+    }
+}
+
+#[test]
+fn sequential_open_configures_opus_without_an_end_scan() {
+    let mut source = Vec::new();
+    opus_stream(5, 4, 2, 0, &mut source);
+    let mut reader =
+        triergon_ogg::BlockingReader::open(source.as_slice(), Limits::default()).unwrap();
+    let track = &reader.tracks()[0];
+    assert!(track.is_configured());
+    assert!(track.header_error().is_none());
+    assert_eq!(track.configuration(), opus_head(312));
+    assert_eq!(track.end(), None);
+    let cancel = AtomicBool::new(false);
+    let mut count = 0;
+    while let Some(packet) = reader.next_packet(&cancel).unwrap() {
+        assert_eq!(packet_timing(&packet), None);
+        count += 1;
+    }
+    assert_eq!(count, 4);
+}
+
+#[test]
+fn a_packet_that_is_not_the_opus_comment_header_makes_the_stream_invalid() {
+    // A second packet without the OpusTags magic, and one too short for its vendor string.
+    for comment in [&b"not-a-tag"[..], b"OpusTags\x64\0\0\0abcd"] {
+        let mut file = Vec::new();
+        let mut muxer = Muxer::new(5);
+        muxer.packet(&opus_head(312), 0, &mut file);
+        muxer.flush(false, &mut file);
+        muxer.packet(comment, 0, &mut file);
+        muxer.flush(false, &mut file);
+        for n in 0..4 {
+            muxer.packet(&opus_packet(n, 20), 960 * (n as i64 + 1), &mut file);
+        }
+        muxer.flush(true, &mut file);
+        let (reader, events, error) = read_with(&file, 1 << 16, 1 << 20, true, Limits::default());
+        assert_eq!(error, None);
+        let track = &reader.tracks()[0];
+        assert_eq!(
+            track.header_error(),
+            Some(Error::Invalid("Opus comment header"))
+        );
+        assert!(!track.is_configured());
+        assert_eq!(track.configuration(), opus_head(312));
+        assert!(packets(&events).is_empty());
+    }
+}
+
+#[test]
+fn open_reads_the_headers_of_every_stream_of_the_first_link() {
+    // A Skeleton stream whose packets come before the Speex comment header, as Ogg
+    // Skeleton lays them out: fishead, Speex header, fisbone, Speex comment, Skeleton EOS.
+    let page = |flags, granule, serial, sequence, packet: &[u8], out: &mut Vec<u8>| {
+        write_page(
+            flags,
+            granule,
+            serial,
+            sequence,
+            &[packet.len() as u8],
+            packet,
+            out,
+        );
+    };
+    let mut file = Vec::new();
+    let mut fishead = b"fishead\0".to_vec();
+    fishead.resize(64, 0);
+    page(BEGIN_OF_STREAM, 0, 1, 0, &fishead, &mut file);
+    page(BEGIN_OF_STREAM, 0, 2, 0, &speex_header(0), &mut file);
+    let mut fisbone = b"fisbone\0".to_vec();
+    fisbone.resize(52, 0);
+    page(0, 0, 1, 1, &fisbone, &mut file);
+    page(0, 0, 2, 1, b"\x04\0\0\0test\0\0\0\0", &mut file);
+    page(END_OF_STREAM, 0, 1, 2, b"", &mut file);
+    page(END_OF_STREAM, 640, 2, 2, &[7; 30], &mut file);
+    let reader =
+        triergon_ogg::BlockingReader::open_seekable(std::io::Cursor::new(file), Limits::default())
+            .unwrap();
+    let tracks = reader.tracks();
+    assert_eq!(tracks.len(), 2);
+    assert!(tracks.iter().all(triergon_ogg::Track::is_configured));
+    assert_eq!(tracks[1].codec(), CodecId::Speex);
+    assert_eq!(tracks[1].end(), Some(640));
 }

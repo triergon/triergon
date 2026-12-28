@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "id": "bridge-captions-teletext",
+  "gate": "required",
+  "runner": "cargo xtask report",
+  "operation": "subtitle-bridge",
+  "candidate": "playback-views-worker",
+  "worker_operation": "subtitle-bridge-",
+  "reference": "ffmpeg-playback-subtitle-views-native",
+  "contract": [
+    "Play MP4, Matroska and TS video through Player, CaptionBridge and TextBridge; compare with the pinned FFmpeg subtitles build's A/53 frame side data passed to the CEA-608 decoder. Compare DVB teletext through TeletextTsBridge and TextBridge against libzvbi teletext in ASS mode.",
+    "Fold the ASS headers, complete ASS cue bytes, presentation and duration clocks in microseconds and distinct page clears. Teletext uses the same page and layout options; the plain-text receiver mode is covered by the standalone teletext comparison.",
+    "Compare MOV caption clocks on the sample-table timeline, with edit mapping disabled in the reference. Page clears carry an instant. Compare display duration on cues and retain the raw reference clear interval in the trace.",
+    "Preload the container on both sides. Opening and reading the container, caption extraction or page decoding, folding and teardown are inside the operation. The reference's video decode is needed to observe A/53 side data."
+  ],
+  "required_profiles": [
+    "cc-mkv-cc",
+    "cc-mov-cc",
+    "cc-ts-cc",
+    "teletext-ts-teletext"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ],
+  "measurement_reference": "ffmpeg-playback-subtitle-views-plain-native"
+}

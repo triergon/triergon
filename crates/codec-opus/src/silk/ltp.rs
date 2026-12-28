@@ -3,7 +3,12 @@
 
 use super::Bandwidth;
 use super::frame::Coding;
-use super::tables::*;
+use super::tables::{
+    CONTOUR_10MS, CONTOUR_10MS_LAGS, CONTOUR_20MS, CONTOUR_20MS_LAGS, CONTOUR_NB_10MS,
+    CONTOUR_NB_10MS_LAGS, CONTOUR_NB_20MS, CONTOUR_NB_20MS_LAGS, LTP_FILTER_0, LTP_FILTER_1,
+    LTP_FILTER_2, LTP_PERIODICITY, LTP_SCALE, LTP_SCALES_Q14, LTP_TAPS_0, LTP_TAPS_1, LTP_TAPS_2,
+    PITCH_LAG_DELTA, PITCH_LAG_HIGH, UNIFORM4, UNIFORM6, UNIFORM8,
+};
 use crate::range::RangeDecoder;
 
 /// The coded pitch parameters of a voiced SILK frame.

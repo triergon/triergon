@@ -14,7 +14,7 @@ fn root() -> &'static std::path::Path {
 }
 
 fn load(path: &str) -> Value {
-    crate::checks::read_json(&root().join(path)).unwrap()
+    crate::json::read(&root().join(path)).unwrap()
 }
 
 fn v(text: &str) -> Value {
@@ -188,7 +188,8 @@ fn an_early_stopped_memory_collection_is_valid_only_under_its_rule() {
     let original = rows[0].get("memory").unwrap();
     let certificate = original.get("certificate").unwrap();
     let samples = original.get("samples").unwrap().as_array().unwrap()[..20].to_vec();
-    let gate = super::timing::Pairs::gate(30, super::memory::CEILING);
+    let ceiling = super::policy::Memory::load(root()).unwrap().ceiling();
+    let gate = super::timing::Pairs::gate(30, ceiling);
     let memory = super::memory::evaluate(root(), &samples, gate, 0, certificate, None);
     assert_eq!(memory.get("status"), Some(&Value::str("qualified")));
     assert_eq!(memory.get("pairs"), Some(&Value::int(20)));
@@ -498,8 +499,7 @@ fn declared_work_fields_are_required_in_timing_warmups_samples_and_memory() {
                     .to_vec();
                 for value in &mut values {
                     if collection == "warmups" {
-                        if role_set.contains(&value.get("worker").and_then(Value::as_str).unwrap())
-                        {
+                        if role_set.contains(&crate::json::string_field(value, "worker").unwrap()) {
                             let mut data =
                                 value.get("result").unwrap().get("data").unwrap().clone();
                             remove(&mut data, "digest_b");
@@ -943,7 +943,7 @@ fn mixed_case() -> Value {
         .and_then(Value::as_array)
         .unwrap()
         .iter()
-        .find(|c| c.get("id").and_then(Value::as_str) == Some("zlib-mixed"))
+        .find(|c| crate::json::string_field(c, "id") == Some("zlib-mixed"))
         .cloned()
         .unwrap()
 }
@@ -1067,7 +1067,9 @@ fn shared_operation_selection_covers_every_registered_corpus_case() {
         ),
     ] {
         let contract = load(&format!("harness/features/{feature}/contract.json"));
-        let manifest = load(&format!("harness/features/{feature}/corpus.json"));
+        let root = crate::root();
+        let path = root.join(format!("harness/features/{feature}/corpus.json"));
+        let (manifest, _) = super::manifest::read(&root, &path).unwrap();
         for case in manifest.get("cases").unwrap().as_array().unwrap() {
             let selected =
                 super::validation::selected_operation(case, &contract, &identity).unwrap();
@@ -1077,7 +1079,7 @@ fn shared_operation_selection_covers_every_registered_corpus_case() {
             assert_eq!(selected.candidate_worker, candidate, "{id}");
             assert_eq!(selected.reference_worker, reference, "{id}");
             assert_eq!(
-                selected.reference.get("id").and_then(Value::as_str),
+                crate::json::string_field(&selected.reference, "id"),
                 Some(if id == "zlib-mixed" {
                     "ffmpeg-combined-native"
                 } else {
@@ -1119,7 +1121,7 @@ fn shared_operation_selection_covers_every_registered_corpus_case() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 1068);
+    assert_eq!(checked, 1069);
     let mut contract = load("harness/features/matroska-zlib/contract.json");
     put(&mut contract, &[], "reference", Value::str("not-built"));
     assert!(super::validation::selected_operation(&mixed_case(), &contract, &identity).is_ok());
@@ -1508,10 +1510,7 @@ fn same_difference_paths_do_not_allow_changed_native_values() {
     );
     let status = |native: &Value| {
         let (_, disposition, _) = review_native_difference(&source, native, &rule);
-        disposition
-            .get("status")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
+        crate::json::string_field(&disposition, "status").map(str::to_owned)
     };
     let native = v(r#"{"packets": [{"payload": "01"}]}"#);
     assert_eq!(status(&native).as_deref(), Some("reviewed"));

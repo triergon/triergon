@@ -6,7 +6,7 @@ use super::screen::{COLUMNS, Cell, Font, ROWS, Screen, Style};
 use crate::cc::line21::{
     Background, Channel, Charset, Color, Command, Ink, MidRow, Pair, Preamble,
 };
-use crate::cc::text::Text;
+use crate::text_buffer::TextBuffer as Text;
 use triergon_core::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,10 +41,10 @@ struct Cursor {
     charset: Charset,
 }
 
-// In this order (`repr(C)`), the state every pair reads comes before the
-// 4.8 kB of screens, where a load's immediate offset reaches it.
-#[derive(Debug)]
-#[repr(C)]
+// On 64-bit targets, the pair loop loads its state at immediate offsets
+// before the 4.8 KiB of screens.
+#[derive(Clone, Debug)]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(super) struct Memory {
     shown: usize,
     /// The rows a carriage return scrolls, set by the last roll-up command.

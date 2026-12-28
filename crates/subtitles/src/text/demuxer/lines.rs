@@ -4,6 +4,7 @@
 //! start is skipped. A NUL byte ends the document, and the line it interrupts
 //! is lost. A last line without a terminator is a line.
 
+use super::BYTE_ORDER_MARK;
 use triergon_core::WorkBudget;
 
 /// The byte range of one line or block, without its terminator.
@@ -26,16 +27,23 @@ pub(super) enum Line {
     End,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Position {
+    Reading,
+    End,
+    RetryUnterminated,
+    RetrySingle,
+    RetryPair,
+}
+
 #[derive(Debug)]
 pub(super) struct Lines {
     /// Start of the line being scanned.
     start: usize,
     /// Next byte to scan.
     cursor: usize,
-    ended: bool,
+    position: Position,
 }
-
-const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 
 impl Lines {
     pub(super) fn new(source: &[u8]) -> Self {
@@ -47,20 +55,50 @@ impl Lines {
         Self {
             start,
             cursor: start,
-            ended: false,
+            position: Position::Reading,
+        }
+    }
+
+    /// Reoffers a refused line without charging for its bytes, or ends input.
+    #[cold]
+    #[inline(never)]
+    fn pending(&mut self) -> Line {
+        let (trim, position) = match self.position {
+            Position::RetryUnterminated => (0, Position::End),
+            Position::RetrySingle => (1, Position::Reading),
+            Position::RetryPair => (2, Position::Reading),
+            Position::Reading | Position::End => return Line::End,
+        };
+        self.position = position;
+        Line::Text(Span {
+            start: std::mem::replace(&mut self.start, self.cursor),
+            end: self.cursor - trim,
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn retain(&mut self, line: Line) {
+        if let Line::Text(span) = line {
+            self.start = span.start;
+            self.position = match self.cursor - span.end {
+                0 => Position::RetryUnterminated,
+                1 => Position::RetrySingle,
+                _ => Position::RetryPair,
+            };
         }
     }
 
     /// The next line, or `None` when `work` runs out first. Each byte scanned
     /// costs one unit.
     pub(super) fn next(&mut self, source: &[u8], work: &mut WorkBudget) -> Option<Line> {
-        if self.ended {
-            return Some(Line::End);
+        if self.position != Position::Reading {
+            return Some(self.pending());
         }
         loop {
             let rest = &source[self.cursor..];
             if rest.is_empty() {
-                self.ended = true;
+                self.position = Position::End;
                 let span = Span {
                     start: self.start,
                     end: self.cursor,
@@ -88,7 +126,7 @@ impl Lines {
             let at = self.cursor + offset;
             self.cursor = at + 1;
             if source[at] == 0 {
-                self.ended = true;
+                self.position = Position::End;
                 return Some(Line::End);
             }
             // A CR LF pair is one terminator; the LF costs no unit of its own.

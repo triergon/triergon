@@ -310,9 +310,7 @@ fn the_complete_schema_certifies_with_the_reference_digest() {
     );
     // The digest the original collector computes for the same fixture.
     assert_eq!(
-        certificate
-            .get("certificate_sha256")
-            .and_then(Value::as_str),
+        crate::json::string_field(&certificate, "certificate_sha256"),
         Some("752e65f63473e6374f52e232f4ec23e0adff7e6e4ad54a6a414774e41d1d56e9")
     );
     assert!(linux::certificate_valid(
@@ -347,8 +345,8 @@ fn receipt_mutations_are_rejected() {
         f.records
             .iter()
             .position(|r| {
-                r.get("case").and_then(Value::as_str) == Some("scope-startup")
-                    && r.get("mode").and_then(Value::as_str) == Some(mode)
+                crate::json::string_field(r, "case") == Some("scope-startup")
+                    && crate::json::string_field(r, "mode") == Some(mode)
             })
             .unwrap()
     };
@@ -392,7 +390,7 @@ fn receipt_mutations_are_rejected() {
             for record in f
                 .records
                 .iter_mut()
-                .filter(|r| r.get("case").and_then(Value::as_str) == Some("guard-mmap-failure"))
+                .filter(|r| crate::json::string_field(r, "case") == Some("guard-mmap-failure"))
             {
                 set(
                     record,
@@ -599,10 +597,7 @@ fn extend(f: &mut Fixture, path: &[&str], key: &str, lines: &str) {
     for step in path {
         node = node.get(step).unwrap();
     }
-    let text = format!(
-        "{}\n{lines}",
-        node.get(key).and_then(Value::as_str).unwrap()
-    );
+    let text = format!("{}\n{lines}", crate::json::string_field(node, key).unwrap());
     set(&mut f.bindings, path, key, Value::str(text));
 }
 
@@ -615,8 +610,8 @@ fn record(f: &Fixture, mode: &str, case: &str) -> usize {
     f.records
         .iter()
         .position(|r| {
-            r.get("case").and_then(Value::as_str) == Some(case)
-                && r.get("mode").and_then(Value::as_str) == Some(mode)
+            crate::json::string_field(r, "case") == Some(case)
+                && crate::json::string_field(r, "mode") == Some(mode)
         })
         .unwrap()
 }
@@ -660,11 +655,7 @@ fn the_current_observer_certifies_its_calibration_and_mapping_controls() {
         }),
         // The probe does not import every form.
         Box::new(|f| {
-            let undefined = f
-                .bindings
-                .get("probe_undefined")
-                .and_then(Value::as_str)
-                .unwrap();
+            let undefined = crate::json::string_field(&f.bindings, "probe_undefined").unwrap();
             let fewer = undefined.replace("_ZdaPvm@GLIBCXX_3.4 U", "");
             set(&mut f.bindings, &[], "probe_undefined", Value::str(fewer));
         }),
@@ -768,11 +759,7 @@ fn operator_new_and_delete_are_covered_only_from_one_provider_of_every_form() {
     );
     let exports = format!(
         "{}\n{}",
-        observed
-            .bindings
-            .get("observer_exports")
-            .and_then(Value::as_str)
-            .unwrap(),
+        crate::json::string_field(&observed.bindings, "observer_exports").unwrap(),
         forms.as_ref().and_then(Value::as_str).unwrap()
     );
     set(
@@ -1071,7 +1058,7 @@ fn the_resident_bound_uses_the_declared_ceiling_and_observed_reference_growth() 
         None,
     );
     assert_eq!(
-        result.get("status").and_then(Value::as_str),
+        crate::json::string_field(&result, "status"),
         Some("qualified")
     );
     // The kernel certificate is the collection's and is verified once, but any
@@ -1093,7 +1080,7 @@ fn the_resident_bound_uses_the_declared_ceiling_and_observed_reference_growth() 
             None,
         );
         assert_eq!(
-            refused.get("status").and_then(Value::as_str),
+            crate::json::string_field(&refused, "status"),
             Some("observer-unqualified")
         );
     }
@@ -1175,7 +1162,7 @@ fn the_resident_bound_uses_the_declared_ceiling_and_observed_reference_growth() 
         None,
     );
     assert_eq!(
-        without_growth.get("status").and_then(Value::as_str),
+        crate::json::string_field(&without_growth, "status"),
         Some("qualified")
     );
     assert_eq!(
@@ -1268,12 +1255,12 @@ impl super::memory::Host for FakeHost {
             .records
             .iter()
             .find(|r| {
-                r.get("mode").and_then(Value::as_str) == Some(mode)
-                    && r.get("case").and_then(Value::as_str) == Some(case)
+                crate::json::string_field(r, "mode") == Some(mode)
+                    && crate::json::string_field(r, "case") == Some(case)
             })
             .unwrap();
         let mut raw = record.get("observed").cloned().unwrap();
-        let measured = raw.get("status").and_then(Value::as_str) == Some("measured");
+        let measured = crate::json::string_field(&raw, "status") == Some("measured");
         let slot = if measured { "observer" } else { "receipt" };
         let mut base = receipt(mode);
         if let Some(Value::Object(fields)) = raw.get(slot) {
@@ -1287,7 +1274,7 @@ impl super::memory::Host for FakeHost {
             &mut raw,
             &[],
             "instrument_sha256",
-            Value::str(linux::file_sha(&self.root.join("allocations.so")).unwrap()),
+            Value::str(crate::files::sha256(&self.root.join("allocations.so")).unwrap()),
         );
         set(&mut raw, &["work"], "expected_peak_bytes", peak);
         if self.corrupt && case == "guard-munmap-failure" {
@@ -1358,7 +1345,7 @@ impl super::memory::Host for FakeHost {
 
 #[test]
 fn full_qualification_runs_every_control_and_refuses_a_missing_one() {
-    let dir = crate::walk::scratch("qualification");
+    let dir = crate::files::scratch("qualification");
     let harness = dir.join("target/harness");
     std::fs::create_dir_all(&harness).unwrap();
     for name in [
@@ -1387,7 +1374,7 @@ fn full_qualification_runs_every_control_and_refuses_a_missing_one() {
             ("realpath", Value::str(path(name))),
             (
                 "sha256",
-                Value::str(linux::file_sha(std::path::Path::new(&path(name))).unwrap()),
+                Value::str(crate::files::sha256(std::path::Path::new(&path(name))).unwrap()),
             ),
         ])
     };
@@ -1410,7 +1397,7 @@ fn full_qualification_runs_every_control_and_refuses_a_missing_one() {
                 (
                     "interpreter_sha256",
                     Value::str(
-                        linux::file_sha(std::path::Path::new(&path("ld-linux-aarch64.so.1")))
+                        crate::files::sha256(std::path::Path::new(&path("ld-linux-aarch64.so.1")))
                             .unwrap(),
                     ),
                 ),
@@ -1421,7 +1408,9 @@ fn full_qualification_runs_every_control_and_refuses_a_missing_one() {
                         ("path", Value::str(path(file))),
                         (
                             "sha256",
-                            Value::str(linux::file_sha(std::path::Path::new(&path(file))).unwrap()),
+                            Value::str(
+                                crate::files::sha256(std::path::Path::new(&path(file))).unwrap(),
+                            ),
                         ),
                     ]),
                 ),
@@ -1439,7 +1428,7 @@ fn full_qualification_runs_every_control_and_refuses_a_missing_one() {
     let (candidate, reference) = (harness.join("candidate"), harness.join("reference"));
     let result = super::memory::qualification(&host, &dir, &candidate, &reference);
     assert_eq!(
-        result.get("status").and_then(Value::as_str),
+        crate::json::string_field(&result, "status"),
         Some("qualified-selected-workers"),
         "{:?}",
         result.get("errors")
@@ -1465,7 +1454,7 @@ fn full_qualification_runs_every_control_and_refuses_a_missing_one() {
     host.corrupt = true;
     let rejected = super::memory::qualification(&host, &dir, &candidate, &reference);
     assert_eq!(
-        rejected.get("status").and_then(Value::as_str),
+        crate::json::string_field(&rejected, "status"),
         Some("unqualified")
     );
     assert_eq!(
@@ -1496,7 +1485,7 @@ fn full_qualification_runs_every_control_and_refuses_a_missing_one() {
 #[test]
 fn a_shared_object_resolves_with_the_given_interpreter() {
     use std::process::Command;
-    let dir = crate::walk::scratch("linked-object");
+    let dir = crate::files::scratch("linked-object");
     let source = dir.join("observer.c");
     // Like the observer, it links libc, so the loader lists a real closure.
     std::fs::write(
@@ -1537,7 +1526,7 @@ fn a_shared_object_resolves_with_the_given_interpreter() {
 #[test]
 fn the_built_observer_counts_every_hook_and_operator_new_form() {
     use std::process::Command;
-    let dir = crate::walk::scratch("observer-probe");
+    let dir = crate::files::scratch("observer-probe");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap();

@@ -1,6 +1,5 @@
-#[path = "common/transport_cases.rs"]
-mod cases;
-mod common;
+use crate::common;
+use crate::common::transport_cases as cases;
 use common::{child, roots};
 use std::{
     ops::Range,
@@ -8,18 +7,18 @@ use std::{
 };
 use triergon_core::{Budget, Error, WorkBudget};
 use triergon_isobmff::{
-    BoxHeader, BoxView, BuildStatus, Limits,
+    BuildStatus, CursorStatus, Limits,
+    boxes::{BoxHeader, BoxView},
     compat::mov::{
-        packets::{CursorStatus, PacketLimits},
+        packets::PacketLimits,
         recovery::{
             DescriptionContext, DescriptionRead, DescriptionRecoveryBuilder,
-            DescriptionRecoveryProfile, DescriptionRecoveryTable, RecoveryTrackHeader,
-            RunRecoveryProfile,
+            DescriptionRecoveryTable, RecoveryTrackHeader,
         },
         seek::IndexLimits,
     },
     reference_trace::mov::transport::{
-        EntryRevisit, RawVideoTransportBuilder, RawVideoTransportModel, RawVideoTransportProfile,
+        EntryRevisit, RawVideoTransportBuilder, RawVideoTransportModel,
     },
 };
 
@@ -55,17 +54,11 @@ impl Source {
             &child(&trak, b"tkhd").unwrap(),
             &child(&mdia, b"mdhd").unwrap(),
             &child(&mdia, b"hdlr").unwrap(),
-            RunRecoveryProfile,
         )
         .unwrap();
         let raw = child(&child(&mdia, b"minf").unwrap(), b"stbl").unwrap();
-        let mut build = DescriptionRecoveryBuilder::new(
-            raw,
-            pool.clone(),
-            Limits::default(),
-            DescriptionRecoveryProfile,
-        )
-        .unwrap();
+        let mut build =
+            DescriptionRecoveryBuilder::new(raw, pool.clone(), Limits::default()).unwrap();
         while build
             .poll(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap()
@@ -87,6 +80,12 @@ impl Source {
             length: bytes.len() as u64,
         }
     }
+    fn context(&self, read: usize) -> DescriptionContext {
+        DescriptionContext {
+            physical_length: self.length,
+            custom_read_maximum: read,
+        }
+    }
     fn builder(&self, read: usize) -> Result<RawVideoTransportBuilder<'_>, Error> {
         RawVideoTransportBuilder::new(
             self.ftyp.clone(),
@@ -94,11 +93,7 @@ impl Source {
             &self.headers,
             &self.table,
             &self.pool,
-            DescriptionContext {
-                physical_length: self.length,
-                custom_read_maximum: read,
-            },
-            RawVideoTransportProfile,
+            self.context(read),
         )
     }
     fn model(&self, read: usize, work: u64) -> Result<RawVideoTransportModel, Error> {
@@ -177,7 +172,6 @@ fn cursor_model_keeps_uncertain_alignment_and_source_ranges_explicit() {
             &source.media,
             PacketLimits::default(),
             &model,
-            DescriptionRecoveryProfile,
         )
         .unwrap();
     while cursor
@@ -228,15 +222,15 @@ fn index_keeps_every_raw_entry_after_the_first_modeled_packet_eof() {
     let bytes = set_first_offset(BASE, 33444);
     let source = Source::new(&bytes);
     let model = source.model(65536, 1).unwrap();
+    assert!(model.models_initial_eof(33444..33456));
     let mut index = source
         .table
-        .description_index_cursor_with_transport(
+        .description_index_cursor(
             &source.pool,
             &source.track,
             &source.media,
             IndexLimits::default(),
-            &model,
-            DescriptionRecoveryProfile,
+            source.context(65536),
         )
         .unwrap();
     let mut positions = Vec::new();
@@ -271,8 +265,7 @@ fn model_cannot_cross_source_table_or_pool_bindings() {
                 &other_pool_source.track,
                 &other_pool_source.media,
                 PacketLimits::default(),
-                &model,
-                DescriptionRecoveryProfile
+                &model
             ),
         Err(Error::ForeignPool)
     ));
@@ -281,13 +274,8 @@ fn model_cannot_cross_source_table_or_pool_bindings() {
     let moov = top.iter().find(|b| b.header().kind == *b"moov").unwrap();
     let mdia = child(&child(moov, b"trak").unwrap(), b"mdia").unwrap();
     let raw = child(&child(&mdia, b"minf").unwrap(), b"stbl").unwrap();
-    let mut builder = DescriptionRecoveryBuilder::new(
-        raw,
-        source.pool.clone(),
-        Limits::default(),
-        DescriptionRecoveryProfile,
-    )
-    .unwrap();
+    let mut builder =
+        DescriptionRecoveryBuilder::new(raw, source.pool.clone(), Limits::default()).unwrap();
     while builder
         .poll(&mut WorkBudget::new(1), &AtomicBool::new(false))
         .unwrap()
@@ -300,8 +288,7 @@ fn model_cannot_cross_source_table_or_pool_bindings() {
             &source.track,
             &source.media,
             PacketLimits::default(),
-            &model,
-            DescriptionRecoveryProfile
+            &model
         ),
         Err(Error::Unsupported(_))
     ));
@@ -390,7 +377,6 @@ fn modeled_pending_packet_and_index_cancellation_clears_ready_outputs() {
             &source.media,
             PacketLimits::default(),
             &model,
-            DescriptionRecoveryProfile,
         )
         .unwrap();
     while packet.poll(&mut WorkBudget::new(1), &cancel).unwrap() != CursorStatus::Ready {}
@@ -407,13 +393,12 @@ fn modeled_pending_packet_and_index_cancellation_clears_ready_outputs() {
     };
     let mut index = source
         .table
-        .description_index_cursor_with_transport(
+        .description_index_cursor(
             &source.pool,
             &source.track,
             &source.media,
             limits,
-            &model,
-            DescriptionRecoveryProfile,
+            source.context(65536),
         )
         .unwrap();
     let error = loop {
@@ -423,5 +408,5 @@ fn modeled_pending_packet_and_index_cancellation_clears_ready_outputs() {
             _ => panic!("zero-entry policy was waived"),
         }
     };
-    assert!(matches!(error, Error::Limit { .. }));
+    assert_eq!(error, Error::Policy("MOV index entry count"));
 }

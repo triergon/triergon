@@ -6,28 +6,29 @@
 //! attached fonts it has read to the renderer (`ass_add_font`, which copies
 //! them), opens the default font file (which libass opens itself), creates
 //! and configures the renderer, reads the script or runs the stream and
-//! renders every frame. The timed span is the reading and the rendering, as
-//! the reference's is: it starts once the renderer is configured, since
-//! every libass setter empties the renderer's caches (`ass_reconfigure`), and
-//! it ends before the renderer, the script and the fonts are freed, so
-//! neither side times a cache reset or the teardown.
+//! renders every frame. The timed span is the reading and the rendering, on
+//! both sides: it starts once the renderer is configured, since every libass
+//! setter empties the renderer's caches, and it ends before the renderer, the
+//! script and the fonts are freed, so neither side times a cache reset or the
+//! teardown.
 
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use triergon_ass::{
-    CacheLimits, Change, Fonts, Image, ImageKind, Options, Renderer, Script, Settings,
+    Change, Fonts, FrameMargins, Image, Options, Renderer, Script, Settings, Size, Timestamp,
+    compat::libass::cache_limits,
 };
 use triergon_core::{Budget, Bytes};
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
+use triergon_harness_runner::{Boundary, Invocation, Mode, Totals, write_summary};
 
-use crate::fixture::{Command, Fixture, Frames as Frames_, frames_error};
+use crate::fixture::{Command, Fixture, Frames, frames_error};
 use crate::perform::{Result, parse};
-use crate::record::{self, Work};
 
 const USAGE: &str =
-    "usage: ass-worker ass-render-fold FILE MODE FONTS FRAME-W FRAME-H STORAGE-W STORAGE-H
+    "usage: ass-worker ass-render-fold FILE MODE FONTS FRAME-W FRAME-H STORAGE-W STORAGE-H [KEY=VALUE ...]
        | ass-render-bench FILE ITERATIONS MODE ... | ass-render-memory FILE MODE ...
        | ass-render-dump FILE MODE ...
   MODE: script | chunks";
@@ -38,94 +39,95 @@ const MAX_SIDE: u32 = 16384;
 const MAX_FONT: u64 = 64 << 20;
 
 /// A frame or storage size.
-#[derive(Clone, Copy, Debug)]
-pub struct Size {
-    pub width: u32,
-    pub height: u32,
-}
-
-impl Size {
-    fn read(width: &str, height: &str) -> Result<Self> {
-        let side = |text: &str| match text.parse() {
-            Ok(side) if (1..=MAX_SIDE).contains(&side) => Ok(side),
-            _ => Err(USAGE),
-        };
-        Ok(Self {
-            width: side(width)?,
-            height: side(height)?,
-        })
-    }
-}
-
-/// A font file the fixture names, read.
-pub struct FontFile {
-    pub data: Vec<u8>,
+fn size(width: &str, height: &str) -> Result<Size> {
+    let side = |text: &str| match text.parse() {
+        Ok(side) if (1..=MAX_SIDE).contains(&side) => Ok(side),
+        _ => Err(USAGE),
+    };
+    Ok(Size::new(side(width)?, side(height)?))
 }
 
 fn font_path(fonts: &Path, path: &[u8]) -> Result<PathBuf> {
     Ok(fonts.join(std::str::from_utf8(path)?))
 }
 
-fn read_font(path: &Path) -> Result<FontFile> {
+fn read_font(path: &Path) -> Result<Vec<u8>> {
     if std::fs::metadata(path)?.len() > MAX_FONT {
         return Err(format!("{}: too large", path.display()).into());
     }
-    Ok(FontFile {
-        data: std::fs::read(path)?,
-    })
+    Ok(std::fs::read(path)?)
 }
 
 /// Everything one operation renders with, read before it.
 pub struct Case<'a> {
     pub fixture: Fixture<'a>,
     pub stream: bool,
-    pub attached: Vec<FontFile>,
-    pub default_family: Option<&'a [u8]>,
+    pub attached: Vec<Vec<u8>>,
+    pub default_family: Option<&'a str>,
     /// The default font file, which the operation opens.
     pub default_font: Option<PathBuf>,
-    pub frame: Size,
-    pub storage: Size,
+    pub settings: Settings,
 }
 
-/// libass's number for an image's kind (`IMAGE_TYPE_CHARACTER`, `_OUTLINE`,
-/// `_SHADOW`), and 3 for the box behind a `BorderStyle` 4 event, whose type
-/// libass leaves uninitialised: the reference tells the box by its buffer.
-const fn image_type(kind: ImageKind) -> i64 {
-    match kind {
-        ImageKind::Fill => 0,
-        ImageKind::Border => 1,
-        ImageKind::Shadow => 2,
-        ImageKind::Background => 3,
+fn settings(frame: Size, storage: Size, overrides: &[String]) -> Result<Settings> {
+    let mut settings = Settings::new(frame);
+    settings.storage = Some(storage);
+    // A player's cache limits, as the libass worker sets them.
+    settings.cache = cache_limits(1000, 24);
+    for option in overrides {
+        let (key, value) = option.split_once('=').ok_or(USAGE)?;
+        let number = || match value.parse::<f64>() {
+            Ok(value) if value.is_finite() => Ok(value),
+            _ => Err(USAGE),
+        };
+        match (key, value) {
+            ("margins", value) => {
+                let mut values = value.split(',');
+                let mut side = || {
+                    values
+                        .next()
+                        .and_then(|n| n.parse::<i32>().ok())
+                        .ok_or(USAGE)
+                };
+                settings.margins = FrameMargins {
+                    top: side()?,
+                    bottom: side()?,
+                    left: side()?,
+                    right: side()?,
+                };
+                if values.next().is_some() {
+                    return Err(USAGE.into());
+                }
+            }
+            ("use-margins", "0" | "1") => settings.use_margins = value == "1",
+            ("pixel-aspect", _) => settings.pixel_aspect = Some(number()?),
+            ("font-scale", _) => settings.font_scale = number()?,
+            ("line-spacing", _) => settings.line_spacing = number()?,
+            ("line-position", _) => settings.line_position = number()?,
+            _ => return Err(USAGE.into()),
+        }
     }
-}
-
-/// libass's number for a frame's change, as `ass_render_frame` reports it.
-const fn change_number(change: Change) -> i64 {
-    match change {
-        Change::None => 0,
-        Change::Positions => 1,
-        Change::Content => 2,
-    }
+    Ok(settings)
 }
 
 /// The images of every frame of one operation, folded or printed.
-trait Frames {
+trait FrameSink {
     fn frame(&mut self, now: i64, change: Change, images: &[Image]) -> io::Result<()>;
 }
 
 /// The protocol's digest of the images.
 #[derive(Debug, Default)]
-struct Folded(Work);
+struct Folded(Totals);
 
-impl Frames for Folded {
+impl FrameSink for Folded {
     fn frame(&mut self, now: i64, change: Change, images: &[Image]) -> io::Result<()> {
         let work = &mut self.0;
         fold(&mut work.digest, signed(now));
-        fold(&mut work.digest, signed(change_number(change)));
+        fold(&mut work.digest, signed(change as i64));
         fold(&mut work.digest, images.len() as u64);
         for image in images {
             for value in [
-                image_type(image.kind),
+                image.kind as i64,
                 i64::from(image.x),
                 i64::from(image.y),
                 image.width() as i64,
@@ -144,22 +146,18 @@ impl Frames for Folded {
     }
 }
 
-/// The reference's dump lines.
+/// The dump lines, as the libass worker prints them. The box behind an event
+/// has a number of its own on both sides: that worker tells it by its buffer.
 struct Printed<W: Write>(W);
 
-impl<W: Write> Frames for Printed<W> {
+impl<W: Write> FrameSink for Printed<W> {
     fn frame(&mut self, now: i64, change: Change, images: &[Image]) -> io::Result<()> {
-        writeln!(
-            self.0,
-            "frame {now} {} {}",
-            change_number(change),
-            images.len()
-        )?;
+        writeln!(self.0, "frame {now} {} {}", change as i64, images.len())?;
         for image in images {
             write!(
                 self.0,
                 "image {} {} {} {} {} {:08x}",
-                image_type(image.kind),
+                image.kind as i64,
                 image.x,
                 image.y,
                 image.width(),
@@ -193,7 +191,7 @@ impl Case<'_> {
     fn fonts(&self, budget: &Budget) -> Result<Fonts> {
         let default_font = match self.default_font.as_deref().map(read_font) {
             Some(Ok(file)) => {
-                Some(Bytes::try_from_vec(budget, file.data).map_err(|refused| refused.error())?)
+                Some(Bytes::try_from_vec(budget, file).map_err(|refused| refused.error)?)
             }
             Some(Err(_)) | None => None,
         };
@@ -201,40 +199,28 @@ impl Case<'_> {
             attached: self
                 .attached
                 .iter()
-                .map(|file| Bytes::copy_from_slice(budget, &file.data))
+                .map(|file| Bytes::copy_from_slice(budget, file))
                 .collect::<std::result::Result<_, _>>()?,
-            default_family: self.default_family.map(<[u8]>::to_vec),
+            default_family: self.default_family.map(str::to_owned),
             default_font,
         })
-    }
-
-    fn settings(&self) -> Settings {
-        let mut settings =
-            Settings::new(triergon_ass::Size::new(self.frame.width, self.frame.height));
-        settings.storage = Some(triergon_ass::Size::new(
-            self.storage.width,
-            self.storage.height,
-        ));
-        // A player's cache limits, as the reference sets them.
-        settings.cache = CacheLimits::new(1000, 24);
-        settings
     }
 
     /// One operation: the fonts, a renderer, the script read or the stream
     /// run, and every frame rendered, timed from the configured renderer to
     /// the last frame; what it rendered with is returned, to be freed outside
     /// the timed span.
-    fn render(&self, budget: &Budget, data: &[u8], out: &mut impl Frames) -> Result<Rendered> {
+    fn render(&self, budget: &Budget, data: &[u8], out: &mut impl FrameSink) -> Result<Rendered> {
         let fonts = self.fonts(budget)?;
-        let mut renderer = Renderer::new(budget, &self.settings(), &fonts)?;
+        let mut renderer = Renderer::new(budget, &self.settings, &fonts)?;
         let options = Options {
             extract_fonts: true,
             ..Options::default()
         };
         let start = Instant::now();
-        let mut frames = |script: &mut Script, frames: Frames_| -> Result<()> {
+        let mut frames = |script: &Script, frames: Frames| -> Result<()> {
             for now in frames.times() {
-                let frame = renderer.render(script, now)?;
+                let frame = renderer.render(script, Timestamp::from_milliseconds(now))?;
                 out.frame(now, frame.change, frame.images)?;
             }
             Ok(())
@@ -244,8 +230,8 @@ impl Case<'_> {
             self.run_stream(&mut script, &mut frames)?;
             Some(script)
         } else {
-            let mut script = parse(budget, data, &options)?;
-            if let Some(script) = &mut script {
+            let script = parse(budget, data, &options)?;
+            if let Some(script) = &script {
                 for f in &self.fixture.frames {
                     frames(script, *f)?;
                 }
@@ -265,23 +251,12 @@ impl Case<'_> {
     fn run_stream(
         &self,
         script: &mut Script,
-        frames: &mut impl FnMut(&mut Script, Frames_) -> Result<()>,
+        frames: &mut impl FnMut(&Script, Frames) -> Result<()>,
     ) -> Result<()> {
         for command in &self.fixture.commands {
             match command {
-                Command::Private(text) => script.process_codec_private(text)?,
-                Command::Data(text) => script.process_data(text)?,
-                Command::Styles(text) => script.process_styles(text)?,
-                Command::Chunk {
-                    start,
-                    duration,
-                    packet,
-                } => script.process_chunk(packet, *start, *duration)?,
-                Command::Flush => script.flush_events(),
-                Command::Prune(deadline) => script.prune_events(*deadline),
-                Command::CheckReadOrder(check) => script.set_check_read_order(*check),
                 Command::Frames(f) => frames(script, *f)?,
-                Command::Dump => {}
+                command => command.apply(script)?,
             }
         }
         Ok(())
@@ -291,20 +266,25 @@ impl Case<'_> {
 /// `ass-render-*` with its arguments after the program name.
 pub fn run(args: &[String]) -> Result<()> {
     let (action, rest) = args.split_first().ok_or(USAGE)?;
-    let (iterations, path, rest) = match (action.as_str(), rest) {
-        ("ass-render-bench", [path, count, rest @ ..]) => {
-            let count: u64 = count.parse()?;
-            if !(1..=1_000_000).contains(&count) {
-                return Err(USAGE.into());
-            }
-            (count, path, rest)
-        }
-        ("ass-render-fold" | "ass-render-memory" | "ass-render-dump", [path, rest @ ..]) => {
-            (1, path, rest)
-        }
-        _ => return Err(USAGE.into()),
-    };
-    let [mode, fonts, frame_w, frame_h, storage_w, storage_h] = rest else {
+    let action = action.strip_prefix("ass-render-").ok_or(USAGE)?;
+    let invocation = Invocation::parse_mode(action, rest, Some("dump"), || USAGE)?;
+    invocation.check_iterations(|| USAGE)?;
+    let Invocation {
+        mode: action,
+        path,
+        iterations,
+        arguments: rest,
+    } = invocation;
+    let [
+        mode,
+        fonts,
+        frame_w,
+        frame_h,
+        storage_w,
+        storage_h,
+        overrides @ ..,
+    ] = rest
+    else {
         return Err(USAGE.into());
     };
     let stream = match mode.as_str() {
@@ -312,11 +292,14 @@ pub fn run(args: &[String]) -> Result<()> {
         "chunks" => true,
         _ => return Err(USAGE.into()),
     };
-    let data = std::fs::read(path)?;
+    let data = crate::read_input(path)?;
     if let Some(error) = frames_error(&data, stream) {
         return Err(error.into());
     }
     let fixture = Fixture::read(&data, stream);
+    if fixture.has_parsing_directives() {
+        return Err("a directive that rendering does not follow".into());
+    }
     let fonts = Path::new(fonts);
     let case = Case {
         attached: fixture
@@ -324,7 +307,10 @@ pub fn run(args: &[String]) -> Result<()> {
             .iter()
             .map(|path| read_font(&font_path(fonts, path)?))
             .collect::<Result<_>>()?,
-        default_family: fixture.default_family,
+        default_family: fixture
+            .default_family
+            .map(std::str::from_utf8)
+            .transpose()?,
         // libass opens the default font file itself and goes without one it
         // cannot open (an attached font is read by the player, and a missing
         // one fails the case on both sides).
@@ -332,8 +318,11 @@ pub fn run(args: &[String]) -> Result<()> {
             .default_font
             .map(|path| font_path(fonts, path))
             .transpose()?,
-        frame: Size::read(frame_w, frame_h)?,
-        storage: Size::read(storage_w, storage_h)?,
+        settings: settings(
+            size(frame_w, frame_h)?,
+            size(storage_w, storage_h)?,
+            overrides,
+        )?,
         stream,
         fixture,
     };
@@ -341,27 +330,37 @@ pub fn run(args: &[String]) -> Result<()> {
     // decides: 16 GiB, or all of a 32-bit address space.
     let budget = Budget::new(usize::try_from(1_u64 << 34).unwrap_or(usize::MAX))?;
     let mut out = io::stdout().lock();
-    if action == "ass-render-dump" {
+    if action == Mode::Trace {
         let mut printed = Printed(BufWriter::new(out));
         case.render(&budget, &data, &mut printed)?;
         return Ok(printed.0.flush()?);
     }
-    let memory = action == "ass-render-memory";
+    let memory = action == Mode::Memory;
     if memory {
-        record::mark(&mut out, record::WINDOW_BEGIN)?;
+        Boundary::Begin.mark(&mut out)?;
     }
-    let bench = action == "ass-render-bench";
-    let (mut total, mut elapsed) = (Work::default(), Duration::ZERO);
+    let bench = action == Mode::Bench;
+    // Its own loop: the timed interval is the clock inside each operation, which
+    // leaves out loading the fonts, building the renderer and dropping both.
+    let (mut total, mut elapsed) = (Totals::default(), Duration::ZERO);
     for _ in 0..iterations {
         let mut folded = Folded::default();
         let rendered = case.render(&budget, std::hint::black_box(&data), &mut folded)?;
         elapsed += rendered.elapsed;
         drop(rendered);
-        total.accumulate(&folded.0);
+        total.packets += folded.0.packets;
+        total.bytes += folded.0.bytes;
+        fold(&mut total.digest, folded.0.digest);
     }
     let elapsed = if bench { elapsed.as_nanos() } else { 0 };
     if memory {
-        record::mark(&mut out, record::WINDOW_END)?;
+        Boundary::End.mark(&mut out)?;
     }
-    Ok(total.print(&mut out, "ass-render", iterations, elapsed)?)
+    Ok(write_summary(
+        &mut out,
+        "ass-render",
+        iterations,
+        elapsed,
+        &total,
+    )?)
 }

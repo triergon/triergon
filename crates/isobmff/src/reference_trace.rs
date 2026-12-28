@@ -6,17 +6,29 @@
 //! absent from default builds.
 //!
 //! With the feature enabled,
-//! [`DemuxProfile::WORKER_SHA256`](crate::compat::mov::packets::DemuxProfile::WORKER_SHA256),
-//! [`RunRecoveryProfile::REFERENCE_WORKER_SHA256`](crate::compat::mov::recovery::RunRecoveryProfile::REFERENCE_WORKER_SHA256),
 //! [`DescriptionRecoveryTable`](crate::compat::mov::recovery::DescriptionRecoveryTable)'s
 //! transport cursors,
 //! [`DescriptionEvent::modeled_transport_read`](crate::compat::mov::recovery::DescriptionEvent::modeled_transport_read)
-//! and [`RecoveryFacts::receiver_cause`](crate::compat::mov::encoded::RecoveryFacts::receiver_cause)
+//! and [`RecoveryFacts::cause`](crate::compat::mov::encoded::RecoveryFacts::cause)
 //! are also available.
 
 pub mod mov {
     //! Projections of FFmpeg's MOV demuxer. The reference revision is the one named
     //! on [`compat::mov`](crate::compat::mov).
+
+    pub(crate) mod fragment_open_clock;
+    pub(crate) mod modeled_open;
+    pub(crate) mod private_catalogue;
+    pub(crate) mod private_diagnostics;
+    pub(crate) mod raw_video_transport;
+    pub(crate) mod receiver_clock;
+    pub(crate) mod rejected_packet_seek;
+    pub(crate) mod root_walk_transport;
+    pub(crate) mod sample_entry_header;
+    pub(crate) mod transport_window;
+
+    /// FFmpeg's `AVERROR_INVALIDDATA`, the return code of an operation it refuses.
+    const INVALID_DATA_RESULT: i32 = -1_094_995_529;
 
     pub mod transport {
         //! Models of FFmpeg's buffered reader during open.
@@ -27,12 +39,10 @@ pub mod mov {
         //! [`DescriptionRecoveryTable`](crate::compat::mov::recovery::DescriptionRecoveryTable),
         //! they let a recovered first packet past the physical end report the
         //! end-of-file FFmpeg reaches ([`ModeledInitialRead`]).
-        pub use crate::raw_video_transport::{
-            EntryRevisit, ModeledInitialRead, ModeledOpenState, RawVideoTransportBuilder,
-            RawVideoTransportModel, RawVideoTransportProfile,
-        };
-        pub use crate::root_walk_transport::{
-            RootWalkTransportBuilder, RootWalkTransportModel, RootWalkTransportProfile,
+        pub use super::modeled_open::{EntryRevisit, ModeledInitialRead, ModeledOpenState};
+        pub use super::raw_video_transport::{RawVideoTransportBuilder, RawVideoTransportModel};
+        pub use super::root_walk_transport::{
+            RootWalkAccess, RootWalkTransportBuilder, RootWalkTransportModel,
         };
     }
 
@@ -42,8 +52,8 @@ pub mod mov {
         //! When every supported open window needs an absolute seek past the physical
         //! source, FFmpeg's read fails. [`InitialOperationJob`] detects that case and
         //! reports it as a [`RejectedPacketSeek`], with FFmpeg's return code.
-        pub use crate::rejected_packet_seek::{
-            InitialOperation, InitialOperationJob, RejectedPacketSeek, RejectedPacketSeekProfile,
+        pub use super::rejected_packet_seek::{
+            InitialOperation, InitialOperationJob, RejectedPacketSeek,
         };
     }
 
@@ -55,13 +65,11 @@ pub mod mov {
         //! applies that to a track's raw visual entries and fails on a rejected one.
         //! [`PrivateConfigurationJob`] derives the private bytes FFmpeg publishes for a
         //! raw-video entry.
-        pub use crate::private_catalogue::{
-            PrivateCatalogueProfile, PrivateConfigCause, PrivateConfiguration,
-            PrivateConfigurationJob,
+        pub use super::private_catalogue::{
+            PrivateConfigCause, PrivateConfiguration, PrivateConfigurationJob,
         };
-        pub use crate::sample_entry_header::{
-            HeaderCause, HeaderRejection, RawVisualEntriesJob, SampleEntryHeader,
-            SampleEntryHeaderJob, SampleEntryHeaderProfile,
+        pub use super::sample_entry_header::{
+            RawVisualEntriesJob, SampleEntryHeader, SampleEntryHeaderJob,
         };
     }
 
@@ -70,11 +78,8 @@ pub mod mov {
         //!
         //! [`FragmentClockJob`] folds a fragment's durations onto FFmpeg's signed clock
         //! and reports a fragment whose clock it refuses, with its return code.
-        //! [`check_signed_decode_runs`] refuses the fragments of a file whose decode run
-        //! ends past that clock.
-        pub use crate::fragment_open_clock::{
-            FragmentClockJob, FragmentClockProfile, FragmentClockResult, check_signed_decode_runs,
-        };
+        pub use super::fragment_open_clock::{FragmentClockJob, FragmentClockResult};
+        pub use crate::compat::mov::clock::check_signed_decode_runs;
     }
 
     pub mod receiver {
@@ -83,9 +88,7 @@ pub mod mov {
         //! The API moves timestamps near the top of the signed range to a relative
         //! value. [`ReceiverClock`] reports that value beside the demuxer's field and
         //! [`ReceiverOrigin`] says which of the two it is.
-        pub use crate::receiver_clock::{
-            ReceiverClock, ReceiverClockProfile, ReceiverOrigin, ReceiverPacketTimes,
-        };
+        pub use super::receiver_clock::{ReceiverClock, ReceiverOrigin, ReceiverPacketTimes};
     }
 
     pub mod diagnostics {
@@ -93,13 +96,15 @@ pub mod mov {
         //!
         //! [`PrivateDiagnosticJob`] reports the messages and return code FFmpeg produces
         //! while walking the entry's children.
-        pub use crate::private_diagnostics::{
+        pub use super::private_diagnostics::{
             DiagnosticKind, PrivateDiagnosticJob, PrivateDiagnostics, ReceiverDiagnostic,
         };
     }
 
     pub mod encoded {
-        //! Labels of the encoded recovery view.
-        pub use crate::encoded_recovery::RecoveryReceiverCause;
+        //! The cause that
+        //! [`cause`](crate::compat::mov::encoded::RecoveryFacts::cause)
+        //! reports for an encoded track's recovery groups.
+        pub use crate::compat::mov::encoded_recovery::RecoveryReceiverCause;
     }
 }

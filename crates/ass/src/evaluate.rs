@@ -1,19 +1,22 @@
-//! Evaluating an event at one time: libass's render context, the state its
-//! override tags change, and the walk over the event text that gives each
-//! glyph a copy of it (`init_render_context`, `ass_parse_tags` and the text
-//! loop of `parse_events`).
+//! Evaluating an event at one time: the state its override tags change, and
+//! the walk over the event text that gives each glyph a copy of it.
 //!
 //! Values are in script units: sizes, borders, shadows and positions in
 //! script pixels, before the renderer's screen scaling.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
+
+mod animate;
 
 use triergon_core::{Error, Result, WorkBudget};
 
+use animate::{change_colour, fade_alpha, move_position, set_alpha};
+
 use crate::effect::{Scroll, transition};
 use crate::number::dtoi32;
-use crate::tags::{Clip, Fade, FontSize, Karaoke, Move, Tag, Tags, TransformTimes, VectorClip};
+use crate::tags::{Clip, FontSize, Karaoke, Tag, Tags, TransformTimes, VectorClip};
 use crate::text::next_char;
 use crate::{
-    Alignment, Bold, BorderStyle, ColourSlot, Colours, Event, Italic, Justify, Rgba, Script, Style,
+    Alignment, Bold, BorderStyle, ColourSlot, Colours, Event, Italic, Justify, Script, Style,
     WrapStyle, charge,
 };
 
@@ -39,7 +42,8 @@ pub struct GlyphState<'s> {
     pub bold: Bold,
     /// The slant.
     pub italic: Italic,
-    /// The font size in script pixels.
+    /// The font size in script pixels. A style override's sizes, scales,
+    /// borders, shadows and blur are kept as written: any `f64`.
     pub font_size: f64,
     /// The four colours.
     pub colours: Colours,
@@ -61,7 +65,8 @@ pub struct GlyphState<'s> {
     pub spacing: f64,
     /// `\be`: passes of edge blur, 0 to 127.
     pub blur_edges: u8,
-    /// `\blur`: the Gaussian blur radius, 0 to 100.
+    /// The Gaussian blur radius: 0 to 100 from `\blur`, any `f64` from a style
+    /// override.
     pub blur: f64,
     /// The horizontal shadow offset.
     pub shadow_x: f64,
@@ -78,10 +83,10 @@ pub struct GlyphState<'s> {
     /// `\fay`.
     pub shear_y: f64,
     /// `\fe`: the font charset.
-    pub encoding: i32,
+    pub encoding: crate::Encoding,
 }
 
-/// The font a glyph asks for, as libass's `ass_update_font` describes it.
+/// The font a glyph asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FontDesc<'s> {
     /// The family name, without the `@` of vertical text.
@@ -109,7 +114,7 @@ impl<'s> GlyphState<'s> {
         }
     }
 
-    /// libass's `ass_reset_render_context`: everything `\r` resets.
+    /// Everything `\r` resets, from `style`.
     fn reset(style: &'s Style) -> Self {
         Self {
             family: style.font_name(),
@@ -170,16 +175,27 @@ pub struct EventState<'s> {
     /// Whether the event takes part in collision handling: not after `\pos`,
     /// `\move`, `\org`, `\t` or a scrolling effect.
     pub detect_collisions: bool,
-    /// libass's `explicit`: a scrolling effect, or a `\pos`, `\move`,
-    /// `\clip`, `\iclip`, `\org` or `\p...` anywhere in the text.
+    /// Placed explicitly: a scrolling effect, or a `\pos`, `\move`, `\clip`,
+    /// `\iclip`, `\org` or `\p...` anywhere in the text.
     pub explicit: bool,
-    /// The alpha of `\fad`/`\fade` now, 0 to 255 (when positive it is
-    /// applied over each glyph's alphas).
+    /// The alpha of `\fad`/`\fade` now; `\fade` can give any `i32`. When
+    /// positive it is applied over each glyph's alphas, of which the low byte is
+    /// kept.
     pub fade: i32,
     /// The current `\p` level, 0 for text.
     pub drawing_scale: i32,
     /// The current `\pbo`.
     pub drawing_baseline: f64,
+}
+
+impl EventState<'_> {
+    /// `\pos` or `\move`, of which the first places the event.
+    fn place(&mut self, (x, y): (f64, f64)) {
+        if self.placement == Placement::Margins {
+            self.placement = Placement::Positioned(x, y);
+            self.detect_collisions = false;
+        }
+    }
 }
 
 /// What a glyph shows.
@@ -193,8 +209,7 @@ pub enum Symbol<'s> {
         text: &'s [u8],
         /// The `\p` level in force.
         scale: i32,
-        /// The `\pbo` in force, truncated to an integer as libass stores it
-        /// per glyph.
+        /// The `\pbo` in force, truncated to an integer.
         baseline: i32,
     },
 }
@@ -267,7 +282,8 @@ impl<'s> Context<'s> {
     /// Starts `event` of `script` at `now` (milliseconds), with the work
     /// bound of the script's [`Limits`](crate::Limits). `layout_res` is the
     /// renderer's layout resolution (the play resolution unless a storage
-    /// size or pixel aspect says otherwise), which scrolling effects need.
+    /// size or pixel aspect says otherwise), which scrolling effects need; both
+    /// sides must be positive for their distances to be finite.
     ///
     /// # Errors
     ///
@@ -345,7 +361,7 @@ impl<'s> Context<'s> {
 
     /// The per-glyph state as the tags read so far left it: after the walk,
     /// what the event's last tags set.
-    pub const fn glyph_state(&self) -> &GlyphState<'s> {
+    pub(crate) const fn glyph_state(&self) -> &GlyphState<'s> {
         &self.glyph
     }
 
@@ -411,9 +427,9 @@ impl<'s> Context<'s> {
         }
     }
 
-    /// The first `}` at or after `from`, as libass's `strchr` finds it. A
-    /// `}` found earlier, or the absence of one, still answers for any later
-    /// `from` up to it, so the scan and its charge stay linear in the text.
+    /// The first `}` at or after `from`, as `strchr` finds it. A `}` found
+    /// earlier, or the absence of one, still answers for any later `from` up
+    /// to it, so the scan and its charge stay linear in the text.
     fn closing_brace(&mut self, from: usize) -> Result<Option<usize>> {
         match self.close {
             Brace::None => return Ok(None),
@@ -428,7 +444,7 @@ impl<'s> Context<'s> {
         Ok(close)
     }
 
-    /// libass's `ass_parse_tags` over `tags` with animation power `pwr`.
+    /// Applies `tags` with animation power `pwr`.
     /// Inside a `\t` (`nested`), a further `\t` sets the power for the tags
     /// after it; its own tags then always run to the end of the block, so
     /// they continue in place rather than recursing, and the recursion is at
@@ -464,6 +480,7 @@ impl<'s> Context<'s> {
     fn transform_power(&mut self, times: TransformTimes) -> f64 {
         self.state.detect_collisions = false;
         let t1 = times.t1;
+        // Times are C `int`s here: longer ones keep their low 32 bits.
         let t2 = if times.t2 == 0 {
             self.event.duration as i32
         } else {
@@ -516,22 +533,12 @@ impl<'s> Context<'s> {
                 g.font_size = if size <= 0.0 { style.font_size } else { size };
             }
             Tag::Border(v) => {
-                (g.border_x, g.border_y) = match v {
-                    Some(v) => (
-                        at_least_zero(mix(g.border_x, v)),
-                        at_least_zero(mix(g.border_y, v)),
-                    ),
-                    None => (style.outline, style.outline),
-                };
+                g.border_x = v.map_or(style.outline, |v| at_least_zero(mix(g.border_x, v)));
+                g.border_y = v.map_or(style.outline, |v| at_least_zero(mix(g.border_y, v)));
             }
             Tag::Shadow(v) => {
-                (g.shadow_x, g.shadow_y) = match v {
-                    Some(v) => (
-                        at_least_zero(mix(g.shadow_x, v)),
-                        at_least_zero(mix(g.shadow_y, v)),
-                    ),
-                    None => (style.shadow, style.shadow),
-                };
+                g.shadow_x = v.map_or(style.shadow, |v| at_least_zero(mix(g.shadow_x, v)));
+                g.shadow_y = v.map_or(style.shadow, |v| at_least_zero(mix(g.shadow_y, v)));
             }
             Tag::RotateX(v) => g.rotate_x = v.map_or(0.0, |v| mix(g.rotate_x, v)),
             Tag::RotateY(v) => g.rotate_y = v.map_or(0.0, |v| mix(g.rotate_y, v)),
@@ -539,17 +546,11 @@ impl<'s> Context<'s> {
             Tag::FontName(family) => g.family = family.unwrap_or(style.font_name()),
             Tag::AlphaAll(alpha) => {
                 for slot in ColourSlot::ALL {
-                    g.colours[slot] = match alpha {
-                        Some(a) => change_alpha(g.colours[slot], a as u32, pwr),
-                        None => change_alpha(g.colours[slot], style.colours[slot].a().into(), 1.0),
-                    };
+                    set_alpha(&mut g.colours[slot], style.colours[slot], alpha, pwr);
                 }
             }
             Tag::Alpha(slot, alpha) => {
-                g.colours[slot] = match alpha {
-                    Some(a) => change_alpha(g.colours[slot], a as u32, pwr),
-                    None => change_alpha(g.colours[slot], style.colours[slot].a().into(), 1.0),
-                };
+                set_alpha(&mut g.colours[slot], style.colours[slot], alpha, pwr);
             }
             Tag::Colour(slot, colour) => {
                 g.colours[slot] = match colour {
@@ -568,7 +569,7 @@ impl<'s> Context<'s> {
             Tag::Italic(v) => g.italic = v.unwrap_or(style.italic),
             Tag::Underline(v) => g.underline = v.unwrap_or(style.underline),
             Tag::StrikeOut(v) => g.strike_out = v.unwrap_or(style.strike_out),
-            Tag::Encoding(v) => g.encoding = v.unwrap_or(style.encoding),
+            Tag::Encoding(v) => g.encoding = v.map_or(style.encoding, crate::Encoding::from_raw),
             Tag::Reset(name) => {
                 let named = name
                     .and_then(|name| self.script.styles().iter().rev().find(|s| s.name() == name));
@@ -595,6 +596,7 @@ impl<'s> Context<'s> {
         let duration = self.event.duration as i32;
         match tag {
             Tag::Clip(rect) => {
+                // Saturates out of range, unlike the values `dtoi32` converts.
                 let mix = |old: i32, new: i32| {
                     (f64::from(old) * (1.0 - pwr) + f64::from(new) * pwr) as i32
                 };
@@ -606,19 +608,8 @@ impl<'s> Context<'s> {
             Tag::VectorClip(clip) => {
                 s.vector_clip.get_or_insert(clip);
             }
-            Tag::Move(m) => {
-                let (x, y) = move_position(m, self.elapsed as i32, duration);
-                if s.placement == Placement::Margins {
-                    s.placement = Placement::Positioned(x, y);
-                    s.detect_collisions = false;
-                }
-            }
-            Tag::Pos(x, y) => {
-                if s.placement == Placement::Margins {
-                    s.placement = Placement::Positioned(x, y);
-                    s.detect_collisions = false;
-                }
-            }
+            Tag::Move(m) => s.place(move_position(m, self.elapsed as i32, duration)),
+            Tag::Pos(x, y) => s.place((x, y)),
             Tag::Origin(x, y) => {
                 if s.origin.is_none() {
                     s.origin = Some((x, y));
@@ -652,94 +643,11 @@ impl<'s> Context<'s> {
     }
 }
 
-/// libass's `calc_anim_int32`: `(1 - pwr) * old + new * pwr` truncated by
-/// `dtoi32`.
-fn anim(new: u32, old: u32, pwr: f64) -> i32 {
-    dtoi32((1.0 - pwr) * f64::from(old) + f64::from(new) * pwr)
-}
-
-/// libass's `change_alpha`: the low byte of the animated value.
-fn change_alpha(colour: Rgba, new: u32, pwr: f64) -> Rgba {
-    colour.with_alpha(anim(new, colour.a().into(), pwr) as u8)
-}
-
-/// libass's `change_color`: each of red, green and blue animated in its own
-/// byte position, alpha kept.
-fn change_colour(colour: Rgba, new: Rgba, pwr: f64) -> Rgba {
-    let (old, new) = (colour.0.swap_bytes(), new.0.swap_bytes());
-    let mixed = [0xff_0000_u32, 0xff00, 0xff]
-        .into_iter()
-        .fold(0, |acc, mask| {
-            acc | (anim(new & mask, old & mask, pwr) as u32 & mask)
-        });
-    Rgba((mixed & 0xff_ffff).swap_bytes() | u32::from(colour.a()))
-}
-
-/// The position of a `\move` at `t` milliseconds into an event of `duration`.
-fn move_position(m: Move, t: i32, duration: i32) -> (f64, f64) {
-    let (t1, t2) = if m.t1 <= 0 && m.t2 <= 0 {
-        (0, duration)
-    } else {
-        (m.t1, m.t2)
-    };
-    let k = if t <= t1 {
-        0.0
-    } else if t >= t2 {
-        1.0
-    } else {
-        f64::from(t.wrapping_sub(t1)) / f64::from(t2.wrapping_sub(t1))
-    };
-    (
-        k * (m.to.0 - m.from.0) + m.from.0,
-        k * (m.to.1 - m.from.1) + m.from.1,
-    )
-}
-
-/// libass's `interpolate_alpha` for `\fad`/`\fade` at `now` milliseconds into
-/// an event of `duration`.
-fn fade_alpha(fade: Fade, now: i64, duration: i32) -> i32 {
-    let (a1, a2, a3, t1, t2, t3, t4) = match fade {
-        Fade::InOut { fade_in, fade_out } => (255, 0, 255, -1, fade_in, fade_out, -1),
-        Fade::Full {
-            a1,
-            a2,
-            a3,
-            t1,
-            t2,
-            t3,
-            t4,
-        } => (a1, a2, a3, t1, t2, t3, t4),
-    };
-    // Both outer times -1: the inner ones are durations from the event's
-    // start and back from its end.
-    let (t1, t3, t4) = if t1 == -1 && t4 == -1 {
-        (0, duration.wrapping_sub(t3), duration)
-    } else {
-        (t1, t3, t4)
-    };
-    let fraction = |from: i32, to: i32| {
-        f64::from((now as u32).wrapping_sub(from as u32) as i32)
-            / f64::from((to as u32).wrapping_sub(from as u32) as i32)
-    };
-    let between = |a: i32, b: i32, cf: f64| (f64::from(a) * (1.0 - cf) + f64::from(b) * cf) as i32;
-    if now < t1.into() {
-        a1
-    } else if now < t2.into() {
-        between(a1, a2, fraction(t1, t2))
-    } else if now < t3.into() {
-        a2
-    } else if now < t4.into() {
-        between(a2, a3, fraction(t3, t4))
-    } else {
-        a3
-    }
-}
-
-/// libass's `ass_event_has_hard_overrides`: whether a block holds `\pos`,
-/// `\move`, `\clip`, `\iclip`, `\org` or any tag starting with `p`, which
-/// exempts an event from selective style overrides.
+/// Whether a block holds `\move`, `\clip`, `\iclip`, `\org` or any tag starting
+/// with `p` (`\pos`, `\p`, `\pbo`), which exempts an event from selective style
+/// overrides.
 fn has_hard_overrides(text: &[u8]) -> bool {
-    const HARD: [&[u8]; 7] = [b"pos", b"move", b"clip", b"iclip", b"org", b"pbo", b"p"];
+    const HARD: [&[u8]; 5] = [b"move", b"clip", b"iclip", b"org", b"p"];
     let mut at = 0;
     while at < text.len() {
         match text[at] {
@@ -761,40 +669,7 @@ fn has_hard_overrides(text: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fade, Rgba, change_alpha, change_colour, fade_alpha, has_hard_overrides};
-
-    #[test]
-    fn colours_animate_per_channel() {
-        let red = Rgba(0xff00_0000);
-        let blue = Rgba(0x0000_ff80);
-        assert_eq!(change_colour(red, blue, 0.5), Rgba(0x7f00_7f00));
-        assert_eq!(change_alpha(red, 0xff, 1.0), Rgba(0xff00_00ff));
-        // A negative alpha converts as a huge unsigned value: dtoi32 gives
-        // i32::MIN, whose low byte is 0.
-        assert_eq!(change_alpha(red, -1_i32 as u32, 1.0), red);
-    }
-
-    #[test]
-    fn fades_are_piecewise_linear() {
-        let fad = Fade::InOut {
-            fade_in: 100,
-            fade_out: 100,
-        };
-        assert_eq!(fade_alpha(fad, 0, 1000), 255);
-        assert_eq!(fade_alpha(fad, 50, 1000), 127);
-        assert_eq!(fade_alpha(fad, 500, 1000), 0);
-        assert_eq!(fade_alpha(fad, 1000, 1000), 255);
-        let full = Fade::Full {
-            a1: 255,
-            a2: 0,
-            a3: 255,
-            t1: -1,
-            t2: 100,
-            t3: 100,
-            t4: -1,
-        };
-        assert_eq!(fade_alpha(full, 50, 1000), 127);
-    }
+    use super::has_hard_overrides;
 
     #[test]
     fn hard_overrides_are_found_in_blocks_only() {

@@ -1,7 +1,6 @@
 //! Specification-authored DTS-HD headers and finite aligned PES controls.
 use super::{Codec, Part, R, Transport, cases, part};
-use crate::checks::read_json;
-use crate::corpus::{Paths, write_json};
+use crate::corpus::Paths;
 use crate::json::{self, Value};
 use crate::sha256;
 use std::fs;
@@ -12,34 +11,6 @@ const FEATURE: &str = "mpegts-dts-hd-grouped";
 const MULTI_FEATURE: &str = "mpegts-dts-hd-extensions";
 const DIRECTORY: &str = "fixtures-mpegts-dts-hd-grouped";
 const OPERATION: &str = "mpegts-dts-hd-source-access-units";
-
-struct Bits(Vec<bool>);
-
-impl Bits {
-    fn put(&mut self, width: usize, value: usize) {
-        assert!(
-            width <= usize::BITS as usize && (width == usize::BITS as usize || value < 1 << width)
-        );
-        self.0
-            .extend((0..width).rev().map(|bit| value & (1 << bit) != 0));
-    }
-
-    fn pad(&mut self, length: usize) {
-        assert!(self.0.len() <= length);
-        self.0.resize(length, false);
-    }
-
-    fn bytes(&self) -> Vec<u8> {
-        assert_eq!(self.0.len() % 8, 0);
-        self.0
-            .chunks_exact(8)
-            .map(|bits| {
-                bits.iter()
-                    .fold(0, |byte, bit| (byte << 1) | u8::from(*bit))
-            })
-            .collect()
-    }
-}
 
 /// TS 102 114 V1.6.1 Tables 7-2, 7-5..7-7 and Annex B. Asset bytes are
 /// deliberately opaque: these are framing controls, not decoder vectors.
@@ -52,7 +23,7 @@ fn extension(
 ) -> Vec<u8> {
     let header_bytes = if long { 288 } else { 32 };
     let size_bits = if long { 20 } else { 16 };
-    let mut header = Bits(Vec::new());
+    let mut header = crate::fixtures::BitWriter::default();
     for (width, value) in [
         (32, 0x6458_2025),
         (8, 0xa5),
@@ -62,7 +33,7 @@ fn extension(
         (size_bits, header_bytes + asset_bytes - 1),
         (1, usize::from(timing.is_some())),
     ] {
-        header.put(width, value);
+        header.put(value as u32, width);
     }
     if let Some((clock, duration)) = timing {
         for (width, value) in [
@@ -75,14 +46,14 @@ fn extension(
             (8, 1),
             (1, 0), // Active asset; no mixing.
         ] {
-            header.put(width, value);
+            header.put(value as u32, width);
         }
     }
-    header.put(size_bits, asset_bytes - 1);
-    let mut asset = Bits(Vec::new());
+    header.put((asset_bytes - 1) as u32, size_bits);
     let asset_header_bytes = if timing.is_some() { 10 } else { 6 };
-    asset.put(9, asset_header_bytes - 1);
-    asset.put(3, 0);
+    let asset_end = header.count + asset_header_bytes as usize * 8;
+    header.put(asset_header_bytes - 1, 9);
+    header.put(0, 3);
     if timing.is_some() {
         let rate_code = match timing.map(|(clock, _)| clock) {
             Some(0) => 2,
@@ -100,7 +71,7 @@ fn extension(
             (1, 0),
             (3, 0), // Speaker feed; no remapping.
         ] {
-            asset.put(width, value);
+            header.put(value as u32, width);
         }
     }
     for (width, value) in [
@@ -113,21 +84,13 @@ fn extension(
         (1, 0),
         (1, 0),
     ] {
-        asset.put(width, value);
+        header.put(value as u32, width);
     }
-    asset.pad(asset_header_bytes * 8);
-    header.0.extend(asset.0);
-    header.put(1, 0); // No backward compatible core.
-    header.pad((header_bytes - 2) * 8);
-    let mut bytes = header.bytes();
-    let mut crc = u16::MAX;
-    for &byte in &bytes[5..] {
-        crc ^= u16::from(byte) << 8;
-        for _ in 0..8 {
-            crc = (crc << 1) ^ if crc & 0x8000 != 0 { 0x1021 } else { 0 };
-        }
-    }
-    bytes.extend(crc.to_be_bytes());
+    header.pad_to(asset_end);
+    header.flag(false); // No backward compatible core.
+    header.pad_to((header_bytes - 2) * 8);
+    let mut bytes = header.data;
+    bytes.extend(crate::fixtures::crc16(&bytes[5..], u16::MAX, 0x1021).to_be_bytes());
     bytes.resize(header_bytes + asset_bytes, marker);
     bytes
 }
@@ -323,7 +286,7 @@ fn generate_feature(
 ) -> R<()> {
     let file = format!("features/{feature}/corpus.json");
     let previous = if reference.is_none() {
-        Some(read_json(&paths.root.join("harness").join(&file))?)
+        Some(json::read(&paths.root.join("harness").join(&file))?)
     } else {
         None
     };
@@ -369,7 +332,7 @@ fn generate_feature(
             let record =
                 json::parse(std::str::from_utf8(&result.stdout).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
-            if record.get("operation").and_then(Value::as_str) != Some(operation)
+            if json::string_field(&record, "operation") != Some(operation)
                 || record.get("eof") != Some(&Value::Bool(true))
                 || record.get("iterations") != Some(&Value::int(1))
                 || record.get("packets") != Some(&Value::int(packets as u64))
@@ -395,7 +358,7 @@ fn generate_feature(
         } else {
             let row = cases(previous.as_ref().ok_or("missing DTS-HD pins")?)?
                 .iter()
-                .find(|row| row.get("id").and_then(Value::as_str) == Some(control.name))
+                .find(|row| json::string_field(row, "id") == Some(control.name))
                 .ok_or("missing DTS-HD case pin")?;
             row.get("expected")
                 .cloned()
@@ -412,18 +375,14 @@ fn generate_feature(
             ("expected", expected),
         ]));
     }
-    let manifest = Value::object([
-        ("schema", Value::int(1)),
-        ("directory", Value::str(".")),
-        ("cases", Value::Array(rows)),
-    ]);
+    let manifest = crate::fixtures::Rows::from(rows).manifest(".");
     if previous
         .as_ref()
         .is_some_and(|previous| previous != &manifest)
     {
         return Err("DTS-HD authored inputs differ from the pinned manifest".into());
     }
-    write_json(&paths.out.join("harness").join(file), &manifest)?;
+    json::write(&paths.out.join("harness").join(file), &manifest)?;
     Ok(())
 }
 
@@ -458,7 +417,7 @@ mod tests {
             .parent()
             .unwrap()
             .to_path_buf();
-        let out = crate::walk::scratch("dts-hd-controls");
+        let out = crate::files::scratch("dts-hd-controls");
         super::generate(
             &crate::corpus::Paths {
                 root,

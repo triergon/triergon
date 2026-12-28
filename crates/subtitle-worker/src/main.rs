@@ -37,12 +37,8 @@ mod pgs;
 mod sink;
 mod teletext;
 mod text;
-// The repository's JSON reader, for tests that read a corpus; the parts they
-// do not call are unused here.
 #[cfg(test)]
-#[allow(dead_code)]
-#[path = "../../../xtask/src/json.rs"]
-mod json;
+use triergon_harness_test_support::json;
 
 use container::Result;
 use sink::Sink;
@@ -50,7 +46,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use triergon_core::Budget;
-use triergon_harness_runner::{Invocation, Mode, Refusal, Totals, measure_with};
+use triergon_harness_runner::{Invocation, Mode, Refusal, RefusalCause, Totals, measure_with};
 
 /// The words after the file: KIND and its arguments.
 const USAGE: &str = " KIND [ARG...]";
@@ -172,22 +168,14 @@ pub trait Prepared {
     /// leaves it as it found it.
     fn pool(&self) -> &Budget;
     /// The prepared packets, for `sub-input`.
-    fn input(&self) -> Option<&container::Track> {
-        None
-    }
+    fn input(&self) -> &container::Track;
     /// [`input_digest`] of the prepared packets, which every timed and measured
     /// run reports. A kind whose [`Prepared::input`] view is built on demand
     /// folds its own packets' clocks instead, so a run holds no second copy of
     /// its payloads.
-    fn input_digest(&self) -> Option<u64> {
-        self.input().map(|track| {
-            input_digest(
-                track
-                    .packets
-                    .iter()
-                    .map(|packet| (packet.pts, packet.duration)),
-            )
-        })
+    fn input_digest(&self) -> u64 {
+        let packets = &self.input().packets;
+        input_digest(packets.iter().map(|packet| (packet.pts, packet.duration)))
     }
 }
 
@@ -217,18 +205,10 @@ fn input_digest(clocks: impl ExactSizeIterator<Item = (Option<i64>, Option<i64>)
 
 #[cfg_attr(test, allow(dead_code))]
 fn worker_main() -> ExitCode {
-    let words: Vec<String> = std::env::args().skip(1).collect();
-    let result = match words.first() {
-        Some(mode) if mode.starts_with(text::PREFIX) => text::run(&words),
-        _ => run(&words),
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("subtitle-worker: {error}");
-            ExitCode::from(2)
-        }
-    }
+    triergon_harness_runner::command(Some("subtitle-worker"), 2, |words| match words.first() {
+        Some(mode) if mode.starts_with(text::PREFIX) => text::run(words),
+        _ => run(words),
+    })
 }
 
 /// C's entry point, the one exception to the worker's `deny(unsafe_code)`
@@ -249,9 +229,8 @@ fn run(words: &[String]) -> Result<()> {
             return Err(format!("usage: subtitle-worker sub-input FILE{USAGE}").into());
         };
         let prepared = prepare(Path::new(file), &Args::parse(arguments)?)?;
-        let track = prepared.input().ok_or("no prepared packet view")?;
         let mut out = io::stdout().lock();
-        container::write_input(&mut out, track)?;
+        container::write_input(&mut out, prepared.input())?;
         out.flush()?;
         return Ok(());
     }
@@ -268,10 +247,7 @@ fn run(words: &[String]) -> Result<()> {
     }
     // Each run also gives the prepared packets' times, worked out outside the
     // operation, so timed and measured runs report the same work as the fold.
-    let input = prepared
-        .input_digest()
-        .map(|digest| vec![("input_digest", digest)])
-        .unwrap_or_default();
+    let input = [("input_digest", prepared.input_digest())];
     measure_with(
         &invocation,
         "subtitle-decode",
@@ -285,7 +261,10 @@ fn run(words: &[String]) -> Result<()> {
                     let refused = error.downcast::<Refused>()?;
                     Some(Box::new(Refusal {
                         reason: refused.error.to_string(),
-                        cause: format!("{{\"packet\":{}}}", refused.packet),
+                        cause: RefusalCause::from_json(format!(
+                            "{{\"packet\":{}}}",
+                            refused.packet
+                        )),
                     }))
                 }
             };

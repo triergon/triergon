@@ -8,8 +8,19 @@ use crate::tables::{
     sub_block_scan, sub_block_scan_inv,
 };
 use crate::transform;
+use crate::{DecodeError, Result};
+
+/// baseLevel (1 to 3) + coeff_abs_level_remaining when the sum is a TransCoeffLevel
+/// magnitude (at most 32768, 7.4.9.11); the remaining level is any 32-bit value before
+/// this check.
+#[inline(always)]
+fn coeff_level(base: i32, remaining: u32) -> Option<i32> {
+    (remaining <= 32768 - base as u32).then(|| base + remaining as i32)
+}
 
 impl<P: Pixel> SliceDecoder<'_, P> {
+    /// Parse one transform block in scan order and reconstruct it using the same coefficient
+    /// scratch, which is left zeroed whether the block decodes or is refused.
     pub(super) fn residual(
         &mut self,
         cu: &Cu,
@@ -18,7 +29,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         log2: u32,
         c_idx: usize,
         pred_mode_intra: u32,
-    ) {
+    ) -> Result<()> {
         let n = 1usize << log2;
         let mut cab = self.cabac;
         let c = &mut self.c;
@@ -51,14 +62,10 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             qpc_from_qpi(qpi) + self.qp_bd_off
         };
         let bd_shift = bd + log2 + 10 - 15; // (8-301) with log2TransformRange = 15
-        let scale_list: Option<&[u8]> =
-            if self.sps.scaling_list_enabled && !(transform_skip && n > 4) {
-                let sl = self
-                    .pps
-                    .scaling_list
-                    .as_ref()
-                    .or(self.sps.scaling_list.as_ref())
-                    .unwrap();
+        // With scaling lists enabled, lists the PPS carries replace the SPS ones.
+        let scale_list: Option<&[u8]> = match &self.sps.scaling_list {
+            Some(sps_list) if !(transform_skip && n > 4) => {
+                let sl = self.pps.scaling_list.as_ref().unwrap_or(sps_list);
                 let matrix = c_idx + if cu.intra { 0 } else { 3 };
                 Some(match log2 {
                     2 => &sl.sl4[matrix][..],
@@ -66,9 +73,9 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                     4 => &sl.sl16[matrix][..],
                     _ => &sl.sl32[if matrix >= 3 { 3 } else { 0 }][..],
                 })
-            } else {
-                None
-            };
+            }
+            _ => None,
+        };
         let ls = (LEVEL_SCALE[(qp % 6) as usize] as i64) << (qp / 6);
         let flat_scale = 16 * ls;
         let rnd = 1i64 << (bd_shift - 1);
@@ -262,8 +269,11 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 };
                 let mut level = base;
                 if base == threshold {
-                    let rem = cab.level_remaining(rice);
-                    level = base.wrapping_add(rem as i32);
+                    let Some(sum) = coeff_level(base, cab.level_remaining(rice)) else {
+                        coeffs[..n * n].fill(0);
+                        return Err(DecodeError::Invalid("coeff_abs_level_remaining"));
+                    };
+                    level = sum;
                     if level > 3 * (1 << rice) {
                         rice = (rice + 1).min(4);
                     }
@@ -323,5 +333,19 @@ impl<P: Pixel> SliceDecoder<'_, P> {
                 ch.fill(0);
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_coefficient_level_is_checked_before_it_is_formed() {
+        assert_eq!(coeff_level(3, 32765), Some(32768));
+        assert_eq!(coeff_level(1, 0), Some(1));
+        assert_eq!(coeff_level(3, 32766), None);
+        assert_eq!(coeff_level(1, u32::MAX), None);
     }
 }

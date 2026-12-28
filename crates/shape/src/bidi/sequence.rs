@@ -19,11 +19,31 @@
 //! of the end of the depth. After a paragraph separator inside the paragraph
 //! they compare with level 0, and a sequence may continue past the separator
 //! (see `paragraph.rs`).
+//!
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::class::{BidiClass, Bracket, Level};
-use super::explicit::{MAX_ISOLATE_DEPTH, NONE};
+use super::explicit::{MAX_ISOLATE_DEPTH, Partner};
 use super::{charge, neutral, weak};
 use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
+
+/// A sequence in the paragraph, or a character excluded by X9.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SequenceId(u32);
+
+impl SequenceId {
+    pub(super) const NONE: Self = Self(u32::MAX);
+
+    const fn of(index: usize) -> Self {
+        Self(index as u32)
+    }
+
+    const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
 
 /// One isolating run sequence.
 #[derive(Clone, Copy, Debug)]
@@ -31,12 +51,9 @@ struct Sequence {
     level: u8,
     /// [`Paragraph::base`] at its first character.
     base: u8,
-    /// The position of its last character.
     last: u32,
-    /// Where N1 stops joining neutrals: its first character after the first
-    /// paragraph separator, when an isolate initiator open across the
-    /// separator ended it there, else [`NONE`].
-    break_at: u32,
+    /// N1 treats the separator as a boundary for an isolate left open there.
+    break_at: Option<std::num::NonZeroU32>,
     sos: BidiClass,
     eos: BidiClass,
     /// Where its characters start in [`Storage::order`], and how many there are.
@@ -44,12 +61,11 @@ struct Sequence {
     len: u32,
 }
 
-/// The working storage of the implicit rules, kept between paragraphs.
 #[derive(Debug)]
 pub(super) struct Storage {
     sequences: BudgetVec<Sequence>,
-    /// The sequence of each character, [`NONE`] for those X9 removed.
-    sequence_of: BudgetVec<u32>,
+    /// The sequence of each character, [`SequenceId::NONE`] for those X9 removed.
+    sequence_of: BudgetVec<SequenceId>,
     /// The kept characters, sequence by sequence, each in logical order.
     order: BudgetVec<u32>,
     /// One sequence's classes as the rules resolve them.
@@ -78,7 +94,7 @@ pub(super) struct Paragraph<'a> {
     pub classes: &'a [BidiClass],
     pub brackets: Option<&'a [Option<Bracket>]>,
     /// [`super::explicit::match_isolates`]'s partners.
-    pub partner: &'a [u32],
+    pub partner: &'a [Partner],
     pub level: u8,
     /// The characters' isolate depths.
     pub depths: &'a [u8],
@@ -89,23 +105,20 @@ pub(super) struct Paragraph<'a> {
 }
 
 impl Paragraph<'_> {
-    /// Whether the character at `last` is an isolate initiator before the
-    /// first paragraph separator, without a matching PDI before it, and `next`,
-    /// the first character after the separator, is not a PDI that closes an
-    /// isolate opened before the separator.
+    /// An isolate open across the separator whose next character is not
+    /// the PDI of an isolate from before the separator.
     fn open_across(&self, last: u32, next: usize) -> bool {
         let last = last as usize;
         // The paragraph has partners: it holds an isolate initiator.
         last < self.explicit_end
             && self.classes[last].is_isolate_initiator()
-            && (self.partner[last] == NONE || self.partner[last] as usize >= self.explicit_end)
+            && (self.partner[last] == Partner::NONE
+                || self.partner[last].index() >= self.explicit_end)
             && !(self.classes[next] == BidiClass::Pdi
-                && (self.partner[next] as usize) < self.explicit_end)
+                && self.partner[next].index() < self.explicit_end)
     }
 
-    /// The level sos and eos compare with at the start and end of a depth for
-    /// a sequence starting at `at`: the paragraph's, but 0 from the first
-    /// paragraph separator on, which with what follows it is at level 0.
+    /// The sos and eos comparison level. The separator and its suffix use zero.
     fn base(&self, at: usize) -> u8 {
         let separator = self.explicit_end.saturating_sub(1);
         if at >= separator && self.classes.get(separator) == Some(&BidiClass::B) {
@@ -116,10 +129,8 @@ impl Paragraph<'_> {
     }
 }
 
-/// Resolves the paragraph, whose classes after X1 to X9 are `types` (BN marking
-/// the characters X9 removed, up to [`Paragraph::explicit_end`]) and whose
-/// explicit levels are `levels`: the implicit rules resolve `types` and raise
-/// `levels` by I1 and I2.
+/// Resolves implicit classes and levels. Before the separator, BN marks
+/// characters X9 removed.
 pub(super) fn resolve(
     storage: &mut Storage,
     paragraph: &Paragraph<'_>,
@@ -149,11 +160,13 @@ pub(super) fn resolve(
         neutral::resolve_brackets(
             &mut storage.brackets,
             types,
-            levels,
-            &storage.sequence_of,
-            &storage.absorbed,
             paragraph,
-            brackets,
+            neutral::BracketRuns {
+                levels,
+                sequence_of: &storage.sequence_of,
+                absorbed: &storage.absorbed,
+                brackets,
+            },
             work,
         )?;
     }
@@ -161,7 +174,7 @@ pub(super) fn resolve(
         let sequence = storage.sequences[s];
         let positions = sequence_positions(&storage.order, sequence);
         let ends = (sequence.sos, sequence.eos);
-        let stop = (sequence.break_at != NONE).then_some(sequence.break_at as usize);
+        let stop = sequence.break_at.map(|offset| offset.get() as usize - 1);
         if let Some(range) = contiguous(positions) {
             neutral::resolve(&mut types[range.clone()], sequence.level, ends, stop, work)?;
             for (&class, level) in types[range.clone()].iter().zip(&mut levels[range]) {
@@ -185,10 +198,8 @@ pub(super) fn resolve(
     Ok(())
 }
 
-/// Resolves a paragraph without explicit formatting characters, isolates or
-/// bracket pairs, but perhaps BN and a final paragraph separator: one isolating
-/// run sequence, at the paragraph level, of every character before the
-/// separator that X9 keeps. A BN takes the level of the character before it.
+/// The fast path for one sequence, without isolates or brackets. BN takes
+/// the preceding level.
 pub(super) fn resolve_plain(
     storage: &mut Storage,
     types: &mut [BidiClass],
@@ -265,14 +276,12 @@ fn strong_ahead(
     work: &mut WorkBudget,
 ) -> Result<bool> {
     let (depth, level) = (paragraph.depths[at], levels[at]);
-    let mut found = false;
-    let mut steps = 0;
     for next in at..types.len() {
+        charge(work, 1)?;
         let class = types[next];
         if class == BidiClass::Bn && next < paragraph.explicit_end {
             continue;
         }
-        steps += 1;
         if paragraph.depths[next] != depth || levels[next] != level {
             break;
         }
@@ -280,38 +289,22 @@ fn strong_ahead(
             class,
             BidiClass::L | BidiClass::R | BidiClass::Al | BidiClass::En | BidiClass::An
         ) {
-            found = true;
-            break;
+            return Ok(true);
         }
     }
-    charge(work, steps)?;
-    Ok(found)
-}
-
-/// `vector` at `len` elements, filled with `value` only where it grows.
-fn sized<T: Copy>(vector: &mut BudgetVec<T>, len: usize, value: T) -> Result<()> {
-    if vector.len() < len {
-        vector.try_resize(len, value)?;
-    }
-    vector.truncate(len);
-    Ok(())
+    Ok(false)
 }
 
 fn sequence_positions(order: &[u32], sequence: Sequence) -> &[u32] {
     &order[sequence.start as usize..(sequence.start + sequence.len) as usize]
 }
 
-/// Copies the classes at `positions` into `into`.
 fn load(into: &mut BudgetVec<BidiClass>, types: &[BidiClass], positions: &[u32]) -> Result<()> {
     into.clear();
     into.try_reserve(positions.len())?;
-    for &at in positions {
-        into.try_push(types[at as usize]).map_err(|e| e.error)?;
-    }
-    Ok(())
+    into.try_extend_with(positions.len(), |at| types[positions[at] as usize])
 }
 
-/// Writes `from` back to the classes at `positions`.
 fn store(from: &[BidiClass], types: &mut [BidiClass], positions: &[u32]) {
     for (&at, &class) in positions.iter().zip(from) {
         types[at as usize] = class;
@@ -330,32 +323,34 @@ fn sequences(
     charge(work, 2 * types.len())?;
     let sequences = &mut storage.sequences;
     sequences.clear();
-    sized(&mut storage.sequence_of, types.len(), NONE)?;
+    storage
+        .sequence_of
+        .try_resize(types.len(), SequenceId::NONE)?;
     let direction = BidiClass::of_level;
     // The open sequence of each depth, and one past the deepest open depth.
-    let mut open = [NONE; MAX_ISOLATE_DEPTH as usize + 1];
+    let mut open = [SequenceId::NONE; MAX_ISOLATE_DEPTH as usize + 1];
     let mut deepest = 0;
     for (at, &class) in types.iter().enumerate() {
         if class == BidiClass::Bn && at < paragraph.explicit_end {
-            storage.sequence_of[at] = NONE;
+            storage.sequence_of[at] = SequenceId::NONE;
             continue;
         }
         let depth = usize::from(paragraph.depths[at]);
         let level = levels[at].0;
         while deepest > depth + 1 {
             deepest -= 1;
-            if let Some(s) = sequences.get_mut(open[deepest] as usize) {
+            if let Some(s) = sequences.get_mut(open[deepest].index()) {
                 s.eos = direction(s.level.max(s.base));
             }
-            open[deepest] = NONE;
+            open[deepest] = SequenceId::NONE;
         }
         let after_separator = at >= paragraph.explicit_end;
-        let sos = match sequences.get_mut(open[depth] as usize) {
+        let sos = match sequences.get_mut(open[depth].index()) {
             Some(s) if s.level == level && after_separator && paragraph.open_across(s.last, at) => {
                 // The text after the separator continues a sequence that
                 // ends with an isolate initiator open across it, but N1 does
                 // not join neutrals across.
-                s.break_at = s.len;
+                s.break_at = std::num::NonZeroU32::new(s.len + 1);
                 None
             }
             Some(s) if s.level == level => None,
@@ -364,7 +359,7 @@ fn sequences(
                 // After an isolate initiator and its matching PDI right after
                 // it, the higher level counts only where the stretch from the
                 // PDI holds a strong class.
-                let empty = paragraph.partner.get(s.last as usize) == Some(&(at as u32));
+                let empty = paragraph.partner.get(s.last as usize) == Some(&Partner::of(at));
                 s.eos = if empty && !strong_ahead(paragraph, types, levels, at, work)? {
                     direction(s.level.max(s.base))
                 } else {
@@ -375,13 +370,13 @@ fn sequences(
             None => Some(direction(level.max(paragraph.base(at)))),
         };
         if let Some(sos) = sos {
-            open[depth] = sequences.len() as u32;
+            open[depth] = SequenceId::of(sequences.len());
             sequences
                 .try_push(Sequence {
                     level,
                     base: paragraph.base(at),
                     last: at as u32,
-                    break_at: NONE,
+                    break_at: None,
                     sos,
                     eos: sos,
                     start: 0,
@@ -390,14 +385,14 @@ fn sequences(
                 .map_err(|e| e.error)?;
         }
         let s = open[depth];
-        let sequence = &mut sequences[s as usize];
+        let sequence = &mut sequences[s.index()];
         sequence.len += 1;
         sequence.last = at as u32;
         storage.sequence_of[at] = s;
         deepest = deepest.max(depth + 1);
     }
     for &s in &open[..deepest] {
-        if let Some(s) = sequences.get_mut(s as usize) {
+        if let Some(s) = sequences.get_mut(s.index()) {
             s.eos = direction(s.level.max(s.base));
         }
     }
@@ -408,14 +403,44 @@ fn sequences(
         start += s.len;
         s.len = 0;
     }
-    sized(&mut storage.order, start as usize, 0)?;
+    storage.order.try_resize(start as usize, 0)?;
     for (at, &s) in storage.sequence_of.iter().enumerate() {
-        if s == NONE {
+        if s == SequenceId::NONE {
             continue;
         }
-        let sequence = &mut sequences[s as usize];
+        let sequence = &mut sequences[s.index()];
         storage.order[(sequence.start + sequence.len) as usize] = at as u32;
         sequence.len += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use triergon_core::Error;
+
+    #[test]
+    fn removed_formatting_characters_still_cost_lookahead_work() {
+        let types = [BidiClass::Bn, BidiClass::Bn, BidiClass::L];
+        let levels = [Level(0); 3];
+        let paragraph = Paragraph {
+            classes: &types,
+            brackets: None,
+            partner: &[],
+            level: 0,
+            depths: &[0; 3],
+            explicit_end: 3,
+        };
+        let mut work = WorkBudget::new(2);
+        assert!(matches!(
+            strong_ahead(&paragraph, &types, &levels, 0, &mut work),
+            Err(Error::Policy(_)),
+        ));
+        let mut work = WorkBudget::new(3);
+        assert_eq!(
+            strong_ahead(&paragraph, &types, &levels, 0, &mut work),
+            Ok(true)
+        );
+    }
 }

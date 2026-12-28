@@ -1,11 +1,13 @@
 //! The structures GSUB and GPOS share: script, language system, feature and
 //! lookup lists, feature variations at the default instance, lookups and their
 //! flags, coverage and class definitions.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
-use super::data::{Data, bsearch};
+use super::data::Data;
 use crate::buffer::GlyphClass;
 use crate::tag::Tag;
 use crate::work;
+use triergon_core::checked::bsearch;
 use triergon_core::{Result, WorkBudget};
 
 /// Which table a lookup belongs to: GSUB substitutes, GPOS positions.
@@ -425,8 +427,10 @@ impl LookupFlags {
 enum Subtables {
     /// All of this type.
     Of(LookupType),
-    /// Extension subtables, each naming its own type.
-    Extension,
+    /// Extension subtables of the type the first one names: all of a
+    /// lookup's have one type (OpenType, "Extension Substitution" and
+    /// "Extension Positioning"), and one naming another is passed over.
+    Extension(u16),
     /// Of an unknown type.
     Unknown,
 }
@@ -446,7 +450,7 @@ impl<'a> Lookup<'a> {
     pub(crate) fn new(stage: Stage, data: Data<'a>) -> Self {
         let kind = data.u16(0);
         let subtables = if kind == stage.extension() {
-            Subtables::Extension
+            Subtables::Extension(data.offset16(6).u16(2))
         } else {
             LookupType::of(stage, kind).map_or(Subtables::Unknown, Subtables::Of)
         };
@@ -460,14 +464,15 @@ impl<'a> Lookup<'a> {
     }
 
     /// The subtable at `index` with its type, read through an extension
-    /// subtable; `None` for an unknown type or an extension of an extension.
+    /// subtable; `None` for an unknown type, an extension of an extension or
+    /// of a type other than the first extension's.
     fn subtable(&self, index: usize) -> Option<(LookupType, Data<'a>)> {
         let data = self.data.offset16(6 + 2 * index);
         match self.subtables {
             Subtables::Of(kind) => Some((kind, data)),
-            Subtables::Extension => {
+            Subtables::Extension(first) => {
                 let inner = data.u16(2);
-                if data.u16(0) != 1 || inner == self.stage.extension() {
+                if data.u16(0) != 1 || inner == self.stage.extension() || inner != first {
                     return None;
                 }
                 Some((LookupType::of(self.stage, inner)?, data.offset32(4)))
@@ -476,10 +481,11 @@ impl<'a> Lookup<'a> {
         }
     }
 
-    /// The subtables of a known type, in order.
-    pub(crate) fn subtables(&self) -> impl Iterator<Item = (LookupType, Data<'a>)> + 'a {
+    /// Each subtable in order, `None` for one that is passed over. A font may
+    /// list any number of those, so callers charge them as they do the others.
+    pub(crate) fn subtables(&self) -> impl Iterator<Item = Option<(LookupType, Data<'a>)>> + 'a {
         let lookup = *self;
-        (0..self.count).filter_map(move |i| lookup.subtable(i))
+        (0..self.count).map(move |i| lookup.subtable(i))
     }
 
     /// Whether the lookup substitutes in reverse, as its first subtable says.

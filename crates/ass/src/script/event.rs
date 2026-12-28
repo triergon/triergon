@@ -1,4 +1,5 @@
 //! Events and libass's reading of their fields.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use triergon_core::{Result, WorkBudget};
 
@@ -25,8 +26,7 @@ pub struct Event {
     /// 0 means the style's margin.
     pub margins: Margins,
     strings: Strings<3>,
-    /// Where collision handling placed the event, for later frames.
-    pub(crate) placed: crate::render::Placed,
+    pub(crate) ordinal: u64,
 }
 
 impl Event {
@@ -45,19 +45,19 @@ impl Event {
         self.strings.get(2)
     }
 
-    /// `start + duration`, wrapping as libass's arithmetic does.
+    /// `start + duration`, wrapping on overflow.
     pub const fn end(&self) -> i64 {
         self.start.wrapping_add(self.duration)
     }
 
     /// Whether libass renders the event at `now`: `start <= now < end`.
-    pub const fn is_shown_at(&self, now: i64) -> bool {
+    pub(crate) const fn is_shown_at(&self, now: i64) -> bool {
         self.start <= now && now < self.end()
     }
 }
 
-/// libass's `string2timecode`: `H:M:S.CS` read by `sscanf("%d:%d:%d.%d")`,
-/// with the last field taken as centiseconds; anything shorter is 0.
+/// `H:M:S.CS` read by `sscanf("%d:%d:%d.%d")`, with the last field taken as
+/// centiseconds; anything shorter is 0.
 fn timecode(s: &[u8]) -> i64 {
     let mut fields = [0_i64; 4];
     let mut rest = s;
@@ -79,9 +79,9 @@ fn timecode(s: &[u8]) -> i64 {
 }
 
 impl Script {
-    /// libass's `process_event_tail`: fields in event-format order after
-    /// skipping `skip` format names, up to `Text`, which takes the rest of the
-    /// line. `None` when the line ends before `Text` or the format has none.
+    /// An event from its fields in event-format order after skipping `skip`
+    /// format names, up to `Text`, which takes the rest of the line. `None`
+    /// when the line ends before `Text` or the format has none.
     pub(super) fn event_tail(
         &self,
         line: &[u8],
@@ -119,7 +119,7 @@ impl Script {
                         &self.budget,
                         [Some(&values[..end_of_text]), name, effect],
                     )?,
-                    placed: crate::render::Placed::default(),
+                    ordinal: 0,
                 }));
             }
             let Some(token) = next_token(&mut values, false) else {

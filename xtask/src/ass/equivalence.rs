@@ -21,7 +21,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::prepare::run;
+use crate::process::run;
 
 pub const USAGE: &str = "usage: cargo xtask ass equivalence --base REV [--seed N] [--random N]
        [--mutations N] [--jobs N] [--output DIR] [--cache OUTLINES,MEGABYTES]
@@ -125,8 +125,7 @@ fn options(root: &Path, args: &[String]) -> Result<Options, String> {
 
 pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
     let options = options(root, args)?;
-    std::fs::create_dir_all(&options.output)
-        .map_err(|e| format!("{}: {e}", options.output.display()))?;
+    crate::files::make_directory(&options.output)?;
     let records = [
         options.output.join("base.txt"),
         options.output.join("candidate.txt"),
@@ -181,7 +180,7 @@ fn checkout(root: &Path, options: &Options) -> Result<PathBuf, String> {
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    crate::files::make_directory(&dir)?;
     let tar = options.output.join("base.tar");
     run(Command::new("git")
         .arg("-C")
@@ -202,7 +201,7 @@ fn checkout(root: &Path, options: &Options) -> Result<PathBuf, String> {
     write(&manifest, &text.replacen(members, MEMBERS, 1))?;
     let example = dir.join(EXAMPLE);
     if let Some(parent) = example.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        crate::files::make_directory(parent)?;
     }
     std::fs::copy(root.join(EXAMPLE), &example)
         .map_err(|e| format!("{}: {e}", example.display()))?;
@@ -214,11 +213,11 @@ fn checkout(root: &Path, options: &Options) -> Result<PathBuf, String> {
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::files::read_text(path)
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+    crate::files::write(path, text)
 }
 
 /// The probe of a revision from before the `work-probe` feature: the

@@ -1,14 +1,18 @@
-//! Incremental native-view box selection and forward ASS emission.
+//! One tx3g sample decoded as the `mov_text` decoder decodes it: the modifier
+//! boxes it reads, then the ASS event written forward from the text.
+mod render;
+
 use super::{
-    Clock, Funding, Limits, Options, Output, Subtitle,
+    Clock, Decoded, Funding, Limits, Options, Output, Subtitle,
     config::{Configuration, Style, until_nul},
-    write::{Fixed, Writer},
+    write::Writer,
 };
-use crate::text::{Input, unicode::cancelled};
+use crate::cancelled;
+use crate::text::Input;
+use render::Stage;
 use std::{fmt::Write, sync::atomic::AtomicBool};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 
-const INVALID_DATA: i32 = -1094995529;
 /// Room for the event prefix: the read order, at most ten digits, the fixed
 /// fields and a wrap tag.
 const PREFIX_BYTES: usize = 64;
@@ -18,48 +22,90 @@ struct Span {
     end: u16,
     style: Style,
 }
+/// A modifier box the decoder reads; it skips every other kind.
 #[derive(Debug, Clone, Copy)]
+enum Modifier {
+    Styles,
+    Highlight,
+    HighlightColour,
+    Wrap,
+}
+impl Modifier {
+    fn of(kind: [u8; 4]) -> Option<Self> {
+        match &kind {
+            b"styl" => Some(Self::Styles),
+            b"hlit" => Some(Self::Highlight),
+            b"hclr" => Some(Self::HighlightColour),
+            b"twrp" => Some(Self::Wrap),
+            _ => None,
+        }
+    }
+    /// The bytes of the box's fixed fields; a shorter box is skipped.
+    fn fixed_bytes(self) -> usize {
+        match self {
+            Self::Styles => 2,
+            Self::Highlight | Self::HighlightColour => 4,
+            Self::Wrap => 1,
+        }
+    }
+}
+/// The size and type fields of a box.
+struct BoxHeader {
+    /// The bytes of these fields.
+    length: usize,
+    /// The declared size of the box, saturated.
+    size: usize,
+    modifier: Option<Modifier>,
+}
+impl BoxHeader {
+    /// The header `bytes` start with; `None` when they end within it.
+    // Sharing the strict readers' buffered header adds 0.2241% on the UTF-8 refusal-and-retry stream.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let (&[a, b, c, d, kind @ ..], rest) = bytes.split_first_chunk::<8>()?;
+        let (length, size) = match u32::from_be_bytes([a, b, c, d]) {
+            // A size of 1 is followed by a 64-bit size.
+            1 => (16, u64::from_be_bytes(*rest.first_chunk()?)),
+            size => (8, u64::from(size)),
+        };
+        Some(Self {
+            length,
+            size: usize::try_from(size).unwrap_or(usize::MAX),
+            modifier: Modifier::of(kind),
+        })
+    }
+}
+#[derive(Debug, Clone, Copy)]
+#[repr(u8)]
 enum Phase {
     Begin,
     BoxHeader,
-    BoxBody,
-    Styles,
+    /// The fixed fields of a box the decoder reads.
+    BoxBody(Modifier),
+    /// The style records of a `styl` box still to read.
+    Styles(u16),
     Skip,
     Validate,
     Prefix,
     Render,
     Freeze,
-    Ready,
+    /// Ended: an empty sample, which gives no subtitle.
+    Empty,
+    /// Ended: refused. `true` when its text, or a font name it would write,
+    /// was refused: the call then still takes a read order.
+    Refused(bool),
+    /// Ended: the event is written.
+    Written,
 }
-/// The emission stages at a character where a style or the highlight starts or
-/// ends, in the order the reference writes them; each is one unit of work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    /// The end of the selected style; also the stage between characters.
-    Reset,
-    Face,
-    Size,
-    Font,
-    Colour,
-    Highlight,
-    Text,
-}
-
 #[derive(Debug)]
 pub(super) struct PacketJob {
     input: Input,
     clock: Clock,
     phase: Phase,
-    returned: i32,
-    advance: bool,
     text_end: usize,
     visible_end: usize,
     at: usize,
     box_end: usize,
-    box_kind: [u8; 4],
     box_count: usize,
-    style_count: usize,
-    style_read: usize,
     styles: BudgetVec<Span>,
     highlight: Option<(u16, u16)>,
     highlight_color: Option<[u8; 4]>,
@@ -78,16 +124,11 @@ impl PacketJob {
             input,
             clock,
             phase: Phase::Begin,
-            returned: 0,
-            advance: false,
             text_end: 0,
             visible_end: 0,
             at: 0,
             box_end: 0,
-            box_kind: [0; 4],
             box_count: 0,
-            style_count: 0,
-            style_read: 0,
             styles: BudgetVec::new(pool),
             highlight: None,
             highlight_color: None,
@@ -102,18 +143,16 @@ impl PacketJob {
         }
     }
     pub(super) fn ready(&self) -> bool {
-        matches!(self.phase, Phase::Ready)
+        matches!(
+            self.phase,
+            Phase::Empty | Phase::Refused(_) | Phase::Written
+        )
     }
     pub(super) fn advances_read_order(&self) -> bool {
-        self.advance
+        matches!(self.phase, Phase::Refused(true) | Phase::Written)
     }
     fn bytes(&self) -> &[u8] {
         self.input.payload.as_ref()
-    }
-    fn refuse(&mut self, advance: bool) {
-        self.returned = INVALID_DATA;
-        self.advance = advance;
-        self.phase = Phase::Ready;
     }
     fn validation(&mut self) {
         self.at = 2;
@@ -121,14 +160,10 @@ impl PacketJob {
         self.phase = Phase::Validate;
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Explicit immutable context and caller funding avoid hidden global state."
-    )]
+    // Splitting the modifier header and body reads costs up to 0.165% more instructions.
     pub(super) fn poll(
         &mut self,
         config: &Configuration,
-        _options: Options,
         limits: Limits,
         read_order: i32,
         funding: &mut Funding,
@@ -138,27 +173,26 @@ impl PacketJob {
         loop {
             cancelled(cancel)?;
             match self.phase {
-                Phase::Ready => return Ok(true),
+                Phase::Empty | Phase::Refused(_) | Phase::Written => return Ok(true),
                 Phase::Begin => {
                     let size = self.bytes().len();
                     if !funding.pay(size.clamp(1, 2), caller)? {
                         return Ok(false);
                     }
                     if size == 0 {
-                        self.phase = Phase::Ready;
+                        self.phase = Phase::Empty;
                     } else if size < 2 {
-                        self.refuse(false);
+                        self.phase = Phase::Refused(false);
                     } else {
                         let length =
                             usize::from(u16::from_be_bytes([self.bytes()[0], self.bytes()[1]]));
                         if size == 2 {
-                            if length == 0 {
-                                self.phase = Phase::Ready;
+                            self.phase = if length == 0 {
+                                Phase::Empty
                             } else {
-                                self.refuse(false);
-                            }
+                                Phase::Refused(false)
+                            };
                         } else {
-                            self.returned = i32::try_from(size).map_err(|_| Error::Overflow)?;
                             self.text_end = (length + 2).min(size);
                             self.at = self.text_end;
                             self.phase = Phase::BoxHeader;
@@ -167,75 +201,36 @@ impl PacketJob {
                     funding.commit();
                 }
                 Phase::BoxHeader => {
-                    let remaining = self.bytes().len() - self.at;
-                    if remaining < 8 {
-                        if !funding.pay(remaining.max(1), caller)? {
-                            return Ok(false);
-                        }
-                        funding.commit();
-                        self.validation();
-                        continue;
-                    }
-                    let small = u32::from_be_bytes(
-                        self.bytes()[self.at..self.at + 4]
-                            .try_into()
-                            .map_err(|_| Error::Truncated)?,
-                    );
-                    let header = if small == 1 { 16 } else { 8 };
-                    if remaining < header {
-                        if !funding.pay(remaining, caller)? {
-                            return Ok(false);
-                        }
-                        funding.commit();
-                        self.validation();
-                        continue;
-                    }
-                    if !funding.pay(header, caller)? {
+                    let rest = &self.bytes()[self.at..];
+                    let remaining = rest.len();
+                    let header = BoxHeader::read(rest);
+                    let read = header.as_ref().map_or(remaining.max(1), |h| h.length);
+                    if !funding.pay(read, caller)? {
                         return Ok(false);
                     }
-                    let size = if header == 16 {
-                        u64::from_be_bytes(
-                            self.bytes()[self.at + 8..self.at + 16]
-                                .try_into()
-                                .map_err(|_| Error::Truncated)?,
-                        )
-                    } else {
-                        u64::from(small)
-                    };
-                    if size < header as u64 {
-                        funding.commit();
-                        self.refuse(false);
-                        continue;
-                    }
-                    if size > remaining as u64 {
+                    let Some(header) = header.filter(|h| h.size <= remaining) else {
                         funding.commit();
                         self.validation();
                         continue;
+                    };
+                    if header.size < header.length {
+                        funding.commit();
+                        self.phase = Phase::Refused(false);
+                        continue;
                     }
-                    if self.box_count >= limits.maximum_boxes {
-                        return Err(Error::Limit {
-                            requested: self.box_count.saturating_add(1),
-                            maximum: limits.maximum_boxes,
-                        });
+                    if self.box_count >= limits.max_boxes {
+                        return Err(Error::Policy("mov_text modifier box count"));
                     }
-                    self.box_kind = self.bytes()[self.at + 4..self.at + 8]
-                        .try_into()
-                        .map_err(|_| Error::Truncated)?;
-                    self.box_end = self.at + usize::try_from(size).map_err(|_| Error::Overflow)?;
-                    self.at += header;
+                    self.box_end = self.at + header.size;
+                    self.at += header.length;
                     self.box_count += 1;
-                    self.phase = Phase::BoxBody;
+                    self.phase = header.modifier.map_or(Phase::Skip, Phase::BoxBody);
                     funding.commit();
                 }
-                Phase::BoxBody => {
+                Phase::BoxBody(modifier) => {
                     let available = self.box_end - self.at;
-                    let needed = match &self.box_kind {
-                        b"styl" => 2,
-                        b"hlit" | b"hclr" => 4,
-                        b"twrp" => 1,
-                        _ => 0,
-                    };
-                    if needed == 0 || available < needed {
+                    let needed = modifier.fixed_bytes();
+                    if available < needed {
                         self.phase = Phase::Skip;
                         continue;
                     }
@@ -243,51 +238,41 @@ impl PacketJob {
                         return Ok(false);
                     }
                     let bytes = &self.bytes()[self.at..self.at + needed];
-                    match &self.box_kind {
-                        b"styl" => {
-                            let count = usize::from(u16::from_be_bytes([bytes[0], bytes[1]]));
-                            if count
-                                .checked_mul(12)
-                                .and_then(|n| n.checked_add(2))
-                                .is_some_and(|n| n <= available)
-                            {
-                                if count > limits.maximum_styles {
-                                    return Err(Error::Limit {
-                                        requested: count,
-                                        maximum: limits.maximum_styles,
-                                    });
+                    let next = match modifier {
+                        Modifier::Styles => {
+                            let count = u16::from_be_bytes([bytes[0], bytes[1]]);
+                            if 12 * usize::from(count) + 2 <= available {
+                                if usize::from(count) > limits.max_styles {
+                                    return Err(Error::Policy("mov_text style record count"));
                                 }
                                 self.styles.clear();
-                                self.style_count = count;
-                                self.style_read = 0;
-                                self.phase = Phase::Styles;
+                                Phase::Styles(count)
                             } else {
-                                self.phase = Phase::Skip;
+                                Phase::Skip
                             }
                         }
-                        b"hlit" => {
+                        Modifier::Highlight => {
                             self.highlight = Some((
                                 u16::from_be_bytes([bytes[0], bytes[1]]),
                                 u16::from_be_bytes([bytes[2], bytes[3]]),
                             ));
-                            self.phase = Phase::Skip;
+                            Phase::Skip
                         }
-                        b"hclr" => {
-                            self.highlight_color =
-                                Some(bytes.try_into().map_err(|_| Error::Truncated)?);
-                            self.phase = Phase::Skip;
+                        Modifier::HighlightColour => {
+                            self.highlight_color = Some([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                            Phase::Skip
                         }
-                        b"twrp" => {
+                        Modifier::Wrap => {
                             self.wrap = Some(bytes[0]);
-                            self.phase = Phase::Skip;
+                            Phase::Skip
                         }
-                        _ => return Err(Error::Invalid("native mov_text box dispatch")),
-                    }
+                    };
+                    self.phase = next;
                     self.at += needed;
                     funding.commit();
                 }
-                Phase::Styles => {
-                    if self.style_read == self.style_count {
+                Phase::Styles(left) => {
+                    if left == 0 {
                         self.phase = Phase::Skip;
                         continue;
                     }
@@ -308,22 +293,23 @@ impl PacketJob {
                         end: u16::from_be_bytes([b[2], b[3]]),
                         style: Style::read(&b[4..12]),
                     };
-                    let previous = self.styles.as_slice().last().copied();
-                    if span.end < span.start || previous.is_some_and(|p| span.start < p.end) {
+                    let previous = self.styles.as_mut_slice().last_mut();
+                    if span.end < span.start
+                        || previous.as_ref().is_some_and(|p| span.start < p.end)
+                    {
                         self.styles.clear();
                         self.phase = Phase::Skip;
-                    } else if span.start != span.end && span.style != config.style {
-                        if previous.is_some_and(|p| p.end == span.start && p.style == span.style) {
-                            self.styles
-                                .as_mut_slice()
-                                .last_mut()
-                                .ok_or(Error::Invalid("native style merge"))?
-                                .end = span.end;
-                        } else {
-                            self.styles.try_push(span).map_err(|e| e.error)?;
+                    } else {
+                        if span.start != span.end && span.style != config.style {
+                            match previous {
+                                Some(p) if p.end == span.start && p.style == span.style => {
+                                    p.end = span.end;
+                                }
+                                _ => self.styles.try_push(span)?,
+                            }
                         }
+                        self.phase = Phase::Styles(left - 1);
                     }
-                    self.style_read += 1;
                     self.at += 12;
                     funding.commit();
                 }
@@ -346,10 +332,9 @@ impl PacketJob {
                     let visible = until_nul(text);
                     if is_valid_text(visible) {
                         self.visible_end = self.at + visible.len();
-                        self.advance = true;
                         self.phase = Phase::Prefix;
                     } else {
-                        self.refuse(true);
+                        self.phase = Phase::Refused(true);
                     }
                 }
                 Phase::Prefix => {
@@ -370,17 +355,14 @@ impl PacketJob {
                     self.color = config.style.color;
                     // The prefix and the text, as most events are; tags and
                     // line breaks grow it further.
-                    self.writer.reserve(
-                        64 + (self.visible_end - self.text_at).min(limits.maximum_ass_bytes),
-                    )?;
+                    self.writer
+                        .reserve(64 + (self.visible_end - self.text_at).min(limits.max_ass_bytes))
+                        .inspect_err(|_| self.writer.pending.clear())?;
                     self.phase = Phase::Render;
                     funding.commit();
                 }
                 Phase::Render => {
-                    if !self
-                        .writer
-                        .drain(limits.maximum_ass_bytes, funding, caller)?
-                    {
+                    if !self.writer.drain(limits.max_ass_bytes, funding, caller)? {
                         return Ok(false);
                     }
                     let boundary = self.next_boundary();
@@ -405,331 +387,27 @@ impl PacketJob {
                     if !self.writer.freeze(funding, caller)? {
                         return Ok(false);
                     }
-                    self.phase = Phase::Ready;
+                    self.phase = Phase::Written;
                 }
             }
         }
     }
-    /// The first character from the current one at which a style or the
-    /// highlight starts or ends.
-    fn next_boundary(&self) -> usize {
-        let style = self
-            .styles
-            .as_slice()
-            .get(self.selected)
-            .map(|s| [s.start, s.end]);
-        let highlight = self.highlight.map(|(start, end)| [start, end]);
-        style
-            .into_iter()
-            .chain(highlight)
-            .flatten()
-            .map(usize::from)
-            .filter(|&at| at >= self.character)
-            .min()
-            .unwrap_or(usize::MAX)
-    }
-    /// Writes the characters before `boundary`, where no tag changes: one
-    /// unit for each emission stage and output byte of every character. A
-    /// line break is one step; the characters between line breaks are copied
-    /// as they are, up to [`RUN_BYTES`] bytes a step.
-    fn render_run(
-        &mut self,
-        boundary: usize,
-        limits: Limits,
-        funding: &mut Funding,
-        caller: &mut WorkBudget,
-    ) -> Result<bool> {
-        let bytes = self.input.payload.as_ref();
-        while self.character < boundary && self.text_at < self.visible_end {
-            let rest = &bytes[self.text_at..self.visible_end];
-            let (output, length, count) = if let Some(output) = line_break(rest[0]) {
-                (output, 1, 1)
-            } else {
-                let most = boundary - self.character;
-                let (mut length, mut count) = (0, 0);
-                for &b in rest {
-                    // Each character ends the step at its first byte; the
-                    // visible text is UTF-8, so none is split.
-                    if b & 0xc0 != 0x80 {
-                        if count == most || line_break(b).is_some() || length >= RUN_BYTES {
-                            break;
-                        }
-                        count += 1;
-                    }
-                    length += 1;
-                }
-                (&rest[..length], length, count)
-            };
-            if !funding.pay(7 * count + output.len(), caller)? {
-                return Ok(false);
-            }
-            self.writer.push(output, limits.maximum_ass_bytes)?;
-            funding.commit();
-            self.text_at += length;
-            self.character += count;
-        }
-        Ok(true)
-    }
-    fn at_start(&self) -> Option<Style> {
-        self.styles
-            .as_slice()
-            .get(self.selected)
-            .filter(|s| usize::from(s.start) == self.character)
-            .map(|s| s.style)
-    }
-    /// Writes the [`Stage`]s at a character where a style or the highlight
-    /// starts or ends, in this order, each tag in its own braces, then the
-    /// character:
-    ///
-    /// - `{\r}` where the selected style ends. The colour a highlight end
-    ///   restores returns to the default's.
-    /// - Where a style starts, a tag for each property that differs from the
-    ///   default style (the sample description's, or all zeros without one):
-    ///   `{\b1}` or `{\b0}`, then `{\i…}` and `{\u…}`, for each face flag that
-    ///   differs; `{\fs22}`; `{\fnName}` for every font table entry with the
-    ///   style's font ID, in table order (`{\fnC}{\fnD}` for two entries with
-    ///   one ID, `{\fn}` for an empty name, nothing for an ID the table lacks,
-    ///   the name's bytes up to a NUL, unescaped); `{\1c&H563412&}` for RGB
-    ///   12 34 56, BGR in uppercase hex without leading zeros (`&HA&`,
-    ///   `&H0&`); `{\1a&H87&}` for alpha 0x78, 255 − alpha in two uppercase
-    ///   digits (`&H00&`, `&H0F&`).
-    /// - Where the highlight starts, `{\2c&Hccbbaa&}` for a highlight colour
-    ///   AA BB CC (BGR in six lowercase digits, its alpha unused), or else
-    ///   `{\1c&H000000&}{\2c&HFFFFFF&}`. Where it ends, `{\2c&HFFFFFF&}` with
-    ///   the default colour, or else `{\1c&H332211&}{\2c&HFFFFFF&}` with the
-    ///   colour of the style in effect and the default colour, both as `\1c`
-    ///   writes them. An inverted range ends at its end offset and starts at
-    ///   its start offset; an empty one starts and ends at the same character.
-    /// - The character itself, unless it is the NUL that ends the visible
-    ///   text, where the rendering ends.
-    ///
-    /// A font name that is not UTF-8 or holds U+FFFE refuses the sample with
-    /// -1094995529, as such text does; the call still takes a read order.
-    /// U+FFFF is written. Each stage, and each font table entry it writes, is
-    /// funded on its own: one unit and one per byte it writes.
-    fn render_transition(
-        &mut self,
-        config: &Configuration,
-        limits: Limits,
-        funding: &mut Funding,
-        caller: &mut WorkBudget,
-    ) -> Result<bool> {
-        let default = config.style;
-        let mut tags = Fixed::<64>::new();
-        loop {
-            let starting = self.at_start();
-            let ends = self
-                .styles
-                .as_slice()
-                .get(self.selected)
-                .is_some_and(|span| usize::from(span.end) == self.character);
-            tags.clear();
-            // In the font stage, the name of the next entry with the starting
-            // style's font ID.
-            let mut name = None;
-            let mut width = 0;
-            match self.stage {
-                Stage::Reset => {
-                    if ends {
-                        tags.append(b"{\\r}")?;
-                    }
-                }
-                Stage::Face => {
-                    if let Some(style) = starting {
-                        for (flag, tag) in [(1, b'b'), (2, b'i'), (4, b'u')] {
-                            if (style.face ^ default.face) & flag != 0 {
-                                let on = b'0' + u8::from(style.face & flag != 0);
-                                tags.append(&[b'{', b'\\', tag, on, b'}'])?;
-                            }
-                        }
-                    }
-                }
-                Stage::Size => {
-                    if let Some(style) = starting.filter(|style| style.size != default.size) {
-                        tags.append(b"{\\fs")?;
-                        decimal(&mut tags, style.size)?;
-                        tags.append(b"}")?;
-                    }
-                }
-                Stage::Font => {
-                    let next = config.fonts.as_slice().get(self.font_at);
-                    if starting.is_some_and(|style| {
-                        style.font != default.font && next.is_some_and(|font| font.id == style.font)
-                    }) {
-                        name = Some(config.font_name(self.font_at)?);
-                    }
-                }
-                Stage::Colour => {
-                    if let Some(style) = starting {
-                        if style.color != default.color {
-                            hex_tag(&mut tags, b"{\\1c&H", style.color, 1, UPPER)?;
-                        }
-                        if style.alpha != default.alpha {
-                            let alpha = u32::from(255 - style.alpha);
-                            hex_tag(&mut tags, b"{\\1a&H", alpha, 2, UPPER)?;
-                        }
-                    }
-                }
-                Stage::Highlight => {
-                    if let Some((start, end)) = self.highlight {
-                        if usize::from(start) == self.character {
-                            match self.highlight_color {
-                                Some([r, g, b, _]) => {
-                                    let bgr = u32::from_le_bytes([r, g, b, 0]);
-                                    hex_tag(&mut tags, b"{\\2c&H", bgr, 6, LOWER)?;
-                                }
-                                None => tags.append(b"{\\1c&H000000&}{\\2c&HFFFFFF&}")?,
-                            }
-                        }
-                        if usize::from(end) == self.character {
-                            if self.highlight_color.is_none() {
-                                hex_tag(&mut tags, b"{\\1c&H", self.color, 1, UPPER)?;
-                            }
-                            hex_tag(&mut tags, b"{\\2c&H", default.color, 1, UPPER)?;
-                        }
-                    }
-                }
-                Stage::Text => {
-                    if self.text_at < self.visible_end {
-                        let output;
-                        (output, width) = written(self.input.payload.as_ref(), self.text_at);
-                        tags.append(output)?;
-                    }
-                }
-            }
-            let parts: [&[u8]; 4] = match name {
-                Some(name) => [tags.as_bytes(), b"{\\fn", name, b"}"],
-                None => [tags.as_bytes(), &[], &[], &[]],
-            };
-            let size = parts.iter().map(|part| part.len()).sum::<usize>();
-            if !funding.pay(1 + size, caller)? {
-                return Ok(false);
-            }
-            if name.is_some_and(|name| !is_valid_text(name)) {
-                funding.commit();
-                self.refuse(true);
-                return Ok(true);
-            }
-            self.writer.push_parts(&parts, limits.maximum_ass_bytes)?;
-            self.stage = match self.stage {
-                Stage::Reset => {
-                    if ends {
-                        self.color = default.color;
-                        self.selected += 1;
-                    }
-                    Stage::Face
-                }
-                Stage::Face => Stage::Size,
-                Stage::Size => {
-                    if let Some(style) = starting {
-                        self.font_at = config.first_font(style.font);
-                    }
-                    Stage::Font
-                }
-                Stage::Font if name.is_some() => {
-                    self.font_at += 1;
-                    Stage::Font
-                }
-                Stage::Font => Stage::Colour,
-                Stage::Colour => {
-                    if let Some(style) = starting {
-                        self.color = style.color;
-                    }
-                    Stage::Highlight
-                }
-                Stage::Highlight => Stage::Text,
-                Stage::Text => {
-                    if self.text_at == self.visible_end {
-                        self.phase = Phase::Freeze;
-                    } else {
-                        self.text_at += width;
-                        self.character += 1;
-                    }
-                    Stage::Reset
-                }
-            };
-            funding.commit();
-            if self.stage == Stage::Reset {
-                return Ok(true);
-            }
-        }
-    }
+    /// The output: the subtitle of the written event, a refusal, or nothing
+    /// for an empty sample.
     pub(super) fn take_output(mut self, options: Options) -> Result<Output> {
-        let subtitle = if self.returned > 0 && self.advance {
-            let ass = self
-                .writer
-                .frozen
-                .take()
-                .ok_or(Error::Invalid("native ASS missing owner"))?;
-            Some(Subtitle::at(ass, self.clock, options.packet_timebase)?)
-        } else {
-            None
+        let decoded = match self.writer.frozen.take() {
+            Some(ass) => Decoded::Ready(Subtitle::at(ass, self.clock, options.packet_timebase)?),
+            None if matches!(self.phase, Phase::Refused(_)) => Decoded::Refused,
+            None => Decoded::Nothing,
         };
         Ok(Output {
             input: self.input,
             clock: self.clock,
-            returned: self.returned,
-            subtitle,
+            decoded,
         })
     }
 }
-/// The most text bytes [`PacketJob::render_run`] copies in one funded step.
-const RUN_BYTES: usize = 4096;
-const UPPER: &[u8; 16] = b"0123456789ABCDEF";
-const LOWER: &[u8; 16] = b"0123456789abcdef";
-/// Appends `prefix`, `value` in hexadecimal with at least `width` digits, and
-/// `&}`.
-fn hex_tag(
-    tags: &mut Fixed<64>,
-    prefix: &[u8],
-    value: u32,
-    width: u32,
-    digits: &[u8; 16],
-) -> Result<()> {
-    tags.append(prefix)?;
-    let count = (u32::BITS - value.leading_zeros()).div_ceil(4).max(width);
-    for shift in (0..count).rev() {
-        tags.append(&[digits[(value >> (4 * shift) & 0xf) as usize]])?;
-    }
-    tags.append(b"&}")
-}
-/// Appends `value` in decimal.
-fn decimal(tags: &mut Fixed<64>, value: u8) -> Result<()> {
-    if value >= 100 {
-        tags.append(&[b'0' + value / 100])?;
-    }
-    if value >= 10 {
-        tags.append(&[b'0' + value / 10 % 10])?;
-    }
-    tags.append(&[b'0' + value % 10])
-}
 /// Whether text the reference writes is accepted: UTF-8 without U+FFFE.
 fn is_valid_text(bytes: &[u8]) -> bool {
-    bytes.is_ascii() || std::str::from_utf8(bytes).is_ok_and(|text| !text.contains('\u{fffe}'))
-}
-/// What a line break writes: `\N` for a line feed and nothing for a carriage
-/// return; `None` for any other byte.
-fn line_break(b: u8) -> Option<&'static [u8]> {
-    match b {
-        b'\n' => Some(b"\\N"),
-        b'\r' => Some(b""),
-        _ => None,
-    }
-}
-/// The output of the character at `at` and its width in bytes.
-fn written(bytes: &[u8], at: usize) -> (&[u8], usize) {
-    let width = utf8_width(bytes[at]);
-    (
-        line_break(bytes[at]).unwrap_or(&bytes[at..at + width]),
-        width,
-    )
-}
-fn utf8_width(b: u8) -> usize {
-    match b {
-        0..=0x7f => 1,
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => 1,
-    }
+    bytes.is_ascii() || crate::text::is_ass_utf8(bytes)
 }

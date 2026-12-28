@@ -1,7 +1,8 @@
 //! Pinned static mpg123 for the free-format transport comparison.
 use crate::fetch::Network;
-use crate::json::Value;
-use crate::prepare::{PinnedRelease, output, run, unpack_release, verify_release_tree};
+use crate::json::{self, Value};
+use crate::prepare::{PinnedRelease, unpack_release, verify_release_tree};
+use crate::process::{output, run};
 use std::path::Path;
 use std::process::Command;
 
@@ -27,11 +28,8 @@ fn configure(prefix: &Path) -> Vec<String> {
 
 pub fn verify(record: &Value) -> Result<(), String> {
     let args = configure(Path::new(""));
-    let actual = record
-        .get("configure_argv")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
-    if record.get("archive_sha256").and_then(Value::as_str) == Some(RELEASE.sha256)
+    let actual = json::items(record, "configure_argv");
+    if json::string_field(record, "archive_sha256") == Some(RELEASE.sha256)
         && actual.len() == args.len()
         && actual
             .iter()
@@ -83,7 +81,7 @@ pub fn prepare(root: &Path, args: &[String]) -> Result<(), String> {
                 Value::object([("install/lib/libmpg123.a", Value::str(hash))]),
             ),
         ]);
-        crate::corpus::write_json(&cache.join("build.json"), &identity)?;
+        json::write(&cache.join("build.json"), &identity)?;
         Ok("Prepared static mpg123".into())
     })?;
     println!("{result}");

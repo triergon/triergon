@@ -53,18 +53,8 @@ pub const USAGE: &str = "usage: cargo xtask shape prepare [--jobs N]
 
 pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
     match args {
-        [help] if help == "--help" || help == "-h" => {
-            println!("{USAGE}");
-            Ok(())
-        }
         [command, rest @ ..] if command == "prepare" => {
-            let jobs = match rest {
-                [] => 4,
-                [flag, value] if flag == "--jobs" => {
-                    value.parse().map_err(|_| "jobs must be 1..8")?
-                }
-                _ => return Err(USAGE.into()),
-            };
+            let jobs = crate::prepare::jobs_option(rest, USAGE)?;
             let built = crate::references::build("harfbuzz")?.prepare(root, || {
                 reference::prepare(root, jobs, &fetch::Network).map(|p| p.display().to_string())
             })?;

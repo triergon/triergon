@@ -1,10 +1,12 @@
 # triergon-codec-dca
 
 DTS Coherent Acoustics core decoder (ETSI TS 102 114), including the XCh and X96
-extensions carried inside the core frame, on [triergon-codec](../codec/README.md) alone.
-It decodes one core frame at a time to planar `f32` in FFmpeg's native channel order.
-It does not decode DTS-HD extension substreams (XBR, XLL, LBR, or XXCh/X96 in an
-extension substream); the caller strips those.
+extensions carried inside the core frame, on [triergon-codec](../codec/README.md) and
+[triergon-bitstream](../bitstream/README.md).
+It decodes one core frame at a time to planar `f32`.
+The caller separates DTS-HD extension substreams (XBR, XLL, LBR, or XXCh/X96 in an
+extension substream) from the core. A standalone extension substream returns
+`DecodeError::Unsupported("DTS-HD extension substream")`.
 
 ## Usage
 
@@ -24,7 +26,11 @@ fn decode_frames<'a>(frames: impl IntoIterator<Item = &'a [u8]>) -> Result<(), D
 ```
 
 `examples/decode_dts.rs IN.dts [OUT.f32]` splits a stream by sync and FSIZE, skips
-extension substreams and writes interleaved f32le.
+extension substreams and writes interleaved f32le. `--reference-prototype` selects
+the reference policy for PCM comparisons.
+
+The `AudioDecoder` report marks signalled but unchecked CRCs and core extensions
+that are missing or skipped.
 
 ## Supported
 
@@ -40,43 +46,51 @@ extension substreams and writes interleaved f32le.
 
 ## Behaviour and limits
 
+- `decode` replaces `out` and reports `SampleFormat::Float` for decoded
+  samples. A refusal leaves `samples_per_channel == 0`.
+
 - Output layout: AMODE 0 → FC; 1–4 → FL FR; 5 → 3.0; 6 → 3.0(back); 7 → 4.0; 8 →
   quad(side); 9 → 5.0(side). The LFF field adds LFE; XCh adds BC. Planes follow the
   triergon-codec [channel order](../codec/README.md#channel-order), e.g. 5.1(side) is FL
-  FR FC LFE SL SR and 6.1 is FL FR FC LFE BC SL SR. `layout_name(&layout)` gives FFmpeg's
-  layout name.
+  FR FC LFE SL SR and 6.1 is FL FR FC LFE BC SL SR.
 - 14-bit packings are normalized to 16-bit big endian; FSIZE counts bytes of the 16-bit
   equivalent stream, as in FFmpeg.
-- Errors are typed: `Unsupported(&str)`, `InvalidData(&str)`, `ResourceLimit(&str)`,
-  `Budget(StorageError)`.
+- Errors are `triergon_codec::DecodeError`: `Unsupported(&str)` names the feature,
+  `Invalid(&str)` the failed check, and `Budget(triergon_core::Error)` is a refused charge.
   Refused: AMODE 10–15, deficit samples (SHORT ≠ 31), XXCh inside the core frame, XCh with
-  more than one channel. A DSYNC mismatch is `InvalidData`.
-- A failed frame is dropped without touching any history, so the next frame continues
-  as if it were absent.
+  more than one channel. A DSYNC mismatch is `Invalid`.
+- A failed frame leaves signal history intact, even if its header changes the
+  stream configuration. The next frame uses the last accepted frame’s history.
 - X96 with REVNO 0 or above 8 is ignored and the core is decoded at the core rate.
 - Not applied, as in FFmpeg: dynamic range (RANGE), dialog normalization. TIMES, AUX and
-  OCRC are skipped; PSC is read and ignored.
-- Buffers are sized to the stream; there is no steady-state allocation. Subband sample
-  rows, the X96 rows and 64-band filter bank, synthesis scratch, the normalization buffer
-  of 14-bit and little-endian packings and the output frame are charged to the decoder's
-  budget before they grow (`Limits::live_storage_bytes`, 2 MiB by default; the largest
-  frame the syntax allows, 128 blocks with X96 and eight 8192-sample planes, needs about
-  0.7 MiB). `Decoder::with_limits` sets the limit and `Decoder::new_in` charges a caller's
-  `Budget`; a refused charge is `DecodeError::Budget` and drops the frame like any other
-  error.
+  OCRC are skipped; PSC is read and ignored. Signalled header and side-information CRCs
+  are not checked, as ETSI TS 102 114 §5.3 specifies, and are reported as unchecked.
+- Buffers are sized to the stream and charged to the decoder's budget before they grow;
+  there is no steady-state allocation. `Decoder::with_limits` sets the limit
+  (`Limits::live_storage_bytes`, 2 MiB by default; the largest frame the syntax allows
+  needs about 0.7 MiB) and `Decoder::new_in` charges a caller's `Budget`. A refused charge
+  is `DecodeError::Budget` and drops the frame like any other error.
 
-### Behaviour taken from FFmpeg rather than the text
+The default uses the Annex D.8 prototype for 32-band perfect reconstruction (FILTS = 1)
+and the Table 6-11 interpolation filter for X96 LFE. It carries the predictor history
+across frame-size growth and retains decimated LFE samples across frames.
+Zero-bit X96 bands receive deterministic uniform noise scaled by their transmitted scale
+factor (Table 6-10), from a fixed-seed generator of this crate's choice: the sequence
+repeats after `reset` and differs from other decoders'.
+
+Use `Decoder::new().with_policy(compat::ffmpeg::Policy::Reference)` for reference PCM.
+The policy selects the reference decoder's effective prototype (a difference of up to
+5.9e-6), a two-tap X96 LFE interpolator (0.75/0.25), a predictor history reset on
+frame-size growth, and periodic LFE history refill after short frames.
+It leaves zero-bit X96 bands silent: the reference fills them with noise whose generator
+is not reproduced.
+
+### Decoder conventions
 
 - Synthesis gain: 0.25·2^7.5 for the 32-band bank and 0.25·2^8.5 for the 64-band bank,
   with PCM/2^23 as full scale (C.3.6 leaves the scale open).
-- Perfect-reconstruction bank (FILTS = 1) uses the prototype FFmpeg effectively applies,
-  which differs from Annex D.8 by up to 5.9e-6.
-- X96 doubles the LFE with a two-tap interpolator (0.75/0.25), not the Table 6-11 filter.
 - Dequantized subband samples, ADPCM output, VQ samples, joint copies, decimated LFE and
   X96 residuals saturate to 24 bits.
-- In 8-block frames the LFE history is refilled by repeating the frame's samples.
-- ADPCM and LFE history is dropped when a frame needs more subband samples than any frame
-  since the last reset.
 
 ## Tables
 
@@ -87,24 +101,32 @@ V1.3.1).
 
 The Annex D.10 VQ codebooks (D.10.1 ADPCM, 4096×4; D.10.2 high-frequency VQ, 1024×32) are
 normative but not printed in any edition. They, and the perfect-reconstruction prototype
-in `src/pr_table.rs`, are recovered black-box from the reference decoder's output on
-synthetic probe streams; no decoder source was read. Running
+in `src/compat/ffmpeg/pr_table.rs`, are recovered black-box from the reference decoder's
+output on synthetic probe streams. Running
 `harness/codecs/dca/regenerate_tables.sh SPEC_V161_TXT` with FFmpeg 9.0.2 on `PATH`
-rebuilds `src/vq.rs` and `src/pr_table.rs` and checks that they are byte-identical to the
-committed files.
+rebuilds `src/vq.rs` and `src/compat/ffmpeg/pr_table.rs` and checks that they are
+byte-identical to the committed files.
 
-## Known gaps
+## Conformance
 
-- X96 bands with ABITS96 = 0 decode as silence; FFmpeg fills them with noise from an
-  unidentified generator.
+`harness/codecs/pcm-policies.json` compares default and compatibility PCM for
+the synthesis window, X96 LFE interpolation and retained predictor and LFE history.
+Build the `write_stream` example with `fixture-writer` and pass its executable to
+[`prepare_policy.py`](../../harness/codecs/dca/prepare_policy.py) to generate and
+verify the authored vectors. The codec harness prepares the two source-derived
+X96 vectors with `cargo xtask codecs derive`.
+
+The decoder is written from ETSI TS 102 114 V1.6.1 (Table D65 from V1.3.1). Under the
+compatibility policy it is compared with FFmpeg's in
+[harness/codecs](../../harness/codecs/STATUS.md); the test fingerprints in
+`tests/data/synthetic.fp` are regenerated by `harness/codecs/dca/make_fingerprints.sh`,
+and [harness/codecs/dca/STATUS.md](../../harness/codecs/dca/STATUS.md) records how the
+tables were derived. Results are in [docs/status.md](../../docs/status.md). Where the
+output differs from FFmpeg's:
+
+- Zero-bit X96 bands, under both policies.
 - X96 residuals at scale index 61/62 with extreme overload differ from FFmpeg.
 - Termination frames (FTYPE = 0) decode here; FFmpeg's parser merges them with the next
   frame.
-- Not compared with FFmpeg: X96 and XCh in one frame, sum/difference with X96.
 
-## Standards
-
-ETSI TS 102 114 V1.6.1 (Table D65 from V1.3.1). The test fingerprints in
-`tests/data/synthetic.fp` are regenerated by `harness/codecs/dca/make_fingerprints.sh`.
-Derivation notes: [harness/codecs/dca/STATUS.md](../../harness/codecs/dca/STATUS.md);
-results in [docs/status.md](../../docs/status.md).
+Not compared with FFmpeg: X96 and XCh in one frame, sum/difference with X96.

@@ -1,58 +1,49 @@
-//! The second stage: an event's text shaped as libass's complex shaper does
-//! (`ass_shaper_find_runs`, `ass_shaper_shape`): each character's script and
-//! face, runs of one face, script and style, bidi levels per paragraph, and
-//! OpenType shaping of each run at the drawn size, which gives each
-//! character a cluster of glyphs. The bidi levels give the visual order of
-//! each line once lines are known (`ass_shaper_reorder`).
+//! Bidi levels and OpenType shaping at the drawn size.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ops::Range;
 
-use triergon_core::{
-    Budget, BudgetVec, Error, Reservation, Result, WorkBudget, round_ties_even_i32,
-};
+use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 use triergon_font::GlyphId;
-use triergon_raster::{Vector, pixels_26_6};
+use triergon_font::compat::libass;
+use triergon_raster::{Vector, pixels_26_6, round_ties_even_i32};
 use triergon_shape::bidi::{BaseDirection, BidiClass, Level, Resolver, reorder_line};
-use triergon_shape::{
-    Buffer, Direction, Face, FaceRotations, Feature, GlyphRotations, Language, Plan,
-    Script as WritingScript, SizedMetrics, Tag,
-};
+use triergon_shape::compat::libass::{FaceRotations, GlyphRotations, SizedMetrics};
+use triergon_shape::{Buffer, Direction, Face, Language, Plan};
 
 use super::fonts::Library;
+use super::items::{Itemised, find_runs, language_code};
+use super::plans::{Features, PlanKey, Plans};
 use super::text::{Char, Text};
+use super::vertical::VerticalFonts;
 use super::wrap::Line;
-use crate::{Info, charge};
+use crate::{Encoding, Info, charge};
 
-/// How an event's text is shaped and reordered.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shaping<'a> {
-    /// The paragraph direction: left to right, or found from the text for
-    /// `\fe-1` (`ass_resolve_base_direction`).
-    pub(super) base: BaseDirection,
-    /// The text is shaped and reordered as a whole rather than run by run:
-    /// implicitly for `\fe-1`.
+    /// The text is shaped and reordered as a whole, each paragraph in the
+    /// direction found from its text, rather than run by run from left to
+    /// right: for `\fe-1`.
     pub(super) whole_text: bool,
-    /// The `Kerning` header.
     pub(super) kerning: bool,
-    /// The `Language` header.
     pub(super) language: Option<&'a [u8]>,
 }
 
 impl<'a> Shaping<'a> {
-    /// The settings for an event of `info` whose last `\fe` is `encoding`.
-    pub(super) fn new(encoding: i32, info: &'a Info) -> Self {
-        let (base, whole_text) = if encoding == -1 {
-            (BaseDirection::Auto, true)
-        } else {
-            (BaseDirection::LeftToRight, false)
-        };
+    pub(super) fn new(encoding: Encoding, info: &'a Info) -> Self {
         Self {
-            base,
-            whole_text,
+            whole_text: encoding.charset().is_none(),
             kerning: info.kerning,
             language: info.language(),
+        }
+    }
+
+    fn base(&self) -> BaseDirection {
+        if self.whole_text {
+            BaseDirection::Auto
+        } else {
+            BaseDirection::LeftToRight
         }
     }
 }
@@ -66,8 +57,7 @@ pub(super) struct ShapedGlyph {
     pub(super) advance: Vector,
 }
 
-/// What shaping gave one character: its glyphs, in the order shaping gave
-/// them.
+/// One character's glyphs in shaping order.
 #[derive(Clone, Debug)]
 pub(super) struct Cluster {
     /// Its glyphs in [`Shaped::glyphs`]: always one at least, its own glyph
@@ -75,21 +65,16 @@ pub(super) struct Cluster {
     pub(super) glyphs: Range<usize>,
     /// The sum of the glyphs' advances.
     pub(super) advance: Vector,
-    /// The face of the character's font its glyphs come from.
     pub(super) face: u16,
-    /// Shaping gave the character a glyph; a drawing always has one. A
-    /// character a ligature took or HarfBuzz hid is not shown (libass's
-    /// `skip`).
+    /// Drawings are visible. Characters absorbed by a ligature or hidden
+    /// by shaping are excluded.
     pub(super) visible: bool,
 }
 
-/// An event shaped: what the next stage lays out. Shaped again for each
-/// event, into the same storage.
+/// An event's shaped text. The renderer reuses its storage.
 #[derive(Debug)]
 pub(super) struct Shaped {
-    /// Each character's cluster, in text order.
     pub(super) clusters: BudgetVec<Cluster>,
-    /// The glyphs of every cluster, cluster by cluster.
     pub(super) glyphs: BudgetVec<ShapedGlyph>,
     pub(super) bidi: Bidi,
 }
@@ -107,14 +92,11 @@ impl Shaped {
         }
     }
 
-    /// The glyphs of `cluster`.
     pub(super) fn glyphs(&self, cluster: &Cluster) -> &[ShapedGlyph] {
         &self.glyphs[cluster.glyphs.clone()]
     }
 }
 
-/// The bidi state of a shaped event: every character's class and level,
-/// and the direction of each paragraph.
 #[derive(Debug)]
 pub(super) struct Bidi {
     classes: BudgetVec<BidiClass>,
@@ -122,207 +104,37 @@ pub(super) struct Bidi {
     directions: BudgetVec<Direction>,
 }
 
-/// What one shaping plan is built for: a face, a direction, a script, a
-/// language code and libass's three feature switches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct PlanKey {
-    face: u32,
-    direction: Direction,
-    script: WritingScript,
-    language: [u8; 4],
-    features: [bool; 3],
-}
-
-/// The characters of context a shaping call reads on either side of its item
-/// (HarfBuzz's `HB_BUFFER_CONTEXT_LENGTH`, as `triergon-shape` keeps it).
+/// The characters of context a shaping call reads on either side of its item:
+/// the five HarfBuzz reads, as `triergon-shape` keeps them.
 const CONTEXT: usize = 5;
 /// Work units charged per shaping call beyond its characters: sizing the
 /// face and finding the plan.
 const RUN_UNITS: usize = 16;
 
-/// Plans kept at most; more are built again when needed.
-const MAX_PLANS: usize = 256;
-/// Bytes charged per plan beyond its own storage.
-const PLAN_ENTRY_BYTES: usize = 256;
-/// The shaper's state: a buffer, a bidi resolver, the plans built so far,
-/// and storage for the event being shaped.
 #[derive(Debug)]
 pub(super) struct Shaper {
     budget: Budget,
     /// libass's glyph metrics cache for `@` fonts, which it never cuts:
     /// whether each glyph's metrics are rotated, for the renderer's life.
     rotations: RefCell<GlyphRotations<RotationKey>>,
-    /// The `@` font descriptions the cache has decisions for.
     vertical_fonts: VerticalFonts,
     buffer: Buffer,
     resolver: Resolver,
-    plans: HashMap<PlanKey, Plan>,
-    /// The plans' storage.
-    charge: Reservation,
-    /// The event's text as HarfBuzz reads it.
+    plans: Plans,
     text: BudgetVec<char>,
-    /// What finding runs gave each character.
     items: BudgetVec<Itemised>,
     /// The glyphs shaping gave each character of the item being shaped,
     /// then where its cluster's next one goes.
     counts: BudgetVec<usize>,
 }
 
-/// What libass keys its glyph metrics cache by, besides the glyph: the font
-/// (the number of its description among [`VerticalFonts`]), the face and the
-/// size.
+/// The font description, face and size of a cached glyph rotation.
 type RotationKey = (u32, u32, u64);
-
-/// The descriptions of the `@` fonts asked for (family, weight and slant),
-/// numbered, as libass keys its glyph metrics cache by font: sorted by
-/// description and found by binary search, in storage charged to the budget
-/// before it grows.
-#[derive(Debug)]
-struct VerticalFonts {
-    /// By family name, weight and slant.
-    fonts: BudgetVec<VerticalFont>,
-    /// The family names, one after another.
-    names: BudgetVec<u8>,
-}
-
-/// An `@` font description: where its family name is in
-/// [`VerticalFonts::names`], its weight and slant, and its number.
-#[derive(Clone, Copy, Debug)]
-struct VerticalFont {
-    name: (usize, usize),
-    weight: u32,
-    slant: u32,
-    id: u32,
-}
-
-impl VerticalFonts {
-    fn new(budget: &Budget) -> Self {
-        Self {
-            fonts: BudgetVec::new(budget),
-            names: BudgetVec::new(budget),
-        }
-    }
-
-    /// The number of the description of `family`, `weight` and `slant`.
-    fn id(&mut self, family: &[u8], weight: u32, slant: u32) -> Result<u32> {
-        let names = self.names.as_slice();
-        let found = self.fonts.as_slice().binary_search_by(|f| {
-            let (start, len) = f.name;
-            (&names[start..start + len], f.weight, f.slant).cmp(&(family, weight, slant))
-        });
-        let at = match found {
-            Ok(i) => return Ok(self.fonts.as_slice()[i].id),
-            Err(at) => at,
-        };
-        let id = u32::try_from(self.fonts.len()).map_err(|_| Error::Overflow)?;
-        let name = (self.names.len(), family.len());
-        // The descriptions accumulate for the renderer's life.
-        self.names.try_reserve(family.len())?;
-        self.names.try_extend_from_slice(family)?;
-        let font = VerticalFont {
-            name,
-            weight,
-            slant,
-            id,
-        };
-        self.fonts.try_push(font).map_err(|e| e.error)?;
-        self.fonts.as_mut_slice()[at..].rotate_right(1);
-        Ok(id)
-    }
-}
-
-/// What finding runs gives a character (`ass_shaper_find_runs`).
-#[derive(Clone, Copy, Debug)]
-struct Itemised {
-    script: WritingScript,
-    /// Its glyph in its face, as the character map gives it.
-    glyph: GlyphId,
-    /// The face of its font it is shaped with.
-    face: u16,
-    /// The run of one face, script and style it is shaped in.
-    run: u32,
-}
 
 /// Whether a code point affects the shaping of its neighbours across runs:
 /// ZWNJ and ZWJ.
 const fn is_shaping_control(symbol: u32) -> bool {
     matches!(symbol, 0x200c | 0x200d)
-}
-
-/// Code points HarfBuzz replaces by an empty glyph whatever the font maps them
-/// to (libass's `is_harfbuzz_ignorable`).
-const fn is_ignorable(symbol: u32) -> bool {
-    match symbol >> 8 {
-        0x00 => symbol == 0x00ad,
-        0x03 => symbol == 0x034f,
-        0x06 => symbol == 0x061c,
-        0x17 => matches!(symbol, 0x17b4..=0x17b5),
-        0x18 => matches!(symbol, 0x180b..=0x180e),
-        0x20 => matches!(symbol, 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f),
-        0xfe => matches!(symbol, 0xfe00..=0xfe0f | 0xfeff),
-        0xff => matches!(symbol, 0xfff0..=0xfff8),
-        0x1d1 => matches!(symbol, 0x1d173..=0x1d17a),
-        _ => matches!(symbol, 0xe0000..=0xe0fff),
-    }
-}
-
-/// The language libass shapes a script in when the script names none
-/// (`script_to_language`); `c` for the rest, the C locale's default.
-fn script_language(script: WritingScript) -> &'static str {
-    match &script.to_bytes() {
-        b"Arab" => "ar",
-        b"Armn" => "hy",
-        b"Beng" => "bn",
-        b"Cans" => "iu",
-        b"Cher" => "chr",
-        b"Copt" => "cop",
-        b"Cyrl" => "ru",
-        b"Deva" => "hi",
-        b"Geor" => "ka",
-        b"Grek" => "el",
-        b"Gujr" => "gu",
-        b"Guru" => "pa",
-        b"Hang" => "ko",
-        b"Hebr" => "he",
-        b"Hira" | b"Kana" => "ja",
-        b"Knda" => "kn",
-        b"Laoo" => "lo",
-        b"Latn" => "en",
-        b"Mlym" => "ml",
-        b"Mong" => "mn",
-        b"Orya" => "or",
-        b"Syrc" => "syr",
-        b"Taml" => "ta",
-        b"Telu" => "te",
-        b"Thai" => "th",
-        b"Tibt" => "bo",
-        b"Ethi" => "am",
-        b"Khmr" => "km",
-        b"Mymr" => "my",
-        b"Sinh" => "si",
-        b"Thaa" => "dv",
-        b"Buhd" => "bku",
-        b"Hano" => "hnn",
-        b"Tglg" => "tl",
-        b"Tagb" => "tbw",
-        b"Ugar" => "uga",
-        b"Bugi" => "bug",
-        b"Xpeo" => "peo",
-        b"Sylo" => "syl",
-        b"Nkoo" => "nko",
-        _ => "c",
-    }
-}
-
-/// The language a run is shaped in, zero padded: the `Language` header,
-/// else the script's own.
-fn language_code(header: Option<&[u8]>, script: WritingScript) -> [u8; 4] {
-    let code = header.unwrap_or_else(|| script_language(script).as_bytes());
-    let mut padded = [0; 4];
-    for (to, from) in padded.iter_mut().zip(code) {
-        *to = *from;
-    }
-    padded
 }
 
 /// A code point as a `char`, U+FFFD for what is not a scalar value, as
@@ -339,8 +151,7 @@ impl Shaper {
             vertical_fonts: VerticalFonts::new(budget),
             buffer: Buffer::new(budget),
             resolver: Resolver::new(budget),
-            plans: HashMap::new(),
-            charge: Reservation::empty(budget),
+            plans: Plans::new(budget),
             text: BudgetVec::new(budget),
             items: BudgetVec::new(budget),
             counts: BudgetVec::new(budget),
@@ -357,11 +168,11 @@ impl Shaper {
         work: &mut WorkBudget,
         out: &mut Shaped,
     ) -> Result<()> {
-        self.find_runs(text, library, shaping.whole_text, work)?;
+        find_runs(text, library, shaping.whole_text, work, &mut self.items)?;
         self.text.clear();
         self.text.try_reserve_exact(text.chars().len())?;
         for c in text.chars() {
-            self.text.try_push(scalar(c.symbol)).map_err(|e| e.error)?;
+            self.text.try_push(scalar(c.symbol))?;
         }
         self.resolve_levels(text, shaping, &mut out.bidi)?;
         out.clusters.clear();
@@ -372,16 +183,14 @@ impl Shaper {
         while i < chars.len() {
             if chars[i].drawing.is_some() {
                 // A drawing is drawn as itself: one glyph, sized by its outline.
-                out.glyphs
-                    .try_push(ShapedGlyph::default())
-                    .map_err(|e| e.error)?;
+                out.glyphs.try_push(ShapedGlyph::default())?;
                 let cluster = Cluster {
                     glyphs: out.glyphs.len() - 1..out.glyphs.len(),
                     advance: Vector::default(),
                     face: self.items[i].face,
                     visible: true,
                 };
-                out.clusters.try_push(cluster).map_err(|e| e.error)?;
+                out.clusters.try_push(cluster)?;
                 i += 1;
                 continue;
             }
@@ -401,60 +210,6 @@ impl Shaper {
         super::fit(&mut self.counts)
     }
 
-    /// `ass_shaper_find_runs`: scripts, faces and shape runs.
-    fn find_runs(
-        &mut self,
-        text: &Text,
-        library: &mut Library,
-        whole_text: bool,
-        work: &mut WorkBudget,
-    ) -> Result<()> {
-        let chars = text.chars();
-        let items = &mut self.items;
-        items.clear();
-        items.try_reserve_exact(chars.len())?;
-        for c in chars {
-            // HarfBuzz gives no script to what is not a scalar value.
-            let script = char::from_u32(c.symbol).map_or(WritingScript::UNKNOWN, WritingScript::of);
-            items
-                .try_push(Itemised {
-                    script,
-                    glyph: GlyphId(0),
-                    face: 0,
-                    run: 0,
-                })
-                .map_err(|e| e.error)?;
-        }
-        inherit_scripts(items);
-        let items = items.as_mut_slice();
-        let mut run = 0;
-        for (i, c) in chars.iter().enumerate() {
-            let ignorable = is_ignorable(c.symbol);
-            if c.drawing.is_none() && !ignorable {
-                let (face, glyph) = library.glyph(c.font, c.symbol, work)?;
-                // A font holds at most `MAX_FACES` faces.
-                items[i].face = face as u16;
-                items[i].glyph = glyph;
-            }
-            if i > 0 {
-                let (previous, last) = (&chars[i - 1], items[i - 1]);
-                if previous.font != c.font
-                    || (!ignorable && last.face != items[i].face)
-                    || last.script != items[i].script
-                    || c.starts_run
-                    || (!whole_text && text.style(c).spacing != 0.0)
-                    || text.style(previous).decorations != text.style(c).decorations
-                {
-                    run += 1;
-                } else if ignorable {
-                    items[i].face = last.face;
-                }
-            }
-            items[i].run = run;
-        }
-        Ok(())
-    }
-
     /// The bidi classes, and the levels resolved one paragraph at a time;
     /// without whole-text layout, each style run and each letter-spaced
     /// character is a paragraph.
@@ -471,12 +226,8 @@ impl Shaper {
         bidi.classes.try_reserve_exact(len)?;
         bidi.levels.try_reserve_exact(len)?;
         for &c in self.text.as_slice() {
-            bidi.classes
-                .try_push(BidiClass::of(c))
-                .map_err(|e| e.error)?;
-            bidi.levels
-                .try_push(Level::default())
-                .map_err(|e| e.error)?;
+            bidi.classes.try_push(BidiClass::of(c))?;
+            bidi.levels.try_push(Level::default())?;
         }
         let chars = text.chars();
         let mut start = 0;
@@ -489,11 +240,11 @@ impl Shaper {
                 let direction = self.resolver.resolve(
                     &bidi.classes[start..=i],
                     None,
-                    shaping.base,
+                    shaping.base(),
                     &mut bidi.levels.as_mut_slice()[start..=i],
                 )?;
                 if shaping.whole_text {
-                    bidi.directions.try_push(direction).map_err(|e| e.error)?;
+                    bidi.directions.try_push(direction)?;
                 }
                 start = i + 1;
             }
@@ -502,7 +253,7 @@ impl Shaper {
     }
 
     /// The item starting at character `start`: the characters after it of
-    /// its shape run and bidi level, up to a drawing (`shape_harfbuzz`).
+    /// its shape run and bidi level, up to a drawing.
     fn item(&self, chars: &[Char], levels: &[Level], start: usize) -> Range<usize> {
         let (run, level) = (self.items[start].run, levels[start]);
         let mut end = start + 1;
@@ -532,13 +283,12 @@ impl Shaper {
         let face_font = &font.faces()[usize::from(itemised.face)];
         let script = itemised.script;
         let language = language_code(shaping.language, script);
-        // Ligatures only without letter spacing, vertical forms for `@`
-        // fonts.
-        let features = [
-            font.vertical(),
-            shaping.kerning,
-            text.style(first).spacing == 0.0,
-        ];
+        let desc = font.description();
+        let features = Features {
+            vertical: desc.vertical,
+            kerning: shaping.kerning,
+            ligatures: text.style(first).spacing == 0.0,
+        };
         let context = if shaping.whole_text {
             0..len
         } else {
@@ -562,18 +312,22 @@ impl Shaper {
         charge(work, read.saturating_add(RUN_UNITS))?;
         // The run's glyphs share the size their outlines load at, and the
         // face reads them through the charmap it has selected.
-        let sized = face_font
-            .font
-            .at_size(pixels_26_6(text.style(first).size))?;
-        let mut metrics = SizedMetrics::with_charmap(sized, face_font.charmap(), work)?;
-        let rotations;
-        if font.vertical() {
+        let sized = libass::at_size(&face_font.font, pixels_26_6(text.style(first).size))?;
+        let rotations = if desc.vertical {
             let id = self
                 .vertical_fonts
-                .id(font.family(), font.weight(), font.slant())?;
+                .id(desc.family, desc.weight, desc.slant, work)?;
             let size = text.style(first).size.to_bits();
-            rotations = FaceRotations::new(&self.rotations, (id, face_font.uid, size));
-            metrics = metrics.rotating(&rotations);
+            Some(FaceRotations::new(
+                &self.rotations,
+                (id, face_font.uid, size),
+            ))
+        } else {
+            None
+        };
+        let mut metrics = SizedMetrics::with_charmap(sized, face_font.charmap(), work)?;
+        if let Some(rotations) = &rotations {
+            metrics = metrics.rotating(rotations);
         }
         let shaper_face = Face::new(&face_font.font);
         let key = PlanKey {
@@ -583,27 +337,21 @@ impl Shaper {
             language,
             features,
         };
-        if !self.plans.contains_key(&key) {
-            if self.plans.len() >= MAX_PLANS {
-                self.plans.clear();
-            }
-            self.charge
-                .resize_to((self.plans.len() + 1).saturating_mul(PLAN_ENTRY_BYTES))?;
-            let plan = Plan::new(
+        let plan = self.plans.get_or_build(key, || {
+            Plan::new(
                 &shaper_face,
                 direction,
                 script,
                 &Language::new(language),
-                &plan_features(features),
+                &features.plan(),
                 &self.budget,
-            )?;
-            self.plans.insert(key, plan);
-        }
+            )
+        })?;
         let base = context.start;
         triergon_shape::shape(
             &shaper_face,
             &metrics,
-            &self.plans[&key],
+            plan,
             &self.text[context],
             item.start - base..item.end - base,
             &mut self.buffer,
@@ -651,14 +399,12 @@ impl Shaper {
                 id: itemised.glyph,
                 ..ShapedGlyph::default()
             };
-            out.clusters
-                .try_push(Cluster {
-                    glyphs: at..at + len,
-                    advance: Vector::default(),
-                    face: itemised.face,
-                    visible: *count > 0,
-                })
-                .map_err(|e| e.error)?;
+            out.clusters.try_push(Cluster {
+                glyphs: at..at + len,
+                advance: Vector::default(),
+                face: itemised.face,
+                visible: *count > 0,
+            })?;
             *count = at;
             at += len;
         }
@@ -688,60 +434,12 @@ impl Shaper {
     }
 }
 
-/// libass's features: `vert` and `vkna` for `@` fonts, `kern` by the
-/// header, `liga` and `clig` without letter spacing.
-fn plan_features([vertical, kerning, ligatures]: [bool; 3]) -> [Feature; 5] {
-    let feature = |tag: &[u8; 4], on: bool| Feature {
-        tag: Tag::new(tag),
-        value: u32::from(on),
-    };
-    [
-        feature(b"vert", vertical),
-        feature(b"vkna", vertical),
-        feature(b"kern", kerning),
-        feature(b"liga", ligatures),
-        feature(b"clig", ligatures),
-    ]
-}
-
-/// `ass_shaper_determine_script`: Common and Inherited scripts take the
-/// script before them, or after them at the start.
-fn inherit_scripts(items: &mut [Itemised]) {
-    let inherits = |s: WritingScript| s == WritingScript::COMMON || s == WritingScript::INHERITED;
-    let mut last = WritingScript::UNKNOWN;
-    let mut backwards = false;
-    for item in items.iter_mut() {
-        if inherits(item.script) {
-            if last == WritingScript::UNKNOWN {
-                backwards = true;
-            } else {
-                item.script = last;
-            }
-        } else {
-            last = item.script;
-        }
-    }
-    if !backwards {
-        return;
-    }
-    let mut last = WritingScript::UNKNOWN;
-    for item in items.iter_mut().rev() {
-        if inherits(item.script) {
-            if last != WritingScript::UNKNOWN {
-                item.script = last;
-            }
-        } else {
-            last = item.script;
-        }
-    }
-}
-
 impl Bidi {
-    /// `ass_shaper_reorder`: the character shown at each position into
-    /// `order`, each line reordered on its own and, without whole-text
-    /// layout, each run and letter-spaced character within it; `starts_run`
-    /// tells where runs start once lines are trimmed. The levels are
-    /// reordered in `levels`, a copy.
+    /// The character shown at each position into `order`, each line
+    /// reordered on its own and, without whole-text layout, each run and
+    /// letter-spaced character within it; `starts_run` tells where runs
+    /// start once lines are trimmed. The levels are reordered in `levels`, a
+    /// copy.
     pub(super) fn visual_order(
         &self,
         text: &Text,
@@ -776,10 +474,7 @@ impl Bidi {
                         .copied()
                         .unwrap_or(Direction::LeftToRight)
                 } else {
-                    match shaping.base {
-                        BaseDirection::RightToLeft => Direction::RightToLeft,
-                        _ => Direction::LeftToRight,
-                    }
+                    Direction::LeftToRight
                 };
                 reorder_line(
                     &self.classes[start..=i],

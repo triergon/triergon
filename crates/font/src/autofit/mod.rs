@@ -1,24 +1,7 @@
-//! FreeType's auto-hinter (`autofit`) as `FT_LOAD_DEFAULT` runs it on the
-//! TrueType faces it hints, those without bytecode: the glyph is loaded in
-//! font units, assigned a style by its characters, hinted by the style's
-//! writing system at the size's scales, and its metrics fitted to the pixel
-//! grid (`af_loader_load_glyph`).
-//!
-//! FreeType is taken as the font reference builds it: without HarfBuzz, so
-//! only the face's Unicode charmap assigns styles, with the CJK and Indic
-//! writing systems, and for the normal render mode. The dummy, latin and
-//! CJK writing systems hint here. Glyphs of an Indic style get FreeType's
-//! advances, which that writing system leaves unhinted, but not their
-//! outlines. Positions, distances and scales follow FreeType's `FT_Long`
-//! arithmetic on 32-bit ARMv7, wrapping in 32 bits (see [`long`]).
-//!
-//! The per-face state (`AF_FaceGlobalsRec`) is computed on the first load
-//! that needs it, as FreeType computes it, and kept: the style of each
-//! glyph, the reverse charmap of the adjustment database, and each latin
-//! or CJK style's metrics in font units, measured when a glyph of the style
-//! is first loaded. Metrics are scaled for each load, which costs a few
-//! dozen multiplications. The storage hinting a glyph needs is kept with the
-//! face too and reused by the next load.
+//! Grid fitting for TrueType faces without bytecode, in the normal render mode.
+//! The Unicode charmap selects styles. Latin and CJK outlines are fitted,
+//! and Indic advances remain unhinted. Scaled values wrap in 32 bits.
+//! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 mod cjk;
 mod hints;
@@ -30,98 +13,116 @@ mod tables;
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::long::{linear_advance, mul_fix, pix_ceil, pix_round, to_i32, wrap};
-use hints::GlyphHints;
+use crate::fixed::wrap32::{pix_ceil, pix_round, to_i32, wrap};
+use crate::sized::linear_advance;
+use hints::{Edge, GlyphHints, HintScales, PixelPosition};
 use latin::Scope;
-use style::{Coverage, DIGIT, WritingSystem};
+use style::{Coverage, WritingSystem};
 use tables::{ADJUSTMENTS, STYLES};
 
 use crate::cmap::Charmap;
 use crate::fixed::{Scale, pix_floor};
+use crate::load::{Advances, control_box};
 use crate::outline::Outline;
-use crate::{Advances, Font, GlyphId, GlyphMetrics, control_box};
+use crate::work::{WORK_LIMIT, may_clear};
+use crate::{Font, GlyphId, GlyphMetrics};
 use triergon_core::{Budget, BudgetVec, Charged, Error, Result, WorkBudget};
 
-/// The size a glyph is hinted at: the size's 16.16 scales from font units
-/// to 26.6 pixels, which FreeType's auto-hinter takes unrounded (not the
-/// integer-ppem scales of TrueType hinting), and its pixels per em.
+/// The unrounded 16.16 scales to 26.6 pixels and pixels per em.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Scaler {
-    pub(crate) x_scale: i64,
-    pub(crate) y_scale: i64,
-    pub(crate) ppem: u16,
+    scales: HintScales,
+    ppem: u16,
 }
 
-/// The auto-hinter's state for one face. Storage is charged to the face's
-/// budget.
+impl Scaler {
+    pub(crate) const fn new(x: i64, y: i64, ppem: u16) -> Self {
+        Self {
+            scales: HintScales::new(x, y),
+            ppem,
+        }
+    }
+}
+
+/// Per-face metrics and scratch charged to the face's budget.
 #[derive(Debug)]
 pub(crate) struct Autofit {
     budget: Budget,
-    globals: OnceLock<Globals>,
-    /// The storage the last load hinted with, for the next one. A load takes
-    /// it out for as long as it hints and puts it back after, so concurrent
-    /// loads of the face never share it: a load that finds none allocates
-    /// its own.
+    globals: Kept<Globals>,
+    /// Concurrent loads each take or allocate their own scratch.
     scratch: Mutex<Option<Scratch>>,
 }
 
-/// `AF_FaceGlobalsRec`, as the default load needs it.
+/// What is made once for the face, or why it cannot be.
+type Kept<T> = OnceLock<Result<T>>;
+
+/// The value of `cell`, made by `make` when the cell is empty. It is made
+/// within a work budget of its own of `limit` units, so whichever load makes
+/// it, it comes out the same and is kept, a failure too unless it may clear;
+/// the units it used are then charged to `work`, which fails that load if it
+/// cannot pay them.
+fn kept<'c, T>(
+    cell: &'c Kept<T>,
+    limit: u64,
+    work: &mut WorkBudget,
+    make: impl FnOnce(&mut WorkBudget) -> Result<T>,
+) -> Result<&'c T> {
+    let mut paid = Ok(());
+    let value = if let Some(value) = cell.get() {
+        value
+    } else {
+        let mut own = WorkBudget::new(limit);
+        let made = make(&mut own);
+        if let Err(error) = made
+            && may_clear(error)
+        {
+            return Err(error);
+        }
+        paid = work.charge(own.spent(), WORK_LIMIT);
+        cell.get_or_init(|| made)
+    };
+    let value = value.as_ref().map_err(|&error| error)?;
+    paid.map(|()| value)
+}
+
 #[derive(Debug)]
 struct Globals {
     coverage: Coverage,
-    /// FreeType's reverse charmap without HarfBuzz: each glyph the Unicode
-    /// charmap maps a code point of the adjustment database to, with that
-    /// code point, sorted by glyph and otherwise in database order. A later
-    /// code point replaces an earlier one for the same glyph, so the last
-    /// one of a glyph's run applies.
+    /// Adjustment code points sorted by glyph, stable so the last match
+    /// wins in database order.
     reverse: BudgetVec<(u16, u32)>,
-    /// Each latin and CJK style's metrics, once measured: `None` for a
-    /// latin style without blue zones, which the dummy writing system then
-    /// hints.
-    metrics: BudgetVec<OnceLock<Option<Charged<Box<StyleMetrics>>>>>,
-    /// `FT_IS_FIXED_WIDTH`: `post.isFixedPitch`.
+    /// Measured per style. Latin without blue zones uses dummy fitting.
+    metrics: BudgetVec<Kept<Option<Charged<Box<StyleMetrics>>>>>,
     fixed_pitch: bool,
 }
 
-/// A style's metrics in font units, as its writing system measures them
-/// (`AF_StyleMetricsRec` and the writing system's extension of it).
 #[derive(Debug)]
-#[expect(clippy::large_enum_variant, reason = "kept boxed, one per style")]
+#[allow(clippy::large_enum_variant, reason = "kept boxed, one per style")]
 enum StyleMetrics {
     Latin(latin::Metrics),
     Cjk(cjk::Metrics),
 }
 
-/// What hints a glyph at a size.
 #[derive(Debug)]
-#[expect(clippy::large_enum_variant, reason = "one per load, on the stack")]
+#[allow(clippy::large_enum_variant, reason = "one per load, on the stack")]
 enum Hinter {
     Dummy,
-    /// The style's metrics, scaled.
     Latin(latin::Metrics),
-    /// The style's metrics, scaled.
     Cjk(cjk::Metrics),
-    /// The Indic writing system, which hints with the CJK routines but is
-    /// not ported.
+    /// An Indic glyph with points is unsupported.
     Indic,
 }
 
 impl Hinter {
-    /// The 16.16 scales the writing system hints with: the scaler's, in the
-    /// 32 bits of an `FT_Fixed`, as the CJK metrics keep them, or the latin
-    /// metrics' with the vertical scale fitted to the x height.
-    fn scales(&self, scaler: Scaler) -> (i64, i64) {
+    /// Latin fits the vertical scale to the x-height zone.
+    fn scales(&self, scaler: Scaler) -> HintScales {
         match self {
-            Self::Latin(metrics) => (metrics.x_scale(), metrics.y_scale()),
-            Self::Cjk(metrics) => (metrics.x_scale(), metrics.y_scale()),
-            Self::Dummy | Self::Indic => (wrap(scaler.x_scale), wrap(scaler.y_scale)),
+            Self::Latin(metrics) => metrics.scales(),
+            Self::Cjk(metrics) => metrics.scales(),
+            Self::Dummy | Self::Indic => scaler.scales,
         }
     }
 
-    /// The style metrics' `digits_have_same_width`: false for the dummy
-    /// writing system, whose metrics are zeroed, and here for the Indic one,
-    /// whose glyphs, as CJK ones, advance by the rounded scaled advance
-    /// whatever it says.
     fn digits_have_same_width(&self) -> bool {
         match self {
             Self::Latin(metrics) => metrics.digits_have_same_width(),
@@ -131,24 +132,18 @@ impl Hinter {
     }
 }
 
-/// The face, as the auto-hinter's metrics are measured on it.
 pub(super) struct Face<'f> {
     font: &'f Font,
-    /// The face's Unicode charmap, as `FT_Select_Charmap` selects it.
     charmap: Option<Charmap<'f>>,
-    /// Where scratch storage is charged.
     budget: &'f Budget,
 }
 
 impl Face<'_> {
-    /// `FT_Get_Char_Index` through the Unicode charmap.
     fn glyph(&self, c: char) -> Option<GlyphId> {
         self.charmap?.glyph(u32::from(c))
     }
 
-    /// `FT_Load_Glyph` with `FT_LOAD_NO_SCALE` into `outline`: whether the
-    /// glyph loads. A glyph FreeType cannot load either is skipped by the
-    /// callers; this crate's limits and budgets fail the load.
+    /// Skips unreadable glyph data and propagates resource errors.
     fn load_units(
         &self,
         glyph: GlyphId,
@@ -163,7 +158,6 @@ impl Face<'_> {
     }
 }
 
-/// The storage hinting one glyph needs besides the caller's outline.
 #[derive(Debug)]
 struct Scratch {
     hints: GlyphHints,
@@ -180,13 +174,50 @@ impl Scratch {
     }
 }
 
-/// A glyph loaded at a size, and what hints it.
 struct GlyphLoad<'a> {
     font: &'a Font,
     globals: &'a Globals,
     glyph: GlyphId,
     scaler: Scaler,
     hinter: Hinter,
+}
+
+struct PhantomPoints {
+    left: PixelPosition,
+    right: PixelPosition,
+}
+
+impl PhantomPoints {
+    /// The points whose side bearings follow the moves of the `first` and
+    /// `last` vertical edges, from an unhinted right point at `right`.
+    fn fitted(first: &Edge, last: &Edge, right: i64) -> Self {
+        let old_lsb = first.opos.bits();
+        let old_rsb = wrap(right - last.opos.bits());
+        let (first, last) = (first.pos.bits(), last.pos.bits());
+        // Prefer too much space to too little at very small sizes.
+        let left_room = if old_lsb < 24 { 8 } else { 0 };
+        let right_room = if old_rsb < 24 { 8 } else { 0 };
+        let mut left = pix_round(first - old_lsb - left_room);
+        let mut right = pix_round(last + old_rsb + right_room);
+        // Rounding must not eat a side bearing.
+        if left >= first && old_lsb > 0 {
+            left = wrap(left - 64);
+        }
+        if right <= last && old_rsb > 0 {
+            right = wrap(right + 64);
+        }
+        Self {
+            left: PixelPosition::from_bits(left),
+            right: PixelPosition::from_bits(right),
+        }
+    }
+
+    const fn unshifted(advance: i64) -> Self {
+        Self {
+            left: PixelPosition::ZERO,
+            right: PixelPosition::from_bits(advance),
+        }
+    }
 }
 
 impl Autofit {
@@ -198,12 +229,13 @@ impl Autofit {
         }
     }
 
-    /// `af_face_globals_new`: the style coverage and the reverse charmap,
-    /// computed once.
     fn globals(&self, font: &Font, work: &mut WorkBudget) -> Result<&Globals> {
-        if let Some(globals) = self.globals.get() {
-            return Ok(globals);
-        }
+        kept(&self.globals, font.limits.work, work, |work| {
+            self.make_globals(font, work)
+        })
+    }
+
+    fn make_globals(&self, font: &Font, work: &mut WorkBudget) -> Result<Globals> {
         let charmap = font.unicode_charmap();
         let coverage = Coverage::new(charmap, font.glyph_count(), &self.budget, work)?;
         let mut reverse = BudgetVec::new(&self.budget);
@@ -219,25 +251,43 @@ impl Autofit {
         let mut metrics = BudgetVec::new(&self.budget);
         metrics.try_extend_with(STYLES.len(), |_| OnceLock::new())?;
         let post = font.tables.post.map(|t| t.bytes(font.data.as_ref()));
-        let globals = Globals {
+        Ok(Globals {
             coverage,
             reverse,
             metrics,
             fixed_pitch: crate::metrics::fixed_pitch(post),
-        };
-        // Another thread may have been first; its globals are the same.
-        Ok(self.globals.get_or_init(|| globals))
+        })
     }
 
-    /// The writing system that hints `glyph` at `scaler` for `scope`
-    /// (`af_face_globals_get_metrics` and the metrics' scaling), a latin or
-    /// CJK style's metrics measured on the face once. A glyph outside the
-    /// face is `Invalid`.
+    /// The metrics of `style`, a latin or CJK one, measured on the face;
+    /// `None` for a latin style without blue zones.
+    fn measure(
+        &self,
+        font: &Font,
+        style: usize,
+        work: &mut WorkBudget,
+    ) -> Result<Option<Charged<Box<StyleMetrics>>>> {
+        let face = Face {
+            font,
+            charmap: font.unicode_charmap(),
+            budget: &self.budget,
+        };
+        let measured = match STYLES[style].writing_system {
+            WritingSystem::Cjk => Some(StyleMetrics::Cjk(cjk::Metrics::new(&face, style, work)?)),
+            _ => latin::Metrics::new(&face, style, work)?.map(StyleMetrics::Latin),
+        };
+        measured
+            .map(|metrics| Charged::boxed(&self.budget, metrics))
+            .transpose()
+    }
+
+    /// The writing system that hints `glyph` at `scaler` for `scope`, with a
+    /// latin or CJK style's metrics, measured on the face once, scaled to
+    /// the size. A glyph outside the face is `Invalid`.
     ///
     /// For the advance alone a CJK or Indic glyph takes the dummy writing
     /// system, without measuring its style: none of the three hints
-    /// advances (`AF_SCALER_FLAG_NO_ADVANCE`), and all three scale them by
-    /// the scaler's scales.
+    /// advances, and all three scale them by the scaler's scales.
     fn hinter(
         &self,
         globals: &Globals,
@@ -257,39 +307,16 @@ impl Autofit {
             WritingSystem::Indic => return Ok(Hinter::Indic),
             WritingSystem::Latin | WritingSystem::Cjk => {}
         }
-        let cell = &globals.metrics[style];
-        if cell.get().is_none() {
-            let face = Face {
-                font,
-                charmap: font.unicode_charmap(),
-                budget: &self.budget,
-            };
-            let measured = match STYLES[style].writing_system {
-                WritingSystem::Cjk => {
-                    Some(StyleMetrics::Cjk(cjk::Metrics::new(&face, style, work)?))
-                }
-                _ => latin::Metrics::new(&face, style, work)?.map(StyleMetrics::Latin),
-            };
-            let charged = measured
-                .map(|m| Charged::boxed(&self.budget, m))
-                .transpose()?;
-            // A thread that measured first measured the same.
-            let _ = cell.set(charged);
-        }
-        let metrics: Option<&StyleMetrics> = match cell.get() {
-            Some(Some(metrics)) => Some(metrics),
-            _ => None,
-        };
-        let (x_scale, y_scale) = (scaler.x_scale, scaler.y_scale);
-        Ok(match metrics {
-            Some(StyleMetrics::Latin(metrics)) => Hinter::Latin(metrics.scaled(x_scale, y_scale)),
-            Some(StyleMetrics::Cjk(metrics)) => Hinter::Cjk(metrics.scaled(x_scale, y_scale)),
+        let metrics = kept(&globals.metrics[style], font.limits.work, work, |work| {
+            self.measure(font, style, work)
+        })?;
+        Ok(match metrics.as_deref().map(|metrics| &**metrics) {
+            Some(StyleMetrics::Latin(metrics)) => Hinter::Latin(metrics.scaled(scaler.scales)),
+            Some(StyleMetrics::Cjk(metrics)) => Hinter::Cjk(metrics.scaled(scaler.scales)),
             None => Hinter::Dummy,
         })
     }
 
-    /// The face's state and the writing system for loading `glyph` at
-    /// `scaler` for `scope`.
     fn glyph_load<'a>(
         &'a self,
         font: &'a Font,
@@ -309,10 +336,7 @@ impl Autofit {
         })
     }
 
-    /// Runs `f` with the face's scratch storage, or with new storage while
-    /// another load holds it, and keeps the storage for the next load.
     fn with_scratch<T>(&self, f: impl FnOnce(&mut Scratch) -> T) -> T {
-        // A load that panicked left nothing half-written in the slot.
         let lock = || self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = lock().take();
         let mut scratch = kept.unwrap_or_else(|| Scratch::new(&self.budget));
@@ -321,11 +345,10 @@ impl Autofit {
         result
     }
 
-    /// `af_loader_load_glyph` for `FT_LOAD_DEFAULT`: loads `glyph` into
-    /// `outline` hinted at `scaler`, moved by the hinted left phantom
-    /// point, and returns the glyph slot's metrics: the box of every point
-    /// fitted outwards to whole pixels, and the advances of
-    /// [`Self::advances`]. Hinted coordinates wrap in 32 bits.
+    /// The default load: loads `glyph` into `outline` hinted at `scaler`,
+    /// moved by the hinted left phantom point, and returns its metrics: the
+    /// box of every point fitted outwards to whole pixels, and the advances
+    /// of [`Self::advances`]. Hinted coordinates wrap in 32 bits.
     ///
     /// # Errors
     ///
@@ -345,9 +368,9 @@ impl Autofit {
         let pp = self.with_scratch(|scratch| {
             load.hint(&mut scratch.hints, units, outline, Scope::Outline, work)
         })?;
-        if pp.0 != 0 {
-            // `FT_Outline_Translate`.
-            let dx = to_i32(pp.0);
+        if pp.left != PixelPosition::ZERO {
+            // The left phantom point moves to the origin.
+            let dx = to_i32(pp.left.bits());
             for p in outline.points_mut() {
                 p.point.x = p.point.x.wrapping_sub(dx);
             }
@@ -359,9 +382,9 @@ impl Autofit {
         Ok(GlyphMetrics {
             advance: to_i32(horizontal),
             vertical_advance: to_i32(vertical),
-            // `FT_Load_Glyph` scales the linear advance after any load, as
-            // the unhinted loads do.
-            linear_vertical_advance: linear_advance(units.vertical_units, scaler.y_scale),
+            // The linear advance is unhinted: scaled by the size's scale, as
+            // after any load.
+            linear_vertical_advance: linear_advance(units.vertical_units, scaler.scales.y.bits()),
             bearing_x: to_i32(left),
             bearing_y: to_i32(top),
             width: to_i32(right - left),
@@ -388,8 +411,8 @@ impl Autofit {
         let load = self.glyph_load(font, glyph, scaler, Scope::Advance, work)?;
         if !matches!(load.hinter, Hinter::Latin(_)) {
             let units = font.unscaled_advances(glyph, work)?;
-            let pp2x = mul_fix(units.horizontal, scaler.x_scale);
-            return Ok(load.advances(units, (0, pix_round(pp2x))));
+            let pp2x = scaler.scales.x.pixels(units.horizontal);
+            return Ok(load.advances(units, PhantomPoints::unshifted(pix_round(pp2x))));
         }
         self.with_scratch(|scratch| {
             let units = load.load_units(&mut scratch.outline, work)?;
@@ -406,9 +429,6 @@ impl Autofit {
 }
 
 impl GlyphLoad<'_> {
-    /// `FT_Load_Glyph` with `FT_LOAD_NO_SCALE`, as the auto-hinter loads the
-    /// glyph it hints: its outline in font units into `outline`, and its
-    /// advances.
     fn load_units(&self, outline: &mut Outline, work: &mut WorkBudget) -> Result<Advances> {
         let units = self.font.load(self.glyph, Scale::UNITS, outline, work)?;
         Ok(Advances {
@@ -420,17 +440,15 @@ impl GlyphLoad<'_> {
 
     /// Hints the glyph loaded in font units into `outline` (for
     /// [`Scope::Outline`]) with `hints`, whose contents it replaces, and
-    /// returns the hinted phantom points' x: the part of
-    /// `af_loader_load_glyph` between loading and the metrics. `units` are
-    /// the glyph's advances in font units.
+    /// returns the hinted phantom points' x. `units` are the glyph's
+    /// advances in font units.
     ///
     /// The right phantom point starts at the scaled advance. A glyph
     /// without points keeps both as they are. Otherwise, for a latin glyph
     /// with two or more hinted vertical edges, the side bearings follow the
     /// outermost edges' moves, rounded, with a pixel more where rounding
     /// would eat a side bearing; else, as the dummy and CJK writing systems
-    /// leave advances unhinted (`AF_SCALER_FLAG_NO_ADVANCE`), both points
-    /// are rounded.
+    /// leave advances unhinted, both points are rounded.
     ///
     /// # Errors
     ///
@@ -442,37 +460,34 @@ impl GlyphLoad<'_> {
         outline: &mut Outline,
         scope: Scope,
         work: &mut WorkBudget,
-    ) -> Result<(i64, i64)> {
-        let (x_scale, y_scale) = self.hinter.scales(self.scaler);
-        let pp2x = mul_fix(units.horizontal, x_scale);
+    ) -> Result<PhantomPoints> {
+        let scale = self.hinter.scales(self.scaler);
+        let pp2x = scale.x.pixels(units.horizontal);
         if outline.is_empty() {
-            return Ok((0, pp2x));
+            return Ok(PhantomPoints::unshifted(pp2x));
+        }
+        if matches!(self.hinter, Hinter::Latin(_) | Hinter::Cjk(_)) {
+            hints.reload(outline, scale, self.font.units_per_em(), work)?;
         }
         let metrics = match &self.hinter {
             Hinter::Latin(metrics) => metrics,
             Hinter::Cjk(metrics) => {
-                hints.x_scale = x_scale;
-                hints.y_scale = y_scale;
-                hints.reload(outline, self.font.units_per_em(), work)?;
                 cjk::apply(hints, metrics, work)?;
                 hints.save(outline);
-                return Ok((0, pix_round(pp2x)));
+                return Ok(PhantomPoints::unshifted(pix_round(pp2x)));
             }
             Hinter::Dummy => {
-                // `af_dummy_hints_apply`: the points only scaled.
+                // The dummy writing system only scales the points.
                 if scope == Scope::Outline {
                     for p in outline.points_mut() {
-                        p.point.x = to_i32(mul_fix(i64::from(p.point.x), x_scale));
-                        p.point.y = to_i32(mul_fix(i64::from(p.point.y), y_scale));
+                        p.point.x = to_i32(scale.x.pixels(i64::from(p.point.x)));
+                        p.point.y = to_i32(scale.y.pixels(i64::from(p.point.y)));
                     }
                 }
-                return Ok((0, pix_round(pp2x)));
+                return Ok(PhantomPoints::unshifted(pix_round(pp2x)));
             }
             Hinter::Indic => return Err(Error::Unsupported("the Indic auto-hinter")),
         };
-        hints.x_scale = x_scale;
-        hints.y_scale = y_scale;
-        hints.reload(outline, self.font.units_per_em(), work)?;
         let info = latin::Glyph {
             coverage: self.globals.coverage.entry(self.glyph.0),
             adjustment: self.globals.adjustment(self.glyph),
@@ -483,52 +498,33 @@ impl GlyphLoad<'_> {
         if scope == Scope::Outline {
             hints.save(outline);
         }
-        let edges = hints.axis[0].edges.as_slice();
+        let edges = hints.axis[hints::Dimension::Horizontal.index()]
+            .edges
+            .as_slice();
         let [first, .., last] = edges else {
-            return Ok((0, pix_round(pp2x)));
+            return Ok(PhantomPoints::unshifted(pix_round(pp2x)));
         };
-        let old_rsb = wrap(pp2x - last.opos);
-        let old_lsb = first.opos;
-        let new_lsb = first.pos;
-        let mut pp1x_unhinted = new_lsb - old_lsb;
-        let mut pp2x_unhinted = last.pos + old_rsb;
-        // Prefer too much space to too little at very small sizes.
-        if old_lsb < 24 {
-            pp1x_unhinted -= 8;
-        }
-        if old_rsb < 24 {
-            pp2x_unhinted += 8;
-        }
-        let mut pp1x = pix_round(pp1x_unhinted);
-        let mut pp2x = pix_round(pp2x_unhinted);
-        if pp1x >= new_lsb && old_lsb > 0 {
-            pp1x = wrap(pp1x - 64);
-        }
-        if pp2x <= last.pos && old_rsb > 0 {
-            pp2x = wrap(pp2x + 64);
-        }
-        Ok((pp1x, pp2x))
+        Ok(PhantomPoints::fitted(first, last, pp2x))
     }
 
-    /// The advances `af_loader_load_glyph` reports, rounded to whole
-    /// pixels, from the glyph's advances in font units `units` and its
-    /// hinted phantom points `pp`: for a fixed-pitch face, or a digit of a
-    /// style whose digits share one advance, the scaled advance; else the
-    /// distance between the phantom points, an advance of zero staying
-    /// zero; and the vertical advance scaled by the writing system's
-    /// vertical scale.
-    fn advances(&self, units: Advances, (pp1x, pp2x): (i64, i64)) -> (i64, i64) {
-        let (x_scale, y_scale) = self.hinter.scales(self.scaler);
+    /// The advances of the hinted load, rounded to whole pixels, from the
+    /// glyph's advances in font units `units` and its hinted phantom points
+    /// `pp`: for a fixed-pitch face, or a digit of a style whose digits
+    /// share one advance, the scaled advance; else the distance between the
+    /// phantom points, an advance of zero staying zero; and the vertical
+    /// advance scaled by the writing system's vertical scale.
+    fn advances(&self, units: Advances, points: PhantomPoints) -> (i64, i64) {
+        let HintScales { x, y } = self.hinter.scales(self.scaler);
         let digits_same = self.hinter.digits_have_same_width();
-        let digit = self.globals.coverage.entry(self.glyph.0) & DIGIT != 0;
+        let digit = self.globals.coverage.entry(self.glyph.0).is_digit();
         let horizontal = if self.globals.fixed_pitch || (digit && digits_same) {
-            mul_fix(units.horizontal, x_scale)
+            x.pixels(units.horizontal)
         } else if units.horizontal != 0 {
-            pp2x - pp1x
+            points.right.distance_from(points.left).bits()
         } else {
             0
         };
-        let vertical = mul_fix(units.vertical, y_scale);
+        let vertical = y.pixels(units.vertical);
         (pix_round(horizontal), pix_round(vertical))
     }
 }
@@ -536,12 +532,56 @@ impl GlyphLoad<'_> {
 impl Globals {
     /// The adjustment database's flags for `glyph`, through the reverse
     /// charmap: those of the last code point listed for it.
-    fn adjustment(&self, glyph: GlyphId) -> u16 {
+    fn adjustment(&self, glyph: GlyphId) -> latin::Adjustment {
         let entries = self.reverse.as_slice();
         let end = entries.partition_point(|&(g, _)| g <= glyph.0);
         match end.checked_sub(1).map(|last| entries[last]) {
             Some((g, code)) if g == glyph.0 => latin::adjustment(code),
-            _ => 0,
+            _ => latin::Adjustment::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kept, kept};
+    use triergon_core::{Error, WorkBudget};
+
+    #[test]
+    fn a_failure_is_kept_unless_memory_may_clear_it() {
+        for (error, made) in [
+            (Error::Policy("font work"), 1),
+            (Error::Unsupported("a table"), 1),
+            (Error::Allocation, 3),
+        ] {
+            let cell: Kept<()> = Kept::new();
+            let mut work = WorkBudget::new(100);
+            let mut calls = 0;
+            for _ in 0..3 {
+                let value = kept(&cell, 10, &mut work, |own| {
+                    calls += 1;
+                    own.charge(10, "own")?;
+                    Err(error)
+                });
+                assert_eq!(value, Err(error));
+            }
+            assert_eq!(calls, made, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_kept_though_the_load_that_made_it_cannot_pay() {
+        let cell = Kept::new();
+        let make = |own: &mut WorkBudget| own.charge(10, "own").map(|()| 7);
+        let mut work = WorkBudget::new(9);
+        assert_eq!(
+            kept(&cell, 10, &mut work, make),
+            Err(Error::Policy("font work"))
+        );
+        assert_eq!(kept(&cell, 10, &mut work, make), Ok(&7));
+        assert_eq!(
+            kept(&Kept::new(), 9, &mut WorkBudget::new(20), make),
+            Err(Error::Policy("own"))
+        );
     }
 }

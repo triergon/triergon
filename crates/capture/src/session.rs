@@ -1,90 +1,113 @@
-//! One capture client session: RGBA in, MPEG-1-in-TS bytes out.
-//!
-//! A session starts with SDT/PAT/PMT and a sequence-header I picture, every call
-//! produces that picture's complete TS bytes with advancing PTS/DTS/PCR and
-//! continuity, and a sink failure poisons the session so the caller rebuilds.
-
-use crate::{CaptureError, Result};
-use triergon_codec_mpeg1::{EncodedPicture, Encoder, EncoderConfig};
+use crate::{CaptureError, Result, SinkError};
+use triergon_codec_mpeg1::{EncodedPicture, Encoder, EncoderConfig, FrameRate};
 use triergon_mpegts::mux::{MuxConfig, Muxer};
-use triergon_pixel::{Converter, Geometry, Orientation, Picture, PictureView};
+#[cfg(feature = "reference-trace")]
+use triergon_pixel::PictureView;
+use triergon_pixel::{CodedPicture, Converter, MacroblockGeometry, Orientation};
 
-/// Receives each frame's complete TS bytes. Returning `false` (refused or
-/// partially written) fails the frame.
+/// Receives each frame's complete transport stream bytes.
 pub trait Sink {
-    fn send(&mut self, bytes: &[u8]) -> bool;
+    /// Takes all of one frame's bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SinkError`] if the bytes were refused or only partly written.
+    /// The error closes the session.
+    fn send(&mut self, bytes: &[u8]) -> std::result::Result<(), SinkError>;
 }
 
 impl Sink for Vec<u8> {
-    fn send(&mut self, bytes: &[u8]) -> bool {
+    /// Appends the bytes; never refuses.
+    fn send(&mut self, bytes: &[u8]) -> std::result::Result<(), SinkError> {
         self.extend_from_slice(bytes);
-        true
+        Ok(())
     }
 }
 
+/// The parameters of a capture session. [`Session::open`] refuses values outside
+/// the ranges given here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionConfig {
+    /// Frame width in pixels: even, 2 to 4094.
     pub width: u32,
+    /// Frame height in pixels: even, 2 to 4094.
     pub height: u32,
+    /// Average video rate in bit/s, as [`EncoderConfig::bit_rate`].
     pub bit_rate: u32,
+    /// VBV fill rate in bit/s, as [`EncoderConfig::max_rate`].
     pub max_rate: u32,
+    /// VBV buffer size in bits, as [`EncoderConfig::vbv_bits`].
     pub vbv_bits: u32,
+    /// Intra period in frames, as [`EncoderConfig::gop`].
     pub gop: u32,
+    /// Picture rate for the coded sequence and transport timestamps.
+    pub frame_rate: FrameRate,
+    /// The stream's program, PIDs and service description.
     pub mux: MuxConfig,
 }
 
 impl SessionConfig {
-    /// The capture rate rule: maxrate = b·7/5, VBV buffer = b/7, GOP 30.
-    pub fn with_rate_rule(width: u32, height: u32, bit_rate: u32) -> SessionConfig {
+    /// A configuration with a fill rate of `bit_rate`·7/5 (saturating at
+    /// `u32::MAX`), a buffer of `bit_rate`/7 bits, an intra period of 30
+    /// pictures and the default multiplex.
+    pub fn new(width: u32, height: u32, bit_rate: u32, frame_rate: FrameRate) -> SessionConfig {
         SessionConfig {
             width,
             height,
             bit_rate,
-            max_rate: (bit_rate as u64 * 7 / 5) as u32,
+            max_rate: u32::try_from(u64::from(bit_rate) * 7 / 5).unwrap_or(u32::MAX),
             vbv_bits: bit_rate / 7,
             gop: 30,
+            frame_rate,
             mux: MuxConfig::default(),
         }
     }
 }
 
-/// Per-frame result.
+/// What [`Session::encode`] did with one frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameReport {
+    /// The coded picture.
     pub picture: EncodedPicture,
+    /// Transport stream bytes handed to the sink, a multiple of 188.
     pub ts_bytes: usize,
 }
 
+/// Converts RGBA frames into one MPEG-1 video program in a transport stream.
+/// The first frame starts with the service and program tables and a sequence-header
+/// I picture. DTS starts at zero on the 90 kHz clock and PTS leads by one frame period.
 #[derive(Debug)]
 pub struct Session {
     converter: Converter,
-    input: Picture,
+    input: CodedPicture,
     encoder: Encoder,
     muxer: Muxer,
     es: Vec<u8>,
     ts: Vec<u8>,
-    failed: bool,
+    // Every MPEG-1 picture period is integral in quarters of a 90 kHz tick.
+    frame_quarter_ticks: u64,
+    closed: bool,
 }
 
-/// One frame period in the 90 kHz system clock at 30 pictures per second.
-const FRAME_TICKS: i64 = 3000;
-
 impl Session {
+    /// A session using the centre-sited chroma filter for every frame width.
+    /// Fails with [`CaptureError::Pixel`] for a geometry
+    /// outside the ranges of [`SessionConfig`], [`CaptureError::Encoder`] for rates
+    /// or an intra period the encoder refuses, and [`CaptureError::Mux`] for a
+    /// multiplex it cannot write.
     pub fn open(cfg: &SessionConfig) -> Result<Session> {
-        Self::open_with_converter(cfg, Converter::new)
-    }
-
-    /// Use the centre-sited chroma filter at every input width.
-    pub fn open_filtered(cfg: &SessionConfig) -> Result<Session> {
         Self::open_with_converter(cfg, Converter::filtered)
     }
 
-    fn open_with_converter(
+    pub(crate) fn open_with_converter(
         cfg: &SessionConfig,
-        converter: fn(Geometry) -> Converter,
+        converter: fn(MacroblockGeometry) -> Converter,
     ) -> Result<Session> {
-        let geometry = Geometry::new(cfg.width, cfg.height)?;
+        let geometry = MacroblockGeometry::new(cfg.width, cfg.height)?;
+        let (numerator, denominator) = cfg.frame_rate.ratio();
+        let frame_quarter_ticks = u64::from(360_000 * denominator / numerator);
         let encoder = Encoder::new(EncoderConfig {
+            frame_rate: cfg.frame_rate,
             geometry,
             bit_rate: cfg.bit_rate,
             max_rate: cfg.max_rate,
@@ -93,42 +116,49 @@ impl Session {
         })?;
         Ok(Session {
             converter: converter(geometry),
-            input: Picture::new(geometry),
+            input: CodedPicture::new(geometry),
             encoder,
-            muxer: Muxer::new(&cfg.mux)?,
+            muxer: Muxer::new(&cfg.mux).map_err(CaptureError::Mux)?,
             es: Vec::new(),
             ts: Vec::new(),
-            failed: false,
+            frame_quarter_ticks,
+            closed: false,
         })
     }
 
-    pub fn geometry(&self) -> Geometry {
+    /// The frame size and the coded size it is padded to.
+    pub fn geometry(&self) -> MacroblockGeometry {
         self.input.geometry()
     }
 
-    /// Convert, encode and mux one frame, then hand its bytes to `sink`.
+    /// Encode `width × height × 4` RGBA bytes and send the complete TS bytes to `sink`.
+    /// Excess input is ignored. A short frame or refused encoder allocation leaves the
+    /// session unchanged. A sink failure closes it and later calls return
+    /// [`CaptureError::Closed`]. DTS outside the muxer's PCR range returns [`CaptureError::Mux`].
     pub fn encode(
         &mut self,
         rgba: &[u8],
         orientation: Orientation,
         sink: &mut impl Sink,
     ) -> Result<FrameReport> {
-        if self.failed {
+        if self.closed {
             return Err(CaptureError::Closed);
         }
         self.converter.convert(rgba, orientation, &mut self.input)?;
         let picture = self.encoder.encode(&self.input, &mut self.es)?;
-        let k = picture.index as i64;
+        let dts_quarters = picture.index * self.frame_quarter_ticks;
         self.ts.clear();
-        self.muxer.write_picture(
-            &self.es,
-            FRAME_TICKS * (k + 1),
-            FRAME_TICKS * k,
-            picture.key,
-            &mut self.ts,
-        );
-        if !sink.send(&self.ts) {
-            self.failed = true;
+        self.muxer
+            .write_picture(
+                &self.es,
+                ((dts_quarters + self.frame_quarter_ticks) / 4) as i64,
+                (dts_quarters / 4) as i64,
+                picture.key,
+                &mut self.ts,
+            )
+            .map_err(CaptureError::Mux)?;
+        if sink.send(&self.ts).is_err() {
+            self.closed = true;
             return Err(CaptureError::Sink);
         }
         Ok(FrameReport {
@@ -137,16 +167,21 @@ impl Session {
         })
     }
 
-    /// The converted input of the last frame (for conversion comparisons).
-    pub fn converted(&self) -> &Picture {
+    /// The last frame as converted to YUV 4:2:0, before encoding.
+    #[cfg(feature = "reference-trace")]
+    pub fn converted(&self) -> &CodedPicture {
         &self.input
     }
 
-    /// The encoder's reconstruction of the last frame.
+    /// What a decoder reconstructs from the last frame.
+    #[cfg(feature = "reference-trace")]
     pub fn reconstruction(&self) -> PictureView<'_> {
         self.encoder.reconstruction()
     }
 
+    /// Bits by which frames so far exceeded the encoder's modelled VBV occupancy,
+    /// summed ([`Encoder::vbv_underflow_bits`]).
+    #[cfg(feature = "reference-trace")]
     pub fn vbv_underflow_bits(&self) -> f64 {
         self.encoder.vbv_underflow_bits()
     }

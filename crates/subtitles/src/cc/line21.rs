@@ -59,6 +59,17 @@ pub(crate) enum Ink {
     Italics,
 }
 
+impl Ink {
+    /// The ink with index `n` (0 white to 6 magenta, 7 italics) of the attribute tables.
+    const fn indexed(n: u8) -> Self {
+        if n == 7 {
+            Self::Italics
+        } else {
+            Self::Color(Color::indexed(n))
+        }
+    }
+}
+
 /// What a preamble address code sets besides the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Preamble {
@@ -298,11 +309,7 @@ impl Pair {
             (_, 0x40..=0x7f) if group != 0 || lo < 0x60 => {
                 let attribute = (lo >> 1) & 0x0f;
                 let preamble = if attribute < 8 {
-                    Preamble::Ink(if attribute == 7 {
-                        Ink::Italics
-                    } else {
-                        Ink::Color(Color::indexed(attribute))
-                    })
+                    Preamble::Ink(Ink::indexed(attribute))
                 } else {
                     Preamble::Indent((attribute - 8) * 4)
                 };
@@ -313,20 +320,13 @@ impl Pair {
                     underline: lo & 1 == 1,
                 }
             }
-            (1, 0x20..=0x2f) => {
-                let attribute = (lo >> 1) & 0x07;
-                Self::MidRow {
-                    channel,
-                    attributes: MidRow {
-                        ink: if attribute == 7 {
-                            Ink::Italics
-                        } else {
-                            Ink::Color(Color::indexed(attribute))
-                        },
-                        underline: lo & 1 == 1,
-                    },
-                }
-            }
+            (1, 0x20..=0x2f) => Self::MidRow {
+                channel,
+                attributes: MidRow {
+                    ink: Ink::indexed((lo >> 1) & 0x07),
+                    underline: lo & 1 == 1,
+                },
+            },
             (1, 0x30..=0x3f) => Self::Character {
                 channel,
                 character: Character {
@@ -346,11 +346,9 @@ impl Pair {
                 },
             },
             (0, 0x20..=0x2f) => {
-                let color = Color::indexed((lo >> 1) & 0x07);
-                let color = if lo & 0x0e == 0x0e {
-                    Color::Black
-                } else {
-                    color
+                let color = match (lo >> 1) & 0x07 {
+                    7 => Color::Black,
+                    n => Color::indexed(n),
                 };
                 Self::Background {
                     channel,

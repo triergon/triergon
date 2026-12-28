@@ -23,7 +23,9 @@ OUT=$R/crates/codec-dca/tests/data/synthetic.fp
 echo "# FFmpeg 9.0.2 (Homebrew, macOS) float output of tests/support/scenarios.rs streams; harness/codecs/dca/fingerprint.py" > $OUT
 S=$T/synth; mkdir -p $S
 for s in $SC; do
-  $T/release/examples/synth $s $S/$s.dts
+  CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$T" \
+    cargo run --quiet --release -p triergon-codec-dca --manifest-path "$R/Cargo.toml" \
+    --features fixture-writer --example write_stream -- "$s" "$S/$s.dts"
   ffmpeg -v error -y -f dts -i $S/$s.dts -f f32le -c:a pcm_f32le $S/$s.ref.f32
   python3 -I $FP $s $S/$s.ref.f32 $(ch_of $S/$s.dts) $(rate_of $S/$s.dts) 4096 8 >> $OUT
 done

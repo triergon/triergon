@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "id": "vobsub-index",
+  "gate": "required",
+  "operation": "vobsub-index",
+  "candidate": "subtitle-views-worker",
+  "worker_operation": "vobsub-lines-",
+  "reference": "ffmpeg-subtitle-views-native",
+  "runner": "cargo xtask report",
+  "contract": [
+    "Compare the VobSub demux view of the index and companion stream. Stream ordinals follow the first timestamp for each track number. Keep the written language and default disposition, UTF-8 configuration bytes with LF endings, and the PTS and source position of each admitted packet. Order packets by file position within each track and by PTS across queue heads. Read blank and comment counts independently."
+  ],
+  "required_profiles": [
+    "authored",
+    "existing"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "the reference reads the index by opening the idx/sub pair, including its program stream"
+    },
+    {
+      "bound": "heap",
+      "cause": "the reference reads the index by opening the idx/sub pair, including its program stream"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "the reference reads the index by opening the idx/sub pair, including its program stream"
+    }
+  ],
+  "open_deviations": [
+    {
+      "reading": "A VobSub id line without an index keeps its language (a reading of the de-facto format)",
+      "clause": "VobSub .idx has no published specification; its writer (VobSub, VSFilter) writes 'id: xx, index: n' and 'timestamp: HH:MM:SS:mmm, filepos: ...' lines; Matroska codec mappings draft 21 section 3.5.13 maps the id line to the track language. triergon_subtitles::dvd::vobsub::Line::Track keeps the written language and records the missing index.",
+      "candidate": "Publishes language en on track 0 with the packets.",
+      "reference": "Publishes und on track 0 with the same packets.",
+      "cases": [
+        "vobsub-idx-no-index",
+        "missing-index"
+      ]
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "A VobSub time field with leading zeroes is read by its value (a leniency of ours)",
+      "undecided": "VobSub .idx has no published specification; its writer (VobSub, VSFilter) writes 'id: xx, index: n' and 'timestamp: HH:MM:SS:mmm, filepos: ...' lines, and no description fixes the width of a field; triergon_subtitles::dvd::vobsub::Line::Timestamp accepts any digit count within the numeric range.",
+      "rule": "Reads the 17-digit hour field as 0 and publishes one packet at 1000 ms and file position 0.",
+      "documented": "triergon_subtitles::dvd::vobsub::Line::Timestamp",
+      "reference_rule": "Refuses the index (unable to parse the timestamp line).",
+      "compat": "none: leading zeroes leave the timestamp value unchanged and accepting them does not add an unbounded scan",
+      "cases": [
+        "long-timestamp"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "vp9-config",
+  "gate": "required",
+  "operation": "vp9-config",
+  "candidate": "framing-views-worker",
+  "worker_operation": "vpcc-",
+  "oracle": "vpcc",
+  "contract": [
+    "Parse a version 1 vpcC record with the source FullBox version and flags. The oversized caller flags control carries its u32 context separately.",
+    "Fold kind 3 with accessor index and the coded profile, level, depth, subsampling, full range, primaries, transfer, matrix, initialization size and syntax issues. Fold kind 2 with the initialization length and exact retained bytes. Fold kind 8 on refusal."
+  ],
+  "required_profiles": [
+    "authored"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 1,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "The reference has no public reader for all VP codec configuration fields"
+    },
+    {
+      "bound": "heap",
+      "cause": "The reference has no public reader for all VP codec configuration fields"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "The reference has no public reader for all VP codec configuration fields"
+    }
+  ]
+}

@@ -1,0 +1,628 @@
+{
+ "schema": "triergon.codecs.correctness-manifest.v1",
+ "vectors": [
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/csi_miami_5.1_256_spx_small.eac3",
+    "path": ".research/codec-derived/ac3/csi_miami_5.1_256_spx_small.eac3",
+    "bytes": 48128,
+    "sha256": "84f50317a49a98509bf174ace814b39860e6ab2a1d61bdbd10ada9081f2bb2b3"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/csi_miami_stereo_128_spx.eac3",
+    "path": ".research/codec-derived/ac3/csi_miami_stereo_128_spx.eac3",
+    "bytes": 333664,
+    "sha256": "f96b45fa4d249522cd83dea009cd528ce552ec9d947e03cdecab44652bc86ecb"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/csi_miami_stereo_128_spx_small.eac3",
+    "path": ".research/codec-derived/ac3/csi_miami_stereo_128_spx_small.eac3",
+    "bytes": 249856,
+    "sha256": "adc397f12472353237f7dc8139c2223937abc23eff9cd80ac2e3471814a04c3a"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/diatonis.ac3",
+    "path": ".research/codec-derived/ac3/diatonis.ac3",
+    "bytes": 117012,
+    "sha256": "d4b9294410dbf587aeda7ee8f469d8e383ba9027ec5297eaaeed85f9bbac2b7c"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/matrix2_commentary1_stereo_192_small.eac3",
+    "path": ".research/codec-derived/ac3/matrix2_commentary1_stereo_192_small.eac3",
+    "bytes": 99840,
+    "sha256": "ea095d557bd6787266f4b7276a2be818a7fbc924997748be89d9ead962a3391c"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/millers_crossing_4.0.ac3",
+    "path": ".research/codec-derived/ac3/millers_crossing_4.0.ac3",
+    "bytes": 95232,
+    "sha256": "faa06c7b1ccbc5cf3c7897afb50004dd3d49feaa19d26bdeb03dc9bb4ec20802"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/monsters_inc_2.0_192_small.ac3",
+    "path": ".research/codec-derived/ac3/monsters_inc_2.0_192_small.ac3",
+    "bytes": 100000,
+    "sha256": "4df071457c23d1a39fe52322892bc9333921ad6dfc8f87ffa0797bdfb5101bae"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/monsters_inc_5.1_448_small.ac3",
+    "path": ".research/codec-derived/ac3/monsters_inc_5.1_448_small.ac3",
+    "bytes": 100000,
+    "sha256": "74fefeef070f663378a0864beb064cf88ee1186152f7ac320984af15be2f22db"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/mp3ac325_a0.ac3",
+    "path": ".research/codec-derived/ac3/mp3ac325_a0.ac3",
+    "bytes": 7050,
+    "sha256": "890487cadca665da46e2822b006116eaec29233d6ccc447ea77def38e47586d3"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/mp3ac325_a1.ac3",
+    "path": ".research/codec-derived/ac3/mp3ac325_a1.ac3",
+    "bytes": 3426,
+    "sha256": "d22b569a39c4dfe4461cb4a56496f43c473e588193524398d4ba0bb1e0cbf310"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/serenity_english_5.1_1536_small.eac3",
+    "path": ".research/codec-derived/ac3/serenity_english_5.1_1536_small.eac3",
+    "bytes": 99328,
+    "sha256": "3d81c22610a2602b7799ec5e59c2677e8ab23e03e4abc03c2a16b683aa3d5f0a"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/codec-derived/ac3/the_great_wall_7.1.eac3",
+    "path": ".research/codec-derived/ac3/the_great_wall_7.1.eac3",
+    "bytes": 723456,
+    "sha256": "d698981ddc1c10e65d234dd6a02ff2b0f4c88787595c9d3e5adf7f097f2c9e50"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/fate-samples/ac3/millers_crossing_4.0.ac3",
+    "path": ".research/fate-samples/ac3/millers_crossing_4.0.ac3",
+    "bytes": 95232,
+    "sha256": "faa06c7b1ccbc5cf3c7897afb50004dd3d49feaa19d26bdeb03dc9bb4ec20802"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/fate-samples/ac3/monsters_inc_2.0_192_small.ac3",
+    "path": ".research/fate-samples/ac3/monsters_inc_2.0_192_small.ac3",
+    "bytes": 100000,
+    "sha256": "4df071457c23d1a39fe52322892bc9333921ad6dfc8f87ffa0797bdfb5101bae"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/fate-samples/ac3/monsters_inc_5.1_448_small.ac3",
+    "path": ".research/fate-samples/ac3/monsters_inc_5.1_448_small.ac3",
+    "bytes": 100000,
+    "sha256": "74fefeef070f663378a0864beb064cf88ee1186152f7ac320984af15be2f22db"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/fate-samples/eac3/csi_miami_5.1_256_spx_small.eac3",
+    "path": ".research/fate-samples/eac3/csi_miami_5.1_256_spx_small.eac3",
+    "bytes": 48128,
+    "sha256": "84f50317a49a98509bf174ace814b39860e6ab2a1d61bdbd10ada9081f2bb2b3"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/fate-samples/eac3/csi_miami_stereo_128_spx.eac3",
+    "path": ".research/fate-samples/eac3/csi_miami_stereo_128_spx.eac3",
+    "bytes": 333664,
+    "sha256": "f96b45fa4d249522cd83dea009cd528ce552ec9d947e03cdecab44652bc86ecb"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/fate-samples/eac3/serenity_english_5.1_1536_small.eac3",
+    "path": ".research/fate-samples/eac3/serenity_english_5.1_1536_small.eac3",
+    "bytes": 99328,
+    "sha256": "3d81c22610a2602b7799ec5e59c2677e8ab23e03e4abc03c2a16b683aa3d5f0a"
+  },
+  {
+    "lane": "ac3-dither-policy",
+    "name": ".research/fate-samples/eac3/the_great_wall_7.1.eac3",
+    "path": ".research/fate-samples/eac3/the_great_wall_7.1.eac3",
+    "bytes": 723456,
+    "sha256": "d698981ddc1c10e65d234dd6a02ff2b0f4c88787595c9d3e5adf7f097f2c9e50"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen2.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen2.mp3",
+    "bytes": 4784,
+    "sha256": "03f409515f3fcec5719242df8d1d9352bcd13a0f77405781f093f0ae4e75539d"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen3.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen3.mp3",
+    "bytes": 4784,
+    "sha256": "4c2d8caa52a145db485f2426c3febed10e1969c2c0bb08101ac3deb0dc8b325a"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen4.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen4.mp3",
+    "bytes": 4784,
+    "sha256": "c0d99f344fd326953e93081f56fd0d1327cf363923459b21c25067e2f0a171c6"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen2.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen2.mp3",
+    "bytes": 4784,
+    "sha256": "0c4dca244e24f7f492706678083f61543e5ce87bfff0eb6e7af24912a510bfd0"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen3.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen3.mp3",
+    "bytes": 4784,
+    "sha256": "ef9e5fbc9122ee85c510ccc77dd2466e9901b74312b597596e54382c8ea9d272"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen4.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen4.mp3",
+    "bytes": 4784,
+    "sha256": "0803563c8ac3545b3a909d0bf8fc311eb0ec960d85b1d778e4490d034d76adfc"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen2.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen2.mp3",
+    "bytes": 4784,
+    "sha256": "80f9d84205385ad988a8c3e9abcd1bd1f7e1485ab5667589d1631a96da278338"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen3.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen3.mp3",
+    "bytes": 4784,
+    "sha256": "b5c389f37a10a6fb46fab0cea46840f52b8ce802d8b6654bb825a9464b40712f"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen4.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen4.mp3",
+    "bytes": 4784,
+    "sha256": "110f929b6f21df042e75a7ca75b42e869aa3602a2e5c8557bb851fc2087c0798"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen2.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen2.mp3",
+    "bytes": 4784,
+    "sha256": "a6fe5a47d5b284f50af6cbf0d52523085eb0dabf02eaf972180175f354f4657b"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen3.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen3.mp3",
+    "bytes": 4784,
+    "sha256": "9bce52856d3ccd8c72e921e7f17f2cf7df668a848c6462268798cbddc4d75134"
+  },
+  {
+    "lane": "mp3-intensity-policy",
+    "name": ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen4.mp3",
+    "path": ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen4.mp3",
+    "bytes": 4784,
+    "sha256": "e2e648b1f9559b7f73ab1f452dc2579377b2fdc95270bdfbd58fe9626015cbbc"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/hybrid_mo_20.opus",
+    "path": ".research/opus-generated/hybrid_mo_20.opus",
+    "bytes": 32160,
+    "sha256": "0c03666dfdb06ba767e03a805c4fdf13e395ee988ccbf8bee2584e3ca4559847"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/mc_3.opus",
+    "path": ".research/opus-generated/mc_3.opus",
+    "bytes": 67805,
+    "sha256": "3c5c2942706ddc8bf4bf2cb33a1d7de20170ae95f98be3d46463d56f91734c65"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/mc_5.opus",
+    "path": ".research/opus-generated/mc_5.opus",
+    "bytes": 119878,
+    "sha256": "46335e7a658fa2d1e445186be90df4e4716a4bdcfb63afe71a0a122c6724d37c"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/mc_6_voip.opus",
+    "path": ".research/opus-generated/mc_6_voip.opus",
+    "bytes": 25420,
+    "sha256": "b1f53172a3de84f1ae993a5cbce48229e9deae4d1301d10878afca10f62d45fd"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/silk_nb_20.opus",
+    "path": ".research/opus-generated/silk_nb_20.opus",
+    "bytes": 12364,
+    "sha256": "d8076bf272decce64ebddbccece975a7cff8b1d5a4fb8d1adf7d6693fad18e7e"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/silk_nb_40.opus",
+    "path": ".research/opus-generated/silk_nb_40.opus",
+    "bytes": 12089,
+    "sha256": "484cfa96f14858e9b15178e44491329ded045f6355ca0107a24f93c5cf9a2018"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/silk_nb_60.opus",
+    "path": ".research/opus-generated/silk_nb_60.opus",
+    "bytes": 11937,
+    "sha256": "8be020dc2888c96d266ac959915f631c2c52c16f62dc781a983ce20c358d032f"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-testvectors/testvector10.bit",
+    "path": ".research/opus-testvectors/testvector10.bit",
+    "bytes": 744304,
+    "sha256": "7288deb8d0e9e49f7f8ae50d6b4f2221294faa222b9db69161951b928e62435a"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "x96_zero.dts",
+    "path": ".research/dca-pcm-policy/x96_zero.dts",
+    "bytes": 24804,
+    "sha256": "dc9d6a31ab8fa578e1bc3e55bc1ced065517e195047bada8e6701de94f4c4241"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/codec-inputs/opus-speech-24-mono.opus",
+    "path": ".research/codec-inputs/opus-speech-24-mono.opus",
+    "bytes": 94003,
+    "sha256": "41c55bb1f4cdffbab74d4a04dce8afc857d7c1ab2d5b8704ec6952efe9a075bf"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/mc_255.opus",
+    "path": ".research/opus-generated/mc_255.opus",
+    "bytes": 180720,
+    "sha256": "3121ea0229b1b1d951b0b0c74ad1cd2b12405fb6d177dd3fd290fe04b2fb28ae"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/silk_nb_10.opus",
+    "path": ".research/opus-generated/silk_nb_10.opus",
+    "bytes": 13027,
+    "sha256": "8710e35238b61b405755e4e8c1de489809d0117ed23feb931a62df7341adfb6f"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/silk_wb_10.opus",
+    "path": ".research/opus-generated/silk_wb_10.opus",
+    "bytes": 21243,
+    "sha256": "19848c5fb6365b98ac1c2c9977efcf063d2909504454b7c1e7f319828d5efeb3"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/silk_wb_20.opus",
+    "path": ".research/opus-generated/silk_wb_20.opus",
+    "bytes": 20706,
+    "sha256": "17f8dfd46f1b73d661aae2013dc42a4bbf422dd5537da29b0e3c46c995ae1be3"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/silk_wb_40.opus",
+    "path": ".research/opus-generated/silk_wb_40.opus",
+    "bytes": 20480,
+    "sha256": "ca2c64eb25fa78e9c9c4194535937bd5c580273537800db3a0532f3cd51f13ea"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-generated/silk_wb_60.opus",
+    "path": ".research/opus-generated/silk_wb_60.opus",
+    "bytes": 20392,
+    "sha256": "c3d56e792a8132119af8c9639796755754b5a5dedb717139254c18b533af89f9"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-testvectors/testvector02.bit",
+    "path": ".research/opus-testvectors/testvector02.bit",
+    "bytes": 78574,
+    "sha256": "285deaf78e6b1ebdde7dc6a76af279a08bf0fa7a13e3a84e87ac3f76213626a6"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-testvectors/testvector03.bit",
+    "path": ".research/opus-testvectors/testvector03.bit",
+    "bytes": 74868,
+    "sha256": "811b3d28483c781e4d1a0f8008bf73c3882c6c9cf8dedc65c0c14fa4239bb9d9"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-testvectors/testvector04.bit",
+    "path": ".research/opus-testvectors/testvector04.bit",
+    "bytes": 84085,
+    "sha256": "874b838699a471acd97bd13e11224a3ef71c95b018b85a9c93a41459a7185565"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-testvectors/testvector05.bit",
+    "path": ".research/opus-testvectors/testvector05.bit",
+    "bytes": 156255,
+    "sha256": "9b13f677c61cfad9a94460f986401b843e07e3245265067580539d9d8f1ec230"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-testvectors/testvector06.bit",
+    "path": ".research/opus-testvectors/testvector06.bit",
+    "bytes": 147576,
+    "sha256": "65a779507949842232cfb6119db3ec8c056c05b80d65abb7a3ae9b06b443e33f"
+  },
+  {
+    "lane": "opus-silk-policy",
+    "name": ".research/opus-testvectors/testvector12.bit",
+    "path": ".research/opus-testvectors/testvector12.bit",
+    "bytes": 56702,
+    "sha256": "48df85083178e8fc9c31af3fa6d5b38377f0eb84da4931a8886af503b17a0218"
+  },
+  {
+   "lane": "aac-extension-policy",
+   "name": "ps-open-noext-after-error.adts",
+   "path": "harness/codecs/aac/ps/open/ps-open-noext-after-error.adts",
+   "bytes": 1257,
+   "sha256": "82b0e0daf21b6c462d60e380144dfe1c141841a747248d24d69d8991a06f4ba7"
+  },
+  {
+   "lane": "aac-extension-policy",
+   "name": "ps-open-sbr-after-missing.adts",
+   "path": "harness/codecs/aac/ps/open/ps-open-sbr-after-missing.adts",
+   "bytes": 1478,
+   "sha256": "54e38063c93985d31f595a8aa7dd3bd031596148b2304b84445e65d7ef1ec9d2"
+  },
+  {
+   "lane": "dts-filter-policy",
+   "name": "perfect.dts",
+   "path": ".research/dca-pcm-policy/perfect.dts",
+   "bytes": 20554,
+   "sha256": "b4e27d13e4c760c25ef7e180f32107a6f52a71212ac301d318b1eedcbcf7c946"
+  },
+  {
+   "lane": "dts-filter-policy",
+   "name": "pr_probe.dts",
+   "path": ".research/dca-pcm-policy/pr_probe.dts",
+   "bytes": 6240,
+   "sha256": "df5b502847b2672ac9d6505287a11d74d4c867cfa7f1dc8198b963fffebea75f"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "x96_51_24_96_1509.core.dts",
+    "path": ".research/codec-derived/dts/x96_51_24_96_1509.core.dts",
+    "bytes": 12072,
+    "sha256": "e902cc493e94aa95024a276ff0d36f5ac76d614ed8c163621d3222112e1cdb93"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "xll_x96_51_24_96_1509.core.dts",
+    "path": ".research/codec-derived/dts/xll_x96_51_24_96_1509.core.dts",
+    "bytes": 12072,
+    "sha256": "e84b744c459a0c668668e481a16435e65facf2857a958fab90496dbab89b8956"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "x96_basic.dts",
+    "path": ".research/dca-pcm-policy/x96_basic.dts",
+    "bytes": 27436,
+    "sha256": "cfbc209529d82b2d92502d5cbbe998624cf01cd2be95dedf15182a368d6d3ede"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "lfe_mixed.dts",
+    "path": ".research/dca-pcm-policy/lfe_mixed.dts",
+    "bytes": 11820,
+    "sha256": "8223025114f1b29ec006c0f254afda3c6db8d163e075a5abd639623ae4eaa34c"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "size_changes_adpcm.dts",
+    "path": ".research/dca-pcm-policy/size_changes_adpcm.dts",
+    "bytes": 19056,
+    "sha256": "7ed8d66ee10679e285695022f7fe6472c74205b63e08735ee0341f9a153091b7"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "blocks256s.dts",
+    "path": ".research/dca-pcm-policy/blocks256s.dts",
+    "bytes": 11336,
+    "sha256": "f0076c2c3de03fd1d8e5fb4090e22f316d729554947ab1b29b71510a16a75fd4"
+  },
+  {
+    "lane": "dts-filter-policy",
+    "name": "lfe128_short.dts",
+    "path": ".research/dca-pcm-policy/lfe128_short.dts",
+    "bytes": 11786,
+    "sha256": "932be429d080c479136f0da5645305ec503466388fe456b79d1d281fb81ab92a"
+  }
+ ],
+ "open_policies": [
+   {
+     "policy": "Choice of AC-3 and E-AC-3 dither sequence",
+     "undecided": "ATSC A/52 §7.3.4 specifies the use of random dither without fixing its sequence.",
+     "rule": "The specification decoder uses a private deterministic xorshift sequence.",
+     "documented": "crates/codec-ac3/README.md#reference-compatibility",
+     "states": "specification mode uses a private xorshift generator",
+     "reference_rule": "The compatibility decoder uses a seed-zero additive lagged sequence.",
+     "compat": "triergon_codec_ac3::compat::ffmpeg::Policy::Reference",
+     "cases": [
+       ".research/codec-derived/ac3/csi_miami_5.1_256_spx_small.eac3",
+       ".research/codec-derived/ac3/csi_miami_stereo_128_spx.eac3",
+       ".research/codec-derived/ac3/csi_miami_stereo_128_spx_small.eac3",
+       ".research/codec-derived/ac3/diatonis.ac3",
+       ".research/codec-derived/ac3/matrix2_commentary1_stereo_192_small.eac3",
+       ".research/codec-derived/ac3/millers_crossing_4.0.ac3",
+       ".research/codec-derived/ac3/monsters_inc_2.0_192_small.ac3",
+       ".research/codec-derived/ac3/monsters_inc_5.1_448_small.ac3",
+       ".research/codec-derived/ac3/mp3ac325_a0.ac3",
+       ".research/codec-derived/ac3/mp3ac325_a1.ac3",
+       ".research/codec-derived/ac3/serenity_english_5.1_1536_small.eac3",
+       ".research/codec-derived/ac3/the_great_wall_7.1.eac3",
+       ".research/fate-samples/ac3/millers_crossing_4.0.ac3",
+       ".research/fate-samples/ac3/monsters_inc_2.0_192_small.ac3",
+       ".research/fate-samples/ac3/monsters_inc_5.1_448_small.ac3",
+       ".research/fate-samples/eac3/csi_miami_5.1_256_spx_small.eac3",
+       ".research/fate-samples/eac3/csi_miami_stereo_128_spx.eac3",
+       ".research/fate-samples/eac3/serenity_english_5.1_1536_small.eac3",
+       ".research/fate-samples/eac3/the_great_wall_7.1.eac3"
+     ]
+   },
+   {
+     "policy": "Choice of noise sequence for uncoded DTS X96 bands",
+     "undecided": "ETSI TS 102 114 Table 6-10 specifies scaled uniform samples and leaves their sequence open.",
+     "rule": "Use deterministic uniform noise scaled by the transmitted scale factor.",
+     "documented": "crates/codec-dca/README.md#behaviour-and-limits",
+     "states": "Zero-bit X96 bands receive deterministic uniform noise",
+     "reference_rule": "The comparison policy leaves uncoded X96 bands silent.",
+     "compat": "triergon_codec_dca::compat::ffmpeg::Policy::Reference",
+     "cases": [
+       "x96_zero.dts"
+     ]
+   },
+   {
+     "policy": "AAC phase recovery after invalid stereo parameters",
+     "undecided": "ISO/IEC 14496-26:2024 §7.18.1.2.1 specifies parameter decoding and leaves recovery from malformed PS payloads open.",
+     "rule": "Reset phase and disable the phase extension until valid data enables it.",
+     "documented": "crates/codec-aac/README.md#behaviour-and-limits",
+     "reference_rule": "Reset phase values to zero and retain the last enable bit.",
+     "compat": "triergon_codec_aac::compat::ffmpeg::extensions::Policy::Reference",
+     "cases": [
+       "ps-open-noext-after-error.adts"
+     ],
+     "states": "disables the phase extension until valid data enables it again"
+   },
+   {
+     "policy": "AAC envelope carry after a missing SBR payload",
+     "undecided": "ISO/IEC 14496-3 §4.6.18 defines SBR processing and leaves recovery from this missing payload open.",
+     "rule": "Use the full core band and reset the carry border.",
+     "documented": "crates/codec-aac/README.md#behaviour-and-limits",
+     "reference_rule": "Preserve the preceding border and band limits with zero carried high band.",
+     "compat": "triergon_codec_aac::compat::ffmpeg::extensions::Policy::Reference",
+     "cases": [
+       "ps-open-sbr-after-missing.adts"
+     ],
+     "states": "A frame with missing SBR uses only its core bands"
+   }
+ ],
+ "open_deviations": [
+  {
+    "reading": "The maximum intensity position in each MPEG-2 Layer III partition is reserved",
+    "clause": "ISO/IEC 13818-3 §2.4.3.2 defines the reserved intensity-stereo position by the partition width.",
+    "candidate": "Keep the ordinary stereo coefficients at the all-ones position of each partition.",
+    "reference": "The compatibility decoder uses the receiver’s fixed position when deciding whether to apply intensity stereo.",
+    "compat": "triergon_codec_mp3::compat::ffmpeg::Policy::Reference",
+    "cases": [
+      ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen2.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen3.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s0_ms0_slen4.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen2.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen3.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s0_ms1_slen4.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen2.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen3.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s1_ms0_slen4.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen2.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen3.mp3",
+      ".research/mp3/vectors/l3_22k_intensity_s1_ms1_slen4.mp3"
+    ]
+  },
+  {
+    "reading": "SILK applies the specified mono delay and retains the carried side sample",
+    "clause": "RFC 6716 §4.2.8 defines mid-side reconstruction and its sample delay.",
+    "candidate": "Delay mono by one internal-rate sample and carry the delayed side sample into a mid-only frame.",
+    "reference": "The compatibility decoder delays mono by two samples and clears the carried side sample.",
+    "compat": "triergon_codec_opus::compat::ffmpeg::Policy::Reference",
+    "cases": [
+      ".research/opus-generated/hybrid_mo_20.opus",
+      ".research/opus-generated/mc_3.opus",
+      ".research/opus-generated/mc_5.opus",
+      ".research/opus-generated/mc_6_voip.opus",
+      ".research/opus-generated/silk_nb_20.opus",
+      ".research/opus-generated/silk_nb_40.opus",
+      ".research/opus-generated/silk_nb_60.opus",
+      ".research/opus-testvectors/testvector10.bit"
+    ]
+  },
+  {
+    "reading": "Apply the specified SILK coefficient arithmetic and mode transitions",
+    "clause": "RFC 6716 §§4.2.7.5.7–8, 4.2.9 and 4.5 specify the coefficient range, expansion products, mode and rate state, and CELT overlap.",
+    "candidate": "Limit Q12 coefficients, truncate expansion products, reset SILK prediction and stereo history on a rate change, and add 2.5 ms of CELT overlap in wideband SILK after a hybrid frame.",
+    "reference": "The compatibility policy wraps Q12 conversion, rounds expansion products, retains the history at rate changes, and omits CELT overlap.",
+    "compat": "triergon_codec_opus::compat::ffmpeg::Policy::Reference",
+    "cases": [
+      ".research/codec-inputs/opus-speech-24-mono.opus",
+      ".research/opus-generated/mc_255.opus",
+      ".research/opus-generated/silk_nb_10.opus",
+      ".research/opus-generated/silk_wb_10.opus",
+      ".research/opus-generated/silk_wb_20.opus",
+      ".research/opus-generated/silk_wb_40.opus",
+      ".research/opus-generated/silk_wb_60.opus",
+      ".research/opus-testvectors/testvector02.bit",
+      ".research/opus-testvectors/testvector03.bit",
+      ".research/opus-testvectors/testvector04.bit",
+      ".research/opus-testvectors/testvector05.bit",
+      ".research/opus-testvectors/testvector06.bit",
+      ".research/opus-testvectors/testvector12.bit"
+    ]
+  },
+  {
+   "reading": "The Annex D.8 perfect-reconstruction window applies when FILTS is one.",
+   "clause": "ETSI TS 102 114 V1.6.1 Annex D.8 specifies the 512 coefficients of the perfect-reconstruction prototype.",
+   "candidate": "The default decoder uses the Annex D.8 coefficients to produce PCM.",
+   "reference": "The compatibility policy uses the recovered reference coefficients and produces different PCM of the same extent.",
+   "compat": "triergon_codec_dca::compat::ffmpeg::Policy::Reference",
+   "cases": [
+    "perfect.dts",
+    "pr_probe.dts"
+   ]
+  },
+  {
+    "reading": "The X96 extension selects the five-tap LFE interpolator",
+    "clause": "ETSI TS 102 114 V1.6.1 Table 6-11 defines the X96 LFE interpolation filter.",
+    "candidate": "Use the five-tap Table 6-11 filter.",
+    "reference": "Use two taps with coefficients 0.75 and 0.25.",
+    "compat": "triergon_codec_dca::compat::ffmpeg::Policy::Reference",
+    "cases": [
+      "x96_51_24_96_1509.core.dts",
+      "xll_x96_51_24_96_1509.core.dts",
+      "x96_basic.dts"
+    ]
+  },
+  {
+    "reading": "Core predictor history carries across frame-size growth",
+    "clause": "ETSI TS 102 114 V1.6.1 Annex C.3 describes retained core ADPCM prediction samples across frames.",
+    "candidate": "Keep the preceding predictor samples when the block count increases.",
+    "reference": "Reset the predictor at the increase in frame size.",
+    "compat": "triergon_codec_dca::compat::ffmpeg::Policy::Reference",
+    "cases": [
+      "lfe_mixed.dts",
+      "size_changes_adpcm.dts"
+    ]
+  },
+  {
+    "reading": "The decoder carries decimated LFE history across short frames",
+    "clause": "ETSI TS 102 114 V1.6.1 Annex C.3.7 uses the preceding decimated LFE samples when interpolating.",
+    "candidate": "Retain the preceding decimated LFE samples across the frame boundary.",
+    "reference": "Fill the history by repeating the current short frame.",
+    "compat": "triergon_codec_dca::compat::ffmpeg::Policy::Reference",
+    "cases": [
+      "blocks256s.dts",
+      "lfe128_short.dts"
+    ]
+  }
+ ]
+}

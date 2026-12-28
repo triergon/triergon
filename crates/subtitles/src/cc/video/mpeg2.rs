@@ -5,13 +5,16 @@
 //! each followed by its data up to the next start code. A picture is its
 //! picture header, its extensions and user data, and its slices; its user data
 //! (`0xB2`) comes before the first slice.
+// The transport reader validates a restricted PES profile and does not expose caption timing fields.
+
+use triergon_framing::nal::start_code;
 
 /// The start codes of `es` in order, each with its data up to the next one.
 #[must_use]
 pub(crate) fn start_codes(es: &[u8]) -> StartCodes<'_> {
     StartCodes {
         es,
-        next: find_prefix(es, 0),
+        next: start_code(es, 0),
     }
 }
 
@@ -41,7 +44,7 @@ impl<'a> Iterator for StartCodes<'a> {
             self.next = None;
             return None;
         };
-        self.next = find_prefix(self.es, offset + 4);
+        self.next = start_code(self.es, offset + 4);
         let end = self.next.unwrap_or(self.es.len());
         Some(StartCode {
             offset,
@@ -55,24 +58,8 @@ impl<'a> Iterator for StartCodes<'a> {
 /// its code byte. Unlike [`start_codes`], this does not look for the next one.
 #[must_use]
 pub(crate) fn next_start_code(es: &[u8], from: usize) -> Option<(usize, u8)> {
-    let offset = find_prefix(es, from)?;
+    let offset = start_code(es, from)?;
     Some((offset, *es.get(offset + 3)?))
-}
-
-/// The first `00 00 01` at or after `from`.
-fn find_prefix(es: &[u8], from: usize) -> Option<usize> {
-    let mut i = from;
-    while i + 2 < es.len() {
-        let b = es[i + 2];
-        if b > 1 {
-            i += 3;
-        } else if b == 1 && es[i] == 0 && es[i + 1] == 0 {
-            return Some(i);
-        } else {
-            i += 1;
-        }
-    }
-    None
 }
 
 pub(crate) const PICTURE: u8 = 0x00;
@@ -87,19 +74,30 @@ pub(crate) const fn is_slice(code: u8) -> bool {
     matches!(code, 0x01..=0xaf)
 }
 
-/// `picture_coding_type`.
+/// `picture_coding_type`, the field of a picture header (§6.2.3) that orders
+/// pictures for output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PictureType {
     Intra,
     Predictive,
     Bidirectional,
-    /// DC intra-coded (MPEG-1).
-    DcIntra,
-    /// A forbidden or reserved value.
-    Reserved(u8),
+    /// DC intra-coded (MPEG-1), or a forbidden or reserved value.
+    Other,
 }
 
 impl PictureType {
+    /// Reads a picture header's data, `None` when cut short.
+    #[must_use]
+    pub(crate) fn of_header(data: &[u8]) -> Option<Self> {
+        let &[_, b, ..] = data else { return None };
+        Some(match (b >> 3) & 7 {
+            1 => Self::Intra,
+            2 => Self::Predictive,
+            3 => Self::Bidirectional,
+            _ => Self::Other,
+        })
+    }
+
     #[must_use]
     pub(crate) const fn is_reference(self) -> bool {
         matches!(self, Self::Intra | Self::Predictive)
@@ -113,31 +111,6 @@ pub(crate) enum PictureStructure {
     BottomField,
     #[default]
     Frame,
-}
-
-/// The fields of a picture header (§6.2.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PictureHeader {
-    pub temporal_reference: u16,
-    pub picture_type: PictureType,
-}
-
-impl PictureHeader {
-    /// Reads a picture header's data, `None` when cut short.
-    #[must_use]
-    pub(crate) fn parse(data: &[u8]) -> Option<Self> {
-        let &[a, b, ..] = data else { return None };
-        Some(Self {
-            temporal_reference: (u16::from(a) << 2) | u16::from(b >> 6),
-            picture_type: match (b >> 3) & 7 {
-                1 => PictureType::Intra,
-                2 => PictureType::Predictive,
-                3 => PictureType::Bidirectional,
-                4 => PictureType::DcIntra,
-                other => PictureType::Reserved(other),
-            },
-        })
-    }
 }
 
 /// The fields of a picture coding extension (§6.2.3.1) that place a picture in
@@ -260,7 +233,7 @@ mod tests {
     #[test]
     fn scans_start_codes_and_headers() {
         let es = [
-            0, 0, 1, 0x00, 0x00, 0x8f, 0xff, // picture: temporal reference 2, I
+            0, 0, 1, 0x00, 0x00, 0x8f, 0xff, // picture: I
             0, 0, 1, 0xb5, 0x8f, 0xff, 0xf3, 0x41, 0x80, // coding extension
             0, 0, 1, 0xb2, b'G', b'A', b'9', b'4', // user data
             0, 0, 1, 0x01, 0x12, // slice
@@ -268,9 +241,10 @@ mod tests {
         let codes: Vec<_> = start_codes(&es).map(|u| u.code).collect();
         assert_eq!(codes, [0x00, 0xb5, 0xb2, 0x01]);
         let picture = start_codes(&es).next().expect("picture");
-        let header = PictureHeader::parse(picture.data).expect("header");
-        assert_eq!(header.temporal_reference, 2);
-        assert_eq!(header.picture_type, PictureType::Intra);
+        assert_eq!(
+            PictureType::of_header(picture.data),
+            Some(PictureType::Intra)
+        );
         let coding = PictureCoding::parse(&[0x8f, 0xff, 0xf3, 0x41, 0x80]).expect("coding");
         assert_eq!(coding.structure, PictureStructure::Frame);
         assert!(coding.progressive_frame && !coding.repeat_first_field);

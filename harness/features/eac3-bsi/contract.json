@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "eac3-bsi",
+  "gate": "required",
+  "operation": "eac3-bsi",
+  "candidate": "framing-views-worker",
+  "worker_operation": "eac3-bsi-",
+  "oracle": "eac3-bsi",
+  "contract": [
+    "Cut an aligned stream into syncframes and inspect each with the manifest's BSI-bit and frame-byte limits. Preserve the public parser's documented refusals and the exact physical and effective fields.",
+    "Fold kind 1 with frame offset and byte length. Fold kind 3 with field index and presence, followed by a scalar and zero or a range start and bit count. Use Eac3BsiFacts order, Eac3Trailer order, then channel-map channel count and count consistency. Fold kind 2 with the length and exact source bytes covering the additional BSI range when present.",
+    "Fold kind 7 with the accepted frame count at clean end, or kind 8 with the source offset of the first refused frame."
+  ],
+  "required_profiles": [
+    "authored",
+    "fate"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 1,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "The reference has no public view of all E-AC-3 BSI fields and bit ranges"
+    },
+    {
+      "bound": "heap",
+      "cause": "The reference has no public view of all E-AC-3 BSI fields and bit ranges"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "The reference has no public view of all E-AC-3 BSI fields and bit ranges"
+    }
+  ]
+}

@@ -1,19 +1,22 @@
 //! Range seeks through the checked physical plan in the exact source clock.
 
-use super::{ClockChoice, Player, SeekIntent, Selection, TrackKey};
+use super::{ClockChoice, OutputBuffer, Playback, SeekIntent, Selection, TrackKey};
 use crate::{
-    Engine, Result,
-    catalogue::{CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue},
-    engines::{Mp4RangeLanding, Mp4SyncLanding},
-    input::Source,
-    mp4_plan::{Mp4View, PreparedMp4, SourceRow},
+    Engine, Result, Source,
+    engine::{Mp4RangeLanding, Mp4SyncLanding},
+    mp4::catalogue::{CatalogueChange, CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue},
+    mp4::plan::{PlanView, PreparedMp4, SourceRow},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Error, Rounding, Time, TimeBase, WorkBudget};
 
+/// A source-clock seek of an MP4 movie to the sync sample at or before `source_time`
+/// on track `video`.
 #[derive(Clone, Copy, Debug)]
 pub struct Mp4SyncSeekRequest {
+    /// The track ID of the video track.
     pub video: u32,
+    /// The target on the source clock.
     pub source_time: Time,
     /// Preserve this much audio decode time before the video sync point.
     pub audio_preroll: Time,
@@ -21,12 +24,13 @@ pub struct Mp4SyncSeekRequest {
     pub maximum_scanned_rows: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct SyncPoint {
     row: usize,
     cts: i128,
 }
 
+#[derive(Debug)]
 enum Phase {
     Video,
     Prefix { sync_row: usize, audio_from: Time },
@@ -35,6 +39,7 @@ enum Phase {
 
 /// Borrows the existing checked rows and uses constant scratch. No input
 /// requests are issued before the completed command is applied to the player.
+#[derive(Debug)]
 pub struct Mp4SyncSeekJob<'a> {
     plan: &'a PreparedMp4,
     request: Mp4SyncSeekRequest,
@@ -54,6 +59,7 @@ pub struct Mp4SyncSeekJob<'a> {
 }
 
 /// A checked landing in one player's current generation.
+#[derive(Debug)]
 pub struct Mp4SyncSeekCommand {
     pool: Budget,
     generation: u64,
@@ -62,13 +68,17 @@ pub struct Mp4SyncSeekCommand {
     request: Mp4SyncSeekRequest,
     landing: Mp4SyncLanding,
     offset: u64,
+    #[cfg(feature = "reference-trace")]
     sync_ordinal: u64,
 }
 
 impl Mp4SyncSeekCommand {
+    /// The byte offset of the first sample the seek reads.
     pub fn start_offset(&self) -> u64 {
         self.offset
     }
+    /// The ordinal of the video sync sample the seek lands on, in its track.
+    #[cfg(feature = "reference-trace")]
     pub fn sync_ordinal(&self) -> u64 {
         self.sync_ordinal
     }
@@ -82,7 +92,7 @@ impl Mp4SyncSeekCommand {
             intent: SeekIntent {
                 track: TrackKey::Mp4(self.request.video),
                 target: self.request.source_time,
-                clock: ClockChoice::SourceExact,
+                clock: ClockChoice::Source,
                 replay_from_start: false,
             },
             landing: Mp4RangeLanding::Source(self.landing),
@@ -90,13 +100,15 @@ impl Mp4SyncSeekCommand {
     }
 }
 
-impl<S: Source> Player<S> {
+impl<S: Source, B: OutputBuffer> Playback<S, B> {
+    /// Plans a source-clock seek of the indexed MP4 engine. Fails with `Invalid` for
+    /// another engine or on the demux clock.
     pub fn prepare_mp4_sync_seek(
         &self,
         request: Mp4SyncSeekRequest,
         selection: Selection,
     ) -> Result<Mp4SyncSeekJob<'_>> {
-        let Some(engine @ Engine::Mp4(_)) = self.engine.as_ref() else {
+        let Some(engine @ Engine::Mp4(_)) = self.engine() else {
             return Err(Error::Invalid("indexed seek requires MP4"));
         };
         self.check_sync_seek_clock()?;
@@ -126,20 +138,25 @@ impl<S: Source> Player<S> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<RetiredCatalogue>> {
-        self.prepare_progressive_commit(next, command.seek(), work, cancel)?
-            .map(CatalogueCommit::commit)
-            .transpose()
+        self.prepare_catalogue_change(
+            next,
+            CatalogueChange::ProgressiveSeek(command.seek()),
+            work,
+            cancel,
+        )?
+        .map(CatalogueCommit::commit)
+        .transpose()
     }
 
     fn check_sync_seek_clock(&self) -> Result<()> {
-        if self.clock != ClockChoice::SourceExact {
-            return Err(Error::Unsupported(
-                "indexed seek needs exact range-backed MP4",
-            ));
+        if self.clock != ClockChoice::Source {
+            return Err(Error::Invalid("indexed seek requires the source clock"));
         }
         Ok(())
     }
 
+    /// Applies `command`; `false` when `work` ran out before the seek started.
+    /// Fails with `Invalid` when the player has switched clock view.
     pub fn apply_mp4_sync_seek(
         &mut self,
         command: &Mp4SyncSeekCommand,
@@ -160,7 +177,7 @@ impl<'a> Mp4SyncSeekJob<'a> {
         let Engine::Mp4(mp4) = engine else {
             return Err(Error::Invalid("indexed seek requires MP4"));
         };
-        if mp4.plan.view != Mp4View::SourcePhysical || !mp4.supports_range_replay() {
+        if mp4.plan.view != PlanView::Source || !mp4.supports_range_replay() {
             return Err(Error::Unsupported(
                 "indexed seek needs exact range-backed MP4",
             ));
@@ -173,7 +190,7 @@ impl<'a> Mp4SyncSeekJob<'a> {
             return Err(Error::Invalid("indexed seek needs the selected video"));
         }
         let track = mp4.plan.track(request.video)?;
-        if track.snapshot.handler != *b"vide" || !track.snapshot.enabled {
+        if !track.is_enabled_video() {
             return Err(Error::Invalid("indexed seek track is not enabled video"));
         }
         let video_base = track.snapshot.base.require()?;
@@ -274,10 +291,7 @@ impl Mp4SyncSeekJob<'_> {
         }
         self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
         if self.scanned > self.request.maximum_scanned_rows {
-            return Err(Error::Limit {
-                requested: self.scanned,
-                maximum: self.request.maximum_scanned_rows,
-            });
+            return Err(Error::Policy("MP4 source seek scan row count"));
         }
         Ok(true)
     }
@@ -336,6 +350,8 @@ impl Mp4SyncSeekJob<'_> {
         Ok(Time::from_ticks(end, base)? > audio_from)
     }
 
+    /// The seek command. Fails with the job's failure, or with `Invalid` before the plan
+    /// is complete.
     pub fn finish(self) -> Result<Mp4SyncSeekCommand> {
         if let Some(error) = self.failure {
             return Err(error);
@@ -352,6 +368,7 @@ impl Mp4SyncSeekJob<'_> {
             request: self.request,
             landing,
             offset: rows[landing.first_row].sample.range.start,
+            #[cfg(feature = "reference-trace")]
             sync_ordinal: rows[landing.sync_row].sample.ordinal,
         })
     }

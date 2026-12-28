@@ -4,7 +4,8 @@
 
 use std::time::Duration;
 
-use super::{Context, Outcome, Scratch, finish, hex_bytes, items, unhex};
+use super::{Context, Outcome, Scratch, finish, hex_bytes, items};
+use crate::files::unhex;
 use crate::harness::oracle::{self, Kind};
 use crate::harness::worker::Finished;
 use crate::json::{self, Value};
@@ -98,16 +99,27 @@ pub fn bad_header_checksum_dictionary_truncation_and_limits(cx: &mut Context<'_>
         let result = invoke(cx, &encoded, DEFAULT_LIMITS)?;
         cx.check(result.code != 0, || format!("{what}: inflated"))?;
     }
-    for limits in [
-        (100, 1024, 1 << 26),
-        (1 << 20, 1, 1 << 26),
-        (1 << 20, 1024, 1),
+    // The output bound is the lower of the byte limit and the ratio of the 50-byte stream.
+    for (limits, detail) in [
+        (
+            (100, 1024, 1 << 26),
+            "capacity request 264 exceeds limit 100",
+        ),
+        (
+            (1 << 20, 1, 1 << 26),
+            "capacity request 264 exceeds limit 50",
+        ),
+        ((1 << 20, 1024, 1), "resource policy: inflate work"),
     ] {
         let result = invoke(cx, &data, limits)?;
-        cx.check(result.code != 0, || format!("{limits:?}: inflated"))?;
-        let message = stderr(&result);
-        cx.check(message.contains("resource limit"), || {
-            format!("{limits:?}: {message}")
+        cx.same(result.code, 1, format!("{limits:?}: exit"))?;
+        cx.same(
+            stderr(&result),
+            format!("{detail}\n"),
+            format!("{limits:?}: diagnostic"),
+        )?;
+        cx.check(result.stdout.is_empty(), || {
+            format!("{limits:?}: published output")
         })?;
     }
     Ok(())

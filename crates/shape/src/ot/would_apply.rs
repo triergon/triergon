@@ -1,6 +1,7 @@
 //! Whether a substitution lookup would apply to a glyph sequence on its own,
 //! without a buffer: HarfBuzz's `hb_ot_layout_lookup_would_substitute`, which
 //! the Indic shaper asks to learn which consonants have special forms.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use super::context::{self, FirstGlyph, Rule};
 use super::data::Data;
@@ -30,9 +31,11 @@ pub(crate) fn would_substitute(
     if !digest.may_have(first) {
         return Ok(false);
     }
-    for (kind, data) in lookup.subtables() {
+    for subtable in lookup.subtables() {
         work::charge(work, 1)?;
-        if applies(kind, data, glyphs, zero_context, work)? {
+        if let Some((kind, data)) = subtable
+            && applies(kind, data, glyphs, zero_context, work)?
+        {
             return Ok(true);
         }
     }
@@ -58,12 +61,9 @@ fn applies(
             let Some(index) = covered() else {
                 return Ok(false);
             };
-            let index = index as usize;
-            let set = if index < data.count(4, 6, 2) {
-                data.offset16(6 + 2 * index)
-            } else {
-                Data::EMPTY
-            };
+            let set = data
+                .indexed_offset16(4, index as usize)
+                .unwrap_or(Data::EMPTY);
             for l in 0..set.count(0, 2, 2) {
                 work::charge(work, 1)?;
                 let ligature = set.offset16(2 + 2 * l);

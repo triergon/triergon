@@ -5,6 +5,7 @@
 //! how to read a header, how long its frame is, which headers belong to the same
 //! stream, and the format's own opening, timing and seeking facts.
 use crate::stream::Limits;
+use std::cmp::Ordering;
 use triergon_core::container::{CodecId, SeekMethod, Trim};
 use triergon_core::{Budget, BudgetVec, Bytes, Result};
 
@@ -24,7 +25,7 @@ pub enum Length {
     /// The header states the length.
     Known(usize),
     /// The frame runs to the next header of the stream that numbers on from it
-    /// ([`Syntax::numbers_on`]) or that the frame's own check confirms
+    /// ([`Syntax::numbering`]) or that the frame's own check confirms
     /// ([`Syntax::checks`]), at least `minimum` bytes on.
     Search { minimum: usize },
 }
@@ -63,7 +64,7 @@ pub struct SeekContext {
 }
 
 /// How a seek proceeds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum Plan {
     /// Search the byte range by frame timestamps: `low` starts at or before the target
     /// (offset, first sample), `high` ends after it.
@@ -73,9 +74,13 @@ pub enum Plan {
         method: SeekMethod,
     },
     /// Jump to `offset` and take the timestamp the format estimates there.
-    Estimate { offset: u64, basis: SeekBasis },
+    Estimate {
+        offset: u64,
+        basis: SeekBasis,
+        start: u64,
+    },
     /// Restart at the first frame and count.
-    Scan,
+    Scan(u64),
 }
 
 /// What a landing timestamp rests on.
@@ -93,7 +98,7 @@ pub enum SeekBasis {
 #[derive(Debug)]
 pub struct TrackFacts {
     pub(crate) codec_tag: &'static [u8],
-    pub(crate) codec: CodecId<'static>,
+    pub(crate) codec: CodecId,
     pub(crate) sample_rate: u32,
     pub(crate) channels: Option<u8>,
     pub(crate) configuration: BudgetVec<u8>,
@@ -116,6 +121,8 @@ pub(crate) mod sealed {
         const CONFIRM: u8;
         /// Frames delivered before a seek target for decoder warm-up.
         const PREROLL: u32;
+        /// A clock divisible by every coded rate when consecutive sequences change rate.
+        const SEQUENCE_CLOCK_HZ: u64 = 0;
 
         /// A format with no stream adopted; `budget` charges what it retains.
         fn new(budget: &Budget, limits: &Limits) -> Self;
@@ -128,11 +135,15 @@ pub(crate) mod sealed {
         fn joins(&self, _unit: &Self::Header, _next: &Self::Header) -> bool {
             false
         }
-        /// Whether a header `next` continues the numbering of the frame with `header`:
-        /// with a header CRC this ends a frame whatever its own check says, so a damaged
-        /// frame still ends at its successor.
-        fn numbers_on(&self, _header: &Self::Header, _next: &Self::Header) -> bool {
-            false
+        /// How the number of `next` compares with the one after `header`'s. An equal one
+        /// ends a frame whatever its own check says, so a damaged frame still ends at its
+        /// successor; a greater one leaves a hole. Formats without numbers answer `Less`.
+        fn numbering(&self, _header: &Self::Header, _next: &Self::Header) -> Ordering {
+            Ordering::Less
+        }
+        /// Declared maximum frame bytes, if the stream supplies it.
+        fn max_frame_size(&self) -> Option<usize> {
+            None
         }
         /// Whether `frame`, a whole candidate frame, passes its own check.
         fn checks(&self, _frame: &[u8]) -> bool {
@@ -140,6 +151,10 @@ pub(crate) mod sealed {
         }
         /// Samples one access unit starting with `header` decodes to.
         fn samples(&self, header: &Self::Header) -> u32;
+        /// Ticks per coded sample on a stream's packet clock.
+        fn ticks_per_sample(&self, _header: &Self::Header, _clock_hz: u64) -> u32 {
+            1
+        }
         /// The first sample of a frame when its header states it.
         fn first_sample(&self, _header: &Self::Header) -> Option<u64> {
             None
@@ -149,12 +164,12 @@ pub(crate) mod sealed {
         fn prelude(&mut self, _view: &[u8], _at_end: bool) -> Result<Prelude> {
             Ok(Prelude::Done)
         }
-        /// Bytes a [`Prelude::Keep`] retained.
-        fn keep(&mut self, _bytes: Bytes) -> Result<()> {
+        /// Reserve the entries needed to retain the next metadata body.
+        fn reserve_metadata(&mut self, _len: usize) -> Result<()> {
             Ok(())
         }
-        /// A [`Prelude::Keep`] the retention limit refused, by length.
-        fn omit(&mut self, _len: u64) -> Result<()> {
+        /// Bytes a [`Prelude::Keep`] retained, `None` when the retention limit refused them.
+        fn keep(&mut self, _bytes: Option<Bytes>) -> Result<()> {
             Ok(())
         }
         /// Adopt the first confirmed header as the stream's.
@@ -182,15 +197,13 @@ pub(crate) mod sealed {
         fn trim(&self, _pts: i64, _header: &Self::Header) -> Trim {
             Trim::default()
         }
-        fn plan_seek(&self, _target: u64, _context: SeekContext) -> Plan {
-            Plan::Scan
+        fn plan_seek(&self, _target: u64, context: SeekContext) -> Plan {
+            Plan::Scan(context.audio_start)
         }
         /// The first sample at a frame found at `offset` after an estimated jump.
         fn estimate(&self, _offset: u64, _context: SeekContext, _basis: SeekBasis) -> u64 {
             0
         }
-        /// Forget the stream: the reader starts again.
-        fn reset(&mut self);
     }
 }
 

@@ -3,7 +3,7 @@
 
 #![allow(dead_code, reason = "each test binary uses a part")]
 
-use triergon_core::{Budget, Bytes};
+use triergon_core::{Budget, Bytes, WorkBudget};
 use triergon_font::{Font, Limits};
 use triergon_shape::{
     Buffer, Direction, Face, Feature, Language, OtMetrics, Plan, Scale, Script, Tag, bidi, shape,
@@ -310,6 +310,11 @@ fn font_with(extra: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
         (b"loca", loca),
         (b"maxp", maxp),
     ];
+    // An extra table replaces the test font's own of its tag.
+    let tables: Vec<_> = tables
+        .into_iter()
+        .filter(|(tag, _)| !extra.iter().any(|(other, _)| other == tag))
+        .collect();
     let mut tables = [tables, extra].concat();
     tables.sort_by_key(|(tag, _)| **tag);
     let mut out = Vec::new();
@@ -381,7 +386,8 @@ pub fn shape_latin_within(
     let font = Font::new(bytes, 0, &budget, Limits::default()).expect("font");
     let face = Face::new(&font);
     let scale = Scale::units(font.units_per_em());
-    let metrics = OtMetrics::new(&font, scale);
+    let mut work = WorkBudget::new(1 << 20);
+    let metrics = OtMetrics::new(&font, scale, &mut work);
     let language = Language::new("en");
     let plan = Plan::new(
         &face,
@@ -394,6 +400,101 @@ pub fn shape_latin_within(
     .expect("plan");
     let text: Vec<char> = text.chars().collect();
     let mut buffer = Buffer::with_limits(&budget, limits);
+    shape(&face, &metrics, &plan, &text, 0..text.len(), &mut buffer)?;
+    Ok(buffer.glyphs().map(|(g, p)| (g.id.0, p)).collect())
+}
+
+/// A GPOS whose only lookup is a cursive attachment: `a` exits at
+/// (500, `exit_y`) and `b` enters at (0, `entry_y`).
+pub fn cursive_gpos(entry_y: i16, exit_y: i16) -> Vec<u8> {
+    let anchor = |out: &mut Vec<u8>, x: i16, y: i16| {
+        be16(out, 1);
+        out.extend(x.to_be_bytes());
+        out.extend(y.to_be_bytes());
+    };
+    // Format 1, coverage at 26, two records: `a` exit only, `b` entry only.
+    let mut curs = Vec::new();
+    for v in [1, 26, 2, 0, 14, 20, 0] {
+        be16(&mut curs, v);
+    }
+    anchor(&mut curs, 500, exit_y);
+    anchor(&mut curs, 0, entry_y);
+    curs.extend(coverage(&[1, 2]));
+    layout(&[(b"curs", lookup(3, 0, curs))])
+}
+
+/// A GSUB whose only lookup, under `calt`, is an Extension lookup of
+/// `subtables`: each its lookup type and its bytes.
+pub fn extension_gsub(subtables: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let n = subtables.len();
+    let mut t = Vec::new();
+    for v in [7, 0, n as u16] {
+        be16(&mut t, v);
+    }
+    for i in 0..n {
+        be16(&mut t, (6 + 2 * n + 8 * i) as u16);
+    }
+    let mut inner = 0;
+    for (i, (kind, data)) in subtables.iter().enumerate() {
+        be16(&mut t, 1);
+        be16(&mut t, *kind);
+        t.extend(((8 * (n - i) + inner) as u32).to_be_bytes());
+        inner += data.len();
+    }
+    for (_, data) in subtables {
+        t.extend(data);
+    }
+    layout(&[(b"calt", t)])
+}
+
+/// A single substitution (format 1) adding `delta` to the glyphs `covered`.
+pub fn single_subtable(covered: &[u16], delta: i16) -> Vec<u8> {
+    let mut t = Vec::new();
+    be16(&mut t, 1);
+    be16(&mut t, 6);
+    t.extend(delta.to_be_bytes());
+    t.extend(coverage(covered));
+    t
+}
+
+/// A reverse chaining substitution without context replacing `glyph` by
+/// `substitute`.
+pub fn reverse_subtable(glyph: u16, substitute: u16) -> Vec<u8> {
+    let mut t = Vec::new();
+    for v in [1, 12, 0, 0, 1, substitute] {
+        be16(&mut t, v);
+    }
+    t.extend(coverage(&[glyph]));
+    t
+}
+
+/// Shapes `text` as Latin with the test font, `table` replacing its own of
+/// that tag, at `scale` or else at the font's units per em: glyph ids and
+/// positions.
+pub fn shape_replaced(
+    table: (&[u8; 4], Vec<u8>),
+    scale: Option<Scale>,
+    text: &str,
+) -> triergon_core::Result<Vec<(u16, triergon_shape::Position)>> {
+    let budget = Budget::new(16 << 20).expect("budget");
+    let bytes = Bytes::copy_from_slice(&budget, &font_with(vec![table])).expect("bytes");
+    let font = Font::new(bytes, 0, &budget, Limits::default()).expect("font");
+    let face = Face::new(&font);
+    let scale = scale.unwrap_or(Scale::units(font.units_per_em()));
+    let mut work = WorkBudget::new(1 << 20);
+    let metrics = OtMetrics::new(&font, scale, &mut work);
+    let language = Language::new("en");
+    let plan = Plan::new(
+        &face,
+        Direction::LeftToRight,
+        Script::from_iso15924(*b"Latn"),
+        &language,
+        &[],
+        &budget,
+    )
+    .expect("plan");
+    let text: Vec<char> = text.chars().collect();
+    let mut buffer = Buffer::new(&budget);
     shape(&face, &metrics, &plan, &text, 0..text.len(), &mut buffer)?;
     Ok(buffer.glyphs().map(|(g, p)| (g.id.0, p)).collect())
 }
@@ -416,7 +517,8 @@ pub fn exercise(data: &[u8]) -> usize {
     };
     let face = Face::new(&font);
     let scale = Scale::units(font.units_per_em());
-    let metrics = OtMetrics::new(&font, scale);
+    let mut work = WorkBudget::new(1 << 24);
+    let metrics = OtMetrics::new(&font, scale, &mut work);
     let features = [Feature {
         tag: Tag::new(b"salt"),
         value: 1,
@@ -468,54 +570,19 @@ pub fn exercise_bidi(text: &[char]) {
     }
 }
 
-/// A xorshift generator, so runs repeat exactly.
-pub struct Rng(pub u64);
-
-impl Rng {
-    pub fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    pub fn below(&mut self, n: usize) -> usize {
-        (self.next() % n.max(1) as u64) as usize
-    }
-}
+pub use triergon_harness_test_support::mutation::Rng;
+use triergon_harness_test_support::mutation::{self, Edits};
 
 /// One of four edits of `data[range]`: bit flips, a truncation of the file, an
 /// overwritten burst, a removed range.
 pub fn mutate(data: &mut Vec<u8>, range: std::ops::Range<usize>, rng: &mut Rng, round: usize) {
-    if range.is_empty() {
-        return;
-    }
-    let pick = |rng: &mut Rng| range.start + rng.below(range.len());
-    match round % 4 {
-        0 => {
-            for _ in 0..1 + rng.below(8) {
-                let at = pick(rng);
-                data[at] ^= 1 << rng.below(8);
-            }
-        }
-        1 => {
-            let len = pick(rng);
-            data.truncate(len);
-        }
-        2 => {
-            let at = pick(rng);
-            for k in 0..rng.below(16) {
-                if let Some(byte) = data.get_mut(at + k) {
-                    *byte = rng.next() as u8;
-                }
-            }
-        }
-        _ => {
-            let at = pick(rng);
-            let end = (at + 1 + rng.below(32)).min(data.len());
-            data.drain(at..end);
-        }
-    }
+    let edits = Edits {
+        flips: 8,
+        burst: 16,
+        cut: 32,
+        least_cut: 1,
+    };
+    mutation::mutate(data, range, rng, round, edits);
 }
 
 /// The byte range of table `tag` in a font file.

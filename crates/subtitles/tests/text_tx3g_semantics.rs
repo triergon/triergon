@@ -34,7 +34,7 @@ fn source(pool: &Budget, bytes: &[u8], config: Option<&[u8]>) -> Input {
 /// With `TRIERGON_TX3G_SAMPLES=DIR`, append every sample and configuration a test
 /// builds to `DIR/<test name>`, each as an optional big-endian length-prefixed
 /// configuration and a length-prefixed sample.
-/// `harness/fixtures/subtitle-text/author.py` turns them into the samples of the
+/// `harness/subtitle_corpus.py` turns them into the samples of the
 /// `subtitle-text` runner.
 fn record_sample(bytes: &[u8], config: Option<&[u8]>) {
     use std::io::Write;
@@ -92,10 +92,10 @@ fn parse(raw: &[u8], config: Option<&[u8]>, q: u64) -> Result<Semantics, Error> 
     let input = source(&pool, raw, config);
     let layout = config.map(|_| ConfigLayout::DefaultsRecord);
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         layout,
         Some(90000),
-        &pool,
         SemanticLimits::default(),
         7,
     )?;
@@ -633,10 +633,10 @@ fn unknown_time_character_membership_is_logarithmic_resumable_and_allocation_fre
     );
     let cancel = AtomicBool::new(false);
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         Some(ConfigLayout::DefaultsRecord),
         Some(90000),
-        &pool,
         SemanticLimits::default(),
         7,
     )
@@ -983,10 +983,10 @@ fn explicit_clock_absence_keeps_relative_times_unknown_even_with_raw_input_clock
     let raw = sample(b"a", &[karaoke(0, &[(90000, 0, 1)])]);
     let input = source(&pool, &raw, Some(&defaults()));
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         Some(ConfigLayout::DefaultsRecord),
         None,
-        &pool,
         SemanticLimits::default(),
         7,
     )
@@ -1008,10 +1008,10 @@ fn missing_duration_does_not_invent_a_time_bound_or_next_packet_end() {
     let mut input = source(&pool, &raw, Some(&defaults()));
     input.timing = Timing::unknown();
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         Some(ConfigLayout::DefaultsRecord),
         Some(90000),
-        &pool,
         SemanticLimits::default(),
         7,
     )
@@ -1031,15 +1031,15 @@ fn zero_clock_and_missing_explicit_description_source_are_constructor_errors() {
     let pool = Budget::new(1 << 20).unwrap();
     let input = source(&pool, &sample(b"x", &[]), None);
     assert!(matches!(
-        SemanticJob::new(&input, None, Some(0), &pool, SemanticLimits::default(), 7),
+        SemanticJob::new(&pool, &input, None, Some(0), SemanticLimits::default(), 7),
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
         SemanticJob::new(
+            &pool,
             &input,
             Some(ConfigLayout::DefaultsRecord),
             Some(90000),
-            &pool,
             SemanticLimits::default(),
             7
         ),
@@ -1054,10 +1054,10 @@ fn stale_generation_is_rejected_while_original_caller_owners_remain() {
     let baseline = pool.used();
     assert!(matches!(
         SemanticJob::new(
+            &pool,
             &input,
             None,
             Some(90000),
-            &pool,
             SemanticLimits::default(),
             8
         ),
@@ -1080,10 +1080,10 @@ fn foreign_payload_configuration_and_label_owners_never_enter_the_job() {
         let baseline = pool.used();
         assert!(matches!(
             SemanticJob::new(
+                &pool,
                 &input,
                 Some(ConfigLayout::DefaultsRecord),
                 Some(90000),
-                &pool,
                 SemanticLimits::default(),
                 7
             ),
@@ -1098,10 +1098,10 @@ fn zero_work_semantics_performs_no_progress_or_allocation() {
     let raw = sample(b"abc", &[spanbox(b"hlit", 0, 2)]);
     let input = source(&pool, &raw, Some(&defaults()));
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         Some(ConfigLayout::DefaultsRecord),
         Some(90000),
-        &pool,
         SemanticLimits::default(),
         7,
     )
@@ -1111,7 +1111,7 @@ fn zero_work_semantics_performs_no_progress_or_allocation() {
         assert_eq!(
             job.poll(&mut WorkBudget::new(0), &AtomicBool::new(false))
                 .unwrap(),
-            SemanticStatus::Pending
+            SemanticStatus::Yield
         );
         assert_eq!(pool.used(), baseline);
     }
@@ -1172,10 +1172,10 @@ fn cancellation_at_every_initial_single_unit_boundary_is_resumable() {
         let input = source(&pool, &raw, Some(&defaults()));
         let c = AtomicBool::new(false);
         let mut job = SemanticJob::new(
+            &pool,
             &input,
             Some(ConfigLayout::DefaultsRecord),
             Some(90000),
-            &pool,
             SemanticLimits::default(),
             7,
         )
@@ -1208,10 +1208,10 @@ fn retained_source_description_font_and_decoded_owners_release_only_after_output
     let input = source(&pool, &raw, Some(&defaults()));
     let original = input.payload.clone();
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         Some(ConfigLayout::DefaultsRecord),
         Some(90000),
-        &pool,
         SemanticLimits::default(),
         7,
     )
@@ -1242,14 +1242,14 @@ fn record_limit_failure_is_sticky_frees_construction_and_publishes_nothing() {
     let input = source(&pool, &raw, Some(&defaults()));
     let baseline = pool.used();
     let limits = SemanticLimits {
-        maximum_records: 1,
+        max_records: 1,
         ..SemanticLimits::default()
     };
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         Some(ConfigLayout::DefaultsRecord),
         Some(90000),
-        &pool,
         limits,
         7,
     )
@@ -1257,12 +1257,12 @@ fn record_limit_failure_is_sticky_frees_construction_and_publishes_nothing() {
     let c = AtomicBool::new(false);
     let error = loop {
         match job.poll(&mut WorkBudget::new(1), &c) {
-            Ok(SemanticStatus::Pending) => {}
+            Ok(SemanticStatus::Yield) => {}
             Ok(_) => panic!("limited operation published"),
             Err(e) => break e,
         }
     };
-    assert!(matches!(error, Error::Limit { .. }));
+    assert_eq!(error, Error::Policy("tx3g modifier record count"));
     assert_eq!(job.poll(&mut WorkBudget::new(4096), &c), Err(error));
     assert!(job.take_output(&c).is_err());
     assert_eq!(pool.used(), baseline);
@@ -1276,12 +1276,12 @@ fn derived_run_limit_preserves_real_boundaries_and_never_coalesces_to_pass() {
         Some(&defaults()),
     );
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         Some(ConfigLayout::DefaultsRecord),
         Some(90000),
-        &pool,
         SemanticLimits {
-            maximum_runs: 1,
+            max_runs: 1,
             ..SemanticLimits::default()
         },
         7,
@@ -1289,12 +1289,12 @@ fn derived_run_limit_preserves_real_boundaries_and_never_coalesces_to_pass() {
     .unwrap();
     let error = loop {
         match job.poll(&mut WorkBudget::new(1), &AtomicBool::new(false)) {
-            Ok(SemanticStatus::Pending) => {}
+            Ok(SemanticStatus::Yield) => {}
             Ok(_) => panic!("run limit was hidden"),
             Err(e) => break e,
         }
     };
-    assert!(matches!(error, Error::Limit { .. }));
+    assert_eq!(error, Error::Policy("tx3g resolved run count"));
 }
 #[test]
 fn pool_pressure_and_repeated_zero_work_retry_do_not_duplicate_modifiers() {
@@ -1305,10 +1305,10 @@ fn pool_pressure_and_repeated_zero_work_retry_do_not_duplicate_modifiers() {
         Some(&defaults()),
     );
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         Some(ConfigLayout::DefaultsRecord),
         Some(90000),
-        &pool,
         SemanticLimits::default(),
         7,
     )
@@ -1317,8 +1317,11 @@ fn pool_pressure_and_repeated_zero_work_retry_do_not_duplicate_modifiers() {
     let c = AtomicBool::new(false);
     for _ in 0..200 {
         match job.poll(&mut WorkBudget::new(1), &c) {
-            Ok(SemanticStatus::Pending | SemanticStatus::NeedOutput)
-            | Err(Error::Backpressure { .. }) => {}
+            Ok(SemanticStatus::Yield) => {}
+            Ok(SemanticStatus::Backpressure(pressure)) => {
+                assert_eq!(pressure.available, 0);
+                assert!(pressure.requested > 0);
+            }
             other => panic!("unexpected pressure result {other:?}"),
         }
     }
@@ -1326,7 +1329,7 @@ fn pool_pressure_and_repeated_zero_work_retry_do_not_duplicate_modifiers() {
     for _ in 0..5 {
         assert_eq!(
             job.poll(&mut WorkBudget::new(0), &c).unwrap(),
-            SemanticStatus::Pending
+            SemanticStatus::Yield
         );
         assert_eq!(pool.used(), used);
     }
@@ -1336,6 +1339,49 @@ fn pool_pressure_and_repeated_zero_work_retry_do_not_duplicate_modifiers() {
     assert_eq!(out.highlights().len(), 1);
     assert_eq!(out.source().modifiers.len(), 1);
     assert_eq!(out.runs().len(), 2);
+}
+#[test]
+fn a_refused_allocation_is_paid_for_once() {
+    let raw = sample(
+        b"abcdef",
+        &[
+            styles(&[style(0, 2, 1, 1, 12, [1; 4])]),
+            spanbox(b"hlit", 2, 3),
+            link(3, 4, b"u", b""),
+            karaoke(0, &[(10, 4, 5)]),
+        ],
+    );
+    let cancel = AtomicBool::new(false);
+    let spent = |refusals: usize| {
+        let pool = Budget::new(64 * 1024).unwrap();
+        let input = source(&pool, &raw, Some(&defaults()));
+        let layout = Some(ConfigLayout::DefaultsRecord);
+        let limits = SemanticLimits::default();
+        let mut job = SemanticJob::new(&pool, &input, layout, Some(90000), limits, 7).unwrap();
+        let mut work = WorkBudget::new(1 << 20);
+        let mut held = (refusals > 0).then(|| pool.reserve(pool.available()).unwrap());
+        let mut refused = 0;
+        loop {
+            match job.poll(&mut work, &cancel).unwrap() {
+                SemanticStatus::Ready => return (work.spent(), refused),
+                SemanticStatus::Yield => panic!("work ran out"),
+                SemanticStatus::Backpressure(pressure) => {
+                    for _ in 1..refusals {
+                        let again = job.poll(&mut work, &cancel).unwrap();
+                        assert!(matches!(again, SemanticStatus::Backpressure(_)));
+                    }
+                    refused += 1;
+                    drop(held.take());
+                    held = Some(pool.reserve(pool.available() - pressure.requested).unwrap());
+                }
+            }
+        }
+    };
+    let (expected, _) = spent(0);
+    let (spent, refused) = spent(3);
+    assert_eq!(spent, expected);
+    // At least each kind of record, the font, its page and the runs.
+    assert!(refused >= 7, "{refused} allocations refused");
 }
 #[test]
 fn malformed_late_modifier_never_publishes_partial_semantic_output() {
@@ -1349,10 +1395,10 @@ fn malformed_late_modifier_never_publishes_partial_semantic_output() {
     );
     let input = source(&pool, &raw, Some(&defaults()));
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         Some(ConfigLayout::DefaultsRecord),
         Some(90000),
-        &pool,
         SemanticLimits::default(),
         7,
     )
@@ -1360,7 +1406,7 @@ fn malformed_late_modifier_never_publishes_partial_semantic_output() {
     let c = AtomicBool::new(false);
     loop {
         match job.poll(&mut WorkBudget::new(1), &c) {
-            Ok(SemanticStatus::Pending) => assert!(job.take_output(&c).is_err()),
+            Ok(SemanticStatus::Yield) => assert!(job.take_output(&c).is_err()),
             Ok(_) => panic!("partial semantic result published"),
             Err(_) => break,
         }
@@ -1402,10 +1448,10 @@ fn unknown_configuration_layout_does_not_infer_default_style_or_disparity() {
     let pool = Budget::new(16384).unwrap();
     let input = source(&pool, &sample(b"x", &[]), Some(b"opaque"));
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         None,
         Some(90000),
-        &pool,
         SemanticLimits::default(),
         7,
     )
@@ -1429,10 +1475,10 @@ fn output_is_taken_once_and_old_owners_survive_job_drop() {
     let pool = Budget::new(16384).unwrap();
     let input = source(&pool, &sample(b"x", &[]), Some(&defaults()));
     let mut job = SemanticJob::new(
+        &pool,
         &input,
         Some(ConfigLayout::DefaultsRecord),
         Some(90000),
-        &pool,
         SemanticLimits::default(),
         7,
     )

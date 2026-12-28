@@ -10,7 +10,7 @@ line breaking belong to the renderer.
 ## Usage
 
 ```rust,no_run
-use triergon_core::{Budget, Bytes};
+use triergon_core::{Budget, Bytes, WorkBudget};
 use triergon_font::{Font, Limits};
 use triergon_shape::{Buffer, Direction, Face, Feature, Language, OtMetrics, Plan, Scale, Script, Tag};
 
@@ -29,8 +29,10 @@ let features = [b"vert", b"vkna", b"kern", b"liga", b"clig"]
 let plan = Plan::new(&face, Direction::RightToLeft, Script::from_iso15924(*b"Arab"), &Language::new("ar"), &features, &pool)?;
 
 let text: Vec<char> = "مرحبا بالعالم".chars().collect();
-// HarfBuzz's default scale: font units.
-let metrics = OtMetrics::new(&font, Scale::units(font.units_per_em()));
+// HarfBuzz's default scale: font units. The work bounds the glyphs the font
+// functions read to place marks.
+let mut work = WorkBudget::new(1 << 24);
+let metrics = OtMetrics::new(&font, Scale::units(font.units_per_em()), &mut work);
 let mut buffer = Buffer::new(&pool); // reuse it for every run
 triergon_shape::shape(&face, &metrics, &plan, &text, 0..text.len(), &mut buffer)?;
 for (glyph, position) in buffer.glyphs() {
@@ -63,8 +65,11 @@ implementations come with the crate:
   subroutine calls, a moveto or flex with the wrong operands, a CFF charstring
   without `endchar` or a subroutine without `return`, more than 513 operands,
   its 200,000th operation, or an accented `endchar` naming a glyph the charset
-  lacks). CFF2 `blend` keeps the default values.
-- `SizedMetrics` answers as libass's FreeType-backed functions do over a face at
+  lacks). CFF2 `blend` keeps the default values. CFF and CFF2 extents are read
+  within the caller's `WorkBudget`: a unit for each operator and operand of the
+  charstring, each font dictionary range visited and each byte of a Font or
+  Private DICT.
+- `compat::libass::SizedMetrics` answers as libass's FreeType-backed functions do over a face at
   a size (`triergon_font::SizedFont`): the character map libass selects, or with
   `SizedMetrics::with_charmap` the one a face has been left on, read as libass
   reads it; default-load advances, extents and contour points; and
@@ -74,7 +79,8 @@ implementations come with the crate:
   glyph metrics cache, `GlyphRotations`, which its owner keys by font, face and
   size as libass does: a glyph whose first lookup is through a code point that
   `rotates` (U+02F1 and above) advances by its default-load vertical advance,
-  and a glyph first asked for an advance or extents stays horizontal.
+  and a glyph first asked for an advance or extents stays horizontal. The cache
+  charges its full bucket capacity, including both allocations during growth.
 
 `Scale` reproduces HarfBuzz's scaling arithmetic, including hinting device tables
 when a ppem is set.
@@ -110,7 +116,7 @@ tables or libass's FriBidi hold them; two bidi properties take FriBidi's values
 where they differ from the UCD's (the defaults of unassigned code points in
 right-to-left blocks, and the joining type of format characters).
 
-## What it covers
+## Supported
 
 **Pipeline.** The glyph ids, clusters and positions `hb_shape` gives for a
 horizontal run with default buffer flags (not the glyph flags it also sets, such
@@ -128,7 +134,8 @@ every GPOS lookup type (single, pair formats 1 and 2, cursive, mark-to-base,
 mark-to-ligature, mark-to-mark, context, chaining context, extension); feature
 variations at the default instance; the legacy `kern` table (format 0) when GPOS
 has no kerning; fallback mark positioning by combining class when the font has
-no GPOS.
+no GPOS. Positioning matrix entries outside the table read as absent on both
+32-bit and 64-bit targets.
 
 **Shapers**, chosen as `hb_ot_shaper_categorize` chooses them:
 
@@ -171,7 +178,8 @@ by `cargo xtask shape ucd` from HarfBuzz's `hb-ot-tag-table.hh`.
 - Malformed layout tables are read leniently (an out-of-range structure reads as
   absent, a count as the records that are present) where HarfBuzz's sanitizer
   would reject them, so results on damaged fonts can differ; they never panic.
-  `OtMetrics` takes a `cmap` with any subtable or variation-sequence table outside
+  An Extension lookup applies only the subtables of the type its first one
+  names. `OtMetrics` takes a `cmap` with any subtable or variation-sequence table outside
   it, or whose checks exceed its operation budget, for no table, as HarfBuzz's
   sanitizer does.
 
@@ -190,23 +198,27 @@ multiply the work makes it fail with `Error::Policy`.
 A buffer's `Limits` (set with `Buffer::with_limits`) bound one shaping call: its
 work, charged for every glyph a lookup visits, every subtable and rule tried and
 every glyph edit, by default HarfBuzz's 4096 operations per character and at
-least 65536 (`work_per_char`, `minimum_work`); and its length, by default
+least 65536 (`work_per_char`, `minimum_work`); and its length from the initial input onward, by default
 HarfBuzz's 64 glyphs per character and at least 16384 (`glyphs_per_char`,
 `minimum_glyphs`). Running out of either, or nesting lookups deeper than
-HarfBuzz's 64 levels, is `Error::Policy`.
+HarfBuzz's 64 levels, is `Error::Policy`. The font functions spend a budget of
+their own, the one the caller makes them with.
 
-Bidi resolution and line reordering run under `bidi::Limits`: each paragraph a
-`Resolver` resolves and each line `reorder_line` reorders may spend
-`work_per_char` units per character (default 4096), and at least `minimum_work`
-(default 65536); running out is `Error::Policy`. Paragraphs are limited to 2³²
-characters.
+Bidi resolution runs under `bidi::Limits` (set with `Resolver::with_limits`): each
+paragraph may spend `work_per_char` units per character (default 4096), and at
+least `minimum_work` (default 65536). `reorder_line` gives each line the default
+limits. A lookahead charges each character it examines, including formatting
+characters removed by the bidi rules. Running out is `Error::Policy`. Paragraphs
+are limited to 2³² characters.
 
-## Verification
+## Conformance
 
-`cargo test -p triergon-shape` runs unit tests and a mutation test. The
-comparison with HarfBuzz 14.6.0 and FriBidi 1.0.17 runs through
+The comparison with HarfBuzz 14.6.0 and FriBidi 1.0.17 runs through
 [`shape-worker`](../shape-worker/README.md) and the `harness/features/shape-*`
-features; [docs/status.md](../../docs/status.md) has the results.
+features (`cargo xtask shape compare`), and the
+[rotation comparison](../../harness/features/libass-rotations/contract.json) compares
+the advances `SizedMetrics::rotating` gives after character, advance and extents
+lookups with libass's. Results are in [docs/status.md](../../docs/status.md).
 
 ## Licence
 

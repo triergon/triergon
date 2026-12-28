@@ -1,0 +1,964 @@
+//! Bounded assembly of PES packets from transport payloads.
+use crate::{
+    AssemblyStep, ParseLimits, SourceEpochs, SourceRange, checked_pid, limit, prepare_range,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::{
+    Budget, BudgetVec, Bytes, Error, Refused, Result, SourceId, SourceLocation, WorkBudget,
+};
+
+use super::header::{START_CODE, parse_header, parse_timed_header};
+use super::{
+    BackingAudit, BodyCut, HEADER_MAX, HeaderBuffer, HeaderStage, HeaderTarget, Pes, PesHeader,
+    PesSpan, stream_id,
+};
+
+#[derive(Debug)]
+struct Payload {
+    bytes: Bytes,
+    pusi: bool,
+    started: bool,
+    body_span: bool,
+    position: usize,
+    entity: SourceId,
+    offset: u64,
+}
+
+impl Payload {
+    fn remaining(&self) -> usize {
+        self.bytes.len() - self.position
+    }
+}
+
+#[derive(Debug)]
+enum SpanGrowth {
+    Credit(usize),
+    // Count the retained backing before retrying a refused replacement.
+    Audit(BackingAudit),
+    // A refused header-range replacement, including the pending backing.
+    HeaderBlocked(usize),
+}
+
+impl SpanGrowth {
+    fn for_body_growth(
+        spans: &BudgetVec<PesSpan>,
+        headers: &BudgetVec<SourceRange>,
+        header_bytes: usize,
+    ) -> Result<BackingAudit> {
+        let tables = spans
+            .capacity()
+            .checked_add(spans.len())
+            .and_then(|n| n.checked_add(1))
+            .and_then(|n| n.checked_mul(size_of::<PesSpan>()))
+            .ok_or(Error::Overflow)?;
+        let headers = headers
+            .capacity()
+            .checked_mul(size_of::<SourceRange>())
+            .ok_or(Error::Overflow)?;
+        let minimum = Budget::control_storage_bytes()
+            .checked_add(tables)
+            .and_then(|n| n.checked_add(headers))
+            .and_then(|n| n.checked_add(header_bytes))
+            .ok_or(Error::Overflow)?;
+        Ok(BackingAudit::new(minimum))
+    }
+}
+
+/// Bounded, incremental assembly of the PES packets on one PID from its transport payloads.
+#[derive(Debug)]
+pub struct PesAssembler {
+    pid: u16,
+    video: bool,
+    unbounded_adts: bool,
+    budget: Budget,
+    limits: ParseLimits,
+    epochs: SourceEpochs,
+    payload: Option<Payload>,
+    next_chunk: u64,
+    active: bool,
+    ended: bool,
+    fault: Option<Error>,
+    raw_header: HeaderBuffer,
+    header: Option<PesHeader>,
+    total: Option<usize>,
+    seen: usize,
+    payload_len: usize,
+    elementary_offset: u64,
+    byte_run_epoch: u64,
+    header_ranges: BudgetVec<SourceRange>,
+    spans: BudgetVec<PesSpan>,
+    span_growth: SpanGrowth,
+    validated_spans: usize,
+}
+
+pub(crate) const UNBOUNDED_NON_VIDEO: Error = Error::Invalid("unbounded non-video PES");
+/// Payload after the declared end of a finite PES, in the carrier that completes it.
+pub(crate) const FINITE_SURPLUS: Error = Error::Invalid("bytes beyond finite PES");
+
+/// Body assembly either retains the original spans or validates without publishing them.
+pub(crate) trait BodyOutput: Sized {
+    const RETAIN: bool;
+    fn emit(assembler: &mut PesAssembler, header: PesHeader) -> Self;
+}
+
+impl BodyOutput for Pes {
+    const RETAIN: bool = true;
+
+    #[inline]
+    fn emit(assembler: &mut PesAssembler, header: PesHeader) -> Self {
+        Self {
+            pid: assembler.pid,
+            header,
+            epochs: assembler.epochs,
+            elementary_offset: assembler.elementary_offset,
+            byte_run_epoch: assembler.byte_run_epoch,
+            payload_len: assembler.payload_len,
+            header_source_ranges: std::mem::replace(
+                &mut assembler.header_ranges,
+                BudgetVec::new(&assembler.budget),
+            ),
+            spans: std::mem::replace(&mut assembler.spans, BudgetVec::new(&assembler.budget)),
+        }
+    }
+}
+
+impl BodyOutput for () {
+    const RETAIN: bool = false;
+
+    #[inline]
+    fn emit(assembler: &mut PesAssembler, _header: PesHeader) {
+        assembler.header_ranges.clear();
+        assembler.validated_spans = 0;
+    }
+}
+
+impl PesAssembler {
+    /// An assembler for `pid`, charging retained tables to `budget` and bounded by `limits`.
+    ///
+    /// `video` admits unbounded (zero-length) PES packets with a video stream ID. Packets carry
+    /// `epochs` unchanged. Fails with `Invalid` for a PID above 0x1FFE or invalid `limits`.
+    pub fn new(
+        pid: u16,
+        video: bool,
+        budget: Budget,
+        limits: ParseLimits,
+        epochs: SourceEpochs,
+    ) -> Result<Self> {
+        checked_pid(pid)?;
+        limits.validate()?;
+        Ok(Self {
+            pid,
+            video,
+            unbounded_adts: false,
+            header_ranges: BudgetVec::new(&budget),
+            spans: BudgetVec::new(&budget),
+            span_growth: SpanGrowth::Credit(0),
+            budget,
+            limits,
+            epochs,
+            payload: None,
+            next_chunk: 0,
+            active: false,
+            ended: false,
+            fault: None,
+            raw_header: HeaderBuffer::new(),
+            header: None,
+            total: None,
+            seen: 0,
+            payload_len: 0,
+            elementary_offset: 0,
+            byte_run_epoch: 0,
+            validated_spans: 0,
+        })
+    }
+
+    pub(crate) fn allow_unbounded_adts(&mut self) {
+        self.unbounded_adts = true;
+    }
+
+    /// Restore a verified byte coordinate before the first PES of a fresh route.
+    pub(crate) fn resume_elementary_offset(&mut self, offset: u64) -> Result<()> {
+        if self.active
+            || self.next_chunk != 0
+            || self.raw_header.used != 0
+            || self.elementary_offset != 0
+            || self.byte_run_epoch != 0
+        {
+            return Err(Error::SourceMismatch);
+        }
+        self.elementary_offset = offset;
+        Ok(())
+    }
+
+    /// Supplies the payload of the PID's next transport packet: `bytes` at byte `offset` of
+    /// `entity`, with `pusi` when the packet starts a PES. Drain [`Self::poll`] before the next
+    /// push.
+    ///
+    /// Refuses the payload, returned unchanged and unread, with `Invalid` while a pushed
+    /// payload is not drained or after [`Self::end_of_source`], with `ForeignPool` for bytes of
+    /// another pool, with `Overflow` when the payload's end offset does not fit in a `u64`, and with the sticky
+    /// fault once assembly has failed.
+    pub fn push(
+        &mut self,
+        bytes: Bytes,
+        pusi: bool,
+        entity: SourceId,
+        offset: u64,
+    ) -> std::result::Result<(), Refused<Bytes>> {
+        let failure = if self.payload.is_some() {
+            Some(Error::Invalid("PES payload not drained"))
+        } else if self.ended {
+            Some(Error::Invalid("PES after EOF"))
+        } else if self.fault.is_some() {
+            self.fault
+        } else if !bytes.belongs_to(&self.budget) {
+            Some(Error::ForeignPool)
+        } else if offset.checked_add(bytes.len() as u64).is_none() || self.next_chunk == u64::MAX {
+            Some(Error::Overflow)
+        } else {
+            None
+        };
+        if let Some(error) = failure {
+            return Err(Refused {
+                error,
+                value: bytes,
+            });
+        }
+        self.next_chunk += 1;
+        self.payload = Some(Payload {
+            bytes,
+            pusi,
+            started: false,
+            body_span: false,
+            position: 0,
+            entity,
+            offset,
+        });
+        Ok(())
+    }
+    /// Declares the logical end of the source; a later poll finishes or reports the PES in
+    /// progress. The end of an entity or segment is not the end of the source: a PES continues
+    /// across it.
+    pub fn end_of_source(&mut self) {
+        self.ended = true;
+    }
+    /// The header bytes received so far for the PES in progress; empty before a start.
+    pub fn partial_header(&self) -> &[u8] {
+        self.header.as_ref().map_or(
+            &self.raw_header.bytes[..self.raw_header.used],
+            PesHeader::as_bytes,
+        )
+    }
+    pub(crate) fn pending_header_location(&self) -> Option<SourceLocation> {
+        self.header_ranges
+            .as_slice()
+            .first()
+            .map(|range| SourceLocation {
+                source: range.entity,
+                offset: range.offset,
+            })
+    }
+
+    fn validating_body(&self) -> bool {
+        self.payload.is_none()
+            && !self.ended
+            && self.fault.is_none()
+            && self.active
+            && self.header.is_some()
+    }
+
+    /// Keep a whole continuation when no span growth or PES publication is due.
+    pub(crate) fn retain_body_carrier(
+        &mut self,
+        bytes: Bytes,
+        source: SourceLocation,
+        work: &mut WorkBudget,
+    ) -> Option<Bytes> {
+        if self.total == self.seen.checked_add(bytes.len())
+            || !self.can_retain_body_carrier(&bytes, 0, source.offset, work.remaining())
+        {
+            return Some(bytes);
+        }
+        self.append_body_carrier(bytes, source, work);
+        None
+    }
+
+    pub(crate) fn can_retain_body_carrier(
+        &self,
+        bytes: &Bytes,
+        start: usize,
+        offset: u64,
+        grant: u64,
+    ) -> bool {
+        let count = bytes.len().saturating_sub(start);
+        let end = self.total.unwrap_or(self.limits.pes_bytes);
+        let spans = self.spans.len();
+        self.validating_body()
+            && count != 0
+            && count <= end.saturating_sub(self.seen)
+            && spans < self.spans.capacity()
+            && spans < self.limits.source_spans
+            && self.next_chunk != u64::MAX
+            && offset.checked_add(count as u64).is_some()
+            && bytes.belongs_to(&self.budget)
+            && count as u64 <= grant
+            && (self.total != Some(self.seen + count)
+                || ((count as u64) < grant
+                    && self
+                        .elementary_offset
+                        .checked_add((self.payload_len + count) as u64)
+                        .is_some()))
+    }
+
+    /// Commit a carrier after the complete span and work grant were checked.
+    // A refused span returned measured +0.24% (seek split-PES +0.72%), a cold refusal through
+    // `Result` +0.39% (DTS-HD) and +0.19% on playback: `try_push` stops inlining.
+    #[expect(
+        clippy::expect_used,
+        reason = "returning the refusal +0.24 to +0.72%; core has no push into reserved capacity"
+    )]
+    pub(crate) fn append_body_carrier(
+        &mut self,
+        bytes: Bytes,
+        source: SourceLocation,
+        work: &mut WorkBudget,
+    ) {
+        let count = bytes.len();
+        debug_assert!(self.can_retain_body_carrier(&bytes, 0, source.offset, work.remaining()));
+        work.take(count as u64);
+        self.spans
+            .try_push(PesSpan {
+                bytes,
+                start: 0,
+                source: SourceRange {
+                    entity: source.source,
+                    offset: source.offset,
+                    bytes: count,
+                },
+            })
+            .expect("space for the PES span");
+        self.next_chunk += 1;
+        self.payload_len += count;
+        self.seen += count;
+    }
+
+    pub(crate) fn take_complete_body(&mut self) -> Result<Option<Pes>> {
+        if self.total != Some(self.seen) {
+            return Ok(None);
+        }
+        self.emit::<Pes>().map(Some)
+    }
+
+    /// Capacity before a finite PES completes and needs ordinary publication.
+    pub(crate) fn body_run_capacity(&self, carrier_payload: usize) -> usize {
+        if !self.validating_body() {
+            return 0;
+        }
+        let limit = self.total.map_or(self.limits.pes_bytes, |end| end - 1);
+        (limit.saturating_sub(self.seen) / carrier_payload)
+            .min(self.limits.source_spans - self.validated_spans)
+            .min(usize::try_from(u64::MAX - self.next_chunk).unwrap_or(usize::MAX))
+    }
+
+    pub(crate) fn record_body_carriers(&mut self, carriers: usize, payload: usize) {
+        self.next_chunk += carriers as u64;
+        self.validated_spans += carriers;
+        self.payload_len += payload;
+        self.seen += payload;
+    }
+
+    /// Validate one ordinary body carrier. A successful result records whether
+    /// this finishes the finite PES. Other cases use the incremental parser.
+    pub(crate) fn validate_body_carrier(
+        &mut self,
+        count: usize,
+        work: &mut WorkBudget,
+    ) -> Result<Option<bool>> {
+        if !self.validating_body()
+            || self.next_chunk == u64::MAX
+            || self.validated_spans == self.limits.source_spans
+            || count > self.total.unwrap_or(self.limits.pes_bytes) - self.seen
+            || !work.try_charge(count as u64 + 1)
+        {
+            return Ok(None);
+        }
+        self.record_body_carriers(1, count);
+        let completed = self.total == Some(self.seen);
+        if completed {
+            self.emit::<()>()?;
+        }
+        Ok(Some(completed))
+    }
+
+    /// Drops the PES in progress, a pushed payload, the sticky fault and a declared end of the
+    /// source, as after a loss of continuity, a configuration change or a new time base, and
+    /// starts a new byte run ([`Pes::byte_run_epoch`]) at elementary offset 0 under `epochs`. A
+    /// caller that replays the current payload unit start afterwards keeps its bytes.
+    pub fn discard(&mut self, epochs: SourceEpochs) {
+        let next_run = self.byte_run_epoch.checked_add(1);
+        self.payload = None;
+        self.active = false;
+        self.ended = false;
+        self.fault = None;
+        if let Some(next) = next_run {
+            self.byte_run_epoch = next;
+        } else {
+            self.fault = Some(Error::Overflow);
+        }
+        self.raw_header.reset();
+        self.header = None;
+        self.total = None;
+        self.seen = 0;
+        self.payload_len = 0;
+        self.elementary_offset = 0;
+        self.epochs = epochs;
+        self.header_ranges = BudgetVec::new(&self.budget);
+        self.spans = BudgetVec::new(&self.budget);
+        self.span_growth = SpanGrowth::Credit(0);
+        self.validated_spans = 0;
+    }
+    /// Advances assembly within `work`: returns a completed PES, `NeedPayload` when the pushed
+    /// payload is drained, `Yield` when `work` is spent, or `Finished` after
+    /// [`end_of_source`](Self::end_of_source).
+    ///
+    /// Fails with `Invalid` or `Unsupported` for malformed PES syntax, `Truncated` for a packet cut
+    /// off by a new start or by the end of the source, `Limit` when
+    /// [`ParseLimits`](crate::ParseLimits)
+    /// or the budget cannot hold the packet, and `Cancelled` when `cancel` is set. `Backpressure`,
+    /// `Allocation` and `Cancelled` can be retried; any other error is returned by every later
+    /// poll.
+    pub fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<AssemblyStep<Pes>> {
+        self.poll_source::<Pes>(work, cancel)
+    }
+
+    pub(crate) fn poll_source<O: BodyOutput>(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<AssemblyStep<O>> {
+        if let Some(error) = self.fault {
+            return Err(error);
+        }
+        let result = self.poll_inner::<O>(work, cancel);
+        if let Err(error) = result.as_ref()
+            && !crate::retryable(*error)
+        {
+            self.fault = Some(*error);
+        }
+        result
+    }
+    /// The carrier that completes a finite PES holds bytes past its declared length: the
+    /// PES is complete (H.222.0 §2.4.3.7) and is returned, and the bytes past it are the
+    /// fault every later poll reports.
+    #[cold]
+    #[inline(never)]
+    fn report_surplus(&mut self) {
+        self.fault = Some(FINITE_SURPLUS);
+    }
+
+    fn emit<O: BodyOutput>(&mut self) -> Result<O> {
+        let next = self
+            .elementary_offset
+            .checked_add(self.payload_len as u64)
+            .ok_or(Error::Overflow)?;
+        let header = self.header.take().ok_or(Error::Truncated)?;
+        let result = O::emit(self, header);
+        self.elementary_offset = next;
+        self.active = false;
+        self.raw_header.reset();
+        self.total = None;
+        self.seen = 0;
+        self.payload_len = 0;
+        Ok(result)
+    }
+    fn complete_timed_header(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        let pending = self
+            .payload
+            .as_mut()
+            .ok_or(Error::Internal("PES payload missing"))?;
+        let bytes = &pending.bytes.as_ref()[pending.position..];
+        let Some((header, total)) = parse_timed_header(bytes, self.limits.pes_bytes, work) else {
+            return Ok(false);
+        };
+        let id = header.stream_id;
+        if !stream_id::has_optional_header(id)
+            || (total.is_none() && !(self.video && stream_id::VIDEO.contains(&id)))
+        {
+            return Ok(false);
+        }
+        let used = header.as_bytes().len();
+        let extent = SourceRange {
+            entity: pending.entity,
+            offset: pending
+                .offset
+                .checked_add(pending.position as u64)
+                .ok_or(Error::Overflow)?,
+            bytes: used,
+        };
+        let write = match prepare_range(&mut self.header_ranges, extent, self.limits.source_spans) {
+            Err(error @ Error::Backpressure { .. }) => {
+                self.record_blocked_header_growth()?;
+                return Err(error);
+            }
+            result => result?,
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        write.commit()?;
+        self.span_growth = SpanGrowth::Credit(0);
+        work.take(used as u64 + 3);
+        self.raw_header.used = used;
+        self.raw_header.target = HeaderTarget::from_complete(&header);
+        self.seen = used;
+        self.total = total;
+        self.header = Some(header);
+        pending.position += used;
+        Ok(true)
+    }
+
+    pub(crate) fn table_storage(&self) -> Result<usize> {
+        crate::table_storage(&self.spans)?
+            .checked_add(crate::table_storage(&self.header_ranges)?)
+            .and_then(|bytes| {
+                bytes.checked_add(self.header.as_ref().map_or(0, PesHeader::retained_storage))
+            })
+            .ok_or(Error::Overflow)
+    }
+
+    pub(crate) fn span_backing(&self, index: usize) -> Option<&Bytes> {
+        self.spans.as_slice().get(index).map(PesSpan::backing_bytes)
+    }
+
+    pub(crate) fn pending_backing(&self) -> Option<&Bytes> {
+        self.payload.as_ref().map(|payload| &payload.bytes)
+    }
+
+    pub(crate) fn blocked_growth_floor(&self) -> Option<usize> {
+        match &self.span_growth {
+            SpanGrowth::Audit(audit) if audit.covers_pending(self.spans.len()) => {
+                Some(audit.minimum())
+            }
+            SpanGrowth::HeaderBlocked(minimum) => Some(*minimum),
+            _ => None,
+        }
+    }
+
+    #[cold]
+    fn record_blocked_header_growth(&mut self) -> Result<()> {
+        let replacement = self
+            .header_ranges
+            .len()
+            .checked_add(1)
+            .and_then(|len| len.checked_mul(size_of::<SourceRange>()))
+            .ok_or(Error::Overflow)?;
+        self.record_blocked_header_storage(replacement)
+    }
+
+    #[cold]
+    fn record_blocked_header_storage(&mut self, additional: usize) -> Result<()> {
+        if matches!(self.span_growth, SpanGrowth::HeaderBlocked(_)) {
+            return Ok(());
+        }
+        // The pending carrier is the only retained backing during header assembly.
+        debug_assert!(self.spans.is_empty());
+        let pending = self
+            .pending_backing()
+            .ok_or(Error::Internal("PES payload missing"))?;
+        let minimum = Budget::control_storage_bytes()
+            .checked_add(self.table_storage()?)
+            .and_then(|bytes| bytes.checked_add(additional))
+            .and_then(|bytes| bytes.checked_add(pending.retained_storage_bytes()))
+            .ok_or(Error::Overflow)?;
+        if minimum > self.budget.limit() {
+            return Err(limit(minimum, self.budget.limit()));
+        }
+        self.span_growth = SpanGrowth::HeaderBlocked(minimum);
+        Ok(())
+    }
+
+    #[cold]
+    fn audit_span_growth(&mut self) -> Result<()> {
+        self.span_growth = SpanGrowth::Audit(SpanGrowth::for_body_growth(
+            &self.spans,
+            &self.header_ranges,
+            self.header.as_ref().map_or(0, PesHeader::retained_storage),
+        )?);
+        Ok(())
+    }
+
+    fn reserve_body_span(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
+        let spans = self.spans.len();
+        if spans < self.spans.capacity() {
+            return Ok(true);
+        }
+        if let SpanGrowth::Credit(credit) = &mut self.span_growth {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            // Pay for the allocation and each span moved before growing the table.
+            // The pending payload and table length are stable across retries.
+            let cost = spans + 1;
+            *credit += work.take((cost - *credit) as u64) as usize;
+            if *credit != cost {
+                return Ok(false);
+            }
+        }
+        loop {
+            if let SpanGrowth::Audit(audit) = &mut self.span_growth {
+                let pending = self
+                    .payload
+                    .as_ref()
+                    .ok_or(Error::Internal("PES payload missing"))?;
+                if !audit.step(self.spans.as_slice(), Some(&pending.bytes), work, cancel)? {
+                    return Ok(false);
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(Error::Cancelled);
+                }
+                if audit.minimum() > self.budget.limit() {
+                    return Err(limit(audit.minimum(), self.budget.limit()));
+                }
+                if work.remaining() == 0 {
+                    return Ok(false);
+                }
+            } else if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            match self.spans.try_reserve_exact(1) {
+                Ok(()) => {
+                    self.span_growth = SpanGrowth::Credit(0);
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(Error::Cancelled);
+                    }
+                    // The grant can end at the reservation. Commit the new span
+                    // only when the caller can also charge its first byte.
+                    return Ok(work.remaining() != 0);
+                }
+                Err(Error::Backpressure { .. })
+                    if matches!(self.span_growth, SpanGrowth::Credit(_)) =>
+                {
+                    self.audit_span_growth()?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    // Cold refusals in the body loop measured +0.179% on progressive TS188 playback.
+    #[expect(
+        clippy::expect_used,
+        reason = "error returns in the body loop +0.09 to +0.13%, cold refusals +0.179%"
+    )]
+    fn poll_inner<O: BodyOutput>(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<AssemblyStep<O>> {
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if self.active && self.header.is_some() && self.total == Some(self.seen) {
+                if self
+                    .payload
+                    .as_ref()
+                    .is_some_and(|payload| payload.remaining() != 0)
+                {
+                    self.report_surplus();
+                }
+                // A completed finite PES consumes its current payload. Release the
+                // input slot before publishing, so the caller can supply the next.
+                self.payload = None;
+                return self.emit::<O>().map(AssemblyStep::Output);
+            }
+            if self.active
+                && self.header.is_none()
+                && self.raw_header.used == self.raw_header.target.bytes()
+            {
+                // Outlining both header steps added 0.449% to split PES reads and inlining added 0.308%.
+                let retry = matches!(self.span_growth, SpanGrowth::HeaderBlocked(_));
+                if work.remaining() == 0 {
+                    return Ok(AssemblyStep::Yield);
+                }
+                work.take(u64::from(!retry));
+                match self.raw_header.target.stage() {
+                    HeaderStage::PacketPrefix => {
+                        let prefix = super::PacketPrefix::read(&self.raw_header.bytes)
+                            .ok_or(Error::Invalid(START_CODE))?;
+                        let id = prefix.stream_id();
+                        if id == stream_id::PADDING_STREAM {
+                            // Padding carries no elementary bytes: skip to the next start.
+                            self.active = false;
+                            self.raw_header.reset();
+                            self.header_ranges.clear();
+                            self.seen = 0;
+                            continue;
+                        }
+                        if !stream_id::has_optional_header(id) {
+                            return Err(Error::Unsupported("PES stream-id syntax"));
+                        }
+                        if let Some(total) = prefix.optional_header_total(self.limits.pes_bytes)? {
+                            self.total = Some(total);
+                        } else {
+                            // H.222.0 §2.4.3.7 reserves this syntax for TS video.
+                            let video = self.video && stream_id::VIDEO.contains(&id);
+                            let recovered_adts =
+                                self.unbounded_adts && stream_id::AUDIO.contains(&id);
+                            if !video && !recovered_adts {
+                                return Err(UNBOUNDED_NON_VIDEO);
+                            }
+                        }
+                        self.raw_header.target = HeaderTarget::OPTIONAL_PREFIX;
+                    }
+                    HeaderStage::OptionalPrefix => {
+                        self.raw_header.target =
+                            HeaderTarget::with_optional_data(self.raw_header.bytes[8]);
+                        if self
+                            .total
+                            .is_some_and(|total| self.raw_header.target.bytes() > total)
+                        {
+                            return Err(Error::Invalid("PES header exceeds length"));
+                        }
+                        if self.raw_header.target.bytes() > self.limits.pes_bytes {
+                            return Err(limit(
+                                self.raw_header.target.bytes(),
+                                self.limits.pes_bytes,
+                            ));
+                        }
+                        if self.raw_header.target == HeaderTarget::OPTIONAL_PREFIX {
+                            self.header =
+                                Some(parse_header(&self.budget, &self.raw_header.bytes[..9])?);
+                        }
+                    }
+                    HeaderStage::OptionalData => {
+                        let parsed = parse_header(
+                            &self.budget,
+                            &self.raw_header.bytes[..self.raw_header.used],
+                        );
+                        let header = match parsed {
+                            Err(
+                                error @ Error::Backpressure(triergon_core::Backpressure {
+                                    requested,
+                                    ..
+                                }),
+                            ) => {
+                                self.record_blocked_header_storage(requested)?;
+                                return Err(error);
+                            }
+                            result => result?,
+                        };
+                        if retry {
+                            work.take(1);
+                            self.span_growth = SpanGrowth::Credit(0);
+                        }
+                        self.header = Some(header);
+                    }
+                }
+                continue;
+            }
+            let Some(pending) = self.payload.as_mut() else {
+                return if self.ended {
+                    if !self.active {
+                        Ok(AssemblyStep::Finished)
+                    } else if self.total.is_none() && self.header.is_some() {
+                        self.emit::<O>().map(AssemblyStep::Output)
+                    } else {
+                        Err(Error::Truncated)
+                    }
+                } else {
+                    Ok(AssemblyStep::NeedPayload)
+                };
+            };
+            if !pending.started {
+                if pending.pusi {
+                    if self.active {
+                        if self.total.is_none() && self.header.is_some() {
+                            return self.emit::<O>().map(AssemblyStep::Output);
+                        }
+                        return Err(Error::Truncated);
+                    }
+                    self.active = true;
+                }
+                pending.started = true;
+                continue;
+            }
+            let available = pending.remaining();
+            if available == 0 {
+                self.payload = None;
+                continue;
+            }
+            if !self.active {
+                let count = work.take(available as u64) as usize;
+                if count == 0 {
+                    return Ok(AssemblyStep::Yield);
+                }
+                pending.position += count;
+                continue;
+            }
+            if self.header.is_none() {
+                if self.raw_header.used == 0 && self.complete_timed_header(work, cancel)? {
+                    continue;
+                }
+                let pending = self
+                    .payload
+                    .as_mut()
+                    .ok_or(Error::Internal("PES payload missing"))?;
+                let grant = work.remaining();
+                if grant == 0 {
+                    return Ok(AssemblyStep::Yield);
+                }
+                let retry = matches!(self.span_growth, SpanGrowth::HeaderBlocked(_));
+                // On a refused retry, leave the grant for the transport's
+                // retained-state audit. Charge the header bytes on success.
+                let prepaid = u64::from(!retry);
+                work.take(prepaid);
+                if self.seen == self.limits.pes_bytes {
+                    return Err(limit(self.seen.saturating_add(1), self.limits.pes_bytes));
+                }
+                let count = (self.raw_header.target.bytes() - self.raw_header.used)
+                    .min(self.limits.pes_bytes - self.seen)
+                    .min(available)
+                    .min(grant.min(HEADER_MAX as u64) as usize);
+                let extent = SourceRange {
+                    entity: pending.entity,
+                    offset: pending
+                        .offset
+                        .checked_add(pending.position as u64)
+                        .ok_or(Error::Overflow)?,
+                    bytes: count,
+                };
+                let write = match prepare_range(
+                    &mut self.header_ranges,
+                    extent,
+                    self.limits.source_spans,
+                ) {
+                    Err(error @ Error::Backpressure { .. }) => {
+                        self.record_blocked_header_growth()?;
+                        return Err(error);
+                    }
+                    result => result?,
+                };
+                if retry {
+                    self.span_growth = SpanGrowth::Credit(0);
+                }
+                work.take(count as u64 - prepaid);
+                write.commit()?;
+                let bytes = &pending.bytes.as_ref()[pending.position..pending.position + count];
+                self.raw_header.append(bytes);
+                self.seen += count;
+                pending.position += count;
+                continue;
+            }
+            let remaining = self
+                .total
+                .map_or(self.limits.pes_bytes - self.seen, |total| total - self.seen);
+            if remaining == 0 {
+                return Err(limit(self.seen.saturating_add(1), self.limits.pes_bytes));
+            }
+            let maximum = BodyCut::new(available, Some(remaining)).bytes.min(4096);
+            if work.remaining() == 0 {
+                return Ok(AssemblyStep::Yield);
+            }
+            // A carrier's body is consumed monotonically. Its first byte
+            // opens one span, and later grants extend the same span.
+            let merge = pending.body_span;
+            let spans = if O::RETAIN {
+                self.spans.len()
+            } else {
+                self.validated_spans
+            };
+            if !merge {
+                if spans == self.limits.source_spans {
+                    return Err(Error::Policy("MPEG-TS source span count"));
+                }
+                if O::RETAIN
+                    && (matches!(self.span_growth, SpanGrowth::Audit(_))
+                        || (self.unbounded_adts
+                            && self.header.as_ref().is_some_and(|header| {
+                                header.declared_packet_length == 0
+                                    && stream_id::AUDIO.contains(&header.stream_id)
+                            })))
+                    && !self.reserve_body_span(work, cancel)?
+                {
+                    return Ok(AssemblyStep::Yield);
+                }
+            }
+            let count = (maximum as u64).min(work.remaining()) as usize;
+            if !O::RETAIN {
+                if !merge {
+                    self.validated_spans += 1;
+                }
+            } else if merge {
+                let span = self
+                    .spans
+                    .as_mut_slice()
+                    .last_mut()
+                    .ok_or(Error::Internal("missing PES span"))?;
+                span.source.bytes += count;
+            } else {
+                let pending = self.payload.as_ref().expect("pending PES span");
+                let Payload {
+                    position,
+                    entity,
+                    offset,
+                    pusi,
+                    ..
+                } = *pending;
+                let physical = offset.checked_add(position as u64).ok_or(Error::Overflow)?;
+                let final_bytes = count == available;
+                let bytes = if final_bytes {
+                    self.payload.take().expect("pending PES span").bytes
+                } else {
+                    pending.bytes.clone()
+                };
+                // Retire the payload only when the final move is committed.
+                // A refused append restores the input slot and its byte grant.
+                if let Err(rejected) = self.spans.try_push(PesSpan {
+                    bytes,
+                    start: position,
+                    source: SourceRange {
+                        entity,
+                        offset: physical,
+                        bytes: count,
+                    },
+                }) {
+                    if final_bytes {
+                        self.payload = Some(Payload {
+                            bytes: rejected.value.bytes,
+                            pusi,
+                            started: true,
+                            body_span: false,
+                            position,
+                            entity,
+                            offset,
+                        });
+                    }
+                    if matches!(rejected.error, Error::Backpressure { .. }) {
+                        self.audit_span_growth()?;
+                        continue;
+                    }
+                    return Err(rejected.error);
+                }
+            }
+            work.take(count as u64);
+            self.payload_len += count;
+            self.seen += count;
+            if let Some(pending) = self.payload.as_mut() {
+                pending.body_span = true;
+                pending.position += count;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod adts_span_budget;

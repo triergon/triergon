@@ -1,8 +1,13 @@
 //! The zero-extending reader of the decoders' inner loops.
 
-/// How a [`Reader`] gets the bits at its position. [`Direct`] and [`Cached`] are the two
-/// implementations.
-pub trait Window: Copy {
+mod sealed {
+    /// Keeps [`Window`](super::Window) to this crate's implementations.
+    pub trait Sealed {}
+}
+
+/// How a [`Reader`] gets the bits at its position. [`Direct`] and [`Cached`] are its only
+/// implementations: the trait is sealed.
+pub trait Window: Copy + sealed::Sealed {
     /// The window of a reader starting at bit `position` of `data`.
     fn new(data: &[u8], position: usize) -> Self;
 
@@ -22,6 +27,8 @@ pub trait Window: Copy {
 /// a short tail here instead costs AC-3 about 1% more instructions.
 #[derive(Clone, Copy, Debug)]
 pub struct Direct;
+
+impl sealed::Sealed for Direct {}
 
 impl Window for Direct {
     fn new(_: &[u8], _: usize) -> Self {
@@ -77,6 +84,8 @@ pub struct Cached {
     start: usize,
 }
 
+impl sealed::Sealed for Cached {}
+
 impl Window for Cached {
     fn new(data: &[u8], position: usize) -> Self {
         let start = position & !7;
@@ -118,15 +127,8 @@ pub struct Reader<'a, W> {
 /// describes.
 pub type BitReader<'a> = Reader<'a, Direct>;
 
-/// The reader for variable-length codes.
-///
-/// The DVB and DVD subtitle pixel decoders keep private readers: a 64-bit cache that
-/// each code shifts, refilled 32 bits at a time. On this reader their loops ran up to 11%
-/// (DVB) and 5% (DVD) more instructions (`instructions:u`, linux-arm64). A shared reader
-/// of the private shape cost 2.0 to 2.9% on their heaviest workloads at best. The
-/// two loops need different end-of-slice paths to keep their state in registers: an
-/// inline zero-filled copy for DVB (+1.0 to 1.5% shared, +11% for DVD), a cold in-place
-/// byte fill for DVD.
+/// The reader for variable-length codes. The DVB and DVD subtitle pixel decoders keep
+/// private readers, whose end-of-slice paths this one would cost them (measured).
 pub type CachedBitReader<'a> = Reader<'a, Cached>;
 
 impl<'a, W: Window> Reader<'a, W> {
@@ -234,7 +236,8 @@ impl<'a, W: Window> Reader<'a, W> {
         ((1u64 << zeros) - 1 + ((high << low_bits) | low)).min(u64::from(u32::MAX)) as u32
     }
 
-    /// se(v), over the code numbers of [`Reader::ue`].
+    /// se(v), over the code numbers of [`Reader::ue`]; its saturated `u32::MAX`
+    /// reads as `i32::MIN`.
     #[inline(always)]
     pub fn se(&mut self) -> i32 {
         let code = i64::from(self.ue());
@@ -249,14 +252,25 @@ impl<'a, W: Window> Reader<'a, W> {
     /// [`Reader::end`] bits is still unread.
     #[must_use]
     pub fn more_rbsp_data(&self) -> bool {
-        let bytes = self.data.get(..self.end / 8).unwrap_or(self.data);
+        let full = self.end / 8;
+        let remainder = self.end % 8;
+        if remainder != 0
+            && let Some(&byte) = self.data.get(full)
+        {
+            let tail = byte & (u8::MAX << (8 - remainder));
+            if tail != 0 {
+                return self.position < full * 8 + (7 - tail.trailing_zeros() as usize);
+            }
+        }
+        let bytes = self.data.get(..full).unwrap_or(self.data);
         let Some(last) = bytes.iter().rposition(|&byte| byte != 0) else {
             return false;
         };
         self.position < last * 8 + (7 - bytes[last].trailing_zeros() as usize)
     }
 
-    /// Passes over `count` bits.
+    /// Passes over `count` bits. The caller bounds `count`: the position must not
+    /// overflow `usize`.
     #[inline(always)]
     pub fn skip(&mut self, count: usize) {
         self.position += count;
@@ -467,6 +481,19 @@ mod tests {
         reader.skip(10);
         assert!(!reader.more_rbsp_data());
         assert!(!CachedBitReader::new(&[0, 0]).more_rbsp_data());
+    }
+
+    #[test]
+    fn more_rbsp_data_honours_a_partial_final_byte() {
+        let mut reader = CachedBitReader::with_end(&[0, 0b1011_1111], 11);
+        reader.seek(9);
+        assert!(reader.more_rbsp_data());
+        reader.seek(10);
+        assert!(!reader.more_rbsp_data());
+
+        let mut reader = CachedBitReader::with_end(&[1, 0b0001_1111], 11);
+        reader.seek(7);
+        assert!(!reader.more_rbsp_data());
     }
 
     #[test]

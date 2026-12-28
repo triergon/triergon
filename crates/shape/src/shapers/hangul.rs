@@ -4,10 +4,14 @@
 //!
 //! Hangul fonts are not designed to mix precomposed syllables and jamo, so
 //! normalisation does not compose for this script.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use crate::buffer::{Buffer, Info, ShaperProps};
 use crate::metrics::Scaled;
 use crate::plan::{Builder, FeatureFlags, Plan};
+use crate::unicode::code_point::hangul::{
+    LEADING, LEADINGS, SYLLABLE, SYLLABLES, TRAILING, TRAILINGS, VOWEL, VOWELS,
+};
 use std::ops::Range;
 use triergon_core::Result;
 
@@ -46,31 +50,20 @@ impl Jamo {
     }
 }
 
-/// The modern jamo that compose into precomposed syllables, and the syllables.
-const L_BASE: u32 = 0x1100;
-const V_BASE: u32 = 0x1161;
-const T_BASE: u32 = 0x11A7;
-const L_COUNT: u32 = 19;
-const V_COUNT: u32 = 21;
-const T_COUNT: u32 = 28;
-const N_COUNT: u32 = V_COUNT * T_COUNT;
-const S_BASE: u32 = 0xAC00;
-const S_COUNT: u32 = L_COUNT * N_COUNT;
-
 fn is_combining_l(c: u32) -> bool {
-    (L_BASE..L_BASE + L_COUNT).contains(&c)
+    (LEADING..LEADING + LEADINGS).contains(&c)
 }
 
 fn is_combining_v(c: u32) -> bool {
-    (V_BASE..V_BASE + V_COUNT).contains(&c)
+    (VOWEL..VOWEL + VOWELS).contains(&c)
 }
 
 fn is_combining_t(c: u32) -> bool {
-    (T_BASE + 1..T_BASE + T_COUNT).contains(&c)
+    (TRAILING + 1..TRAILING + TRAILINGS).contains(&c)
 }
 
 fn is_syllable(c: u32) -> bool {
-    (S_BASE..S_BASE + S_COUNT).contains(&c)
+    (SYLLABLE..SYLLABLE + SYLLABLES).contains(&c)
 }
 
 /// Leading consonant jamo, old ones included.
@@ -172,8 +165,9 @@ impl Preprocess<'_, '_> {
         };
         let t = buffer.peek(2).map(|i| i.glyph).filter(|&t| is_t(t));
         if is_combining_l(l) && is_combining_v(v) && t.is_none_or(is_combining_t) {
-            let t_index = t.map_or(0, |t| t - T_BASE);
-            let s = S_BASE + (l - L_BASE) * N_COUNT + (v - V_BASE) * T_COUNT + t_index;
+            let t_index = t.map_or(0, |t| t - TRAILING);
+            let s =
+                SYLLABLE + (l - LEADING) * (VOWELS * TRAILINGS) + (v - VOWEL) * TRAILINGS + t_index;
             if self.has_glyph(s) {
                 buffer.replace_glyphs(if t.is_some() { 3 } else { 2 }, &[s])?;
                 return Ok(Some(1));
@@ -198,13 +192,13 @@ impl Preprocess<'_, '_> {
     fn precomposed_syllable(&self, buffer: &mut Buffer) -> Result<Option<usize>> {
         let s = buffer.cur().glyph;
         let has_glyph = self.has_glyph(s);
-        let n_index = (s - S_BASE) % N_COUNT;
-        let t_index = n_index % T_COUNT;
+        let n_index = (s - SYLLABLE) % (VOWELS * TRAILINGS);
+        let t_index = n_index % TRAILINGS;
         let next = buffer.peek(1).map(|i| i.glyph);
         if t_index == 0
             && let Some(t) = next.filter(|&t| is_combining_t(t))
         {
-            let lvt = s + (t - T_BASE);
+            let lvt = s + (t - TRAILING);
             if self.has_glyph(lvt) {
                 buffer.replace_glyphs(2, &[lvt])?;
                 return Ok(Some(1));
@@ -213,9 +207,9 @@ impl Preprocess<'_, '_> {
         let trailing_follows = t_index == 0 && next.is_some_and(is_t);
         if !has_glyph || trailing_follows {
             let jamo = [
-                L_BASE + (s - S_BASE) / N_COUNT,
-                V_BASE + n_index / T_COUNT,
-                T_BASE + t_index,
+                LEADING + (s - SYLLABLE) / (VOWELS * TRAILINGS),
+                VOWEL + n_index / TRAILINGS,
+                TRAILING + t_index,
             ];
             let len = if t_index == 0 { 2 } else { 3 };
             if jamo[..len].iter().all(|&c| self.has_glyph(c)) {

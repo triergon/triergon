@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "id": "ac3-frame-info",
+  "gate": "required",
+  "operation": "ac3-frame-info",
+  "candidate": "codec-views-worker",
+  "worker_operation": "ac3-frame-info-",
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-codec-views-native",
+  "contract": [
+    "Decode the same elementary input through Decoder::decode and the FFmpeg decoder. Compare geometry, syntax and dialogue level, CRC result and concealment flags, layout, service and matrix, and the reference downmix side data.",
+    "Kind 4 first holds syntax, bitstream ID, mode, LFE, dialogue normalization code, rate, samples, syncframe count, CRC validity, concealment, service and matrix. The codec-layouts records then follow. The reference projects the original dialogue code and CRC domain from its parser packets and takes concealment from the frame's error and corrupt flags.",
+    "Decode and output mixing are measured by the AC-3 and E-AC-3 rows of codec-workloads."
+  ],
+  "required_profiles": [
+    "ac3",
+    "eac3"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "parity_timeout_seconds": 180,
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Codec workloads measure AC-3 and E-AC-3 decode. This operation adds the published per-frame facts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Codec workloads measure AC-3 and E-AC-3 decode. This operation adds the published per-frame facts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Codec workloads measure AC-3 and E-AC-3 decode. This operation adds the published per-frame facts."
+    }
+  ],
+  "open_deviations": [
+    {
+      "reading": "Reserved downmix indication 11 has no defined mode",
+      "clause": "ATSC A/52:2018 Annex E §2.2 carries over the Annex D meaning, and Annex D §2.3.1.2 and Table D2.2 reserve 11.",
+      "candidate": "The default decoder reports an unknown preference.",
+      "reference": "The reference reports a Dolby Pro Logic II preference.",
+      "compat": "triergon_codec_ac3::compat::ffmpeg::Policy::Reference",
+      "cases": [
+        "eac3-serenity_english_5.1_1536_small.eac3",
+        "eac3-serenity_english_5.1_1536_small.eac3-fate-samples"
+      ]
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "Choose published downmix metadata from the independent substream",
+      "undecided": "ATSC A/52:2018 Annex E §2.3.1.9 defines mixing fields per syncframe. It leaves the choice of one published record for a decoded access unit to the decoder.",
+      "rule": "Report the independent substream's Lt/Rt preference and centre and surround gains of 0.707107.",
+      "documented": "crates/codec-ac3/README.md#reference-compatibility",
+      "states": "reports the independent substream's downmix levels",
+      "reference_rule": "Publish the last decoded syncframe's unknown preference, centre gain of 0.594604 and surround gain of 0.500000. Its Lt/Rt gains are both 1.414214.",
+      "compat": "triergon_codec_ac3::compat::ffmpeg::Policy::Reference",
+      "cases": [
+        "eac3-the_great_wall_7.1.eac3",
+        "eac3-the_great_wall_7.1.eac3-fate-samples"
+      ]
+    },
+    {
+      "policy": "Publish the optional alternate-syntax stereo downmix preference",
+      "undecided": "ATSC A/52:2018 Annex D §1 makes decoder use optional, and §2.3.1.2 and Table D2.2 define 01 as Lt/Rt.",
+      "rule": "The default decoder reports the signalled Lt/Rt preference.",
+      "documented": "crates/codec-ac3/README.md#reference-compatibility",
+      "states": "publishes an Annex D preferred stereo downmix when signalled",
+      "reference_rule": "The reference reports no preference.",
+      "compat": "triergon_codec_ac3::compat::ffmpeg::Policy::Reference",
+      "cases": [
+        "ac3-mp3ac325_a0.ac3"
+      ]
+    }
+  ]
+}

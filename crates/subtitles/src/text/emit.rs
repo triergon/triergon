@@ -1,8 +1,10 @@
-//! Charged immutable cue materialization, preserving input and exact spans.
+//! A cue built from its input: the text decoded into charged storage of
+//! exactly the counted size, or shared with the payload when it is UTF-8.
 use super::{
     Cue, Encoding, Field, Input, Limits, Modifier,
-    unicode::{Cursor, Poll, Scalar, cancelled},
+    unicode::{Cursor, Poll, Resolved},
 };
+use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, Time, WorkBudget};
 
@@ -41,8 +43,8 @@ pub(crate) struct TextSpan {
     pub raw: Range<usize>,
     pub text: Range<usize>,
     pub decode: Range<usize>,
-    pub encoding: Encoding,
-    /// Counted during actual validation/framing; no allocation-size guess.
+    pub encoding: Option<Resolved>,
+    /// The UTF-8 length the validation counted.
     pub decoded_len: usize,
 }
 
@@ -54,165 +56,177 @@ pub(crate) struct Plan {
     pub modifiers: BudgetVec<Modifier>,
 }
 
+/// The cue's character view, decoded as its encoding requires.
+#[derive(Debug)]
+enum Text {
+    /// None: the encoding is opaque.
+    Opaque,
+    /// UTF-8: the payload's text range, once paid for.
+    Shared,
+    /// Another encoding, written as UTF-8 into storage of exactly the
+    /// counted size.
+    Transcode(Transcode),
+    /// The view.
+    Decoded(Bytes),
+}
+
+#[derive(Debug)]
+struct Transcode {
+    cursor: Cursor,
+    output: BudgetVec<u8>,
+    step: Step,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// Reserving the output's storage.
+    Reserve,
+    Decode,
+    /// Writing a decoded character.
+    Write(char),
+    Freeze,
+}
+
 #[derive(Debug)]
 pub(crate) struct Emitter {
-    plan: Option<Plan>,
-    cursor: Option<Cursor>,
-    builder: Option<BudgetVec<u8>>,
-    reserved: bool,
-    pending: Option<Scalar>,
-    encoded: bool,
-    decoded: Option<Bytes>,
+    plan: Plan,
+    text: Text,
 }
 
 impl Emitter {
     pub(super) fn new(plan: Plan, pool: &Budget) -> Self {
-        let transcode = matches!(
-            plan.span.encoding,
-            Encoding::Utf16Be | Encoding::Utf16Le | Encoding::Multibyte(_)
-        );
-        let cursor = transcode.then(|| Cursor::new(plan.span.decode.clone(), plan.span.encoding));
-        let builder = transcode.then(|| BudgetVec::new(pool));
-        Self {
-            plan: Some(plan),
-            cursor,
-            builder,
-            reserved: false,
-            pending: None,
-            encoded: false,
-            decoded: None,
-        }
+        let text = match plan.span.encoding {
+            None => Text::Opaque,
+            Some(Resolved::UTF8) => Text::Shared,
+            Some(encoding) => Text::Transcode(Transcode {
+                cursor: Cursor::new(plan.span.decode.clone(), encoding),
+                output: BudgetVec::new(pool),
+                step: Step::Reserve,
+            }),
+        };
+        Self { plan, text }
     }
 
+    /// The cue; `None` when `work` runs out first. One unit for the view,
+    /// one per character written and one per byte decoded, then one for the
+    /// cue.
     pub(super) fn poll(
         &mut self,
         input: &Input,
+        pool: &Budget,
         limits: Limits,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Poll<Cue>> {
+    ) -> Result<Option<Cue>> {
         cancelled(cancel)?;
-        let plan = self
-            .plan
-            .as_ref()
-            .ok_or(Error::Invalid("cue already emitted"))?;
-        let encoding = plan.span.encoding;
-        let length = plan.span.decoded_len;
-        if encoding != Encoding::Opaque && length > limits.max_decoded_bytes {
+        let span = &self.plan.span;
+        let length = span.decoded_len;
+        if span.encoding.is_some() && length > limits.max_decoded_bytes {
             return Err(Error::Limit {
                 requested: length,
                 maximum: limits.max_decoded_bytes,
             });
         }
-        if encoding == Encoding::Utf8 {
-            if self.decoded.is_none() {
+        match &mut self.text {
+            Text::Opaque | Text::Decoded(_) => {}
+            Text::Shared => {
                 if !work.try_charge(1) {
-                    return Ok(Poll::Yield);
+                    return Ok(None);
                 }
-                if plan.span.text.len() != length {
-                    return Err(Error::Invalid("UTF-8 span length disagrees with count"));
-                }
-                self.decoded = Some(input.payload.slice(plan.span.text.clone())?);
+                self.text = Text::Decoded(input.payload.slice(span.text.clone())?);
             }
-        } else if matches!(
-            encoding,
-            Encoding::Utf16Be | Encoding::Utf16Le | Encoding::Multibyte(_)
-        ) {
-            if !self.reserved {
-                if !work.try_charge(1) {
-                    return Ok(Poll::Yield);
-                }
-                self.builder
-                    .as_mut()
-                    .ok_or(Error::Invalid("missing UTF-8 builder"))?
-                    .try_reserve_exact(length)?;
-                self.reserved = true;
+            Text::Transcode(transcode) => {
+                let Some(decoded) = transcode.poll(input, pool, length, work, cancel)? else {
+                    return Ok(None);
+                };
+                self.text = Text::Decoded(decoded);
             }
-            while !self.encoded {
-                cancelled(cancel)?;
-                if let Some(scalar) = self.pending {
-                    if !work.try_charge(1) {
-                        return Ok(Poll::Yield);
-                    }
-                    let mut encoded = [0_u8; 4];
-                    let encoded = scalar.value.encode_utf8(&mut encoded).as_bytes();
-                    let builder = self
-                        .builder
-                        .as_mut()
-                        .ok_or(Error::Invalid("missing UTF-8 builder"))?;
-                    let after = builder
-                        .len()
-                        .checked_add(encoded.len())
-                        .ok_or(Error::Overflow)?;
-                    if after > length {
-                        return Err(Error::Invalid("decoded text exceeded exact count"));
-                    }
-                    builder.try_extend_from_slice(encoded)?;
-                    self.pending = None;
-                    continue;
-                }
-                match self
-                    .cursor
-                    .as_mut()
-                    .ok_or(Error::Invalid("missing Unicode cursor"))?
-                    .poll(input.payload.as_ref(), work, cancel)?
-                {
-                    Poll::Yield => return Ok(Poll::Yield),
-                    Poll::Ready(scalar) => self.pending = Some(scalar),
-                    Poll::End => {
-                        if self
-                            .builder
-                            .as_ref()
-                            .ok_or(Error::Invalid("missing UTF-8 builder"))?
-                            .len()
-                            != length
-                        {
-                            return Err(Error::Invalid("decoded text fell short of exact count"));
-                        }
-                        self.encoded = true;
-                    }
-                }
-            }
-            if self.decoded.is_none() {
-                if !work.try_charge(1) {
-                    return Ok(Poll::Yield);
-                }
-                let builder = self
-                    .builder
-                    .take()
-                    .ok_or(Error::Invalid("missing UTF-8 freeze builder"))?;
-                match builder.freeze() {
-                    Ok(bytes) => self.decoded = Some(bytes),
-                    Err(rejection) => {
-                        self.builder = Some(rejection.buffer);
-                        return Err(rejection.error);
-                    }
-                }
-            }
-        } else if encoding != Encoding::Opaque {
-            return Err(Error::Invalid("unresolved cue encoding"));
         }
         cancelled(cancel)?;
         if !work.try_charge(1) {
-            return Ok(Poll::Yield);
+            return Ok(None);
         }
-        let plan = self
-            .plan
-            .take()
-            .ok_or(Error::Invalid("cue already emitted"))?;
-        Ok(Poll::Ready(Cue {
+        let decoded_utf8 = match std::mem::replace(&mut self.text, Text::Opaque) {
+            Text::Decoded(bytes) => Some(bytes),
+            _ => None,
+        };
+        let plan = &mut self.plan;
+        Ok(Some(Cue {
             input: input.clone(),
-            raw_range: plan.span.raw,
-            text_range: plan.span.text,
-            decoded_utf8: self.decoded.take(),
-            effective_encoding: encoding,
-            identifier: plan.fields.identifier,
-            settings: plan.fields.settings,
-            comments: plan.fields.comments,
+            raw_range: plan.span.raw.clone(),
+            text_range: plan.span.text.clone(),
+            decoded_utf8,
+            effective_encoding: plan.span.encoding.map_or(Encoding::Opaque, Encoding::from),
+            identifier: plan.fields.identifier.take(),
+            settings: plan.fields.settings.take(),
+            comments: plan.fields.comments.take(),
             start: plan.times.start,
             end: plan.times.end,
             duration: plan.times.duration,
-            modifiers: plan.modifiers,
+            modifiers: std::mem::replace(&mut plan.modifiers, BudgetVec::new(pool)),
         }))
+    }
+}
+
+impl Transcode {
+    /// The text as UTF-8 of exactly `length` bytes; `None` when `work` runs
+    /// out first. One unit to reserve the storage, one per character written
+    /// and one to freeze it, besides the cursor's unit per byte.
+    fn poll(
+        &mut self,
+        input: &Input,
+        pool: &Budget,
+        length: usize,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Bytes>> {
+        loop {
+            cancelled(cancel)?;
+            match self.step {
+                Step::Reserve => {
+                    if work.remaining() == 0 {
+                        return Ok(None);
+                    }
+                    self.output.try_reserve_exact(length)?;
+                    work.take(1);
+                    self.step = Step::Decode;
+                }
+                Step::Decode => match self.cursor.poll(input.payload.as_ref(), work, cancel)? {
+                    Poll::Yield => return Ok(None),
+                    Poll::Ready(scalar) => self.step = Step::Write(scalar.value),
+                    Poll::End if self.output.len() == length => self.step = Step::Freeze,
+                    Poll::End => {
+                        return Err(Error::Internal(
+                            "decoded text length differs from its count",
+                        ));
+                    }
+                },
+                Step::Write(character) => {
+                    if !work.try_charge(1) {
+                        return Ok(None);
+                    }
+                    self.output
+                        .extend_reserved(character.encode_utf8(&mut [0; 4]).as_bytes())
+                        .map_err(|_| Error::Internal("decoded text longer than counted"))?;
+                    self.step = Step::Decode;
+                }
+                Step::Freeze => {
+                    if work.remaining() == 0 {
+                        return Ok(None);
+                    }
+                    return match std::mem::replace(&mut self.output, BudgetVec::new(pool)).freeze()
+                    {
+                        Ok(bytes) => {
+                            work.take(1);
+                            Ok(Some(bytes))
+                        }
+                        Err(rejection) => {
+                            self.output = rejection.value;
+                            Err(rejection.error)
+                        }
+                    };
+                }
+            }
+        }
     }
 }

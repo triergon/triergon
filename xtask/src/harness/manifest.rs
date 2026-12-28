@@ -10,7 +10,6 @@
 //! deterministic.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::json::{self, Value};
@@ -19,49 +18,128 @@ use crate::sha256;
 /// The manifest at `path` and the SHA-256 of its bytes.
 pub fn read(root: &Path, path: &Path) -> Result<(Value, String), String> {
     if path.exists() {
-        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = crate::files::read(path)?;
         let text = std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let value = json::parse(text).map_err(|e| format!("{}: {e}", path.display()))?;
         return Ok((value, sha256::hex(&bytes)));
     }
     let value =
         generated(root, path).ok_or_else(|| format!("{}: no such manifest", path.display()))??;
-    Ok((value.clone(), sha256::hex(canonical(&value).as_bytes())))
+    let bytes = expanded_bytes(path, &value);
+    Ok((value, sha256::hex(bytes.as_bytes())))
+}
+
+/// Whether the required comparison prepares and checks configured AAC workloads.
+pub(crate) fn configured_aac_runner(contract: &Value) -> bool {
+    json::string_field(contract, "runner") == Some("cargo xtask codecs aac-access-units")
 }
 
 /// Check the declared membership and pin coverage before a required report.
 pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), String> {
+    let configured_aac = configured_aac_runner(contract);
+    if configured_aac
+        && json::string_field(manifest, "schema") != Some("triergon.codecs.workloads.v1")
+    {
+        return Err("configured AAC corpus is not a codec workload list".into());
+    }
+    let cases_key = if configured_aac { "workloads" } else { "cases" };
     let cases = manifest
-        .get("cases")
+        .get(cases_key)
         .and_then(Value::as_array)
         .filter(|cases| !cases.is_empty())
         .ok_or("required manifest has no cases")?;
     let mut ids = BTreeSet::new();
     let mut profiles = BTreeSet::new();
-    let work_fields = contract
-        .get("worker_operation")
-        .and_then(Value::as_str)
+    let work_fields = json::string_field(contract, "worker_operation")
         .map(|_| super::comparison::work_fields(contract))
         .transpose()?;
     let per_target = crate::generators::pinned_per_target(contract);
-    let targets = contract
-        .get("required_targets")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let targets = json::items(contract, "required_targets");
     if work_fields.is_some() && per_target && targets.is_empty() {
         return Err("per-target pins need required targets".into());
     }
+    // A refusal, or a case not comparable with the reference, pins the candidate's
+    // fold and nothing of the reference.
+    let mut candidate_only = BTreeSet::new();
+    let scopes: Vec<&str> = targets.iter().filter_map(Value::as_str).collect();
+    for target in if scopes.is_empty() {
+        &[""][..]
+    } else {
+        &scopes
+    } {
+        let listed = super::registry::read_unchecked(contract, target)?;
+        candidate_only.extend(
+            listed
+                .ids()
+                .iter()
+                .filter(|id| listed.get(id).is_some_and(|case| case.candidate_only))
+                .cloned(),
+        );
+    }
     for case in cases {
-        let id = case
-            .get("id")
-            .and_then(Value::as_str)
+        let id = json::string_field(case, "id")
             .filter(|id| !id.is_empty())
             .ok_or("required manifest has a case without an ID")?;
         if !ids.insert(id) {
             return Err(format!("duplicate case ID {id}"));
         }
-        if let Some(profile) = case.get("profile").and_then(Value::as_str) {
+        if candidate_only.contains(id) {
+            if case.get("expected").is_some()
+                || case.get(crate::generators::EXPECTED_BY_TARGET).is_some()
+            {
+                return Err(format!(
+                    "{id}: a refusal, or a case not comparable with the reference, pins no \
+                     reference fold"
+                ));
+            }
+            if let Some(profile) = json::string_field(case, "profile") {
+                profiles.insert(profile.to_owned());
+            }
+            continue;
+        }
+        if configured_aac {
+            for key in ["sha256", "source_sha256"] {
+                super::validation::hash(case, key).map_err(|error| format!("{id}: {error}"))?;
+            }
+            if !matches!(
+                json::string_field(case, "operation"),
+                Some("audio-aac-access-units" | "audio-aac-access-units-compat")
+            ) || case.get("iterations") != contract.get("iterations")
+            {
+                return Err(format!(
+                    "{id}: invalid configured AAC operation or iteration count"
+                ));
+            }
+        }
+        if let Some(profile) = json::string_field(case, "profile") {
             profiles.insert(profile.to_owned());
+        }
+        if contract.get("oracle").is_some() {
+            if per_target {
+                if case.get("expected").is_some() {
+                    return Err(format!("{id}: expected must use per-target oracle pins"));
+                }
+                let unpinned = crate::generators::unpinned(contract, id);
+                for target in targets {
+                    let target = target.as_str().ok_or("invalid required target")?;
+                    if super::report::expected_for(case, target).is_none()
+                        && unpinned
+                            .iter()
+                            .any(|&(name, why)| name == target && !why.is_empty())
+                    {
+                        continue;
+                    }
+                    super::oracle_compare::pin(case, target)?;
+                }
+            } else {
+                if case.get(crate::generators::EXPECTED_BY_TARGET).is_some() {
+                    return Err(format!(
+                        "{id}: per-target oracle pins require pinned_per_target"
+                    ));
+                }
+                super::oracle_compare::pin(case, "")?;
+            }
+            continue;
         }
         let Some(fields) = &work_fields else {
             continue;
@@ -106,6 +184,16 @@ pub fn canonical(value: &Value) -> String {
     json::to_python(value, Some(2)) + "\n"
 }
 
+/// The sealed bytes for an expanded manifest at its registered path.
+pub(crate) fn expanded_bytes(path: &Path, value: &Value) -> String {
+    let id = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    super::view_corpus::canonical(id, value)
+}
+
 /// The files a manifest is made from: itself, or the pins it takes and what the
 /// rows are generated from.
 pub fn sources(root: &Path, path: &Path) -> Vec<PathBuf> {
@@ -117,19 +205,37 @@ pub fn sources(root: &Path, path: &Path) -> Vec<PathBuf> {
         .and_then(Path::file_name)
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    let contract = crate::checks::read_json(&path.with_file_name("contract.json")).ok();
+    let contract = json::read(&path.with_file_name("contract.json")).ok();
     match contract.as_ref().and_then(crate::generators::for_contract) {
         Some(generator) => generator
             .inputs(root, id)
             .iter()
             .map(|f| root.join(f))
             .collect(),
+        None if view_pins(path, contract.as_ref()).is_some() => {
+            super::view_corpus::sources(root, path.with_file_name("pins.json"))
+        }
         None => vec![path.with_file_name("pins.json")],
     }
 }
 
-/// The generated manifest for a `corpus.json` path beside a generated feature's
-/// contract.
+/// Save the folds without materializing a corpus whose case grid is generated.
+pub(crate) fn save(path: &Path, listing: &Value) -> Result<(), String> {
+    if path.is_file() {
+        return super::report::save_checkpoint(path, listing);
+    }
+    let contract = json::read(&path.with_file_name("contract.json"))?;
+    let pins = view_pins(path, Some(&contract)).ok_or("use the feature's own recorder")?;
+    super::view_corpus::save(&pins, listing)
+}
+
+fn view_pins(path: &Path, contract: Option<&Value>) -> Option<PathBuf> {
+    let pins = path.with_file_name("pins.json");
+    (contract.is_some_and(|doc| crate::generators::for_contract(doc).is_none()) && pins.is_file())
+        .then_some(pins)
+}
+
+/// The generated manifest at the registered corpus path for a feature.
 pub(crate) fn generated(root: &Path, path: &Path) -> Option<Result<Value, String>> {
     if path.file_name().is_none_or(|n| n != "corpus.json")
         || !path.with_file_name("contract.json").is_file()
@@ -137,10 +243,13 @@ pub(crate) fn generated(root: &Path, path: &Path) -> Option<Result<Value, String
         return None;
     }
     let id = path.parent().and_then(Path::file_name)?.to_str()?;
-    let document = match crate::checks::read_json(&path.with_file_name("contract.json")) {
+    let document = match json::read(&path.with_file_name("contract.json")) {
         Ok(document) => document,
         Err(error) => return Some(Err(error)),
     };
+    if let Some(pins) = view_pins(path, Some(&document)) {
+        return Some(super::view_corpus::read(root, id, &pins));
+    }
     let generator = crate::generators::for_contract(&document)?;
     Some(generator.manifest(root, id))
 }
@@ -168,6 +277,24 @@ mod tests {
         assert_eq!(
             validate_required(&contract, &without_pin).unwrap_err(),
             "two: missing expected fold"
+        );
+        // A refusal the contract lists pins the candidate alone, and no reference fold.
+        let refusing = json::parse(
+            r#"{"worker_operation":"test-","required_profiles":["first","second"],
+                "open_refusals":[{"reason":"r","clause":"c","class":"unsupported","detail":"d",
+                                  "cases":["two"]}]}"#,
+        )
+        .unwrap();
+        validate_required(&refusing, &without_pin).unwrap();
+        let pinned = json::parse(
+            r#"{"cases":[{"id":"one","profile":"first","expected":{"packets":1,"bytes":1,"digest":1}},
+                          {"id":"two","profile":"second","expected":{"packets":1,"bytes":1,"digest":1}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            validate_required(&refusing, &pinned)
+                .unwrap_err()
+                .contains("pins no reference fold")
         );
     }
 
@@ -210,6 +337,28 @@ mod tests {
             validate_required(&allowed, &shadowed).unwrap_err(),
             "one: expected must use per-target folds"
         );
+    }
+
+    #[test]
+    fn target_specific_oracle_pins_are_required_for_each_target() {
+        let contract = json::parse(
+            r#"{"oracle":"cabac-engine","worker_operation":"cabac-",
+                "pinned_per_target":true,"required_targets":["first","second"]}"#,
+        )
+        .unwrap();
+        let hash = "a".repeat(64);
+        let case =
+            |pins: &str| json::parse(&format!(r#"{{"cases":[{{"id":"one",{pins}}}]}}"#)).unwrap();
+        let first = format!(r#""first":{{"trace_sha256":"{hash}"}}"#);
+        let second = format!(r#""second":{{"trace_sha256":"{hash}"}}"#);
+        let incomplete = case(&format!(r#""expected_by_target":{{{first}}}"#));
+        assert!(
+            validate_required(&contract, &incomplete)
+                .unwrap_err()
+                .contains("missing oracle trace pin for second")
+        );
+        let complete = case(&format!(r#""expected_by_target":{{{first},{second}}}"#));
+        validate_required(&contract, &complete).unwrap();
     }
 
     #[test]

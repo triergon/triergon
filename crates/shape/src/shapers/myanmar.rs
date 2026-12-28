@@ -1,9 +1,13 @@
 //! Myanmar (fonts for the `mym2` OpenType tag): syllables, kinzi, and the
 //! reordering of medial Ra and pre-base vowels before the base.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use super::Pause;
-use super::syllabic::{self, ANY, DottedCircle, Expr, Machine, for_each_syllable, syllable_type};
-use crate::buffer::{Buffer, Info, ShaperProps};
+use super::syllabic::{
+    self, ANY, Expr, Machine, Syllable, SyllableStep as Step, indic_category as category,
+    indic_position as position, indic_set_position as set_position,
+};
+use crate::buffer::{Buffer, Info};
 use crate::metrics::Scaled;
 use crate::plan::{Builder, FeatureFlags};
 use crate::unicode::{IndicCategory as Cat, IndicPosition as Pos};
@@ -15,15 +19,6 @@ use triergon_core::Result;
 const BASIC_FEATURES: [&[u8; 4]; 4] = [b"rphf", b"pref", b"blwf", b"pstf"];
 /// The presentation features, applied together after syllables are done.
 const OTHER_FEATURES: [&[u8; 4]; 4] = [b"pres", b"abvs", b"blws", b"psts"];
-
-/// The steps this shaper takes between lookup stages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// Finds the syllables.
-    SetupSyllables,
-    /// Puts each syllable in visual order.
-    Reorder,
-}
 
 pub(super) fn collect_features(b: &mut Builder<'_>) {
     let per_syllable = FeatureFlags {
@@ -51,14 +46,6 @@ pub(super) fn collect_features(b: &mut Builder<'_>) {
     for tag in OTHER_FEATURES {
         b.add_feature(tag, manual_zwj, 1);
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-enum Syllable {
-    Consonant,
-    Broken,
-    NonMyanmar,
 }
 
 /// The syllable grammar of the OpenType Myanmar specification, as HarfBuzz
@@ -147,29 +134,11 @@ static MACHINE: Machine = Machine::new(&[
     (grammar::CONSONANT, Syllable::Consonant as u8),
     (
         Expr::Alt(&[grammar::JOINER, grammar::SMPST]),
-        Syllable::NonMyanmar as u8,
+        Syllable::Other as u8,
     ),
     (grammar::BROKEN, Syllable::Broken as u8),
-    (ANY, Syllable::NonMyanmar as u8),
+    (ANY, Syllable::Other as u8),
 ]);
-
-fn category(info: &Info) -> Cat {
-    match info.shaper {
-        ShaperProps::Indic(category, _) => category,
-        _ => Cat::X,
-    }
-}
-
-fn position(info: &Info) -> Pos {
-    match info.shaper {
-        ShaperProps::Indic(_, position) => position,
-        _ => Pos::Start,
-    }
-}
-
-fn set_position(info: &mut Info, position: Pos) {
-    info.shaper = ShaperProps::Indic(category(info), position);
-}
 
 fn is_consonant(info: &Info) -> bool {
     !info.ligated()
@@ -179,26 +148,11 @@ fn is_consonant(info: &Info) -> bool {
         )
 }
 
-pub(super) fn pause(step: Step, buffer: &mut Buffer, font: &Scaled<'_>) -> Result<bool> {
+pub(super) fn pause(step: Step, buffer: &mut Buffer, font: &Scaled<'_>) -> Result<()> {
     match step {
-        Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false)?,
-        Step::Reorder => {
-            let circle = DottedCircle {
-                broken: Syllable::Broken as u8,
-                shaper: ShaperProps::Indic(Cat::DottedCircle, Pos::Start),
-                after: None,
-            };
-            syllabic::insert_dotted_circles(buffer, font, circle)?;
-            for_each_syllable(buffer, |buffer, range| {
-                let kind = syllable_type(&buffer.infos()[range.start]);
-                if kind == Syllable::NonMyanmar as u8 {
-                    return Ok(());
-                }
-                reorder_syllable(buffer, range)
-            })?;
-        }
+        Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false),
+        Step::Reorder => syllabic::reorder_syllables(buffer, font, reorder_syllable),
     }
-    Ok(false)
 }
 
 /// Sorts a syllable into visual order: kinzi after the base, medial Ra and
@@ -260,14 +214,7 @@ fn reorder_syllable(buffer: &mut Buffer, range: Range<usize>) -> Result<()> {
     if let (Some(first), Some(last)) = (first, last)
         && first < last
     {
-        buffer.reverse_range(first, last + 1);
-        let mut i = first;
-        for j in first..=last {
-            if category(&buffer.infos()[j]) == Cat::VPre {
-                buffer.reverse_range(i, j + 1);
-                i = j + 1;
-            }
-        }
+        syllabic::restore_prebase_order(buffer, first, last, |cat| cat == Cat::VPre);
     }
     Ok(())
 }
@@ -275,18 +222,13 @@ fn reorder_syllable(buffer: &mut Buffer, range: Range<usize>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer::ShaperProps;
+    use crate::shapers::testing::{letters, shaped_letters};
+    use triergon_core::Budget;
 
     fn kinds(text: &[Cat]) -> Vec<(usize, Syllable)> {
-        let types = [Syllable::Consonant, Syllable::Broken, Syllable::NonMyanmar];
-        let mut out = Vec::new();
-        let mut start = 0;
-        while start < text.len() {
-            let (found, _) = MACHINE.longest(text[start..].iter().map(|&c| c as u8));
-            let (len, rule) = found.unwrap();
-            out.push((len, types[usize::from(rule)]));
-            start += len;
-        }
-        out
+        let types = [Syllable::Consonant, Syllable::Broken, Syllable::Other];
+        super::super::testing::syllables(&MACHINE, text, |category| category as u8, &types)
     }
 
     #[test]
@@ -296,8 +238,19 @@ mod tests {
         assert_eq!(kinds(&[Ra, As, H, C, MR, VPre]), [(6, Syllable::Consonant)]);
         assert_eq!(
             kinds(&[Zwj, VPre]),
-            [(1, Syllable::NonMyanmar), (1, Syllable::Broken)]
+            [(1, Syllable::Other), (1, Syllable::Broken)]
         );
         assert_eq!(kinds(&[C, VPst, SM]), [(3, Syllable::Consonant)]);
+    }
+
+    #[test]
+    fn kinzi_goes_after_the_base_and_medial_ra_and_vowel_e_before_it() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let props = [Cat::Ra, Cat::As, Cat::H, Cat::C, Cat::MR, Cat::VPre]
+            .map(|category| ShaperProps::Indic(category, Pos::Start));
+        let mut buffer = shaped_letters(&budget, props.into_iter());
+        reorder_syllable(&mut buffer, 0..6).unwrap();
+        assert_eq!(letters(&buffer), "FEDABC");
+        assert!(buffer.infos().iter().all(|info| info.cluster == 0));
     }
 }

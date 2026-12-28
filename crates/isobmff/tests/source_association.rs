@@ -1,29 +1,29 @@
 //! Original public-API regression: one allocation can describe two physical origins.
-mod common;
+use crate::common;
 use common::{child, children, roots, table};
 use std::sync::atomic::AtomicBool;
 use triergon_core::TimeBase;
 use triergon_core::{Budget, Error, InputCursor, SourceCapabilities, SourceId, WorkBudget};
+#[cfg(feature = "reference-trace")]
 use triergon_isobmff::{
-    BoxView, ConfigurationLimits, EditList, Limits, SampleStep, SampleTable, TrackHeader,
+    BuildStatus, compat::mov::packets::StreamView,
+    reference_trace::mov::sample_entry::PrivateConfigurationJob,
+};
+use triergon_isobmff::{
+    CursorStatus, Limits, Next,
+    boxes::BoxView,
     compat::mov::{
-        edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditProfile},
-        encoded::{
-            EncodedConfigProfile, EncodedInitial, EncodedMetadataProfile, EncodedSelection,
-            EncodedStreamJob,
-        },
-        packets::{CursorStatus, DemuxTrack, PacketCursor, PacketLimits},
+        edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditView},
+        encoded::{EncodedEntryView, EncodedInitial, EncodedSelection, EncodedStreamJob},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
     },
+    config::ConfigurationLimits,
+    movie::{EditList, TrackHeader},
+    table::SampleTable,
 };
 #[cfg(feature = "reference-trace")]
-use triergon_isobmff::{
-    BuildStatus,
-    compat::mov::packets::StreamView,
-    reference_trace::mov::sample_entry::{PrivateCatalogueProfile, PrivateConfigurationJob},
-};
-#[cfg(feature = "reference-trace")]
-const RAW: &[u8] = include_bytes!("fixtures/private-catalogue-v8/dOps-only-size-11.mov");
-const AVC: &[u8] = include_bytes!("fixtures/encoded-dependency-v4/dep-unreferenced.mp4");
+const RAW: &[u8] = include_bytes!("fixtures/private-catalogue/dOps-only-size-11.mov");
+const AVC: &[u8] = include_bytes!("fixtures/encoded-dependency/dep-unreferenced.mp4");
 struct Source {
     pool: Budget,
     header: TrackHeader,
@@ -103,7 +103,7 @@ impl Source {
         table: &SampleTable,
         input: &mut InputCursor,
     ) -> triergon_isobmff::compat::mov::encoded::EncodedStream {
-        let mut job = EncodedStreamJob::new_description_with_metadata(
+        let mut job = EncodedStreamJob::with_view(
             &self.header,
             table,
             input,
@@ -112,7 +112,7 @@ impl Source {
                 description: 1,
                 limits: ConfigurationLimits::default(),
             },
-            EncodedMetadataProfile,
+            EncodedEntryView::Metadata,
         )
         .unwrap();
         for _ in 0..10000 {
@@ -137,7 +137,6 @@ fn private(
         &s.pool,
         1024 * 1024,
         Limits::default(),
-        PrivateCatalogueProfile,
     )
     .unwrap();
     for _ in 0..10000 {
@@ -155,9 +154,9 @@ fn first(table: &SampleTable) -> triergon_isobmff::Sample {
     let mut c = table.cursor();
     loop {
         match c.poll(&mut WorkBudget::new(1)).unwrap() {
-            SampleStep::Sample(v) => return v,
-            SampleStep::Yield => {}
-            SampleStep::End => panic!("no sample"),
+            Next::Item(v) => return v,
+            Next::Yield => {}
+            Next::End => panic!("no sample"),
         }
     }
 }
@@ -172,14 +171,8 @@ fn same_bytes_relocated_physical_entry_is_rejected() {
     assert_eq!(a.bytes().len(), b.bytes().len());
     assert_ne!(a.header().start, b.header().start);
     let config = private(&s, &shifted);
-    let result = StreamView::for_source_private(
-        &s.header,
-        &s.table,
-        false,
-        Some(*b"qt  "),
-        &config,
-        PrivateCatalogueProfile,
-    );
+    let result =
+        StreamView::for_source_private(&s.header, &s.table, false, Some(*b"qt  "), &config);
     assert!(
         matches!(
             result,
@@ -202,13 +195,7 @@ fn same_bytes_relocated_encoded_description_is_rejected() {
         config.source_description().raw().header().start,
         s.table.descriptions()[0].raw().header().start
     );
-    let result = EncodedInitial::new(
-        &s.table,
-        &[config],
-        &first(&s.table),
-        &input,
-        EncodedConfigProfile,
-    );
+    let result = EncodedInitial::new(&s.table, &[config], &first(&s.table), &input);
     assert!(
         matches!(
             result,
@@ -233,7 +220,6 @@ fn direct_edit_constructor_rejects_relocated_configuration() {
         },
         &input,
         EncodedEditLimits::default(),
-        EncodedEditProfile,
     );
     assert!(
         matches!(
@@ -250,7 +236,7 @@ fn packet_cursor_rejects_plan_at_relocated_metadata_origin() {
     let mut input = s.input();
     let config = s.encoded(&shifted, &mut input);
     let configs = [config.clone()];
-    let mut job = EncodedEditJob::new_with_dependency_table(
+    let mut job = EncodedEditJob::with_view(
         EncodedEditContext {
             table: &shifted,
             edits: s.edits.as_ref().unwrap(),
@@ -261,7 +247,7 @@ fn packet_cursor_rejects_plan_at_relocated_metadata_origin() {
         &configs,
         &input,
         EncodedEditLimits::default(),
-        EncodedMetadataProfile,
+        EncodedEditView::DependencyTable,
     )
     .unwrap();
     while job
@@ -278,13 +264,12 @@ fn packet_cursor_rejects_plan_at_relocated_metadata_origin() {
         edits: Some((s.edits.as_ref().unwrap(), TimeBase::new(1, 1000).unwrap())),
     }];
     let plans = [Some(plan)];
-    let result = PacketCursor::new_encoded_regular(
+    let result = PacketCursor::with_source(
         &s.pool,
         &tracks,
         &s.media,
         PacketLimits::default(),
-        &plans,
-        EncodedEditProfile,
+        PacketSource::edited(&plans),
     );
     assert!(
         matches!(
@@ -301,15 +286,8 @@ fn private_same_allocation_same_physical_start_stays_valid() {
     let reconstructed = s.shifted(0);
     let config = private(&s, &reconstructed);
     assert!(
-        StreamView::for_source_private(
-            &s.header,
-            &s.table,
-            false,
-            Some(*b"qt  "),
-            &config,
-            PrivateCatalogueProfile
-        )
-        .is_ok()
+        StreamView::for_source_private(&s.header, &s.table, false, Some(*b"qt  "), &config,)
+            .is_ok()
     );
 }
 #[test]
@@ -318,14 +296,5 @@ fn encoded_same_allocation_same_physical_start_stays_valid() {
     let reconstructed = s.shifted(0);
     let mut input = s.input();
     let config = s.encoded(&reconstructed, &mut input);
-    assert!(
-        EncodedInitial::new(
-            &s.table,
-            &[config],
-            &first(&s.table),
-            &input,
-            EncodedConfigProfile
-        )
-        .is_ok()
-    );
+    assert!(EncodedInitial::new(&s.table, &[config], &first(&s.table), &input).is_ok());
 }

@@ -31,7 +31,15 @@ def probe_channels(path):
 def qmf_window():
     text = open(os.path.join(ROOT, 'crates', 'codec-aac', 'src', 'sbr', 'tables.rs')).read()
     m = re.search(r'QMF_WINDOW: \[f64; 640\] = \[(.*?)\];', text, re.S)
-    vals = [float(v) for v in re.findall(r'-?\d+\.\d+(?:e-?\d+)?', m.group(1))]
+    if m is not None:
+        vals = [float(v) for v in re.findall(r'-?\d+\.\d+(?:e-?\d+)?', m.group(1))]
+    else:
+        m = re.search(r'QMF_WINDOW_HALF: \[f64; 320\] = \[(.*?)\];', text, re.S)
+        vals = [float(v) for v in re.findall(r'-?\d+\.\d+(?:e-?\d+)?', m.group(1))]
+        assert len(vals) == 320
+        vals += vals[-2::-1] + [0.0]
+        for tap in (383, 511):
+            vals[tap] = -vals[tap]
     assert len(vals) == 640
     return np.array(vals)[::-1]
 

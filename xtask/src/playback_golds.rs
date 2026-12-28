@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use crate::files::read;
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -69,7 +70,7 @@ pub fn main(root: &Path, args: &[String]) -> R<String> {
     let (dir, check) = match args {
         [dir] => (Path::new(dir), false),
         [dir, flag] if flag == "--check" => (Path::new(dir), true),
-        _ => return Err("usage: cargo xtask playback-golds DIR [--check]".into()),
+        _ => return Err(crate::usage_of("playback-golds")),
     };
     let (golds, manifest) = generate(root, dir)?;
     let outputs = [(GOLDS, golds), (MANIFEST, manifest)];
@@ -89,20 +90,9 @@ pub fn main(root: &Path, args: &[String]) -> R<String> {
     for (path, data) in &outputs {
         let path = root.join(path);
         fs::create_dir_all(path.parent().expect("file has a parent")).map_err(|e| e.to_string())?;
-        fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::write(&path, data)?;
     }
     Ok(format!("wrote {GOLDS} and {MANIFEST} from {SET}"))
-}
-
-fn read(path: &Path) -> R<Vec<u8>> {
-    fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn text<'a>(value: &'a Value, key: &str) -> R<&'a str> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing {key}"))
 }
 
 fn integer(value: &Value, key: &str) -> R<i128> {
@@ -154,13 +144,13 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
     let mut reference = None;
     for (directory, seekable) in CAPTURES {
         let at = base.join(directory);
-        let rows_data = read(&at.join("ROWS.json"))?;
-        let terminal = json::parse(&String::from_utf8_lossy(&read(&at.join("TERMINAL.json"))?))
+        let rows_data = read(at.join("ROWS.json"))?;
+        let terminal = json::parse(&String::from_utf8_lossy(&read(at.join("TERMINAL.json"))?))
             .map_err(|e| format!("{directory}/TERMINAL.json: {e}"))?;
         if terminal.get("complete") != Some(&Value::Bool(true)) {
             return Err(format!("{directory}: capture incomplete"));
         }
-        let ffprobe = text(&terminal, "oracle_sha256")?.to_owned();
+        let ffprobe = terminal.text("oracle_sha256")?.to_owned();
         if reference.get_or_insert_with(|| ffprobe.clone()) != &ffprobe {
             return Err(format!("{directory}: a different FFprobe binary"));
         }
@@ -170,14 +160,12 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
         // Each input has one pipe and one file read, in either order.
         let mut reads: Vec<Reads> = Vec::new();
         for row in rows {
-            let name = text(row, "id")?;
-            let mode = text(row, "mode")?;
+            let name = row.text("id")?;
+            let mode = row.text("mode")?;
             let observed =
                 capture(&at, row).map_err(|e| format!("{directory}: {name} {mode}: {e}"))?;
             let argv: Vec<_> = row
-                .get("argv")
-                .and_then(Value::as_array)
-                .ok_or("argv")?
+                .list("argv")?
                 .iter()
                 .map(|a| a.as_str().unwrap_or_default())
                 .collect();
@@ -187,7 +175,7 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
             if arguments != ARGUMENTS {
                 return Err(format!("{name}: unexpected FFprobe arguments"));
             }
-            let sha = text(row, "input_sha256")?;
+            let sha = row.text("input_sha256")?;
             let observed = with_input(observed, sha);
             let at = reads
                 .iter()
@@ -204,7 +192,7 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
                         .split_once("/crates/playback/tests/fixtures/")
                         .ok_or_else(|| format!("{name}: input outside the fixtures"))?
                         .1;
-                    let data = read(&root.join(FIXTURES).join(input))?;
+                    let data = read(root.join(FIXTURES).join(input))?;
                     if sha256::hex(&data) != sha {
                         return Err(format!("{input}: SHA-256 differs from the capture"));
                     }
@@ -237,8 +225,8 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
     let golds = rust(&cases);
     let manifest = Value::object([
         ("set", Value::str(SET)),
-        ("key", set.get("key").cloned().unwrap_or(Value::Null)),
-        ("sha256", set.get("sha256").cloned().unwrap_or(Value::Null)),
+        ("key", json::or_null(&set, "key")),
+        ("sha256", json::or_null(&set, "sha256")),
         ("reference", Value::str("FFprobe 9.0.2")),
         ("ffprobe_sha256", Value::str(reference.unwrap_or_default())),
         ("arguments", Value::strings(ARGUMENTS)),
@@ -293,11 +281,11 @@ fn with_input(observed: Read, input_sha256: &str) -> Read {
 
 /// Check one FFprobe call against its recorded hashes and parse what it printed.
 fn capture(dir: &Path, row: &Value) -> R<Read> {
-    let base = format!("{}--{}", text(row, "id")?, text(row, "mode")?);
-    let stdout = read(&dir.join(format!("{base}.stdout")))?;
-    let stderr = read(&dir.join(format!("{base}.stderr")))?;
-    if sha256::hex(&stdout) != text(row, "stdout_sha256")?
-        || sha256::hex(&stderr) != text(row, "stderr_sha256")?
+    let base = format!("{}--{}", row.text("id")?, row.text("mode")?);
+    let stdout = read(dir.join(format!("{base}.stdout")))?;
+    let stderr = read(dir.join(format!("{base}.stderr")))?;
+    if sha256::hex(&stdout) != row.text("stdout_sha256")?
+        || sha256::hex(&stderr) != row.text("stderr_sha256")?
     {
         return Err("output differs from its recorded SHA-256".into());
     }
@@ -313,10 +301,7 @@ fn capture(dir: &Path, row: &Value) -> R<Read> {
             if keys != ["packets", "streams", "format"] {
                 return Err(format!("unexpected sections {keys:?}"));
             }
-            let packets = printed
-                .get("packets")
-                .and_then(Value::as_array)
-                .ok_or("packets")?;
+            let packets = printed.list("packets")?;
             Probe::Packets(packets.iter().map(packet).collect::<R<_>>()?)
         }
         // FFprobe failed avformat_open_input: it printed no section, and its
@@ -339,8 +324,8 @@ fn capture(dir: &Path, row: &Value) -> R<Read> {
     };
     let hashes = Value::object([
         ("returncode", Value::int(rc)),
-        ("stdout_sha256", Value::str(text(row, "stdout_sha256")?)),
-        ("stderr_sha256", Value::str(text(row, "stderr_sha256")?)),
+        ("stdout_sha256", Value::str(row.text("stdout_sha256")?)),
+        ("stderr_sha256", Value::str(row.text("stderr_sha256")?)),
     ]);
     Ok(Read { probe, hashes })
 }

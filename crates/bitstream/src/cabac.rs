@@ -94,40 +94,26 @@ const TRANS_IDX_MPS: [u8; 64] = [
     51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 62, 63,
 ];
 
-/// The four rangeTabLPS values of a state packed into one word (qCodIRangeIdx k in byte k), so
-/// the range-dependent selection is a shift instead of a dependent table load.
-static LPS_ROW: [u32; 128] = {
-    let mut table = [0; 128];
+const CONTEXT_TABLES: ([u32; 128], [u8; 128], [u8; 128]) = {
+    let (mut ranges, mut next_mps, mut next_lps) = ([0; 128], [0; 128], [0; 128]);
     let mut state = 0;
     while state < 128 {
-        let row = RANGE_TAB_LPS[state >> 1];
-        table[state] =
-            row[0] as u32 | (row[1] as u32) << 8 | (row[2] as u32) << 16 | (row[3] as u32) << 24;
+        let index = state >> 1;
+        let mps = state as u8 & 1;
+        ranges[state] = u32::from_le_bytes(RANGE_TAB_LPS[index]);
+        next_mps[state] = (TRANS_IDX_MPS[index] << 1) | mps;
+        next_lps[state] = (TRANS_IDX_LPS[index] << 1) | (mps ^ (index == 0) as u8);
         state += 1;
     }
-    table
+    (ranges, next_mps, next_lps)
 };
+
+/// The four LPS range values of each state packed in order into one word.
+static LPS_ROW: [u32; 128] = CONTEXT_TABLES.0;
 /// The next state after a most probable symbol.
-static NEXT_MPS: [u8; 128] = {
-    let mut table = [0; 128];
-    let mut state = 0;
-    while state < 128 {
-        table[state] = (TRANS_IDX_MPS[state >> 1] << 1) | (state as u8 & 1);
-        state += 1;
-    }
-    table
-};
-/// The next state after a least probable symbol. valMPS toggles at pStateIdx 0.
-static NEXT_LPS: [u8; 128] = {
-    let mut table = [0; 128];
-    let mut state = 0;
-    while state < 128 {
-        let mps = (state as u8 & 1) ^ ((state >> 1) == 0) as u8;
-        table[state] = (TRANS_IDX_LPS[state >> 1] << 1) | mps;
-        state += 1;
-    }
-    table
-};
+static NEXT_MPS: [u8; 128] = CONTEXT_TABLES.1;
+/// The next state after a least probable symbol. valMPS toggles at index zero.
+static NEXT_LPS: [u8; 128] = CONTEXT_TABLES.2;
 
 /// The engine's register.
 #[cfg(target_pointer_width = "64")]
@@ -141,15 +127,44 @@ type Word = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidOffset;
 
+mod layout {
+    pub trait Sealed {}
+}
+
+/// A supported arithmetic register layout.
+pub trait RegisterLayout: layout::Sealed + Copy + core::fmt::Debug {
+    /// Whether the register leaves one bit above the arithmetic offset.
+    const HEADROOM: bool;
+}
+
+/// Place the nine-bit arithmetic offset at the top of the register.
+#[derive(Clone, Copy, Debug)]
+pub struct FullRegister;
+
+impl layout::Sealed for FullRegister {}
+impl RegisterLayout for FullRegister {
+    const HEADROOM: bool = false;
+}
+
+/// Leave one bit above the arithmetic offset. On 64-bit targets this starts
+/// with seven bytes of look-ahead in the register instead of four.
+#[derive(Clone, Copy, Debug)]
+pub struct WithHeadroom;
+
+impl layout::Sealed for WithHeadroom {}
+impl RegisterLayout for WithHeadroom {
+    const HEADROOM: bool = true;
+}
+
 /// The arithmetic decoding engine. Reads past the end of the slice yield zero bits; a
 /// decoder bounds a corrupt stream through [`Engine::bits_read`] or [`Engine::next_byte`].
 ///
-/// `HEADROOM` keeps one bit free above the offset (and on 64-bit targets starts with seven
-/// bytes of look-ahead instead of four). Every stream decodes the same either way.
+/// Choose [`FullRegister`] or [`WithHeadroom`] for the register layout. Every stream
+/// decodes the same in both layouts.
 ///
 /// Hot loops can work on a local copy, which keeps the registers in machine registers.
 #[derive(Clone, Copy, Debug)]
-pub struct Engine<'a, const HEADROOM: bool> {
+pub struct Engine<'a, L: RegisterLayout> {
     data: &'a [u8],
     /// The next byte to load (64-bit targets) or the next bit (32-bit targets).
     next: usize,
@@ -157,11 +172,12 @@ pub struct Engine<'a, const HEADROOM: bool> {
     value: Word,
     /// Look-ahead bits below the offset.
     available: i32,
+    layout: core::marker::PhantomData<L>,
 }
 
-impl<'a, const HEADROOM: bool> Engine<'a, HEADROOM> {
+impl<'a, L: RegisterLayout> Engine<'a, L> {
     /// Bit of the register that holds the lowest bit of the offset.
-    const OFFSET_SHIFT: u32 = Word::BITS - 9 - HEADROOM as u32;
+    const OFFSET_SHIFT: u32 = Word::BITS - 9 - L::HEADROOM as u32;
 
     /// Initialises the engine at byte `start` of `data`: ivlCurrRange = 510 and
     /// ivlOffset = read_bits(9).
@@ -172,6 +188,7 @@ impl<'a, const HEADROOM: bool> Engine<'a, HEADROOM> {
             range: 510,
             value: 0,
             available: 0,
+            layout: core::marker::PhantomData,
         };
         engine.restart(start)?;
         Ok(engine)
@@ -199,7 +216,7 @@ impl<'a, const HEADROOM: bool> Engine<'a, HEADROOM> {
     #[cfg(target_pointer_width = "64")]
     fn start_value(&mut self, start: usize) {
         self.next = start;
-        if HEADROOM {
+        if L::HEADROOM {
             let mut bytes = 0;
             for k in 0..7 {
                 bytes = (bytes << 8) | u64::from(*self.data.get(start + k).unwrap_or(&0));
@@ -218,20 +235,7 @@ impl<'a, const HEADROOM: bool> Engine<'a, HEADROOM> {
     fn load(&mut self) -> u64 {
         let at = self.next;
         self.next += 4;
-        if at + 4 <= self.data.len() {
-            u64::from(u32::from_be_bytes([
-                self.data[at],
-                self.data[at + 1],
-                self.data[at + 2],
-                self.data[at + 3],
-            ]))
-        } else {
-            let mut value = 0;
-            for k in 0..4 {
-                value = (value << 8) | u64::from(*self.data.get(at + k).unwrap_or(&0));
-            }
-            value
-        }
+        u64::from(load_be_word(self.data, at))
     }
 
     /// Appends 32 bits below the look-ahead, which must hold fewer than 23 bits.
@@ -247,8 +251,8 @@ impl<'a, const HEADROOM: bool> Engine<'a, HEADROOM> {
     /// Loads ivlOffset and the look-ahead after it from byte `start`.
     #[cfg(not(target_pointer_width = "64"))]
     fn start_value(&mut self, start: usize) {
-        let bits = Word::BITS - HEADROOM as u32;
-        self.value = self.window(start * 8) >> HEADROOM as u32;
+        let bits = Word::BITS - L::HEADROOM as u32;
+        self.value = self.window(start * 8) >> L::HEADROOM as u32;
         self.next = start * 8 + bits as usize;
         self.available = Self::OFFSET_SHIFT as i32;
     }
@@ -258,22 +262,7 @@ impl<'a, const HEADROOM: bool> Engine<'a, HEADROOM> {
     #[cfg(not(target_pointer_width = "64"))]
     #[inline(always)]
     fn window(&self, at: usize) -> u32 {
-        let byte = at / 8;
-        let word = if byte + 4 <= self.data.len() {
-            u32::from_be_bytes([
-                self.data[byte],
-                self.data[byte + 1],
-                self.data[byte + 2],
-                self.data[byte + 3],
-            ])
-        } else {
-            let mut word = 0;
-            for k in 0..4 {
-                word = (word << 8) | u32::from(*self.data.get(byte + k).unwrap_or(&0));
-            }
-            word
-        };
-        word << (at % 8)
+        load_be_word(self.data, at / 8) << (at % 8)
     }
 
     /// Tops the look-ahead up to the register's capacity, below the offset.
@@ -326,20 +315,14 @@ impl<'a, const HEADROOM: bool> Engine<'a, HEADROOM> {
     /// DecodeBypass.
     #[inline(always)]
     pub fn bypass(&mut self) -> u32 {
+        // Without headroom, compare the top ten bits before shifting.
         let range = Word::from(self.range);
-        let bin;
-        if HEADROOM {
-            self.value <<= 1;
-            let scaled = range << Self::OFFSET_SHIFT;
-            bin = self.value >= scaled;
-            self.value -= scaled & Word::from(bin).wrapping_neg();
-        } else {
-            // The top 10 bits are (ivlOffset << 1) | next bit.
-            let scaled = range << (Self::OFFSET_SHIFT - 1);
-            bin = self.value >= scaled;
-            self.value -= scaled & Word::from(bin).wrapping_neg();
-            self.value <<= 1;
-        }
+        let shift_after = u32::from(!L::HEADROOM);
+        self.value <<= u32::from(L::HEADROOM);
+        let scaled = range << (Self::OFFSET_SHIFT - shift_after);
+        let bin = self.value >= scaled;
+        self.value -= scaled & Word::from(bin).wrapping_neg();
+        self.value <<= shift_after;
         self.available -= 1;
         self.refill();
         u32::from(bin)
@@ -352,7 +335,10 @@ impl<'a, const HEADROOM: bool> Engine<'a, HEADROOM> {
     #[inline(always)]
     #[must_use]
     pub fn peek_bypass(&self, count: u32) -> u32 {
-        #[allow(clippy::unnecessary_cast)] // a u64 register on 64-bit targets
+        #[allow(
+            clippy::unnecessary_cast,
+            reason = "the register is already a u64 on 64-bit targets"
+        )]
         let bins = ((self.value >> (Self::OFFSET_SHIFT - count)) / Word::from(self.range)) as u32;
         bins
     }
@@ -395,14 +381,23 @@ impl<'a, const HEADROOM: bool> Engine<'a, HEADROOM> {
         bins
     }
 
-    /// Counts a unary prefix of bypass 1-bins ended by a 0-bin, which is consumed. Stops
-    /// at `max` ones. Peeks 8 bins per division and consumes only what it uses.
+    /// Counts a unary prefix of bypass 1-bins. Consumes the terminating 0-bin
+    /// only when it occurs before `max` ones. A zero limit consumes no bins.
     #[inline(always)]
     pub fn bypass_unary(&mut self, max: u32) -> u32 {
+        if max == 0 {
+            return 0;
+        }
         let mut count = 0;
         loop {
             let bins = self.peek_bypass(8);
             let ones = (bins as u8).leading_ones();
+            if !max.is_multiple_of(8) && ones >= max - count {
+                let remaining = max - count;
+                self.consume_bypass(remaining, bins >> (8 - remaining));
+                self.refill();
+                return max;
+            }
             if ones < 8 {
                 self.consume_bypass(ones + 1, bins >> (7 - ones));
                 self.refill();
@@ -470,6 +465,20 @@ impl<'a, const HEADROOM: bool> Engine<'a, HEADROOM> {
     #[must_use]
     pub fn data(&self) -> &'a [u8] {
         self.data
+    }
+}
+
+/// Four bytes starting at `at`, with zeros at and past the end.
+#[inline(always)]
+fn load_be_word(data: &[u8], at: usize) -> u32 {
+    if at + 4 <= data.len() {
+        u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
+    } else {
+        let mut word = 0;
+        for k in 0..4 {
+            word = (word << 8) | u32::from(*data.get(at + k).unwrap_or(&0));
+        }
+        word
     }
 }
 
@@ -553,10 +562,10 @@ mod tests {
     }
 
     /// Both layouts, driven the same way, follow the serial process.
-    fn follows_the_serial_process<const HEADROOM: bool>() {
+    fn follows_the_serial_process<L: RegisterLayout>() {
         let mut random = noise(0x1234_5678);
         let data: Vec<u8> = (0..4096).map(|_| random() as u8).collect();
-        let mut engine = Engine::<HEADROOM>::new(&data, 0).unwrap();
+        let mut engine = Engine::<L>::new(&data, 0).unwrap();
         let mut serial = Serial::new(&data);
         let mut fast: Vec<u8> = (0..64).map(|i| init_state(i - 32, 60, 30)).collect();
         let mut slow = fast.clone();
@@ -570,16 +579,12 @@ mod tests {
                     assert_eq!(engine.bypass_bits(count), expected, "bypass bits {i}");
                 }
                 2 => {
-                    let max = 1 + random() % 32;
+                    let max = random() % 33;
                     let mut ones = 0;
                     while ones < max && serial.bypass() == 1 {
                         ones += 1;
                     }
                     assert_eq!(engine.bypass_unary(max), ones, "unary {i}");
-                    // The engine consumes whole peeks at the limit; follow it.
-                    while serial.position < engine.bits_read() {
-                        serial.bypass();
-                    }
                 }
                 _ => {
                     assert_eq!(
@@ -596,8 +601,8 @@ mod tests {
 
     #[test]
     fn engine_matches_the_serial_process() {
-        follows_the_serial_process::<false>();
-        follows_the_serial_process::<true>();
+        follows_the_serial_process::<FullRegister>();
+        follows_the_serial_process::<WithHeadroom>();
     }
 
     #[test]
@@ -605,20 +610,20 @@ mod tests {
         for (data, offset) in [([0xff, 0x00], 510), ([0xff, 0x80], 511)] {
             let refused = Err(InvalidOffset);
             assert_eq!(
-                Engine::<true>::new(&data, 0).map(|_| ()),
+                Engine::<WithHeadroom>::new(&data, 0).map(|_| ()),
                 refused,
                 "{offset}"
             );
             assert_eq!(
-                Engine::<false>::new(&data, 0).map(|_| ()),
+                Engine::<FullRegister>::new(&data, 0).map(|_| ()),
                 refused,
                 "{offset}"
             );
             let data = [0, 0, data[0], data[1]];
-            let mut engine = Engine::<true>::new(&data, 0).unwrap();
+            let mut engine = Engine::<WithHeadroom>::new(&data, 0).unwrap();
             assert_eq!(engine.restart(2), refused, "{offset}");
         }
-        assert!(Engine::<true>::new(&[0xfe, 0x80], 0).is_ok());
+        assert!(Engine::<WithHeadroom>::new(&[0xfe, 0x80], 0).is_ok());
     }
 
     fn noise(mut seed: u32) -> impl FnMut() -> u32 {
@@ -633,7 +638,7 @@ mod tests {
     #[test]
     fn terminate_and_restart() {
         let mut data = [0u8; 16];
-        let mut engine = Engine::<false>::new(&data, 0).unwrap();
+        let mut engine = Engine::<FullRegister>::new(&data, 0).unwrap();
         assert_eq!(engine.terminate(), 0);
         for _ in 0..40 {
             assert_eq!(engine.bypass(), 0);
@@ -642,7 +647,7 @@ mod tests {
         // An offset of 509 is past the range a terminate leaves.
         data[3] = 0xfe;
         data[4] = 0x80;
-        let mut engine = Engine::<true>::new(&data, 3).unwrap();
+        let mut engine = Engine::<WithHeadroom>::new(&data, 3).unwrap();
         assert_eq!(engine.bits_read(), 3 * 8 + 9);
         assert_eq!(engine.terminate(), 1);
         assert_eq!(engine.aligned_byte_position(), 5);
@@ -652,7 +657,7 @@ mod tests {
 
     #[test]
     fn reads_past_the_end_yield_zero_bits() {
-        let mut engine = Engine::<false>::new(&[], 0).unwrap();
+        let mut engine = Engine::<FullRegister>::new(&[], 0).unwrap();
         for _ in 0..1000 {
             assert_eq!(engine.bypass(), 0);
         }

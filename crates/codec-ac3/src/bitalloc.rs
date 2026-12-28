@@ -1,8 +1,23 @@
 //! Parametric bit allocation, A/52:2018 7.2 (and Annex E 3.4.3 for hebap).
 //! Integer arithmetic exactly as specified.
 
+use crate::error::DecodeError;
 use crate::spec_tables::{BAPTAB, BNDSZ, BNDTAB, HEBAPTAB, HTH_0, HTH_1, HTH_2, LATAB, MASKTAB};
 use crate::tables::{DBPBTAB, FASTDEC, FLOORTAB, SLOWDEC, SLOWGAIN};
+
+/// The bit allocation stages a channel must re-run, ordered so that each includes the
+/// ones after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum BaRerun {
+    /// The allocation is current.
+    Nothing = 0,
+    /// The SNR offsets changed: only the bit allocation pointers (7.2.2.7).
+    Bap = 1,
+    /// The parameters changed: the masking curve (7.2.2.4-6) and the pointers.
+    Mask = 2,
+    /// The exponents changed: every stage from the PSD on (7.2.2.2).
+    Psd = 3,
+}
 
 /// Bit-allocation parametric information (baie fields).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,6 +39,14 @@ pub(crate) struct Dba {
     pub ba: [u8; 8],
 }
 
+/// Coupling excitation's initial leak codes (cplfleak and cplsleak).
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub(crate) struct CouplingLeak {
+    pub(crate) fast: u8,
+    pub(crate) slow: u8,
+}
+
 /// Inputs of the excitation / masking stages for one exponent set.
 pub(crate) struct MaskParams<'a> {
     pub start: usize,
@@ -34,8 +57,7 @@ pub(crate) struct MaskParams<'a> {
     pub rate_shift: u32,
     pub params: BaParams,
     pub fgain: i32,
-    /// Coupling channel fast/slow leak initialisation (cplfleak, cplsleak).
-    pub cpl_leak: Option<(u8, u8)>,
+    pub coupling_leak: CouplingLeak,
     pub dba: &'a Dba,
 }
 
@@ -72,6 +94,7 @@ fn logadd(a: i32, b: i32) -> i32 {
 }
 
 #[inline]
+// Merging the low band branches adds 0.717194% instructions on 5.1 E-AC-3.
 fn calc_lowcomp(a: i32, b0: i32, b1: i32, bin: usize) -> i32 {
     if bin < 7 {
         if b0 + 256 == b1 {
@@ -95,15 +118,7 @@ fn calc_lowcomp(a: i32, b0: i32, b1: i32, bin: usize) -> i32 {
 }
 
 /// 7.2.2.2 / 7.2.2.3: exponent mapping into PSD and PSD integration.
-pub(crate) fn stage_psd(
-    exps: &[u8; 256],
-    start: usize,
-    end: usize,
-    c: &mut BaCache,
-) -> Result<(), &'static str> {
-    if start >= end || end > 253 {
-        return Err("bit allocation range");
-    }
+pub(crate) fn stage_psd(exps: &[u8; 256], start: usize, end: usize, c: &mut BaCache) {
     for bin in start..end {
         c.psd[bin] = 3072 - ((exps[bin] as i32) << 7);
     }
@@ -124,16 +139,15 @@ pub(crate) fn stage_psd(
             break;
         }
     }
-    Ok(())
 }
 
 /// 7.2.2.4 - 7.2.2.6: excitation function, masking curve, delta bit allocation.
-pub(crate) fn stage_mask(p: &MaskParams<'_>, c: &mut BaCache) -> Result<(), &'static str> {
+pub(crate) fn stage_mask(p: &MaskParams<'_>, c: &mut BaCache) -> Result<(), DecodeError> {
     let (start, end) = (p.start, p.end);
     let bndpsd = &c.bndpsd;
     // Reduced-rate AC-3 (bsid 9/10): each band spans 1/2 or 1/4 of the frequency range, so the
     // per-band decays are shifted down and hth is read at band >> shift. Not in A/52:2018; this is
-    // FFmpeg 9.0.2's rule, fitted black-box bin for bin.
+    // the reference's rule, fitted black-box bin for bin.
     let sdecay = SLOWDEC[p.params.sdcycod as usize] >> p.rate_shift;
     let fdecay = FASTDEC[p.params.fdcycod as usize] >> p.rate_shift;
     let sgain = SLOWGAIN[p.params.sgaincod as usize];
@@ -179,9 +193,8 @@ pub(crate) fn stage_mask(p: &MaskParams<'_>, c: &mut BaCache) -> Result<(), &'st
         }
         begin = 22;
     } else {
-        let (fl, sl) = p.cpl_leak.unwrap_or((0, 0));
-        fastleak = ((fl as i32) << 8) + 768;
-        slowleak = ((sl as i32) << 8) + 768;
+        fastleak = (i32::from(p.coupling_leak.fast) << 8) + 768;
+        slowleak = (i32::from(p.coupling_leak.slow) << 8) + 768;
         begin = bndstrt;
     }
     for bin in begin..bndend {
@@ -210,7 +223,7 @@ pub(crate) fn stage_mask(p: &MaskParams<'_>, c: &mut BaCache) -> Result<(), &'st
         // Segment offsets count from the first band of the exponent set: band 0 for fbw
         // channels, the coupling channel's first band for cpldeltoffst (5.4.3.51 "the number
         // of the first bit allocation band of the coupling channel"; the 7.2.2.6 pseudo
-        // code starts at 0). FFmpeg 9.0.2 uses this reading too (black-box).
+        // code starts at 0). The reference uses this reading too (black-box).
         let mut band = bndstrt;
         for seg in 0..=p.dba.nseg {
             band += p.dba.offst[seg] as usize;
@@ -222,7 +235,9 @@ pub(crate) fn stage_mask(p: &MaskParams<'_>, c: &mut BaCache) -> Result<(), &'st
             };
             let len = p.dba.len[seg] as usize;
             if band + len > 50 {
-                return Err("delta bit allocation band out of range");
+                return Err(DecodeError::Invalid(
+                    "delta bit allocation band out of range",
+                ));
             }
             for m in &mut mask[band..band + len] {
                 *m += delta;

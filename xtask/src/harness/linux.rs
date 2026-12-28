@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::diff::equal;
+use crate::json::string_field as s;
 use crate::json::{self, Value};
 use crate::sha256;
 
@@ -146,10 +147,6 @@ const KERNEL_RUNTIME_FILES: [&str; 3] = [
 type R<T> = Result<T, String>;
 type Members = Vec<(String, Value)>;
 
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
 /// A Python `int` (not a bool, not a float).
 pub fn py_int(value: Option<&Value>) -> Option<i128> {
     match value? {
@@ -177,12 +174,6 @@ fn ints(value: Option<&Value>, len: usize) -> Option<Vec<i128>> {
 /// `canonical_digest`: SHA-256 of the sorted, compact JSON form.
 pub fn digest(value: &Value) -> String {
     sha256::hex(json::canonical(value).as_bytes())
-}
-
-pub fn file_sha(path: &Path) -> R<String> {
-    Ok(sha256::hex(
-        &fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?,
-    ))
 }
 
 fn strs(items: impl IntoIterator<Item = String>) -> Value {
@@ -589,7 +580,7 @@ pub fn machine() -> String {
 /// the worker's main) and hash every file of the closure.
 pub fn linked_libraries(worker: &Path, interpreter: Option<&str>) -> R<Value> {
     use std::os::unix::fs::PermissionsExt;
-    let root_sha = file_sha(worker)?;
+    let root_sha = crate::files::sha256(worker)?;
     let binding = loader_environment()?;
     if fs::metadata(worker)
         .map_err(|e| e.to_string())?
@@ -674,7 +665,7 @@ pub fn linked_libraries(worker: &Path, interpreter: Option<&str>) -> R<Value> {
                 "bytes",
                 Value::int(fs::metadata(path).map_err(|e| e.to_string())?.len() as i64),
             ),
-            ("sha256", Value::str(file_sha(path)?)),
+            ("sha256", Value::str(crate::files::sha256(path)?)),
         ]));
     }
     if libraries.is_empty() {
@@ -696,11 +687,11 @@ pub fn linked_libraries(worker: &Path, interpreter: Option<&str>) -> R<Value> {
                 "bytes",
                 Value::int(fs::metadata(&loader).map_err(|e| e.to_string())?.len() as i64),
             ),
-            ("sha256", Value::str(file_sha(&loader)?)),
+            ("sha256", Value::str(crate::files::sha256(&loader)?)),
         ]));
     }
     let main = main_elf_closure(worker, &libraries, &headers)?;
-    if file_sha(worker)? != root_sha {
+    if crate::files::sha256(worker)? != root_sha {
         return Err("inspected ELF changed during dependency discovery".into());
     }
     let anonymous = anonymous.map_or(Value::Null, |a| {
@@ -727,7 +718,10 @@ pub fn linked_libraries(worker: &Path, interpreter: Option<&str>) -> R<Value> {
         ("main_elf_inspection", main),
         ("anonymous_main_mapping", anonymous),
         ("interpreter", Value::str(loader.display().to_string())),
-        ("interpreter_sha256", Value::str(file_sha(&loader)?)),
+        (
+            "interpreter_sha256",
+            Value::str(crate::files::sha256(&loader)?),
+        ),
         ("libraries", Value::Array(libraries)),
         ("virtual_kernel_libraries", strs(virtual_libraries)),
         ("kernel_release", Value::str(kernel_release())),
@@ -766,7 +760,7 @@ pub fn library_identity(data: &Value) -> Value {
             "first_LOAD_vaddr",
             "needed_closure",
         ]
-        .map(|k| (k, inspection.get(k).cloned().unwrap_or(Value::Null)));
+        .map(|k| (k, json::or_null(inspection, k)));
         fields.push(("inspected_main_ELF".into(), Value::object(main)));
     }
     Value::Object(fields)
@@ -780,14 +774,11 @@ pub fn linked_hashes(linked: &Value) -> Value {
         roles
             .iter()
             .map(|(name, data)| {
-                let rows = data
-                    .get("libraries")
-                    .and_then(Value::as_array)
-                    .unwrap_or_default();
+                let rows = json::items(data, "libraries");
                 let map = rows.iter().map(|r| {
                     (
                         s(r, "realpath").unwrap_or_default().to_owned(),
-                        r.get("sha256").cloned().unwrap_or(Value::Null),
+                        json::or_null(r, "sha256"),
                     )
                 });
                 (name.clone(), Value::Object(map.collect()))
@@ -1009,13 +1000,9 @@ pub fn closure_facts(linked: &Value) -> R<Value> {
         if !matches!(data, Value::Object(_)) || s(data, "status") != Some("recorded") {
             return Err("unrecorded library closure".into());
         }
-        for row in data
-            .get("libraries")
-            .and_then(Value::as_array)
-            .ok_or("'libraries'")?
-        {
+        for row in data.list("libraries")? {
             let path = s(row, "realpath").ok_or("'realpath'")?;
-            let content = row.get("sha256").and_then(Value::as_str);
+            let content = json::string_field(row, "sha256");
             let sealed = content.is_some_and(|c| {
                 c.len() == 64
                     && c.bytes()
@@ -1575,20 +1562,13 @@ impl Admission {
 ///   could resolve against a library loaded with `dlopen` before it, which the
 ///   guard only refuses inside the window.
 pub fn conditional_coverage(parsed: &Value, owner: &Value, admission: Option<&Admission>) -> Value {
-    let uncovered: BTreeSet<String> = parsed
-        .get("uncovered")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let uncovered: BTreeSet<String> = json::items(parsed, "uncovered")
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
     let mut covered: BTreeMap<String, Value> = BTreeMap::new();
     if let Some(admission) = admission {
-        let sha = admission
-            .certificate
-            .get("certificate_sha256")
-            .cloned()
-            .unwrap_or(Value::Null);
+        let sha = json::or_null(&admission.certificate, "certificate_sha256");
         let listing = s(parsed, "raw_listing").unwrap_or_default();
         let versions = symbol_versions(listing).unwrap_or_default();
         let method = |name: &str| {
@@ -1602,10 +1582,7 @@ pub fn conditional_coverage(parsed: &Value, owner: &Value, admission: Option<&Ad
         }
         let (libc, libc_sha) = &admission.libc;
         if s(owner, "realpath") == libc.as_deref() && owner.get("sha256") == libc_sha.as_ref() {
-            let raw: BTreeSet<&str> = parsed
-                .get("raw_undefined_symbols")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
+            let raw: BTreeSet<&str> = json::items(parsed, "raw_undefined_symbols")
                 .iter()
                 .filter_map(Value::as_str)
                 .collect();
@@ -1799,7 +1776,11 @@ pub fn kernel_profile_current(
             .map(|(_, v)| v)
             .chain(std::iter::once(coverage.get("review_artifact")?))
         {
-            if file_sha(&root.join(s(pin, "path")?)).ok().as_deref() != s(pin, "sha256") {
+            if crate::files::sha256(&root.join(s(pin, "path")?))
+                .ok()
+                .as_deref()
+                != s(pin, "sha256")
+            {
                 return Some(false);
             }
         }
@@ -1809,7 +1790,9 @@ pub fn kernel_profile_current(
         for (path, expected) in live {
             let allowed = KERNEL_RUNTIME_FILES.contains(&path.as_str())
                 || path == "/sys/module/triergon_rss_bound/srcversion";
-            if !allowed || file_sha(Path::new(path)).ok().as_deref() != expected.as_str() {
+            if !allowed
+                || crate::files::sha256(Path::new(path)).ok().as_deref() != expected.as_str()
+            {
                 return Some(false);
             }
         }
@@ -1818,8 +1801,8 @@ pub fn kernel_profile_current(
         if pin_sha("observer_binary") != observer_sha
             || pin_sha("probe_binary") != probe_sha
             || pin_sha("module_api") != pin_sha("observer_api")
-            || file_sha(&proof_path).ok().as_deref() != s(profile, "proof_sha256")
-            || !crate::checks::read_json(&proof_path).is_ok_and(|p| equal(&p, proof))
+            || crate::files::sha256(&proof_path).ok().as_deref() != s(profile, "proof_sha256")
+            || !json::read(&proof_path).is_ok_and(|p| equal(&p, proof))
         {
             return Some(false);
         }
@@ -1831,7 +1814,7 @@ pub fn kernel_profile_current(
 }
 
 pub fn load_kernel_profile(root: &Path, observer_sha: &str, probe_sha: &str) -> R<Value> {
-    let identity = crate::checks::read_json(&root.join("target/harness/identity.json"))?;
+    let identity = json::read(&root.join("target/harness/identity.json"))?;
     let pin = identity
         .get("instrumentation")
         .and_then(|i| i.get("rss_kernel_bound"))
@@ -1839,11 +1822,8 @@ pub fn load_kernel_profile(root: &Path, observer_sha: &str, probe_sha: &str) -> 
     let path = s(pin, "proof_path").ok_or("'proof_path'")?;
     let profile = Value::object([
         ("proof_path", Value::str(path)),
-        (
-            "proof_sha256",
-            pin.get("proof_sha256").cloned().unwrap_or(Value::Null),
-        ),
-        ("proof", crate::checks::read_json(&root.join(path))?),
+        ("proof_sha256", json::or_null(pin, "proof_sha256")),
+        ("proof", json::read(&root.join(path))?),
     ]);
     if !kernel_profile_current(root, &profile, Some(observer_sha), Some(probe_sha)) {
         return Err(
@@ -1951,7 +1931,7 @@ fn artifact_current(link: &Value, expected: Option<&str>) -> bool {
     path.is_absolute()
         && expected.is_some()
         && s(artifact, "sha256") == expected
-        && file_sha(path).ok().as_deref() == expected
+        && crate::files::sha256(path).ok().as_deref() == expected
 }
 
 /// The actual executables named by a memory certificate still match its digests.
@@ -2037,15 +2017,11 @@ pub fn certificate_current(root: &Path, certificate: &Value) -> bool {
         .get("linked_library_hashes")
         .is_some_and(|h| equal(h, &linked_hashes(&linked)));
     let files_same = roles.iter().all(|(_, data)| {
-        data.get("libraries")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .all(|row| {
-                let real = s(row, "realpath").unwrap_or_default();
-                canonical(s(row, "path").unwrap_or_default()) == real
-                    && file_sha(Path::new(real)).ok().as_deref() == s(row, "sha256")
-            })
+        json::items(data, "libraries").iter().all(|row| {
+            let real = s(row, "realpath").unwrap_or_default();
+            canonical(s(row, "path").unwrap_or_default()) == real
+                && crate::files::sha256(Path::new(real)).ok().as_deref() == s(row, "sha256")
+        })
     });
     environment_same && hashes_same && files_same
 }

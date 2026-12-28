@@ -13,10 +13,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::checks::read_json;
-use crate::codecs::correctness::file_sha;
 use crate::harness::diff::equal;
-use crate::harness::policy::Runtime;
+use crate::harness::policy::{Memory, Runtime};
 use crate::harness::timing::{self, Operation};
 use crate::harness::worker::{self, Finished};
 use crate::harness::{
@@ -59,13 +57,6 @@ const PHYSICAL_OPERATIONS: usize = 956;
 const EXPLICIT_REFUSALS: usize = 48;
 const REFERENCE_REFUSAL: i128 = -1_094_995_529;
 
-pub(crate) fn text<'a>(value: &'a Value, key: &str) -> R<&'a str> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing string {key}"))
-}
-
 pub(crate) fn integer(value: &Value) -> Option<i128> {
     match value {
         Value::Number(number) => number.as_i128(),
@@ -73,18 +64,9 @@ pub(crate) fn integer(value: &Value) -> Option<i128> {
     }
 }
 
-pub(crate) fn number(value: &Value, key: &str) -> R<i128> {
-    value
-        .get(key)
-        .and_then(integer)
-        .ok_or_else(|| format!("missing integer {key}"))
-}
-
 pub(crate) fn strings(value: &Value, key: &str) -> R<Vec<String>> {
     value
-        .get(key)
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("missing array {key}"))?
+        .list(key)?
         .iter()
         .map(|v| {
             v.as_str()
@@ -121,13 +103,19 @@ fn counts() -> Value {
     ])
 }
 
-fn document(root: &Path, name: &str, expected: &str) -> R<Value> {
-    let path = format!("{FEATURE}/{name}.json");
-    let (_, actual) = provenance::file_identity(root, Path::new(&path))?;
-    if actual != expected {
-        return Err(format!("{path}: contract or membership changed"));
+pub(crate) fn suite_document(root: &Path, feature: &str, name: &str, expected: &str) -> R<Value> {
+    let path = root.join(feature).join(format!("{name}.json"));
+    if path.exists() || name != "corpus" {
+        provenance::file_identity(root, &path)?;
     }
-    read_json(&root.join(path))
+    let (document, actual) = crate::harness::manifest::read(root, &path)?;
+    if actual != expected {
+        return Err(format!(
+            "{}: contract or membership changed",
+            path.display()
+        ));
+    }
+    Ok(document)
 }
 
 #[derive(Clone)]
@@ -169,9 +157,17 @@ fn compatibility_options(label: &str) -> Vec<String> {
     }
 }
 
+pub(crate) fn schedule_arguments(schedule: &str) -> Option<[&'static str; 4]> {
+    match schedule {
+        "ordinary" => Some(["65536", "0", "memory", "4096"]),
+        "tiny" => Some(["1", "0", "memory", "3"]),
+        _ => None,
+    }
+}
+
 impl Case {
     fn parse(value: &Value, index: usize) -> R<Self> {
-        if number(value, "index")? != index as i128 {
+        if value.integer("index")? != index as i128 {
             return Err("case indices must be complete and ordered".into());
         }
         let input = value.get("input").ok_or("missing input")?;
@@ -182,25 +178,25 @@ impl Case {
             ),
             None => return Err("missing alias disposition".into()),
         };
-        let refusal = match text(value, "outcome")? {
+        let refusal = match value.text("outcome")? {
             "output" => false,
             "refusal" => true,
             _ => return Err("unknown outcome".into()),
         };
-        if number(value, "reference_exit_code_in_trace")? != i128::from(refusal) {
+        if value.integer("reference_exit_code_in_trace")? != i128::from(refusal) {
             return Err("inconsistent refusal exit code".into());
         }
         let case = Self {
             index,
-            label: text(value, "case")?.into(),
-            schedule: text(value, "schedule")?.into(),
-            mode: text(value, "mode")?.into(),
+            label: value.text("case")?.into(),
+            schedule: value.text("schedule")?.into(),
+            mode: value.text("mode")?.into(),
             operation_name: "isobmff-open-index",
             view: "ordered-trace-and-packet-fold",
             directory: FIXTURES,
-            input: text(input, "path")?.into(),
-            input_sha: text(input, "sha256")?.into(),
-            input_bytes: usize::try_from(number(input, "bytes")?).map_err(|e| e.to_string())?,
+            input: input.text("path")?.into(),
+            input_sha: input.text("sha256")?.into(),
+            input_bytes: usize::try_from(input.integer("bytes")?).map_err(|e| e.to_string())?,
             refusal,
             arguments: strings(value, "arguments")?,
             candidate_options: strings(value, "candidate_leading_arguments")?,
@@ -214,11 +210,7 @@ impl Case {
                 .cloned()
                 .ok_or("missing memory work")?,
         };
-        let expected_arguments = match case.schedule.as_str() {
-            "ordinary" => ["65536", "0", "memory", "4096"],
-            "tiny" => ["1", "0", "memory", "3"],
-            _ => return Err("unknown schedule".into()),
-        };
+        let expected_arguments = schedule_arguments(&case.schedule).ok_or("unknown schedule")?;
         if !matches!(case.mode.as_str(), "open" | "native-index")
             || case.arguments != expected_arguments
             || case.candidate_options != compatibility_options(&case.label)
@@ -233,56 +225,25 @@ impl Case {
         {
             return Err(format!("invalid operation at {index}"));
         }
-        if text(value, "id")? != case.id()
-            || text(value, "profile")? != case.id()
-            || text(value, "sha256")? != case.input_sha
-            || text(value, "file")? != case.input
-            || value.get("operation") != Some(&case.operation_record())
-        {
+        if !case.registered_as(value)? {
             return Err(format!("inconsistent registered case at {index}"));
         }
         for (timed, iterations) in [(true, ITERATIONS), (false, 1)] {
             let work = case.work(false, timed);
-            if number(&work, "schema")? != 1
-                || number(&work, "elapsed_ns")? != 0
-                || number(&work, "iterations")? != i128::from(iterations)
-                || text(&work, "input_sha256")? != case.input_sha
-                || number(&work, "input_bytes")? != case.input_bytes as i128
-                || text(&work, "contract_sha256")? != WORK_CONTRACT
-            {
+            if !case.reference_work_matches(&work, iterations)? {
                 return Err(format!("invalid work metadata at {index}"));
             }
             for key in ["packets", "bytes", "digest"] {
-                u64::try_from(number(&work, key)?).map_err(|e| e.to_string())?;
+                u64::try_from(work.integer(key)?).map_err(|e| e.to_string())?;
             }
-            let Value::Object(fields) = &work else {
-                return Err("expected reference work object".into());
-            };
-            let candidate = Value::Object(
-                fields
-                    .iter()
-                    .filter(|(key, _)| {
-                        [
-                            "schema",
-                            "elapsed_ns",
-                            "iterations",
-                            "packets",
-                            "bytes",
-                            "digest",
-                        ]
-                        .contains(&key.as_str())
-                    })
-                    .cloned()
-                    .collect(),
-            );
-            if case.work(true, timed) != candidate {
+            if case.work(true, timed) != Self::projected_work(&work)? {
                 return Err(format!("invalid candidate work projection at {index}"));
             }
             if case.refusal
-                && (number(&work, "open_refusal_code")? != REFERENCE_REFUSAL
-                    || number(&work, "open_refusals")? != i128::from(iterations)
-                    || number(&work, "packets")? != 0
-                    || number(&work, "bytes")? != 0)
+                && (work.integer("open_refusal_code")? != REFERENCE_REFUSAL
+                    || work.integer("open_refusals")? != i128::from(iterations)
+                    || work.integer("packets")? != 0
+                    || work.integer("bytes")? != 0)
             {
                 return Err(format!("invalid refusal at {index}"));
             }
@@ -290,9 +251,53 @@ impl Case {
         Ok(case)
     }
 
+    /// The manifest's public fields identify the same inputs and operation.
+    pub(crate) fn registered_as(&self, value: &Value) -> R<bool> {
+        let id = self.id();
+        Ok(value.text("id")? == id
+            && value.text("profile")? == id
+            && value.text("sha256")? == self.input_sha
+            && value.text("file")? == self.input
+            && value.get("operation") == Some(&self.operation_record()))
+    }
+
+    pub(crate) fn reference_work_matches(&self, work: &Value, iterations: u32) -> R<bool> {
+        Ok(work.integer("schema")? == 1
+            && work.integer("elapsed_ns")? == 0
+            && work.integer("iterations")? == i128::from(iterations)
+            && work.text("input_sha256")? == self.input_sha
+            && work.integer("input_bytes")? == self.input_bytes as i128
+            && work.text("contract_sha256")? == WORK_CONTRACT)
+    }
+
+    /// The common work fields, in the reference's recorded order.
+    pub(crate) fn projected_work(reference: &Value) -> R<Value> {
+        let Value::Object(fields) = reference else {
+            return Err("expected reference work object".into());
+        };
+        Ok(Value::Object(
+            fields
+                .iter()
+                .filter(|(key, _)| {
+                    [
+                        "schema",
+                        "elapsed_ns",
+                        "iterations",
+                        "packets",
+                        "bytes",
+                        "digest",
+                    ]
+                    .contains(&key.as_str())
+                })
+                .cloned()
+                .collect(),
+        ))
+    }
+
     fn operation(&self) -> Operation {
         Operation {
             prefix: format!("{}-", self.mode),
+            reference_prefix: None,
             arguments: self.arguments.iter().map(OsString::from).collect(),
             candidate_options: self.candidate_options.iter().map(OsString::from).collect(),
             // A range plan's roles each fold their own digest (harness/features/isobmff-seek).
@@ -331,10 +336,7 @@ impl Case {
         } else {
             &self.memory_outputs
         };
-        outputs
-            .get(if candidate { "candidate" } else { "reference" })
-            .cloned()
-            .unwrap_or(Value::Null)
+        json::or_null(outputs, if candidate { "candidate" } else { "reference" })
     }
 
     #[cfg(test)]
@@ -396,24 +398,20 @@ struct Suite {
 
 impl Suite {
     fn load(root: &Path) -> R<Self> {
-        let contract = document(root, "contract", CONTRACT_SHA)?;
-        let corpus = document(root, "corpus", CORPUS_SHA)?;
-        let subset = document(root, "subset52", SUBSET_SHA)?;
+        let contract = suite_document(root, FEATURE, "contract", CONTRACT_SHA)?;
+        let corpus = suite_document(root, FEATURE, "corpus", CORPUS_SHA)?;
+        let subset = suite_document(root, FEATURE, "subset52", SUBSET_SHA)?;
         if contract.get("counts") != Some(&counts()) || corpus.get("counts") != Some(&counts()) {
             return Err("inconsistent corpus counts".into());
         }
         let cases: Vec<_> = corpus
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("missing cases")?
+            .list("cases")?
             .iter()
             .enumerate()
             .map(|(i, v)| Case::parse(v, i))
             .collect::<R<_>>()?;
         let subset = subset
-            .get("indices")
-            .and_then(Value::as_array)
-            .ok_or("missing subset indices")?
+            .list("indices")?
             .iter()
             .map(|v| {
                 usize::try_from(integer(v).ok_or("invalid subset index")?)
@@ -581,7 +579,8 @@ pub fn source_inputs(root: &Path) -> R<Vec<String>> {
     ]
     .map(str::to_owned)
     .to_vec();
-    files.extend(["contract", "corpus", "subset52"].map(|name| format!("{FEATURE}/{name}.json")));
+    files.extend(["contract", "subset52"].map(|name| format!("{FEATURE}/{name}.json")));
+    files.extend(suite_sources(root, FEATURE)?);
     files.extend(
         suite
             .cases
@@ -591,6 +590,17 @@ pub fn source_inputs(root: &Path) -> R<Vec<String>> {
     files.sort();
     files.dedup();
     Ok(files)
+}
+
+pub(crate) fn suite_sources(root: &Path, feature: &str) -> R<Vec<String>> {
+    crate::harness::manifest::sources(root, &root.join(feature).join("corpus.json"))
+        .into_iter()
+        .map(|path| {
+            path.strip_prefix(root)
+                .map(|name| name.display().to_string())
+                .map_err(|error| error.to_string())
+        })
+        .collect()
 }
 
 /// Every suite input matches its pin; for `cargo xtask preflight`.
@@ -684,6 +694,7 @@ pub(crate) fn output_matches(case: &Case, candidate: &Finished, reference: &Fini
     })
 }
 
+#[cfg(test)]
 fn trace(
     root: &Path,
     candidate: &Path,
@@ -789,7 +800,7 @@ pub(crate) fn native() -> bool {
 
 fn sampling_matches(raw: &Value, pairs: usize, seed: u64) -> bool {
     timing::planned_pairs(raw) == Some(pairs as i128)
-        && number(raw, "seed").ok() == Some(i128::from(seed))
+        && raw.integer("seed").ok() == Some(i128::from(seed))
 }
 
 pub(crate) struct Options {
@@ -807,8 +818,37 @@ pub(crate) struct Options {
     pub(crate) early_stop: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SuiteKind {
+    OpenIndex,
+    Seek,
+}
+
+impl SuiteKind {
+    fn usage(self) -> &'static str {
+        match self {
+            Self::OpenIndex => USAGE,
+            Self::Seek => crate::isobmff_seek::USAGE,
+        }
+    }
+
+    fn report_name(self) -> &'static str {
+        match self {
+            Self::OpenIndex => "isobmff-open-index",
+            Self::Seek => "isobmff-seek",
+        }
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Self::OpenIndex => "isobmff-bench",
+            Self::Seek => "isobmff-seek",
+        }
+    }
+}
+
 impl Options {
-    fn parse(root: &Path, args: &[String]) -> R<Self> {
+    pub(crate) fn parse(root: &Path, args: &[String], suite: SuiteKind) -> R<Self> {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
@@ -819,7 +859,8 @@ impl Options {
             subset: false,
             require_acceptance: false,
             output: root.join(format!(
-                "target/isobmff-open-index/{stamp}-{}",
+                "target/{}/{stamp}-{}",
+                suite.report_name(),
                 std::process::id()
             )),
             pairs: timing::GATE_PAIRS,
@@ -830,11 +871,22 @@ impl Options {
             early_stop: true,
         };
         let mut args = args.iter();
+        let count = |value: Option<&String>, what: &str| -> R<usize> {
+            let label = match (suite, what) {
+                (SuiteKind::Seek, _) => format!("--{what}"),
+                (_, "memory-pairs") => "memory pairs".to_owned(),
+                _ => what.to_owned(),
+            };
+            value
+                .ok_or_else(|| format!("--{what} needs a count"))?
+                .parse()
+                .map_err(|error| format!("{label}: {error}"))
+        };
         while let Some(argument) = args.next() {
             match argument.as_str() {
                 "--benchmark" => options.benchmark = true,
                 "--memory" => options.memory = true,
-                "--subset52" => options.subset = true,
+                "--subset52" if suite == SuiteKind::OpenIndex => options.subset = true,
                 "--require-acceptance" => options.require_acceptance = true,
                 "--full" => options.full = true,
                 "--part" => {
@@ -845,20 +897,8 @@ impl Options {
                 "--output" => {
                     options.output = root.join(args.next().ok_or("--output needs a directory")?);
                 }
-                "--pairs" => {
-                    options.pairs = args
-                        .next()
-                        .ok_or("--pairs needs a count")?
-                        .parse()
-                        .map_err(|e| format!("pairs: {e}"))?;
-                }
-                "--memory-pairs" => {
-                    options.memory_pairs = args
-                        .next()
-                        .ok_or("--memory-pairs needs a count")?
-                        .parse()
-                        .map_err(|e| format!("memory pairs: {e}"))?;
-                }
+                "--pairs" => options.pairs = count(args.next(), "pairs")?,
+                "--memory-pairs" => options.memory_pairs = count(args.next(), "memory-pairs")?,
                 "--seed" => {
                     options.seed = args
                         .next()
@@ -866,7 +906,7 @@ impl Options {
                         .parse()
                         .map_err(|e| format!("seed: {e}"))?;
                 }
-                _ => return Err(format!("unknown option {argument}\n{USAGE}")),
+                _ => return Err(format!("unknown option {argument}\n{}", suite.usage())),
             }
         }
         if options.pairs < timing::GATE_PAIRS
@@ -878,7 +918,14 @@ impl Options {
         if options.require_acceptance
             && (options.subset || options.part.is_some() || !options.benchmark || !options.memory)
         {
-            return Err("acceptance requires the full runtime and memory sets".into());
+            let scope = if suite == SuiteKind::OpenIndex {
+                "full"
+            } else {
+                "complete"
+            };
+            return Err(format!(
+                "acceptance requires the {scope} runtime and memory sets"
+            ));
         }
         Ok(options)
     }
@@ -894,7 +941,7 @@ pub(crate) struct Build {
 
 impl Build {
     pub(crate) fn load(root: &Path) -> R<Self> {
-        let identity = read_json(&root.join("target/harness/identity.json"))?;
+        let identity = json::read(&root.join("target/harness/identity.json"))?;
         let candidate_record = identity
             .get("additional_candidates")
             .and_then(|v| v.get(CANDIDATE))
@@ -902,7 +949,7 @@ impl Build {
         let reference_record = comparison::reference_named(&identity, REFERENCE)?;
         let candidate = build::candidate_worker(root, &identity, CANDIDATE)?;
         let reference = root
-            .join(text(&reference_record, "path")?)
+            .join(reference_record.text("path")?)
             .canonicalize()
             .map_err(|e| e.to_string())?;
         let refusals = gate_build::pair_refusals(root, &candidate, &reference);
@@ -918,20 +965,18 @@ impl Build {
             .ok_or("missing ISO BMFF harness bindings")?;
         for path in source_inputs(root)? {
             let (name, digest) = provenance::file_identity(root, Path::new(&path))?;
-            if bindings.get(&name).and_then(Value::as_str) != Some(digest.as_str()) {
+            if json::string_field(bindings, &name) != Some(digest.as_str()) {
                 return Err(format!(
                     "ISO BMFF harness input is not bound to the build: {name}; rebuild workers"
                 ));
             }
         }
         let workers = Value::object([
-            ("candidate", Value::str(file_sha(&candidate)?)),
-            ("reference", Value::str(file_sha(&reference)?)),
+            ("candidate", Value::str(crate::files::sha256(&candidate)?)),
+            ("reference", Value::str(crate::files::sha256(&reference)?)),
         ]);
-        if workers.get("candidate").and_then(Value::as_str)
-            != Some(text(candidate_record, "sha256")?)
-            || workers.get("reference").and_then(Value::as_str)
-                != Some(text(&reference_record, "sha256")?)
+        if json::string_field(&workers, "candidate") != Some(candidate_record.text("sha256")?)
+            || json::string_field(&workers, "reference") != Some(reference_record.text("sha256")?)
         {
             return Err("selected worker changed since build identity".into());
         }
@@ -1002,14 +1047,11 @@ pub(crate) fn measure_time(
         time = Value::object([
             (
                 "status",
-                Value::str(text(&raw, "status").unwrap_or("invalid")),
+                Value::str(raw.text("status").unwrap_or("invalid")),
             ),
             ("pass", Value::Bool(pass)),
-            ("ratio", raw.get("ratio").cloned().unwrap_or(Value::Null)),
-            (
-                "per_iteration_ns",
-                raw.get("per_iteration_ns").cloned().unwrap_or(Value::Null),
-            ),
+            ("ratio", json::or_null(&raw, "ratio")),
+            ("per_iteration_ns", json::or_null(&raw, "per_iteration_ns")),
             (
                 "raw",
                 Value::str(format!("case-{:04}/timing.json", case.index)),
@@ -1056,7 +1098,7 @@ pub(crate) fn measure_memory(
             &build.candidate,
             &build.reference,
             &input,
-            timing::Pairs::gate(options.memory_pairs, memory::CEILING)
+            timing::Pairs::gate(options.memory_pairs, Memory::load(root)?.ceiling())
                 .early_stop(options.early_stop),
             options.seed,
             memory::Commands {
@@ -1081,20 +1123,16 @@ pub(crate) fn measure_memory(
         memory_result = Value::object([
             (
                 "status",
-                Value::str(text(&raw, "status").unwrap_or("invalid")),
+                Value::str(raw.text("status").unwrap_or("invalid")),
             ),
             ("pass", Value::Bool(pass)),
             (
                 "heap_ratio_upper_95",
-                raw.get("heap_ratio_upper_95")
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                json::or_null(&raw, "heap_ratio_upper_95"),
             ),
             (
                 "total_rss_ratio_upper_95",
-                raw.get("total_rss_ratio_upper_95")
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                json::or_null(&raw, "total_rss_ratio_upper_95"),
             ),
             (
                 "raw",
@@ -1122,47 +1160,57 @@ pub(crate) fn passed(value: &Value) -> bool {
     value.get("pass") == Some(&Value::Bool(true))
 }
 
+#[cfg(test)]
 fn summary(rows: &[Value], selection: &[usize], options: &Options, unchanged: bool) -> Value {
-    let parity_completed = rows.iter().filter(|r| r.get("match").is_some()).count();
-    let parity_matches = rows
-        .iter()
-        .filter(|r| r.get("match") == Some(&Value::Bool(true)))
-        .count();
+    suite_summary(
+        rows,
+        selection,
+        options,
+        unchanged,
+        SuiteKind::OpenIndex,
+        (PARITY_CHECKS, TIMABLE_OUTPUTS, EXPLICIT_REFUSALS),
+    )
+}
+
+pub(crate) fn suite_summary(
+    rows: &[Value],
+    selection: &[usize],
+    options: &Options,
+    unchanged: bool,
+    kind: SuiteKind,
+    (all_cases, outputs, refusals): (usize, usize, usize),
+) -> Value {
+    let matched = |r: &&Value| r.get("match") == Some(&Value::Bool(true));
+    let completed = rows.iter().filter(|r| r.get("match").is_some()).count();
+    let parity_matches = rows.iter().filter(matched).count();
     let refusal_matches = rows
         .iter()
-        .filter(|r| {
-            r.get("match") == Some(&Value::Bool(true))
-                && r.get("outcome").and_then(Value::as_str) == Some("refusal")
-        })
+        .filter(|r| matched(r) && json::string_field(r, "outcome") == Some("refusal"))
         .count();
-    let time = selection
-        .iter()
-        .filter(|&&i| rows[i].get("timing").is_some_and(passed))
-        .count();
-    let memory = selection
-        .iter()
-        .filter(|&&i| rows[i].get("memory").is_some_and(passed))
-        .count();
-    let collected = |kind: &str| {
+    let passes = |mode: &str| {
         selection
             .iter()
-            .filter(|&&i| rows[i].get(kind).is_some_and(|v| *v != Value::Null))
+            .filter(|&&i| rows[i].get(mode).is_some_and(passed))
             .count()
     };
-    let collection_complete = parity_completed == PARITY_CHECKS
+    let collected = |mode: &str| {
+        selection
+            .iter()
+            .filter(|&&i| rows[i].get(mode).is_some_and(|v| *v != Value::Null))
+            .count()
+    };
+    let collection_complete = completed == all_cases
         && (!options.benchmark || collected("timing") == selection.len())
         && (!options.memory || collected("memory") == selection.len());
-    let parity_complete = rows.len() == PARITY_CHECKS && parity_matches == PARITY_CHECKS;
+    let parity_complete = rows.len() == all_cases && parity_matches == all_cases;
+    let (time, memory) = (passes("timing"), passes("memory"));
     let all_requested = parity_complete
         && unchanged
         && (!options.benchmark || time == selection.len())
         && (!options.memory || memory == selection.len());
-    Value::object([
+    let mut fields = vec![
         ("parity_matches", Value::int(parity_matches as i128)),
-        (
-            "parity_checks_completed",
-            Value::int(parity_completed as i128),
-        ),
+        ("parity_checks_completed", Value::int(completed as i128)),
         ("collection_complete", Value::Bool(collection_complete)),
         ("parity_complete", Value::Bool(parity_complete)),
         (
@@ -1170,51 +1218,50 @@ fn summary(rows: &[Value], selection: &[usize], options: &Options, unchanged: bo
             Value::int((parity_matches - refusal_matches) as i128),
         ),
         ("refusal_matches", Value::int(refusal_matches as i128)),
-        ("timable_outputs", Value::int(TIMABLE_OUTPUTS as i128)),
-        ("explicit_refusals", Value::int(EXPLICIT_REFUSALS as i128)),
-        (
-            "selected_output_labels",
-            Value::int(selection.len() as i128),
-        ),
-        (
-            "selected_physical_operations",
-            Value::int(
-                selection
-                    .iter()
-                    .filter(|&&index| rows[index].get("alias_of") == Some(&Value::Null))
-                    .count() as i128,
+        ("timable_outputs", Value::int(outputs as i128)),
+        ("explicit_refusals", Value::int(refusals as i128)),
+    ];
+    if kind == SuiteKind::OpenIndex {
+        fields.extend([
+            (
+                "selected_output_labels",
+                Value::int(selection.len() as i128),
             ),
-        ),
+            (
+                "selected_physical_operations",
+                Value::int(
+                    selection
+                        .iter()
+                        .filter(|&&index| rows[index].get("alias_of") == Some(&Value::Null))
+                        .count() as i128,
+                ),
+            ),
+        ]);
+    }
+    fields.extend([
         ("timing_passes", Value::int(time as i128)),
         ("memory_passes", Value::int(memory as i128)),
         ("source_and_workers_unchanged", Value::Bool(unchanged)),
         ("all_requested_checks_pass", Value::Bool(all_requested)),
-    ])
+    ]);
+    Value::object(fields)
 }
 
-fn checkpoint(
+pub(crate) fn write_partial(
     output: &Path,
     base: &Value,
     rows: &[Value],
-    selection: &[usize],
-    options: &Options,
-    unchanged: bool,
+    summary: Value,
 ) -> R<Value> {
     let mut report = base.clone();
-    let summary = summary(rows, selection, options, unchanged);
+    let complete = summary.get("collection_complete") == Some(&Value::Bool(true));
     field(&mut report, "summary", summary.clone());
     field(&mut report, "cases", Value::Array(rows.to_vec()));
     field(&mut report, "case_storage", Value::str("sha256-files"));
     field(
         &mut report,
         "collection_status",
-        Value::str(
-            if summary.get("collection_complete") == Some(&Value::Bool(true)) {
-                "complete"
-            } else {
-                "partial"
-            },
-        ),
+        Value::str(if complete { "complete" } else { "partial" }),
     );
     fs::write(
         output.join("partial.json"),
@@ -1272,21 +1319,13 @@ pub fn main(root: &Path, args: &[String]) -> R<i32> {
         return Ok(0);
     }
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let options = Options::parse(&root, args)?;
+    let options = Options::parse(&root, args, SuiteKind::OpenIndex)?;
     let suite = Suite::load(&root)?;
-    let policy = read_json(&root.join("harness/policy.json"))?;
+    let policy = json::read(&root.join("harness/policy.json"))?;
     let build = Build::load(&root)?;
-    if let Some(parent) = options.output.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::create_dir(&options.output).map_err(|e| {
-        format!(
-            "{}: {e}; use a new output directory",
-            options.output.display()
-        )
-    })?;
+    report::create_output(&options.output)?;
     if options.benchmark || options.memory {
-        let key = gate_key(&root, &options, &build)?;
+        let key = gate_key(&root, &options, &build, SuiteKind::OpenIndex)?;
         reuse::step(&root, &options.output, &key, options.full, || {
             compare(&root, &options, &suite, &build, policy)
         })
@@ -1301,14 +1340,23 @@ pub(crate) fn part_value(part: Option<(usize, usize)>) -> Value {
 }
 
 /// The key of a measuring run: its settings, the suite's inputs and the workers.
-fn gate_key(root: &Path, options: &Options, build: &Build) -> R<reuse::Key> {
-    let command = match (options.benchmark, options.memory) {
-        (true, false) => "isobmff-bench --benchmark",
-        (false, true) => "isobmff-bench --memory",
-        _ => "isobmff-bench --benchmark --memory",
+pub(crate) fn gate_key(
+    root: &Path,
+    options: &Options,
+    build: &Build,
+    suite: SuiteKind,
+) -> R<reuse::Key> {
+    let mode = match (options.benchmark, options.memory) {
+        (true, false) => "--benchmark",
+        (false, true) => "--memory",
+        _ => "--benchmark --memory",
     };
-    let settings = Value::object([
-        ("subset52", Value::Bool(options.subset)),
+    let command = format!("{} {mode}", suite.command());
+    let mut settings = Vec::new();
+    if suite == SuiteKind::OpenIndex {
+        settings.push(("subset52", Value::Bool(options.subset)));
+    }
+    settings.extend([
         ("part", part_value(options.part)),
         (
             "require_acceptance",
@@ -1324,35 +1372,43 @@ fn gate_key(root: &Path, options: &Options, build: &Build) -> R<reuse::Key> {
             std::env::var("TRIERGON_RSS_KERNEL_BOUND").map_or(Value::Null, Value::str),
         ),
     ]);
-    let inputs: Vec<PathBuf> = source_inputs(root)?
-        .iter()
-        .map(|file| root.join(file))
-        .collect();
+    let inputs = match suite {
+        SuiteKind::OpenIndex => source_inputs(root)?,
+        SuiteKind::Seek => crate::isobmff_seek::source_inputs(root)?,
+    };
+    let inputs: Vec<_> = inputs.iter().map(|file| root.join(file)).collect();
     let files: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
     let workers = [
         ("candidate", build.candidate.as_path()),
         ("reference", build.reference.as_path()),
     ];
-    reuse::Key::new(root, command, settings, &files, &workers)
+    reuse::Key::new(root, &command, Value::object(settings), &files, &workers)
 }
 
-/// Compare every case, then measure the selected set as requested.
-fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy: Value) -> R<i32> {
-    let selection = match options.part {
-        Some(part) => suite.part(&suite.selection(options.subset), part),
-        None => suite.selection(options.subset),
-    };
-    let base = Value::object([
+pub(crate) fn report_header(
+    suite: SuiteKind,
+    contract: (&str, &str, Value),
+    options: &Options,
+    build: &Build,
+    policy: Value,
+    selection: &[usize],
+) -> R<Value> {
+    let (contract_sha, corpus_sha, counts) = contract;
+    let mut fields = vec![
         ("schema", Value::int(1)),
-        ("contract", Value::str("isobmff-open-index")),
-        ("contract_id", Value::str("isobmff-open-index")),
+        ("contract", Value::str(suite.report_name())),
+        ("contract_id", Value::str(suite.report_name())),
         ("target", Value::str(report::gate_target()?)),
-        ("counts", counts()),
-        ("contract_sha256", Value::str(CONTRACT_SHA)),
-        ("corpus_sha256", Value::str(CORPUS_SHA)),
-        ("corpus_manifest_sha256", Value::str(CORPUS_SHA)),
+        ("counts", counts),
+        ("contract_sha256", Value::str(contract_sha)),
+        ("corpus_sha256", Value::str(corpus_sha)),
+        ("corpus_manifest_sha256", Value::str(corpus_sha)),
         ("work_contract_sha256", Value::str(WORK_CONTRACT)),
-        ("subset52_sha256", Value::str(SUBSET_SHA)),
+    ];
+    if suite == SuiteKind::OpenIndex {
+        fields.push(("subset52_sha256", Value::str(SUBSET_SHA)));
+    }
+    fields.extend([
         ("part", part_value(options.part)),
         (
             "selection",
@@ -1386,53 +1442,151 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
         ("iterations", Value::int(ITERATIONS)),
         ("seed", Value::int(options.seed)),
     ]);
-    write_json(&options.output.join("identity.json"), &base)?;
-    let mut rows: Vec<_> = suite
-        .cases
+    Ok(Value::object(fields))
+}
+
+pub(crate) fn measure_selected_memory(
+    root: &Path,
+    build: &Build,
+    options: &Options,
+    contract: &Value,
+    cases: &[Case],
+    selected: &[usize],
+    rows: &mut [Value],
+) -> R<()> {
+    let workers = memory::WorkerPaths {
+        candidate: &build.candidate,
+        reference: &build.reference,
+        registered: true,
+    };
+    let jobs = selected
         .iter()
-        .map(|case| {
+        .map(|&index| {
+            let (case, row) = (&cases[index], rows[index].clone());
+            memory::Job::new(&workers, [case.path(root)], move |slot| {
+                verify_input(root, case)?;
+                measure_memory(slot, root, build, case, options, contract, &row)
+            })
+        })
+        .collect();
+    for (&index, result) in selected.iter().zip(memory::collect_all(jobs)?) {
+        let result = result?;
+        if result != Value::Null {
+            field(&mut rows[index], "memory", result);
+        }
+    }
+    Ok(())
+}
+
+fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy: Value) -> R<i32> {
+    let selection = match options.part {
+        Some(part) => suite.part(&suite.selection(options.subset), part),
+        None => suite.selection(options.subset),
+    };
+    collect_suite(
+        root,
+        options,
+        build,
+        policy,
+        Collection {
+            kind: SuiteKind::OpenIndex,
+            pins: (CONTRACT_SHA, CORPUS_SHA, counts()),
+            totals: (PARITY_CHECKS, TIMABLE_OUTPUTS, EXPLICIT_REFUSALS),
+            contract: &suite.contract,
+            cases: &suite.cases,
+            selected: &selection,
+            compare: output_matches,
+        },
+    )
+}
+
+/// The registered case set and measurement selection of one ISO BMFF suite.
+pub(crate) struct Collection<'a> {
+    pub(crate) kind: SuiteKind,
+    pub(crate) pins: (&'static str, &'static str, Value),
+    pub(crate) totals: (usize, usize, usize),
+    pub(crate) contract: &'a Value,
+    pub(crate) cases: &'a [Case],
+    pub(crate) selected: &'a [usize],
+    pub(crate) compare: fn(&Case, &Finished, &Finished) -> bool,
+}
+
+/// Compare the entire suite before collecting any of its selected measurements.
+pub(crate) fn collect_suite(
+    root: &Path,
+    options: &Options,
+    build: &Build,
+    policy: Value,
+    suite: Collection<'_>,
+) -> R<i32> {
+    let Collection {
+        kind,
+        pins,
+        totals,
+        contract,
+        cases,
+        selected,
+        compare,
+    } = suite;
+    let open_index = kind == SuiteKind::OpenIndex;
+    let base = report_header(kind, pins, options, build, policy, selected)?;
+    write_json(&options.output.join("identity.json"), &base)?;
+    let checkpoint = |rows: &[Value], unchanged| {
+        write_partial(
+            &options.output,
+            &base,
+            rows,
+            suite_summary(rows, selected, options, unchanged, kind, totals),
+        )
+    };
+    let mut rows = Vec::with_capacity(cases.len());
+    if open_index {
+        rows.extend(cases.iter().map(|case| {
             let mut row = case.description();
             field(&mut row, "status", Value::str("not-run"));
             row
-        })
-        .collect();
-    checkpoint(&options.output, &base, &rows, &selection, options, true)?;
-    for case in &suite.cases {
+        }));
+        checkpoint(&rows, true)?;
+    }
+    let reference =
+        comparison::reference_summary(&comparison::reference_named(&build.identity, REFERENCE)?);
+    for case in cases {
         let directory = case_directory(&options.output, case.index);
         fs::create_dir(&directory).map_err(|e| e.to_string())?;
-        let mut row = trace(root, &build.candidate, &build.reference, case, &directory)?;
-        field(
-            &mut row,
-            "reference",
-            comparison::reference_summary(&comparison::reference_named(
-                &build.identity,
-                REFERENCE,
-            )?),
-        );
+        let mut row = trace_with(
+            root,
+            &build.candidate,
+            &build.reference,
+            case,
+            &directory,
+            compare,
+        )?;
+        field(&mut row, "reference", reference.clone());
         write_json(&directory.join("parity.json"), &row)?;
-        rows[case.index] = row;
+        if open_index {
+            rows[case.index] = row;
+        } else {
+            println!(
+                "{}: {} {}",
+                case.index,
+                case.id(),
+                json::string_field(&row, "status").unwrap_or_default()
+            );
+            rows.push(row);
+        }
     }
     let all_parity = rows
         .iter()
-        .all(|r| r.get("match") == Some(&Value::Bool(true)));
+        .all(|row| row.get("match") == Some(&Value::Bool(true)));
     let mut unchanged = build.unchanged(root)?;
-    checkpoint(
-        &options.output,
-        &base,
-        &rows,
-        &selection,
-        options,
-        unchanged,
-    )?;
+    checkpoint(&rows, unchanged)?;
     if all_parity && unchanged && (options.benchmark || options.memory) {
-        // Every operation is timed before any memory runs; memory then fills the
-        // CPUs, and aliases take the samples of the operation they repeat.
+        // Timing precedes memory. An alias reuses samples only after its trace matches.
         let mut measured = Vec::new();
-        for &index in &selection {
-            let case = &suite.cases[index];
+        for &index in selected {
+            let case = &cases[index];
             if let Some(prior) = case.alias {
-                if !selection.contains(&prior)
-                    || !alias_traces_match(&options.output, index, prior)?
+                if !selected.contains(&prior) || !alias_traces_match(&options.output, index, prior)?
                 {
                     return Err(format!(
                         "alias {index} has no identical selected operation {prior}"
@@ -1443,50 +1597,23 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
             if let Err(error) = verify_input(root, case) {
                 unchanged = false;
                 field(&mut rows[index], "measurement_error", Value::str(error));
-                checkpoint(&options.output, &base, &rows, &selection, options, false)?;
+                if open_index {
+                    checkpoint(&rows, false)?;
+                }
                 break;
             }
-            let time = measure_time(root, build, case, options, &suite.contract, &rows[index])?;
+            let time = measure_time(root, build, case, options, contract, &rows[index])?;
             if time != Value::Null {
                 field(&mut rows[index], "timing", time);
-                checkpoint(
-                    &options.output,
-                    &base,
-                    &rows,
-                    &selection,
-                    options,
-                    unchanged,
-                )?;
+                checkpoint(&rows, unchanged)?;
             }
             measured.push(index);
         }
         if options.memory && unchanged {
-            let workers = memory::WorkerPaths {
-                candidate: &build.candidate,
-                reference: &build.reference,
-                registered: true,
-            };
-            let jobs = measured
-                .iter()
-                .map(|&index| {
-                    let (case, row) = (&suite.cases[index], rows[index].clone());
-                    let (root, build, options) = (&root, &build, &options);
-                    let contract = &suite.contract;
-                    memory::Job::new(&workers, [case.path(root)], move |slot| {
-                        verify_input(root, case)?;
-                        measure_memory(slot, root, build, case, options, contract, &row)
-                    })
-                })
-                .collect();
-            for (&index, memory) in measured.iter().zip(memory::collect_all(jobs)?) {
-                let memory = memory?;
-                if memory != Value::Null {
-                    field(&mut rows[index], "memory", memory);
-                }
-            }
+            measure_selected_memory(root, build, options, contract, cases, &measured, &mut rows)?;
         }
-        for &index in &selection {
-            let case = &suite.cases[index];
+        for &index in selected {
+            let case = &cases[index];
             if let Some(prior) = case.alias {
                 if !unchanged {
                     break;
@@ -1495,7 +1622,7 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
                 field(
                     &mut rows[index],
                     "sampled_profile",
-                    suite.cases[prior]
+                    cases[prior]
                         .description()
                         .get("profile")
                         .cloned()
@@ -1507,38 +1634,48 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
                         field(&mut rows[index], key, sample);
                     }
                 }
-            } else if !measured.contains(&index) {
+            } else if open_index && !measured.contains(&index) {
                 continue;
             }
             write_json(
                 &case_directory(&options.output, index).join("result.json"),
                 &rows[index],
             )?;
-            println!("{}: {} {} {}", index, case.label, case.mode, case.schedule);
+            if open_index {
+                println!("{}: {} {} {}", index, case.label, case.mode, case.schedule);
+            }
         }
-        checkpoint(
-            &options.output,
-            &base,
-            &rows,
-            &selection,
-            options,
-            unchanged,
-        )?;
+        if open_index {
+            checkpoint(&rows, unchanged)?;
+        }
     }
     unchanged &= build.unchanged(root)?;
-    let mut summary = checkpoint(
-        &options.output,
+    let summary = checkpoint(&rows, unchanged)?;
+    finish_collection(
+        root,
+        options,
+        build,
+        contract,
         &base,
         &rows,
-        &selection,
-        options,
-        unchanged,
-    )?;
+        (summary, unchanged),
+    )
+}
+
+pub(crate) fn finish_collection(
+    root: &Path,
+    options: &Options,
+    build: &Build,
+    contract: &Value,
+    base: &Value,
+    rows: &[Value],
+    (mut summary, unchanged): (Value, bool),
+) -> R<i32> {
     let observations = rows.iter().map(|row| report_case(&options.output, row));
     let errors = (!unchanged).then(|| Err("source or worker changed during collection".to_owned()));
     let verdict = acceptance::acceptance_iter(
         root,
-        &suite.contract,
+        contract,
         observations.chain(errors),
         &build.identity,
         &report::gate_target()?,
@@ -1553,7 +1690,7 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
             .cloned()
             .unwrap_or(Value::Bool(false)),
     );
-    final_report(&options.output, &base, &rows, &summary, &verdict)?;
+    final_report(&options.output, base, rows, &summary, &verdict)?;
     println!("{}", json::canonical(&summary));
     println!("report: {}", options.output.join("report.json").display());
     let ok = if options.require_acceptance {
@@ -1565,635 +1702,4 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::harness::acceptance::{
-        memory_outputs_match, output_matches as work_matches, timing_outputs_match,
-    };
-
-    fn final_report(output: &Path, base: &Value, rows: &[Value], summary: &Value) -> R<()> {
-        let verdict = Value::object([
-            ("accepted", Value::Bool(false)),
-            ("slice_accepted", Value::Bool(false)),
-            ("reasons", Value::strings(["missing observations"])),
-        ]);
-        super::final_report(output, base, rows, summary, &verdict)
-    }
-
-    fn root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .canonicalize()
-            .unwrap()
-    }
-
-    #[test]
-    fn complete_membership_keeps_every_operation_and_refusal() {
-        let suite = Suite::load(&root()).unwrap();
-        assert_eq!(suite.cases.len(), 1020);
-        assert_eq!(suite.selection(false).len(), 972);
-        assert_eq!(suite.cases.iter().filter(|c| c.refusal).count(), 48);
-        assert_eq!(
-            suite
-                .cases
-                .iter()
-                .filter(|c| !c.refusal && c.alias.is_none())
-                .count(),
-            956
-        );
-        let mut broken = suite;
-        broken.cases.remove(100);
-        assert!(broken.validate().is_err());
-    }
-
-    #[test]
-    fn subset52_is_exact_and_does_not_replace_parity() {
-        let suite = Suite::load(&root()).unwrap();
-        let expected: Vec<_> = (180..188)
-            .chain(192..196)
-            .chain(164..168)
-            .chain(176..180)
-            .chain(188..192)
-            .chain(196..200)
-            .chain(0..8)
-            .chain(136..140)
-            .chain(148..152)
-            .chain(220..224)
-            .chain(360..364)
-            .collect();
-        assert_eq!(suite.selection(true), expected);
-        assert_eq!(suite.cases.len(), 1020);
-        for i in expected {
-            assert!(!suite.cases[i].refusal);
-            assert!(suite.cases[i].alias.is_none());
-        }
-    }
-
-    #[test]
-    fn parts_measure_every_operation_once_with_its_aliases() {
-        let suite = Suite::load(&root()).unwrap();
-        let all = suite.selection(false);
-        let mut joined: Vec<usize> = (0..3).flat_map(|i| suite.part(&all, (i, 3))).collect();
-        joined.sort_unstable();
-        assert_eq!(joined, all);
-        for i in 0..3 {
-            let part = suite.part(&all, (i, 3));
-            for &index in &part {
-                if let Some(prior) = suite.cases[index].alias {
-                    assert!(part.contains(&prior));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn aliases_keep_the_original_membership_and_work() {
-        let mut suite = Suite::load(&root()).unwrap();
-        let actual: Vec<_> = suite
-            .cases
-            .iter()
-            .filter_map(|c| c.alias.map(|a| (c.index, a)))
-            .collect();
-        assert_eq!(
-            actual,
-            [
-                (248, 56),
-                (249, 57),
-                (250, 58),
-                (251, 59),
-                (364, 0),
-                (365, 1),
-                (366, 2),
-                (367, 3),
-                (588, 432),
-                (589, 433),
-                (590, 434),
-                (591, 435),
-                (668, 0),
-                (669, 1),
-                (670, 2),
-                (671, 3)
-            ]
-        );
-        suite.cases[248].alias = Some(0);
-        assert!(suite.validate().is_err());
-    }
-
-    #[test]
-    fn all_small_authored_inputs_match_their_source_hashes() {
-        let root = root();
-        let suite = Suite::load(&root).unwrap();
-        let mut seen = BTreeSet::new();
-        let mut bytes = 0;
-        for case in &suite.cases {
-            if seen.insert(&case.input_sha) {
-                verify_input(&root, case).unwrap();
-                bytes += case.input_bytes;
-            }
-        }
-        assert_eq!(seen.len(), 251);
-        assert_eq!(bytes, 254_641);
-    }
-
-    #[test]
-    fn recovery_options_precede_the_mode_for_each_role() {
-        let suite = Suite::load(&root()).unwrap();
-        for i in [0, 100, 176, 188, 196] {
-            let case = &suite.cases[i];
-            let operation = case.operation();
-            for (mode, iterations) in [("trace", None), ("bench", Some(50)), ("memory", None)] {
-                let reference =
-                    operation.worker_arguments(false, mode, Path::new("x.mov"), iterations);
-                let candidate =
-                    operation.worker_arguments(true, mode, Path::new("x.mov"), iterations);
-                assert_eq!(
-                    candidate[..case.candidate_options.len()],
-                    case.candidate_options
-                        .iter()
-                        .map(OsString::from)
-                        .collect::<Vec<_>>()
-                );
-                assert_eq!(candidate[case.candidate_options.len()..], reference);
-                assert_eq!(
-                    reference[0],
-                    OsString::from(format!("{}-{mode}", case.mode))
-                );
-            }
-        }
-        assert_eq!(
-            suite.cases[176].candidate_options,
-            ["--recover-regular-tables"]
-        );
-    }
-
-    #[test]
-    fn expected_work_preserves_proofs_and_exact_integer_types() {
-        let suite = Suite::load(&root()).unwrap();
-        let case = &suite.cases[0];
-        let candidate = case.work(true, false);
-        let reference = case.work(false, false);
-        assert!(candidate.get("input_sha256").is_none());
-        assert_eq!(text(&reference, "input_sha256").unwrap(), case.input_sha);
-        assert_eq!(text(&reference, "contract_sha256").unwrap(), WORK_CONTRACT);
-        assert!(work_matches(&reference, &reference, false));
-        assert!(!work_matches(&candidate, &reference, false));
-        let mut altered = reference.clone();
-        field(
-            &mut altered,
-            "digest",
-            Value::float(number(&reference, "digest").unwrap() as f64),
-        );
-        assert!(!work_matches(&altered, &reference, false));
-        field(
-            &mut altered,
-            "digest",
-            reference.get("digest").unwrap().clone(),
-        );
-        field(&mut altered, "elapsed_ns", Value::int(1));
-        assert!(!work_matches(&altered, &reference, false));
-        assert!(work_matches(&altered, &reference, true));
-    }
-
-    fn value_at<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Value {
-        let mut current = value;
-        for key in path {
-            current = match current {
-                Value::Object(fields) => &mut fields.iter_mut().find(|(k, _)| k == key).unwrap().1,
-                Value::Array(values) => &mut values[key.parse::<usize>().unwrap()],
-                _ => panic!("expected a container at {key}"),
-            };
-        }
-        current
-    }
-
-    #[test]
-    fn timing_role_proofs_are_required_in_warmups_and_every_pair() {
-        let suite = Suite::load(&root()).unwrap();
-        let case = &suite.cases[0];
-        let result = |candidate| {
-            let mut work = case.work(candidate, true);
-            field(&mut work, "elapsed_ns", Value::int(100));
-            Value::object([("status", Value::str("ok")), ("data", work)])
-        };
-        let raw = Value::object([
-            (
-                "warmups",
-                Value::Array(vec![
-                    Value::object([
-                        ("worker", Value::str("candidate")),
-                        ("result", result(true)),
-                    ]),
-                    Value::object([
-                        ("worker", Value::str("reference")),
-                        ("result", result(false)),
-                    ]),
-                ]),
-            ),
-            (
-                "samples",
-                Value::Array(vec![Value::object([
-                    ("candidate", result(true)),
-                    ("reference", result(false)),
-                ])]),
-            ),
-        ]);
-        assert!(timing_outputs_match(&raw, &case.time_outputs));
-        for path in [
-            vec!["warmups", "1", "result", "data", "input_sha256"],
-            vec!["warmups", "1", "result", "data", "contract_sha256"],
-            vec!["samples", "0", "reference", "data", "input_sha256"],
-            vec!["samples", "0", "reference", "data", "contract_sha256"],
-        ] {
-            let mut changed = raw.clone();
-            *value_at(&mut changed, &path) = Value::str("changed");
-            assert!(
-                !timing_outputs_match(&changed, &case.time_outputs),
-                "{path:?}"
-            );
-        }
-        for path in [
-            vec!["warmups", "0", "result", "data", "elapsed_ns"],
-            vec!["samples", "0", "candidate", "data", "elapsed_ns"],
-        ] {
-            let mut changed = raw.clone();
-            *value_at(&mut changed, &path) = Value::int(0);
-            assert!(
-                !timing_outputs_match(&changed, &case.time_outputs),
-                "{path:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn memory_role_proofs_preserve_exact_outputs_and_all_four_reports() {
-        let suite = Suite::load(&root()).unwrap();
-        let case = &suite.cases[0];
-        let expected = Value::object([
-            ("candidate", case.work(true, false)),
-            ("reference", case.work(false, false)),
-        ]);
-        let raw = Value::object([(
-            "samples",
-            Value::Array(vec![Value::object([
-                (
-                    "candidate_heap",
-                    Value::object([("work", case.work(true, false))]),
-                ),
-                (
-                    "candidate_rss",
-                    Value::object([("work", case.work(true, false))]),
-                ),
-                (
-                    "reference_heap",
-                    Value::object([("work", case.work(false, false))]),
-                ),
-                (
-                    "reference_rss",
-                    Value::object([("work", case.work(false, false))]),
-                ),
-            ])]),
-        )]);
-        assert!(memory_outputs_match(&raw, &expected));
-        for role in ["reference_heap", "reference_rss"] {
-            let mut changed = raw.clone();
-            *value_at(
-                &mut changed,
-                &["samples", "0", role, "work", "contract_sha256"],
-            ) = Value::str("changed");
-            assert!(!memory_outputs_match(&changed, &expected));
-        }
-        let mut changed = raw.clone();
-        *value_at(&mut changed, &["samples", "0", "candidate_heap", "work"]) =
-            case.work(false, false);
-        assert!(!memory_outputs_match(&changed, &expected));
-        let mut changed = raw.clone();
-        let Value::Object(reports) = value_at(&mut changed, &["samples", "0"]) else {
-            panic!("expected the four reports");
-        };
-        reports.pop();
-        assert!(!memory_outputs_match(&changed, &expected));
-        let evidence = case.evidence("memory", raw.clone());
-        assert_eq!(evidence.get("memory"), Some(&raw));
-        assert_eq!(
-            evidence.get("parity").unwrap().get("expected"),
-            expected.get("candidate")
-        );
-        assert_eq!(text(&evidence, "input_sha256").unwrap(), case.input_sha);
-    }
-
-    #[test]
-    fn recorded_sampling_must_match_the_selected_integer_counts_and_seed() {
-        let mut raw = Value::object([("pairs", Value::int(30)), ("seed", Value::int(280))]);
-        assert!(sampling_matches(&raw, 30, 280));
-        assert!(!sampling_matches(&raw, 31, 280));
-        assert!(!sampling_matches(&raw, 30, 281));
-        field(&mut raw, "pairs", Value::float(30.0));
-        assert!(!sampling_matches(&raw, 30, 280));
-        field(&mut raw, "pairs", Value::int(30));
-        field(&mut raw, "seed", Value::Bool(true));
-        assert!(!sampling_matches(&raw, 30, 1));
-    }
-
-    #[test]
-    fn every_fifty_iteration_count_and_digest_composes_from_single_operation_work() {
-        let suite = Suite::load(&root()).unwrap();
-        for case in &suite.cases {
-            let one = u64::try_from(number(&case.work(false, false), "digest").unwrap()).unwrap();
-            let digest =
-                (0..ITERATIONS).fold(0u64, |total, _| total.wrapping_mul(31).wrapping_add(one));
-            assert_eq!(
-                number(&case.work(false, true), "digest").unwrap(),
-                i128::from(digest)
-            );
-            for key in ["packets", "bytes"] {
-                assert_eq!(
-                    number(&case.work(false, true), key).unwrap(),
-                    number(&case.work(false, false), key).unwrap() * i128::from(ITERATIONS)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn refusal_needs_both_explicit_failures_and_no_output() {
-        let candidate = Finished {
-            code: 1,
-            stdout: vec![],
-            stderr: b"isobmff-consumer: invalid data: box".to_vec(),
-        };
-        let mut reference = Finished {
-            code: 1,
-            stdout: vec![],
-            stderr: b"mov-consumer: Invalid data (-1094995529)\n".to_vec(),
-        };
-        assert!(refusal_matches(&candidate, &reference));
-        reference.code = 0;
-        assert!(!refusal_matches(&candidate, &reference));
-        reference.code = 1;
-        reference.stdout.push(b' ');
-        assert!(!refusal_matches(&candidate, &reference));
-        reference.stdout.clear();
-        reference.stderr.clear();
-        assert!(!refusal_matches(&candidate, &reference));
-    }
-
-    #[test]
-    fn partial_measurement_sets_cannot_request_acceptance() {
-        let suite = Suite::load(&root()).unwrap();
-        let options = Options::parse(
-            &root(),
-            &["--subset52".into(), "--benchmark".into(), "--memory".into()],
-        )
-        .unwrap();
-        let rows: Vec<_> = suite
-            .cases
-            .iter()
-            .map(|case| {
-                let mut row = case.description();
-                field(&mut row, "match", Value::Bool(true));
-                for mode in ["timing", "memory"] {
-                    field(&mut row, mode, Value::object([("pass", Value::Bool(true))]));
-                }
-                row
-            })
-            .collect();
-        let result = summary(&rows, &suite.selection(true), &options, true);
-        assert_eq!(result.get("parity_matches"), Some(&Value::int(1020)));
-        assert_eq!(
-            result.get("selected_physical_operations"),
-            Some(&Value::int(52))
-        );
-        let part = suite.part(&suite.selection(false), (0, 3));
-        let part_result = summary(&rows, &part, &options, true);
-        assert_eq!(
-            part_result.get("selected_physical_operations"),
-            Some(&Value::int(319))
-        );
-        assert!(result.get("qualified").is_none());
-        let mut failed = rows;
-        field(&mut failed[100], "match", Value::Bool(false));
-        assert_eq!(
-            summary(&failed, &suite.selection(true), &options, true)
-                .get("all_requested_checks_pass"),
-            Some(&Value::Bool(false))
-        );
-        assert!(
-            Options::parse(
-                &root(),
-                &["--subset52".into(), "--require-acceptance".into()]
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn streamed_report_retains_raw_samples_aliases_and_proof_fields() {
-        let out = crate::walk::scratch("isobmff-report");
-        fs::create_dir_all(out.join("case-0000")).unwrap();
-        let raw = Value::object([
-            ("status", Value::str("measured")),
-            (
-                "samples",
-                Value::Array(vec![Value::object([("digest", Value::int(u64::MAX))])]),
-            ),
-            ("input_sha256", Value::str("input-proof")),
-        ]);
-        let digest = write_json(&out.join("case-0000/timing.json"), &raw).unwrap();
-        let grade = Value::object([
-            ("raw", Value::str("case-0000/timing.json")),
-            ("raw_sha256", Value::str(digest)),
-            ("pass", Value::Bool(false)),
-        ]);
-        let memory = Value::object([
-            ("status", Value::str("qualified")),
-            (
-                "certificate",
-                Value::object([("kernel_rss_required", Value::Bool(false))]),
-            ),
-            (
-                "samples",
-                Value::Array(vec![Value::object([
-                    (
-                        "candidate_heap",
-                        Value::object([(
-                            "work",
-                            Value::object([
-                                ("packets", Value::int(6)),
-                                ("digest", Value::int(u64::MAX)),
-                            ]),
-                        )]),
-                    ),
-                    (
-                        "reference_heap",
-                        Value::object([(
-                            "work",
-                            Value::object([
-                                ("packets", Value::int(6)),
-                                ("digest", Value::int(u64::MAX)),
-                                ("input_sha256", Value::str("input-proof")),
-                                ("contract_sha256", Value::str(WORK_CONTRACT)),
-                            ]),
-                        )]),
-                    ),
-                ])]),
-            ),
-        ]);
-        let memory_digest = write_json(&out.join("case-0000/memory.json"), &memory).unwrap();
-        let memory_grade = Value::object([
-            ("raw", Value::str("case-0000/memory.json")),
-            ("raw_sha256", Value::str(memory_digest)),
-            ("pass", Value::Bool(false)),
-        ]);
-        let rows = vec![
-            Value::object([
-                ("timing", grade.clone()),
-                ("memory", memory_grade.clone()),
-                ("profile", Value::str("original")),
-            ]),
-            Value::object([
-                ("timing", grade),
-                ("memory", memory_grade),
-                ("profile", Value::str("alias")),
-                ("sampled_as", Value::int(0)),
-            ]),
-            Value::object([
-                ("profile", Value::str("refusal")),
-                ("outcome", Value::str("refusal")),
-                ("memory", Value::Null),
-            ]),
-        ];
-        let summary = Value::object([
-            ("qualified", Value::Bool(false)),
-            ("collection_complete", Value::Bool(false)),
-        ]);
-        let base = Value::object([
-            ("schema", Value::int(1)),
-            ("counts", counts()),
-            (
-                "identity",
-                Value::object([("cases", Value::strings(["nested \"quote\"\\\n"]))]),
-            ),
-        ]);
-        final_report(&out, &base, &rows, &summary).unwrap();
-        let report = read_json(&out.join("report.json")).unwrap();
-        assert_eq!(report.get("schema"), Some(&Value::int(1)));
-        assert!(
-            report
-                .get("identity")
-                .is_some_and(|v| equal(v, base.get("identity").unwrap()))
-        );
-        assert!(report.get("counts").is_some_and(|v| equal(v, &counts())));
-        assert!(report.get("summary").is_some_and(|v| equal(v, &summary)));
-        assert_eq!(
-            report.get("acceptance").unwrap().get("accepted"),
-            Some(&Value::Bool(false))
-        );
-        assert_eq!(
-            fs::read_to_string(out.join("report.json")).unwrap(),
-            format!("{}\n", json::canonical(&report))
-        );
-        let cases = report.get("cases").unwrap().as_array().unwrap();
-        assert_eq!(cases.len(), 3);
-        assert_eq!(
-            cases
-                .iter()
-                .map(|c| text(c, "profile").unwrap())
-                .collect::<Vec<_>>(),
-            ["original", "alias", "refusal"]
-        );
-        assert!(
-            cases[0]
-                .get("timing")
-                .is_some_and(|value| equal(value, &raw))
-        );
-        assert!(
-            cases[1]
-                .get("timing")
-                .is_some_and(|value| equal(value, &raw))
-        );
-        assert_eq!(cases[1].get("sampled_as"), Some(&Value::int(0)));
-        for case in &cases[..2] {
-            assert!(case.get("memory").is_some_and(|v| equal(v, &memory)));
-            assert!(case.get("memory_grade").is_none());
-            assert!(case.get("timing_grade").is_none());
-        }
-        assert!(cases[2].get("timing").is_none());
-        assert_eq!(cases[2].get("memory"), Some(&Value::Null));
-        assert!(cases[2].get("memory_grade").is_none());
-        assert_eq!(
-            report.get("collection_status"),
-            Some(&Value::str("partial"))
-        );
-        assert!(!out.join("report.json.tmp").exists());
-        let published = fs::read(out.join("report.json")).unwrap();
-        assert!(final_report(&out, &base, &rows, &summary).is_err());
-        assert_eq!(fs::read(out.join("report.json")).unwrap(), published);
-        fs::remove_file(out.join("report.json")).unwrap();
-        fs::write(out.join("case-0000/timing.json"), "{}").unwrap();
-        let error = final_report(&out, &base, &rows, &summary).unwrap_err();
-        assert!(error.contains("raw measurement changed"));
-        assert!(!out.join("report.json").exists());
-        assert!(!out.join("report.json.tmp").exists());
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    fn streamed_report_keeps_the_complete_ordered_membership() {
-        let suite = Suite::load(&root()).unwrap();
-        let rows: Vec<_> = suite.cases.iter().map(Case::description).collect();
-        let out = crate::walk::scratch("isobmff-report-membership");
-        let summary = Value::object([
-            ("qualified", Value::Bool(false)),
-            ("collection_complete", Value::Bool(false)),
-        ]);
-        final_report(
-            &out,
-            &Value::object([("schema", Value::int(1))]),
-            &rows,
-            &summary,
-        )
-        .unwrap();
-        let report = read_json(&out.join("report.json")).unwrap();
-        assert!(
-            report
-                .get("cases")
-                .is_some_and(|v| equal(v, &Value::Array(rows)))
-        );
-        assert_eq!(report.get("cases").unwrap().as_array().unwrap().len(), 1020);
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    #[ignore = "requires the built ISO BMFF example and public-API reference"]
-    fn installed_workers_match_all_1020_traces() {
-        let root = root();
-        let suite = Suite::load(&root).unwrap();
-        let out = crate::walk::scratch("isobmff-parity");
-        fs::create_dir_all(&out).unwrap();
-        let mut mismatches = Vec::new();
-        for case in &suite.cases {
-            let directory = case_directory(&out, case.index);
-            fs::create_dir(&directory).unwrap();
-            let result = trace(
-                &root,
-                &root
-                    .join(gate_build::release_dir().unwrap())
-                    .join("isobmff-worker"),
-                &root.join("target/harness/ffmpeg-isobmff-worker"),
-                case,
-                &directory,
-            )
-            .unwrap();
-            if result.get("match") != Some(&Value::Bool(true)) {
-                mismatches.push(case.index);
-            }
-        }
-        assert!(
-            mismatches.is_empty(),
-            "mismatching traces {mismatches:?}; outputs: {}",
-            out.display()
-        );
-        fs::remove_dir_all(out).unwrap();
-    }
-}
+mod tests;

@@ -1,37 +1,26 @@
-//! Breaking an event's text into lines as libass does (`wrap_lines_smart`):
-//! a hard break after every `\N`, a soft one before a word that overflows
-//! (`wrap_lines_naive`), soft breaks moved back while that evens out the
-//! lines (`wrap_lines_rebalance`), the whitespace at the ends of each line
-//! trimmed (`trim_whitespace`) and the lines measured (`measure_text`).
+//! Breaking an event's text into lines as libass does: a hard break after
+//! every `\N`, a soft one before a word that overflows, soft breaks moved
+//! back while that evens out the lines, the whitespace at the ends of each
+//! line trimmed and the lines measured.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::ops::Range;
 
+use triergon_core::ordered_max;
 use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 
+use super::from_26_6;
 use super::geometry::Scales;
-use super::units::{d6_to_double, fmax};
+use super::layout::Unbroken;
 use crate::{WrapStyle, charge};
 
 const SPACE: u32 = b' ' as u32;
 const NEWLINE: u32 = b'\n' as u32;
 
-/// What wrapping reads of an event's characters, by index.
-pub(super) trait WrapText {
-    fn len(&self) -> usize;
-    fn symbol(&self, i: usize) -> u32;
-    /// The left and right of character `i`'s own glyph at its pen position
-    /// on one unbroken line, 26.6.
-    fn extent(&self, i: usize) -> (i32, i32);
-    /// Its own glyph's ascent and descent, 26.6, and its border.
-    fn metrics(&self, i: usize) -> (i32, i32, [f64; 2]);
-
-    fn is_space(&self, i: usize) -> bool {
-        matches!(self.symbol(i), SPACE | NEWLINE)
-    }
-
+impl Unbroken<'_> {
     /// The right end of character `e` minus the left end of `s`, in pixels.
     fn width(&self, s: usize, e: usize) -> f64 {
-        d6_to_double(self.extent(e).1.wrapping_sub(self.extent(s).0))
+        from_26_6(self.extent(e).1.wrapping_sub(self.extent(s).0))
     }
 
     /// The last character before `end` that is not a space, or `start`.
@@ -51,9 +40,8 @@ pub(super) trait WrapText {
 pub(super) struct Line {
     /// Its characters, in text order.
     pub(super) chars: Range<usize>,
-    /// Those left after its leading and trailing whitespace is trimmed
-    /// (libass's `skip`); empty, at the line's end, for a line of
-    /// whitespace.
+    /// Those left after its leading and trailing whitespace is trimmed;
+    /// empty, at the line's end, for a line of whitespace.
     pub(super) shown: Range<usize>,
     /// Its ascent and descent in pixels.
     pub(super) asc: f64,
@@ -109,15 +97,11 @@ impl Lines {
         super::fit(&mut self.starts)
     }
 
-    pub(super) fn first(&self) -> &Line {
-        &self.lines[0]
-    }
-
-    /// `wrap_lines_smart` over `chars`, which are not none: breaks,
-    /// balanced unless `\q1`, then the lines trimmed and measured.
+    /// Breaks `chars`, which are not none, into lines, balanced unless
+    /// `\q1`, then trims and measures the lines.
     pub(super) fn wrap(
         &mut self,
-        chars: &impl WrapText,
+        chars: &Unbroken<'_>,
         wrapping: &Wrapping<'_>,
         work: &mut WorkBudget,
     ) -> Result<()> {
@@ -128,14 +112,12 @@ impl Lines {
         self.measure(chars, wrapping)
     }
 
-    /// `wrap_lines_naive`: a hard break after every `\N`, a soft one after
-    /// the last space before a character that overflows.
-    fn break_naively(&mut self, chars: &impl WrapText, wrapping: &Wrapping<'_>) -> Result<()> {
+    /// A hard break after every `\N`, a soft one after the last space
+    /// before a character that overflows.
+    fn break_naively(&mut self, chars: &Unbroken<'_>, wrapping: &Wrapping<'_>) -> Result<()> {
         let starts = &mut self.starts;
         starts.clear();
-        starts
-            .try_push(Start { at: 0, soft: false })
-            .map_err(|e| e.error)?;
+        starts.try_push(Start { at: 0, soft: false })?;
         let mut line = 0;
         let mut last_breakable: Option<usize> = None;
         for i in 0..chars.len() {
@@ -157,20 +139,17 @@ impl Lines {
                 && at + 1 < chars.len()
             {
                 line = at + 1;
-                starts
-                    .try_push(Start { at: line, soft })
-                    .map_err(|e| e.error)?;
+                starts.try_push(Start { at: line, soft })?;
                 last_breakable = None;
             }
         }
         Ok(())
     }
 
-    /// `wrap_lines_rebalance`: moves soft breaks back by a word while that
-    /// evens out the two lines around them; each pass over the text is
-    /// charged, as breaks only move back and a pass may move each by one
-    /// word.
-    fn rebalance(&mut self, chars: &impl WrapText, work: &mut WorkBudget) -> Result<()> {
+    /// Moves soft breaks back by a word while that evens out the two lines
+    /// around them; each pass over the text is charged, as breaks only move
+    /// back and a pass may move each by one word.
+    fn rebalance(&mut self, chars: &Unbroken<'_>, work: &mut WorkBudget) -> Result<()> {
         let starts = self.starts.as_mut_slice();
         loop {
             charge(work, chars.len())?;
@@ -213,10 +192,10 @@ impl Lines {
         }
     }
 
-    /// `measure_text`: each line's ascent and descent, the height and the
-    /// border extents. A line counts what trimming left of it, or, when
-    /// that is nothing, all of it, at half height if it is only a `\n`.
-    fn measure(&mut self, chars: &impl WrapText, wrapping: &Wrapping<'_>) -> Result<()> {
+    /// Each line's ascent and descent, the height and the border extents. A
+    /// line counts what trimming left of it, or, when that is nothing, all
+    /// of it, at half height if it is only a `\n`.
+    fn measure(&mut self, chars: &Unbroken<'_>, wrapping: &Wrapping<'_>) -> Result<()> {
         let scales = wrapping.scales;
         let starts = self.starts.as_slice();
         self.lines.clear();
@@ -242,8 +221,8 @@ impl Lines {
                 let (a, d, border) = chars.metrics(i);
                 asc = a.max(asc);
                 desc = d.max(desc);
-                border_y = fmax(border_y, border[1]);
-                border_x = fmax(border_x, border[0]);
+                border_y = ordered_max(border_y, border[1]);
+                border_x = ordered_max(border_x, border[0]);
                 newlines &= chars.symbol(i) == NEWLINE;
             }
             let scale = if newlines { 0.5 / 64.0 } else { 1.0 / 64.0 };
@@ -256,24 +235,22 @@ impl Lines {
             self.border_x = self
                 .border_x
                 .max((scales.border[0] * border_x + 0.5) as i32);
-            self.lines
-                .try_push(Line {
-                    chars: line,
-                    shown,
-                    asc,
-                    desc,
-                })
-                .map_err(|e| e.error)?;
+            self.lines.try_push(Line {
+                chars: line,
+                shown,
+                asc,
+                desc,
+            })?;
         }
         self.height += (starts.len() - 1) as f64 * wrapping.line_spacing;
         Ok(())
     }
 }
 
-/// `trim_whitespace` on one line: its leading spaces and `\n`s, and its
-/// trailing ones after its first character, are hidden.
-fn shown(chars: &impl WrapText, line: Range<usize>) -> Range<usize> {
-    let is_space = |&i: &usize| chars.is_space(i);
+/// The characters of one line left shown: its leading spaces and `\n`s, and
+/// its trailing ones after its first character, are hidden.
+fn shown(chars: &Unbroken<'_>, line: Range<usize>) -> Range<usize> {
+    let is_space = |&i: &usize| matches!(chars.symbol(i), SPACE | NEWLINE);
     let lead = line.clone().take_while(is_space).count();
     if lead == line.len() {
         return line.end..line.end;

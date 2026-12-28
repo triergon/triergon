@@ -4,9 +4,11 @@
 //! allocation); the expected samples were captured black-box from FFmpeg 9.0.2's decoder
 //! (`ffmpeg -i k.ac3 -f f32le`).
 
+use triergon_bitstream::crc::Crc16A52;
+use triergon_codec_ac3::compat::ffmpeg::Policy;
 use triergon_codec_ac3::{
-    AudioFrame, Compat, DecodeError, Decoder, DecoderOptions, Feature, Speaker, Syntax,
-    access_unit_len, crc16, parse_header,
+    AudioFrame, DecodeError, Decoder, DecoderOptions, Feature, Speaker, Syntax, access_unit_len,
+    parse_header,
 };
 
 /// `gen_reduced_rate.py k9.ac3 9 0 1 2 1`: bsid 9, fscod 0 (24 kHz), 1/0 + LFE, frmsizecod 37.
@@ -67,7 +69,7 @@ fn frame(prefix: &str, len: usize) -> Vec<u8> {
     for (i, b) in f.iter_mut().enumerate().take(prefix.len() / 2) {
         *b = u8::from_str_radix(&prefix[2 * i..2 * i + 2], 16).unwrap();
     }
-    let c2 = crc16(0, &f[2..len - 2]);
+    let c2 = Crc16A52::of(&f[2..len - 2]);
     f[len - 2..].copy_from_slice(&c2.to_be_bytes());
     f
 }
@@ -88,7 +90,10 @@ fn with_bsid(f: &[u8], bsid: u8) -> Vec<u8> {
 
 fn decode(f: &[u8]) -> (triergon_codec_ac3::FrameInfo, AudioFrame) {
     let mut out = AudioFrame::default();
-    let info = Decoder::new().decode(f, &mut out).unwrap();
+    let info = Decoder::new()
+        .with_policy(Policy::Reference)
+        .decode(f, &mut out)
+        .unwrap();
     (info, out)
 }
 
@@ -173,7 +178,7 @@ fn bsid10_coupled_stereo_matches_ffmpeg() {
         (10, 8000, 1536)
     );
     assert!(info.crc_ok && info.concealed.is_none());
-    assert_eq!(triergon_codec_ac3::layout_name(&out.layout), "2.1");
+    assert_eq!(out.layout.name(), "2.1");
     for (p, want) in K10_FFMPEG.iter().enumerate() {
         for (&i, &w) in IDX.iter().zip(want) {
             let got = out.planes[p][i] as f64;
@@ -214,13 +219,26 @@ fn non_compatible_dependent_is_dropped() {
     assert_eq!(out.planes, decode(&core8).1.planes);
     // Strict mode refuses the access unit instead.
     let mut strict = Decoder::new().with_options(DecoderOptions {
-        compat: Compat::Specification,
+        compat: Policy::Specification,
         ..Default::default()
     });
     assert!(matches!(
         strict.decode(&au, &mut AudioFrame::default()),
-        Err(DecodeError::InvalidData(_))
+        Err(DecodeError::Invalid(_))
     ));
+}
+
+#[test]
+fn specification_refuses_ac3_bitstream_ids_9_and_10() {
+    let mut decoder = Decoder::new();
+    let mut out = AudioFrame::default();
+    for (frame, id) in [(k9(), 9), (k10(), 10)] {
+        assert_eq!(
+            decoder.decode(&frame, &mut out),
+            Err(DecodeError::Unsupported(Feature::BitstreamId(id)))
+        );
+        assert_eq!(out.samples_per_channel, 0);
+    }
 }
 
 #[test]
@@ -229,19 +247,25 @@ fn eac3_reduced_sample_rate_is_refused_like_ffmpeg() {
     assert_eq!(parse_header(&f).unwrap().sample_rate, 24000);
     let mut out = AudioFrame::default();
     assert_eq!(
-        Decoder::new().decode(&f, &mut out).err(),
+        Decoder::new()
+            .with_policy(Policy::Reference)
+            .decode(&f, &mut out)
+            .err(),
         Some(DecodeError::Unsupported(Feature::Eac3ReducedSampleRate))
     );
     assert_eq!(out.samples_per_channel, 0);
     // A compatible-rate fscod2 dependent behind a 24 kHz bsid 9 core refuses the whole AU.
     let au = [k9(), eac3_frame(1, 3, 0, 256)].concat();
     assert_eq!(
-        Decoder::new().decode(&au, &mut out).err(),
+        Decoder::new()
+            .with_policy(Policy::Reference)
+            .decode(&au, &mut out)
+            .err(),
         Some(DecodeError::Unsupported(Feature::Eac3ReducedSampleRate))
     );
     // A/52 Annex E mode still decodes it.
     let mut strict = Decoder::new().with_options(DecoderOptions {
-        compat: Compat::Specification,
+        compat: Policy::Specification,
         ..Default::default()
     });
     assert_ne!(

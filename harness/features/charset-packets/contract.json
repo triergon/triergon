@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "charset-packets",
+  "gate": "required",
+  "operation": "charset-packets",
+  "candidate": "subtitle-views-worker",
+  "worker_operation": "charset-packets-",
+  "reference": "ffmpeg-subtitle-views-native",
+  "runner": "cargo xtask report",
+  "contract": [
+    "Compare each labelled ASS packet through AssPacketJob and avcodec_decode_subtitle2 with sub_charenc before decoding. Compare the visible ASS packet up to its first NUL, an absent event for a zero-byte input, or refusal. The Linux/glibc profile uses the expanded EUC-KR repertoire."
+  ],
+  "required_profiles": [
+    "receiver"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ]
+}

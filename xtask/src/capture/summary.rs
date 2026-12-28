@@ -48,6 +48,22 @@ fn row(r: &Value) -> Result<String, String> {
     let c = get(r, "correctness_summary")?;
     let rt = get(r, "runtime")?;
     let m = get(r, "memory")?;
+    let id = python::str(get(get(r, "case")?, "id")?);
+    if crate::json::string_field(c, "outcome") == Some("refusal") {
+        let conversion = if c.get("conversion") == Some(&Value::Bool(true)) {
+            "pass"
+        } else {
+            "FAIL"
+        };
+        let refusal = if c.get("matching_refusal") == Some(&Value::Bool(true)) {
+            "matching refusal"
+        } else {
+            "FAIL (refusal mismatch)"
+        };
+        return Ok(format!(
+            "| {id} | {conversion} | n/a | {refusal} | n/a | n/a | n/a | n/a | n/a | not measured |"
+        ));
+    }
     let heap = m.get("heap_peak_bytes").filter(|h| h.truthy());
     let heap_cell = match (m.get("heap_ratio_upper_95"), heap) {
         (Some(ratio), _) => format!("{}×", fixed(float(ratio)?, 3)),
@@ -108,11 +124,12 @@ fn row(r: &Value) -> Result<String, String> {
                 ""
             },
         ),
+        None if crate::json::string_field(rt, "status") == Some("not-measured") => {
+            "not measured".into()
+        }
         None => format!(
             "FAIL ({})",
-            rt.get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("unmeasured"),
+            crate::json::string_field(rt, "status").unwrap_or("unmeasured"),
         ),
     };
     let memory = if truthy(verdict, "heap_gate") && truthy(verdict, "rss_gate") {
@@ -126,7 +143,7 @@ fn row(r: &Value) -> Result<String, String> {
     };
     Ok(format!(
         "| {} | {} (±{}, {}% exact) | {} | {} ({}, {}×, {}/{} dB) | {runtime} | {} | {} | {} | {} | {} |",
-        python::str(get(get(r, "case")?, "id")?),
+        id,
         conversion,
         python::str(optional(c, "conversion_max_abs")),
         fixed(100.0 * exact, 2),
@@ -162,8 +179,7 @@ pub fn run(run: &Path) -> Result<(), String> {
     println!("{HEADER}");
     println!("|---|---|---|---|---|---|---|---|---|---|");
     for path in results {
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = crate::files::read_text(&path)?;
         let result = python::loads(&text).ok_or_else(|| format!("{}: not JSON", path.display()))?;
         println!("{}", row(&result)?);
     }

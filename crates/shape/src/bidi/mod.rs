@@ -18,6 +18,9 @@
 //!
 //! [`shape_simple`] is the cursive joining, Arabic presentation forms and
 //! mirroring of libass's simple shaping, between steps 2 and 3.
+//!
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 mod arabic;
 mod class;
@@ -32,15 +35,16 @@ use std::ops::Range;
 
 pub use arabic::shape_simple;
 pub use class::{BaseDirection, BidiClass, Bracket, JoiningType, Level};
-pub use line::{reorder_line, reorder_line_with_limits};
+pub use line::reorder_line;
 
 use crate::Direction;
 use crate::unicode::bidi as data;
+use crate::work;
 use triergon_core::{Budget, Error, Result, WorkBudget};
 
-/// Limits of resolving one paragraph or reordering one line: its work is
-/// bounded by `work_per_char` units for each character, and at least
-/// `minimum_work` in all.
+/// Limits of resolving one paragraph: its work is bounded by `work_per_char`
+/// units for each character, and at least `minimum_work` in all.
+/// [`reorder_line`] keeps to the default ones.
 ///
 /// The work is the characters each step looks at. Resolving a paragraph looks
 /// at each character in about a dozen passes, and N0 again for each bracket
@@ -71,23 +75,13 @@ impl Default for Limits {
 impl Limits {
     /// The work allowed for `chars` characters.
     fn work(self, chars: usize) -> WorkBudget {
-        let chars = u64::try_from(chars).unwrap_or(u64::MAX);
-        WorkBudget::new(
-            self.work_per_char
-                .saturating_mul(chars)
-                .max(self.minimum_work),
-        )
+        work::per_char(self.work_per_char, self.minimum_work, chars)
     }
 }
 
 /// Charges `units` before the work is done; running out is `Error::Policy`.
 fn charge(work: &mut WorkBudget, units: usize) -> Result<()> {
-    let units = u64::try_from(units).unwrap_or(u64::MAX);
-    if work.try_charge(units) {
-        Ok(())
-    } else {
-        Err(Error::Policy("bidi work"))
-    }
+    work::charge_for(work, units, "bidi work")
 }
 
 /// The Bidi_Mirroring_Glyph of `c`, if it has one (BidiMirroring.txt).
@@ -138,12 +132,6 @@ impl Resolver {
             limits,
             work: WorkBudget::new(0),
         }
-    }
-
-    /// The work units the last paragraph spent of the [`Limits`].
-    #[must_use]
-    pub fn work_spent(&self) -> u64 {
-        self.work.spent()
     }
 
     /// Resolves the embedding level of every character of one paragraph and

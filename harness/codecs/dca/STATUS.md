@@ -4,7 +4,7 @@ How the tables and FFmpeg-compatible behaviour of
 [crates/codec-dca](../../../crates/codec-dca/README.md) were obtained. Sources: ETSI
 TS 102 114 V1.6.1 (2019-08) and V1.3.1 (2011-08, Table D65 only). No FFmpeg, libdca or
 other decoder source was read; FFmpeg 9.0.2 was used only as a black-box binary.
-Synthetic stream names below are scenarios of `examples/synth.rs`.
+Synthetic stream names below are scenarios of the decoder's synthetic unit tests.
 
 ## Table provenance
 
@@ -20,7 +20,7 @@ Synthetic stream names below are scenarios of `examples/synth.rs`.
   the C.3.3 recursion or the VQ scaling. Worst fractional deviation: 0.041 (ADPCM), 3e-5
   (HF VQ). Entry 0 equals the spec's printed example, 9928. Three ADPCM runs (q = 40,
   100, 200) agree on all entries except one where q = 200 saturates.
-- Perfect-reconstruction prototype (`src/pr_table.rs`): measured from FFmpeg's FILTS = 1
+- Perfect-reconstruction prototype (`src/compat/ffmpeg/pr_table.rs`): measured from FFmpeg's FILTS = 1
   impulse responses (`recover_pr.py`, resynthesis error 1.25e-7). It differs from Annex
   D.8 (read from the V1.6.1 text) by up to 5.9e-6; FILTS = 0 matches D.8.
 - `regenerate_tables.sh` reruns the whole chain and compares both files byte for byte.

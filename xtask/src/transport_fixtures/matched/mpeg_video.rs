@@ -1,7 +1,7 @@
 //! Synthetic 16×16 I/P/B picture carriage, authored from H.262 syntax tables.
 use super::{Codec, Input, PID, R, Transport, manifest, part};
-use crate::corpus::write_json;
 use crate::json::Value;
+use crate::json::write as write_json;
 use crate::sha256;
 use std::path::Path;
 
@@ -270,7 +270,7 @@ pub fn author(root: &Path, args: &[String]) -> R<()> {
                 Some(87000 + u64::from(index) * 3600),
             );
             packet.aligned = true;
-            ts.pes_at_chunks(PID, 0xe0, &packet, size)?;
+            ts.append_pes(PID, 0xe0, &packet, size)?;
         }
         let input = Input {
             name,

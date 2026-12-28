@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "dts-parser-trace",
+  "gate": "required",
+  "operation": "dts-parser-trace",
+  "candidate": "framing-views-worker",
+  "worker_operation": "dts-parser-",
+  "contract": [
+    "Run ParserOperation and ParserHints against the dca parser opened at offset zero with default flags. Feed equally sized contiguous windows with a final short window and explicit EOF flush.",
+    "Fold kind 1 with the packet's physical offset, byte count, duration, latched rate, profile, frame_offset, cur_offset, next_frame_offset and every source byte. Numeric parser hints retain their signed values.",
+    "The candidate folds kind 8 for an unsupported clock and still folds packet bytes and byte hints. Source frame observations, parser clock disposition and hint origin appear only in trace diagnostics. Fold terminal kind 7 on EOF or 8 on a parser-view refusal."
+  ],
+  "required_profiles": [
+    "be14",
+    "le14"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "reference": "ffmpeg-framing-views-native",
+  "runner": "cargo xtask report",
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "comparison-only parser projection"
+    },
+    {
+      "bound": "heap",
+      "cause": "comparison-only parser projection"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "comparison-only parser projection"
+    }
+  ]
+}

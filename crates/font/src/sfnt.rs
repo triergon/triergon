@@ -1,7 +1,9 @@
 //! The sfnt container: collection header and table directory (OpenType "Font file"
 //! and "Font collections").
+//! The `fvar` header check is translated from FreeType 2.15.0 (see
+//! `docs/provenance.md`).
 
-use crate::read::{Reader, TRUNCATED};
+use crate::read::{Reader, TRUNCATED, u32_at};
 use crate::work::charge;
 use triergon_core::{Error, Result, WorkBudget};
 
@@ -30,7 +32,7 @@ pub(crate) struct Table {
 
 impl Table {
     pub(crate) fn bytes(self, data: &[u8]) -> &[u8] {
-        // Directory parsing keeps every range inside the data.
+        // The directory validates these ranges. A missing range supplies no table bytes.
         data.get(self.offset..self.offset + self.len)
             .unwrap_or_default()
     }
@@ -47,7 +49,7 @@ pub(crate) struct Tables {
     pub(crate) vhea: Option<Table>,
     pub(crate) vmtx: Option<Table>,
     /// The extended `HHEA`, `HMTX`, `VHEA` and `VMTX`, with 32-bit record
-    /// counts, which FreeType reads where the lower-case header is missing.
+    /// counts, which are read where the lower-case header is missing.
     pub(crate) extended_hhea: Option<Table>,
     pub(crate) extended_hmtx: Option<Table>,
     pub(crate) extended_vhea: Option<Table>,
@@ -66,7 +68,7 @@ pub(crate) struct Tables {
     pub(crate) prep: Option<Table>,
     pub(crate) fvar: Option<Table>,
     /// The bytes from `loca` to the next table that starts after it, or to the
-    /// end of the file: FreeType reads a short `loca` that far.
+    /// end of the file: a short `loca` is read that far.
     pub(crate) loca_room: usize,
 }
 
@@ -100,24 +102,41 @@ impl Tables {
     }
 }
 
-/// The first nonempty table `tag` among `records` that lies inside `data`, as
-/// FreeType's sanitised directory gives it.
+fn table_records(bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], u32, u32)> + '_ {
+    bytes.as_chunks::<TABLE_RECORD>().0.iter().map(
+        |&[a, b, c, d, _, _, _, _, o0, o1, o2, o3, n0, n1, n2, n3]| {
+            (
+                [a, b, c, d],
+                u32::from_be_bytes([o0, o1, o2, o3]),
+                u32::from_be_bytes([n0, n1, n2, n3]),
+            )
+        },
+    )
+}
+
+/// The first nonempty table `tag` among `records` that lies inside `data`.
 pub(crate) fn find(data: &[u8], records: Table, tag: [u8; 4]) -> Option<Table> {
-    records
-        .bytes(data)
-        .chunks_exact(TABLE_RECORD)
-        .filter(|record| record[..4] == tag)
-        .find_map(|record| {
-            let offset = usize::try_from(u32_be(record, 8)?).ok()?;
-            let len = usize::try_from(u32_be(record, 12)?).ok()?;
+    table_records(records.bytes(data))
+        .filter(|&(name, _, _)| name == tag)
+        .find_map(|(_, offset, len)| {
+            let offset = usize::try_from(offset).ok()?;
+            let len = usize::try_from(len).ok()?;
             (len > 0 && offset.checked_add(len)? <= data.len()).then_some(Table { offset, len })
         })
 }
 
-/// The tables of advances and side bearings, which FreeType keeps when they
-/// run past the end of the file.
-fn is_metrics(tag: &[u8; 4]) -> bool {
-    matches!(tag, b"hmtx" | b"HMTX" | b"vmtx" | b"VMTX")
+/// Where a face reads the table `tag` recorded at `offset` for `len` bytes:
+/// `None` when it starts or ends past the end of the file, but for the tables of
+/// advances and side bearings, which are cut there to a multiple of four bytes.
+fn range(data: &[u8], tag: [u8; 4], offset: u32, len: u32) -> Option<Table> {
+    let (offset, len) = (offset as usize, len as usize);
+    let available = data.len().checked_sub(offset)?;
+    let len = match &tag {
+        _ if len <= available => len,
+        b"hmtx" | b"HMTX" | b"vmtx" | b"VMTX" => available & !3,
+        _ => return None,
+    };
+    Some(Table { offset, len })
 }
 
 /// The number of faces in `data`: the collection's count, or one for a single font.
@@ -129,6 +148,9 @@ pub(crate) fn face_count(data: &[u8]) -> Result<u32> {
             let count = r.u32()?;
             if count == 0 {
                 return Err(Error::Invalid("empty font collection"));
+            }
+            if u64::from(count) > ((data.len() - r.offset()) / size_of::<u32>()) as u64 {
+                return Err(TRUNCATED);
             }
             Ok(count)
         }
@@ -143,19 +165,12 @@ fn face_offset(data: &[u8], index: u32) -> Result<usize> {
     if index >= count {
         return Err(Error::Invalid("face index outside the font file"));
     }
-    if u32_be(data, 0) != Some(COLLECTION) {
+    if u32_at(data, 0) != Some(COLLECTION) {
         return Ok(0);
     }
-    let at = usize::try_from(index)
-        .ok()
-        .and_then(|i| i.checked_mul(4)?.checked_add(12))
-        .ok_or(Error::Overflow)?;
-    let offset = u32_be(data, at).ok_or(TRUNCATED)?;
+    // The file holds an offset for each of the faces counted.
+    let offset = u32_at(data, 12 + 4 * index as usize).ok_or(TRUNCATED)?;
     usize::try_from(offset).map_err(|_| Error::Overflow)
-}
-
-fn u32_be(data: &[u8], at: usize) -> Option<u32> {
-    crate::read::u32_at(data, at)
 }
 
 /// Reads the table directory of face `index`.
@@ -182,43 +197,17 @@ pub(crate) fn directory(
         },
         ..Tables::default()
     };
-    for record in records.chunks_exact(TABLE_RECORD) {
-        let mut r = Reader::new(record);
-        let tag = r.tag()?;
-        r.skip(4)?; // checksum
-        let offset = usize::try_from(r.u32()?).map_err(|_| Error::Overflow)?;
-        let len = usize::try_from(r.u32()?).map_err(|_| Error::Overflow)?;
-        let Some(slot) = tables.slot(tag) else {
-            continue;
-        };
-        if slot.is_some() || offset > data.len() {
-            continue;
-        }
-        // As FreeType sanitises the directory: a table past the end of the
-        // file is dropped, except the metrics tables, cut to a multiple of
-        // four bytes; the first table of a tag with a nonzero length counts.
-        let available = data.len() - offset;
-        let len = if len <= available {
-            len
-        } else if is_metrics(&tag) {
-            available & !3
-        } else {
-            continue;
-        };
-        if len > 0 {
-            *slot = Some(Table { offset, len });
+    for (tag, offset, len) in table_records(records) {
+        // The first table of a tag with a nonzero length counts.
+        if let Some(slot) = tables.slot(tag).filter(|slot| slot.is_none()) {
+            *slot = range(data, tag, offset, len).filter(|table| table.len > 0);
         }
     }
     if let Some(loca) = tables.loca {
-        let starts = records.chunks_exact(TABLE_RECORD).filter_map(|record| {
-            let tag: [u8; 4] = record[..4].try_into().ok()?;
-            let offset = usize::try_from(u32_be(record, 8)?).ok()?;
-            let len = usize::try_from(u32_be(record, 12)?).ok()?;
-            let kept = offset <= data.len() && (len <= data.len() - offset || is_metrics(&tag));
-            kept.then_some(offset)
-        });
-        tables.loca_room = starts
-            .filter_map(|start| start.checked_sub(loca.offset).filter(|&gap| gap > 0))
+        tables.loca_room = table_records(records)
+            .filter_map(|(tag, offset, len)| range(data, tag, offset, len))
+            .filter_map(|table| table.offset.checked_sub(loca.offset))
+            .filter(|&room| room > 0)
             .min()
             .unwrap_or(data.len() - loca.offset);
     }
@@ -231,9 +220,11 @@ pub(crate) fn directory(
     Ok((flavor, tables))
 }
 
-/// The axis count of an `fvar` table FreeType accepts as it loads a face
-/// (`sfnt_load_face`), which then gives the face a design vector at the
-/// default instance; zero for none.
+/// The axis count of an `fvar` table whose header is valid, which gives the
+/// face a design vector at the default instance; zero for none. The header
+/// is valid with version 1.0, 20-byte axis records, 1 to 0x3FFE axes, at most
+/// 0x7EFF instances of 4 or 6 bytes plus four per axis, and arrays inside the
+/// table.
 pub(crate) fn fvar_axes(data: &[u8], fvar: Option<Table>) -> u16 {
     let Some(bytes) = fvar.map(|t| t.bytes(data)).filter(|b| b.len() >= 20) else {
         return 0;
@@ -249,17 +240,16 @@ pub(crate) fn fvar_axes(data: &[u8], fvar: Option<Table>) -> u16 {
         return 0;
     };
     let [axes_n, instances_n, instance_size_n] = [axes, instances, instance_size].map(usize::from);
-    let fits =
-        usize::from(offset) + usize::from(axis_size) * axes_n + instance_size_n * instances_n
-            <= bytes.len();
-    let valid = version == 0x0001_0000
-        && axis_size == 20
-        && axes != 0
-        && axes <= 0x3ffe
-        && (instance_size_n == 4 + 4 * axes_n || instance_size_n == 6 + 4 * axes_n)
-        && instances <= 0x7eff
-        && fits;
-    if valid { axes } else { 0 }
+    if version != 0x0001_0000
+        || axis_size != 20
+        || !(1..=0x3ffe).contains(&axes)
+        || (instance_size_n != 4 + 4 * axes_n && instance_size_n != 6 + 4 * axes_n)
+        || instances > 0x7eff
+    {
+        return 0;
+    }
+    let end = usize::from(offset) + 20 * axes_n + instance_size_n * instances_n;
+    if end <= bytes.len() { axes } else { 0 }
 }
 
 #[cfg(test)]
@@ -303,6 +293,12 @@ mod tests {
         assert_eq!(super::find(&data, tables.records, *b"glyf").unwrap().len, 4);
         assert!(super::find(&data, tables.records, *b"name").is_none());
         assert!(super::find(&data, tables.records, *b"GSUB").is_none());
+    }
+
+    #[test]
+    fn a_collection_count_requires_one_offset_per_face() {
+        let data = b"ttcf\0\x01\0\0\0\0\0\x02\0\0\0\x10";
+        assert_eq!(face_count(data), Err(crate::read::TRUNCATED));
     }
 
     #[test]
@@ -356,5 +352,9 @@ mod tests {
         assert_eq!(axes(&header(0x0001_0000, 20, 12)[..60]), 0);
         assert_eq!(axes(&header(0x0001_0000, 20, 12)[..19]), 0);
         assert_eq!(fvar_axes(&[], None), 0);
+        let mut oversized = header(0x0001_0000, 20, 12);
+        oversized[4..6].fill(0xff);
+        oversized[8..16].fill(0xff);
+        assert_eq!(axes(&oversized), 0);
     }
 }

@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "id": "time-rescale",
+  "gate": "required",
+  "operation": "time-rescale",
+  "candidate": "codec-views-worker",
+  "worker_operation": "rescale-",
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-codec-views-native",
+  "contract": [
+    "Rescale the same signed ticks between positive rational time bases with numerator and denominator at most INT_MAX. Separate cases call TimeBase::rescale or construct and reuse TickScale. FFmpeg calls av_rescale_q_rnd on both paths.",
+    "In order, compare toward zero, away from zero, floor, ceil and nearest with ties away, against AV_ROUND_ZERO, AV_ROUND_INF, AV_ROUND_DOWN, AV_ROUND_UP and AV_ROUND_NEAR_INF. Fold kind 3 with signed input ticks, mode index and signed result; kind 8 with signed ticks and mode index for overflow. FFmpeg exposes INT64_MIN as its overflow sentinel.",
+    "Decode the little-endian signed input ticks before the operation. The independent core-time oracle covers larger bases and ties-to-even conversion."
+  ],
+  "required_profiles": [
+    "clocks",
+    "seed",
+    "edge"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ],
+  "open_deviations": [
+    {
+      "reading": "A scaled result can equal the minimum signed tick",
+      "clause": "The TimeBase::rescale and TickScale::rescale contracts in crates/core/README.md return every representable rounded integer. Multiplying -4611686018427387904 by two gives exactly -9223372036854775808 in all five modes.",
+      "candidate": "returns -9223372036854775808 as a successful result",
+      "reference": "returns the same bits as its overflow sentinel, which the reference projection reports as overflow",
+      "cases": [
+        "clock-07-02-direct",
+        "clock-07-02-prepared",
+        "clock-08-03-direct",
+        "clock-08-03-prepared",
+        "double-direct",
+        "double-prepared"
+      ]
+    },
+    {
+      "reading": "The minimum signed tick is invariant under an identity conversion",
+      "clause": "The TimeBase::rescale and TickScale::rescale contracts in crates/core/README.md preserve every representable rounded tick. The identity has no fractional remainder in any rounding mode.",
+      "candidate": "returns -9223372036854775808 unchanged",
+      "reference": "returns -9223372036854775807",
+      "cases": [
+        "minimum-identity-direct",
+        "minimum-identity-prepared"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,152 @@
+{
+  "schema": 1,
+  "id": "picture-properties",
+  "gate": "required",
+  "operation": "picture-properties",
+  "candidate": "codec-views-worker",
+  "worker_operation": "picture-props-",
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-codec-views-native",
+  "contract": [
+    "Decode the elementary stream through the candidate decoders and the corresponding FFmpeg raw demuxer and decoder. Compare all pictures in decoder output order.",
+    "Fold kind 4 with exact visible geometry from the conformance window, sample depth, plane count, reduced sample aspect ratio (0/0 for unspecified), CICP primaries, transfer and matrix, effective range, AVC coded-field status and a 16-byte MD5 of every visible plane. Apply the reference crop without alignment rounding.",
+    "The AVC field value describes coding as separate fields, using the parser’s picture structure on the reference side. HEVC absent range implies narrow, as in Annex E. The reference has no equivalent coded VUI presence bits. A failed decode without any pictures folds kind 8. Decoding is timed by codec-workloads."
+  ],
+  "required_profiles": [
+    "h264",
+    "hevc"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "parity_timeout_seconds": 240,
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Codec workloads measure decode. This operation adds the visible-plane hashes and picture properties."
+    },
+    {
+      "bound": "heap",
+      "cause": "Codec workloads measure decode. This operation adds the visible-plane hashes and picture properties."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Codec workloads measure decode. This operation adds the visible-plane hashes and picture properties."
+    }
+  ],
+  "open_unimplemented": [
+    {
+      "feature": "Flexible macroblock ordering (more than one slice group)",
+      "documented": "crates/codec-h264/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.264 (08/2024) §§7.4.2.2 and 8.2.2",
+      "candidate": "Refuses the stream as unsupported: AVC flexible macroblock ordering",
+      "reference": "Does not implement flexible macroblock ordering either: it conceals, and its output differs between hosts",
+      "detail": "AVC flexible macroblock ordering",
+      "not_comparable": true,
+      "cases": [
+        "FM1_FT_E.264"
+      ],
+      "states": "flexible macroblock ordering (more than one slice group)"
+    },
+    {
+      "feature": "4:2:2 and 4:4:4 chroma",
+      "documented": "crates/codec-h264/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.264 (08/2024) §7.4.2.1.1 and Annex A",
+      "candidate": "Refuses the stream as unsupported: chroma format 4:2:2 / 4:4:4",
+      "reference": "Decodes the stream",
+      "detail": "chroma format 4:2:2 / 4:4:4",
+      "cases": [
+        "Hi422FR10_SONY_B.264",
+        "Hi422FR1_SONY_A.jsv"
+      ],
+      "states": "bit depth above 8, 4:2:2 and 4:4:4"
+    },
+    {
+      "feature": "Bit depth above 8",
+      "documented": "crates/codec-h264/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.264 (08/2024) §7.4.2.1.1 and Annex A",
+      "candidate": "Refuses the stream as unsupported: bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)",
+      "reference": "Decodes the stream",
+      "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)",
+      "cases": [
+        "Hi422FR13_SONY_B.264",
+        "Hi422FR6_SONY_A.jsv",
+        "PPH10I1_Panasonic_A.264",
+        "PPH10I2_Panasonic_A.264",
+        "PPH10I3_Panasonic_A.264",
+        "PPH10I4_Panasonic_A.264",
+        "PPH10I5_Panasonic_A.264",
+        "PPH10I6_Panasonic_A.264",
+        "PPH10I7_Panasonic_A.264",
+        "PPH422I1_Panasonic_A.264",
+        "PPH422I2_Panasonic_A.264",
+        "PPH422I3_Panasonic_A.264",
+        "PPH422I4_Panasonic_A.264",
+        "PPH422I5_Panasonic_A.264",
+        "PPH422I6_Panasonic_A.264",
+        "PPH422I7_Panasonic_A.264"
+      ],
+      "states": "bit depth above 8"
+    },
+    {
+      "feature": "SP/SI slices",
+      "documented": "crates/codec-h264/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.264 (08/2024) §§7.4.3 and 8.6.2",
+      "candidate": "Refuses the first SP or SI slice as unsupported after outputting the same ten pictures as the reference.",
+      "reference": "Decodes the stream",
+      "detail": "SP/SI slices (Extended profile)",
+      "cases": [
+        "sp1_bt_a.h264",
+        "sp2_bt_b.h264"
+      ],
+      "states": "SP/SI slices"
+    },
+    {
+      "feature": "4:2:2 chroma",
+      "documented": "crates/codec-hevc/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.265 (01/2026) §7.4.3.2.1 and Annex A",
+      "candidate": "Refuses the stream as unsupported: chroma_format_idc 2 (4:2:2, RExt)",
+      "reference": "Decodes the stream",
+      "detail": "chroma_format_idc 2 (4:2:2, RExt)",
+      "cases": [
+        "ADJUST_IPRED_ANGLE_A_RExt_Mitsubishi_1.bit",
+        "IPCM_A_RExt_NEC.bit",
+        "Main_422_10_A_RExt_Sony_1.bin",
+        "Main_422_10_B_RExt_Sony_1.bin"
+      ],
+      "states": "monochrome, 4:2:2, 4:4:4"
+    },
+    {
+      "feature": "4:4:4 chroma",
+      "documented": "crates/codec-hevc/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.265 (01/2026) §7.4.3.2.1 and Annex A",
+      "candidate": "Refuses the stream as unsupported: chroma_format_idc 3 (4:4:4, RExt)",
+      "reference": "Decodes the stream",
+      "detail": "chroma_format_idc 3 (4:4:4, RExt)",
+      "cases": [
+        "IPCM_B_RExt_NEC.bit",
+        "PERSIST_RPARAM_A_RExt_Sony_1.bit",
+        "PERSIST_RPARAM_A_RExt_Sony_3.bit",
+        "QMATRIX_A_RExt_Sony_1.bit",
+        "SAO_A_RExt_MediaTek_1.bit"
+      ],
+      "states": "monochrome, 4:2:2, 4:4:4"
+    },
+    {
+      "feature": "Intra 4×4 transform-skip rotation",
+      "documented": "crates/codec-hevc/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.265 (01/2026) §7.4.3.2.2 and §8.6",
+      "candidate": "Refuses the stream as unsupported: transform_skip_rotation_enabled_flag (RExt)",
+      "reference": "Decodes the stream",
+      "detail": "transform_skip_rotation_enabled_flag (RExt)",
+      "cases": [
+        "WPP_HIGH_TP_444_8BIT_RExt_Apple_2.bit"
+      ],
+      "states": "every SPS range-extension tool"
+    }
+  ]
+}

@@ -199,7 +199,7 @@ fn dft8_pass<const N: usize>(
 }
 
 #[derive(Debug)]
-pub(crate) struct Imdct {
+struct Tables {
     fft128: Fft<128>,
     fft64: Fft<64>,
     /// xcos1/xsin1 of 7.9.4.1.
@@ -210,6 +210,36 @@ pub(crate) struct Imdct {
     s2: [f32; 64],
     /// 2 * w[n], n = 0..256 (first half of the symmetric 512-point window).
     w: [f32; 256],
+}
+
+static TABLES: std::sync::LazyLock<Tables> = std::sync::LazyLock::new(|| {
+    fn twiddles<const N: usize>() -> ([f32; N], [f32; N]) {
+        let mut cos = [0.0; N];
+        let mut sin = [0.0; N];
+        for k in 0..N {
+            let angle = 2.0 * PI * (8 * k + 1) as f64 / (32 * N) as f64;
+            cos[k] = -angle.cos() as f32;
+            sin[k] = -angle.sin() as f32;
+        }
+        (cos, sin)
+    }
+
+    let (c1, s1) = twiddles();
+    let (c2, s2) = twiddles();
+    Tables {
+        fft128: Fft::new(),
+        fft64: Fft::new(),
+        c1,
+        s1,
+        c2,
+        s2,
+        w: kbd_window().map(|value| 2.0 * value),
+    }
+});
+
+#[derive(Debug)]
+pub(crate) struct Imdct {
+    tables: &'static Tables,
     /// Work space of the IFFT.
     re: [f32; 128],
     im: [f32; 128],
@@ -220,33 +250,8 @@ pub(crate) struct Imdct {
 
 impl Imdct {
     pub(crate) fn new() -> Box<Self> {
-        let mut c1 = [0f32; 128];
-        let mut s1 = [0f32; 128];
-        for k in 0..128 {
-            let a = 2.0 * PI * (8 * k + 1) as f64 / (8.0 * 512.0);
-            c1[k] = -a.cos() as f32;
-            s1[k] = -a.sin() as f32;
-        }
-        let mut c2 = [0f32; 64];
-        let mut s2 = [0f32; 64];
-        for k in 0..64 {
-            let a = 2.0 * PI * (8 * k + 1) as f64 / (4.0 * 512.0);
-            c2[k] = -a.cos() as f32;
-            s2[k] = -a.sin() as f32;
-        }
-        let win = kbd_window();
-        let mut w = [0f32; 256];
-        for (d, s) in w.iter_mut().zip(win.iter()) {
-            *d = 2.0 * *s;
-        }
-        Box::new(Imdct {
-            fft128: Fft::new(),
-            fft64: Fft::new(),
-            c1,
-            s1,
-            c2,
-            s2,
-            w,
+        Box::new(Self {
+            tables: &TABLES,
             re: [0.0; 128],
             im: [0.0; 128],
             yr: [0.0; 128],
@@ -255,15 +260,14 @@ impl Imdct {
     }
 
     /// 512-sample transform (blksw = 0). Writes 256 output samples and updates `delay`.
-    pub(crate) fn long(&mut self, x: &[f32; 256], delay: &mut [f32; 256], out: &mut [f32]) {
-        let out: &mut [f32; 256] = (&mut out[..256]).try_into().expect("256 samples");
-        let (c1, s1) = (&self.c1, &self.s1);
+    pub(crate) fn long(&mut self, x: &[f32; 256], delay: &mut [f32; 256], out: &mut [f32; 256]) {
+        let (c1, s1) = (&self.tables.c1, &self.tables.s1);
         // Pre-twiddle (step 2) as the transform reads its input.
         let z = |k: usize| {
             let (xr, xi) = (x[255 - 2 * k], x[2 * k]);
             (xr * c1[k] - xi * s1[k], xi * c1[k] + xr * s1[k])
         };
-        let w = &self.w;
+        let w = &self.tables.w;
         if cfg!(target_arch = "arm") {
             // Without f32 vectors (ARMv7), windowing, de-interleaving and overlap-add
             // (steps 5 and 6) of each output as the transform produces it save a pass over
@@ -284,25 +288,26 @@ impl Imdct {
                     delay[b] = -yr * w[a];
                 }
             };
-            self.fft128
+            self.tables
+                .fft128
                 .run(z, (c1, s1), emit, &mut self.re, &mut self.im);
         } else {
             // Elsewhere the separate loops vectorise.
             let (yr, yi) = (&mut self.yr, &mut self.yi);
             let emit = |n: usize, y: Complex| (yr[n], yi[n]) = y;
-            self.fft128
+            self.tables
+                .fft128
                 .run(z, (c1, s1), emit, &mut self.re, &mut self.im);
-            window_overlap(&self.yr, &self.yi, w, delay, out);
+            window_overlap(&self.yr, self.yi.split_at(64), w, delay, out);
         }
     }
 
     /// Two interleaved 256-sample transforms (blksw = 1).
-    pub(crate) fn short(&mut self, x: &[f32; 256], delay: &mut [f32; 256], out: &mut [f32]) {
-        let out = &mut out[..256];
-        let (c2, s2) = (&self.c2, &self.s2);
+    pub(crate) fn short(&mut self, x: &[f32; 256], delay: &mut [f32; 256], out: &mut [f32; 256]) {
+        let (c2, s2) = (&self.tables.c2, &self.tables.s2);
         // The even coefficients give y1 in yr/yi[0..64], the odd ones y2 in [64..128].
-        let re: &mut [f32; 64] = (&mut self.re[..64]).try_into().expect("64 points");
-        let im: &mut [f32; 64] = (&mut self.im[..64]).try_into().expect("64 points");
+        let re = &mut self.re.as_chunks_mut::<64>().0[0];
+        let im = &mut self.im.as_chunks_mut::<64>().0[0];
         for half in 0..2 {
             let z = |k: usize| {
                 let (xr, xi) = (x[2 * (127 - 2 * k) + half], x[4 * k + half]);
@@ -310,32 +315,20 @@ impl Imdct {
             };
             let (yr, yi) = (&mut self.yr, &mut self.yi);
             let emit = |n: usize, y: Complex| (yr[64 * half + n], yi[64 * half + n]) = y;
-            self.fft64.run(z, (c2, s2), emit, re, im);
+            self.tables.fft64.run(z, (c2, s2), emit, re, im);
         }
-        let (y1r, y2r) = self.yr.split_at(64);
         let (y1i, y2i) = self.yi.split_at(64);
-        let w = &self.w;
-        for n in 0..64 {
-            out[2 * n] = -y1i[n] * w[2 * n] + delay[2 * n];
-            out[2 * n + 1] = y1r[63 - n] * w[2 * n + 1] + delay[2 * n + 1];
-            out[128 + 2 * n] = -y1r[n] * w[128 + 2 * n] + delay[128 + 2 * n];
-            out[128 + 2 * n + 1] = y1i[63 - n] * w[128 + 2 * n + 1] + delay[128 + 2 * n + 1];
-        }
-        for n in 0..64 {
-            delay[2 * n] = -y2r[n] * w[255 - 2 * n];
-            delay[2 * n + 1] = y2i[63 - n] * w[254 - 2 * n];
-            delay[128 + 2 * n] = y2i[n] * w[127 - 2 * n];
-            delay[128 + 2 * n + 1] = -y2r[63 - n] * w[126 - 2 * n];
-        }
+        let w = &self.tables.w;
+        window_overlap(&self.yr, (y2i, y1i), w, delay, out);
     }
 }
 
-/// Step 5 and 6 of 7.9.4.1 for the 512-sample transform: windowing, de-interleaving and
-/// overlap-add with the previous block's second half.
+/// Window, de-interleave and add the previous block's second half (7.9.4,
+/// steps 5 and 6). The short transform swaps the two imaginary halves.
 #[inline(always)]
 fn window_overlap(
     yr: &[f32; 128],
-    yi: &[f32; 128],
+    (yi_lo, yi_hi): (&[f32], &[f32]),
     w: &[f32; 256],
     delay: &mut [f32; 256],
     out: &mut [f32; 256],
@@ -344,19 +337,19 @@ fn window_overlap(
     let (d_lo, d_hi) = delay.split_at_mut(128);
     let (w_lo, w_hi) = w.split_at(128);
     for n in 0..64 {
-        o_lo[2 * n] = -yi[64 + n] * w_lo[2 * n] + d_lo[2 * n];
+        o_lo[2 * n] = -yi_hi[n] * w_lo[2 * n] + d_lo[2 * n];
         o_lo[2 * n + 1] = yr[63 - n] * w_lo[2 * n + 1] + d_lo[2 * n + 1];
     }
     for n in 0..64 {
         o_hi[2 * n] = -yr[n] * w_hi[2 * n] + d_hi[2 * n];
-        o_hi[2 * n + 1] = yi[127 - n] * w_hi[2 * n + 1] + d_hi[2 * n + 1];
+        o_hi[2 * n + 1] = yi_hi[63 - n] * w_hi[2 * n + 1] + d_hi[2 * n + 1];
     }
     for n in 0..64 {
         d_lo[2 * n] = -yr[64 + n] * w_hi[127 - 2 * n];
-        d_lo[2 * n + 1] = yi[63 - n] * w_hi[126 - 2 * n];
+        d_lo[2 * n + 1] = yi_lo[63 - n] * w_hi[126 - 2 * n];
     }
     for n in 0..64 {
-        d_hi[2 * n] = yi[n] * w_lo[127 - 2 * n];
+        d_hi[2 * n] = yi_lo[n] * w_lo[127 - 2 * n];
         d_hi[2 * n + 1] = -yr[127 - n] * w_lo[126 - 2 * n];
     }
 }
@@ -365,153 +358,76 @@ fn window_overlap(
 mod tests {
     use super::*;
 
-    /// Direct evaluation of the inverse transform of 7.9.4 (pre-twiddle, O(N^2) IDFT,
-    /// post-twiddle) used to validate the fast path.
-    fn reference_long(x: &[f32; 256], delay: &mut [f64; 256]) -> Vec<f64> {
-        let n_ = 512usize;
-        let w = kbd_window();
-        let mut zr = [0f64; 128];
-        let mut zi = [0f64; 128];
-        for k in 0..128 {
-            let a = 2.0 * PI * (8 * k + 1) as f64 / (8.0 * n_ as f64);
-            let (c, s) = (-a.cos(), -a.sin());
-            let xr = x[255 - 2 * k] as f64;
-            let xi = x[2 * k] as f64;
-            zr[k] = xr * c - xi * s;
-            zi[k] = xi * c + xr * s;
-        }
-        let mut yr = [0f64; 128];
-        let mut yi = [0f64; 128];
-        for n in 0..128 {
-            let (mut sr, mut si) = (0.0, 0.0);
-            for k in 0..128 {
-                let a = 8.0 * PI * (k * n) as f64 / n_ as f64;
-                sr += zr[k] * a.cos() - zi[k] * a.sin();
-                si += zr[k] * a.sin() + zi[k] * a.cos();
-            }
-            let a = 2.0 * PI * (8 * n + 1) as f64 / (8.0 * n_ as f64);
-            let (c, s) = (-a.cos(), -a.sin());
-            yr[n] = sr * c - si * s;
-            yi[n] = si * c + sr * s;
-        }
-        let w = |i: usize| w[i] as f64;
-        let mut xo = [0f64; 512];
-        for n in 0..64 {
-            xo[2 * n] = -yi[64 + n] * w(2 * n);
-            xo[2 * n + 1] = yr[63 - n] * w(2 * n + 1);
-            xo[128 + 2 * n] = -yr[n] * w(128 + 2 * n);
-            xo[128 + 2 * n + 1] = yi[127 - n] * w(128 + 2 * n + 1);
-            xo[256 + 2 * n] = -yr[64 + n] * w(255 - 2 * n);
-            xo[256 + 2 * n + 1] = yi[63 - n] * w(254 - 2 * n);
-            xo[384 + 2 * n] = yi[n] * w(127 - 2 * n);
-            xo[384 + 2 * n + 1] = -yr[127 - n] * w(126 - 2 * n);
-        }
-        let mut pcm = vec![0f64; 256];
-        for n in 0..256 {
-            pcm[n] = 2.0 * (xo[n] + delay[n]);
-            delay[n] = xo[256 + n];
-        }
-        pcm
-    }
-
-    /// Inverse of the forward transform of A/52:2018 8.2.3.2 (synthesis kernel with the
-    /// alpha phase term), windowed: returns 2N/... samples for one transform of length n_.
-    fn direct_synthesis(x: &[f64], n_: usize, alpha: f64) -> Vec<f64> {
-        (0..n_)
+    /// Direct synthesis from the forward kernel of A/52 8.2.3.2 with its phase
+    /// term. The decoder's synthesis convention has scale -2 relative to the kernel.
+    fn direct_synthesis(x: &[f32], alpha: f64) -> Vec<f64> {
+        let len = 2 * x.len();
+        (0..len)
             .map(|n| {
-                (0..n_ / 2)
-                    .map(|k| {
-                        let a = 2.0 * PI / (4.0 * n_ as f64) * ((2 * n + 1) * (2 * k + 1)) as f64
-                            + PI / 4.0 * (2 * k + 1) as f64 * (1.0 + alpha);
-                        x[k] * a.cos()
-                    })
+                let phase =
+                    2.0 * PI * (2 * n + 1) as f64 / (4.0 * len as f64) + PI / 4.0 * (1.0 + alpha);
+                -2.0 * x
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &x)| f64::from(x) * (phase * (2 * k + 1) as f64).cos())
                     .sum::<f64>()
             })
             .collect()
     }
 
     #[test]
-    fn transforms_match_the_forward_transform_definition() {
-        let win = kbd_window();
-        let w = |i: usize| {
-            if i < 256 {
-                win[i] as f64
-            } else {
-                win[511 - i] as f64
-            }
-        };
-        let mut seed = 99u32;
-        let mut x = [0f32; 256];
-        for v in &mut x {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            *v = (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
-        }
-        let xd: Vec<f64> = x.iter().map(|&v| v as f64).collect();
-        let mut t = Imdct::new();
-        // Long: 512 windowed samples = first 256 outputs (zero delay) + new delay.
-        let mut delay = [0f32; 256];
-        let mut out = [0f32; 256];
-        t.long(&x, &mut delay, &mut out);
-        let got: Vec<f64> = out.iter().chain(delay.iter()).map(|&v| v as f64).collect();
-        let d = direct_synthesis(&xd, 512, 0.0);
-        let want: Vec<f64> = (0..512).map(|n| d[n] * w(n)).collect();
-        let scale = got.iter().zip(&want).map(|(a, b)| a * b).sum::<f64>()
-            / want.iter().map(|b| b * b).sum::<f64>();
-        let err = got
-            .iter()
-            .zip(&want)
-            .map(|(a, b)| (a - scale * b).abs())
-            .fold(0.0, f64::max);
-        assert!(err < 1e-4, "long err {err} scale {scale}");
-        // Short: first transform (even coefficients, alpha = -1) -> samples 0..256,
-        // second (odd coefficients, alpha = +1) -> samples 256..512.
-        let mut delay = [0f32; 256];
-        let mut out = [0f32; 256];
-        t.short(&x, &mut delay, &mut out);
-        let got: Vec<f64> = out.iter().chain(delay.iter()).map(|&v| v as f64).collect();
-        let x1: Vec<f64> = (0..128).map(|k| xd[2 * k]).collect();
-        let x2: Vec<f64> = (0..128).map(|k| xd[2 * k + 1]).collect();
-        let d1 = direct_synthesis(&x1, 256, -1.0);
-        let d2 = direct_synthesis(&x2, 256, 1.0);
-        let want: Vec<f64> = (0..512)
-            .map(|n| if n < 256 { d1[n] } else { d2[n - 256] } * w(n))
-            .collect();
-        let s2 = got.iter().zip(&want).map(|(a, b)| a * b).sum::<f64>()
-            / want.iter().map(|b| b * b).sum::<f64>();
-        let err = got
-            .iter()
-            .zip(&want)
-            .map(|(a, b)| (a - s2 * b).abs())
-            .fold(0.0, f64::max);
-        assert!(
-            err < 1e-4,
-            "short err {err} scale {s2} vs long scale {scale}"
-        );
-        eprintln!("long scale {scale} short scale {s2}");
-    }
-
-    #[test]
-    fn fast_long_transform_matches_direct_evaluation() {
-        let mut t = Imdct::new();
-        let mut seed = 12345u32;
-        let mut delay = [0f32; 256];
-        let mut rdelay = [0f64; 256];
-        for _block in 0..3 {
-            let mut x = [0f32; 256];
-            for v in &mut x {
-                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                *v = (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
-            }
-            let mut out = [0f32; 256];
-            t.long(&x, &mut delay, &mut out);
-            let r = reference_long(&x, &mut rdelay);
-            for n in 0..256 {
-                assert!(
-                    (out[n] as f64 - r[n]).abs() < 2e-5,
-                    "n={n} {} {}",
-                    out[n],
-                    r[n]
-                );
+    fn transforms_match_direct_synthesis_across_blocks() {
+        let window = kbd_window();
+        let transform = &mut Imdct::new();
+        for (short, tolerance, mut seed, blocks) in [
+            (false, 2e-5, 12_345u32, 3),
+            (false, 1e-4, 99, 1),
+            (true, 1e-4, 99, 1),
+            (true, 1e-4, 12_345, 3),
+        ] {
+            let mut previous = [0.0; 256];
+            let mut delay = [0.0; 256];
+            let mut out = [0.0; 256];
+            for block in 0..blocks {
+                let coefficients: [f32; 256] = core::array::from_fn(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+                });
+                let mut want = if short {
+                    transform.short(&coefficients, &mut delay, &mut out);
+                    let even = coefficients.iter().step_by(2).copied().collect::<Vec<_>>();
+                    let odd = coefficients
+                        .iter()
+                        .skip(1)
+                        .step_by(2)
+                        .copied()
+                        .collect::<Vec<_>>();
+                    let mut samples = direct_synthesis(&even, -1.0);
+                    samples.extend(direct_synthesis(&odd, 1.0));
+                    samples
+                } else {
+                    transform.long(&coefficients, &mut delay, &mut out);
+                    direct_synthesis(&coefficients, 0.0)
+                };
+                for (sample, &gain) in want[..256].iter_mut().zip(&window) {
+                    *sample *= f64::from(gain);
+                }
+                for (sample, &gain) in want[256..].iter_mut().zip(window.iter().rev()) {
+                    *sample *= f64::from(gain);
+                }
+                for n in 0..256 {
+                    let pcm = f64::from(out[n]);
+                    let expected = want[n] + previous[n];
+                    assert!(
+                        (pcm - expected).abs() < tolerance,
+                        "short={short} {block}:{n} {pcm} vs {expected}"
+                    );
+                    assert!(
+                        (f64::from(delay[n]) - want[256 + n]).abs() < tolerance,
+                        "short={short} {block}:{n} delay"
+                    );
+                }
+                previous.copy_from_slice(&want[256..]);
             }
         }
     }
@@ -532,42 +448,5 @@ mod tests {
         let mut delay2 = [0f32; 256];
         t.short(&x, &mut delay2, &mut out);
         assert!(out.iter().any(|v| v.abs() > 1e-3));
-    }
-}
-
-#[cfg(test)]
-mod perf {
-    use super::*;
-    #[test]
-    #[ignore = "timing probe; run on demand with --release"]
-    fn imdct_speed() {
-        let mut t = Imdct::new();
-        let mut x = [0f32; 256];
-        for (i, v) in x.iter_mut().enumerate() {
-            *v = (i as f32 * 0.37).sin();
-        }
-        let mut d = [0f32; 256];
-        let mut o = [0f32; 256];
-        let n = 500_000;
-        let (mut long, mut short) = (f64::MAX, f64::MAX);
-        for _ in 0..7 {
-            let st = std::time::Instant::now();
-            for _ in 0..n {
-                t.long(&x, &mut d, &mut o);
-                x[3] += o[5] * 1e-9;
-            }
-            long = long.min(st.elapsed().as_secs_f64());
-            let st = std::time::Instant::now();
-            for _ in 0..n {
-                t.short(&x, &mut d, &mut o);
-                x[3] += o[5] * 1e-9;
-            }
-            short = short.min(st.elapsed().as_secs_f64());
-        }
-        eprintln!(
-            "long: {:.1} ns/call, short: {:.1} ns/call",
-            long / n as f64 * 1e9,
-            short / n as f64 * 1e9
-        );
     }
 }

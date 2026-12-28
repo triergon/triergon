@@ -1,50 +1,66 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 #![warn(
+    missing_docs,
     missing_debug_implementations,
     unreachable_pub,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::unwrap_used
+    clippy::unwrap_used,
+    clippy::expect_used
 )]
-// Pending: `missing_docs`, `clippy::expect_used`.
+
+pub mod compat;
+mod read;
+pub mod type2;
+
+/// What only a comparison of this crate with a reference build needs: which
+/// charstring operators the glyphs of a corpus execute.
+#[cfg(feature = "reference-trace")]
+pub mod reference_trace {
+    pub use crate::cff::OperatorSet;
+}
 
 mod autofit;
 mod bytecode;
 mod cff;
 mod cmap;
 mod fixed;
+mod fixed_list;
 mod glyf;
+mod hinting;
 mod kern;
-mod long;
-mod matching;
+mod load;
 mod metrics;
 mod name;
 mod outline;
 mod postscript;
-mod read;
 mod sfnt;
 mod sized;
 mod store;
 mod synthesis;
 mod work;
 
-pub use cff::{CharstringBounds, CharstringOperator, OperatorSet};
+pub use cff::{CharstringBounds, Index as CffIndex};
 pub use cmap::{
-    CharEncoding, Charmap, CharmapKind, CmapFormat, Mappings, TextLookup, Variant,
-    VariationSequences,
+    CharEncoding, Charmap, CharmapKind, CmapFormat, Mappings, Variant, VariationSequences,
 };
-pub use matching::{FaceInfo, Request, select};
-pub use metrics::{FsSelection, MacStyle, Os2};
+pub use load::{ControlBox, GlyphMetrics};
+pub use metrics::{Bounds, FsSelection, HorizontalHeader, MacStyle, Os2};
 pub use name::{Language, NameChars, NameId, NameRecord, Platform};
 pub use outline::{Outline, OutlinePoint, Point, PointKind, Segment};
-pub use sized::{Band, Load, SizeMetrics, SizedFont};
+pub use sized::{Load, SizeMetrics, SizedFont};
 pub use store::{Built, Store, StoreKey};
-pub use synthesis::{Orientation, Synthesis};
+pub use synthesis::Orientation;
+
+/// The CFF Standard Encoding (Adobe Technical Note 5176, Appendix B): the
+/// string ID of the glyph each code names, 0 for a code it leaves out. A
+/// CFF `seac` names its base and accent characters by these codes.
+pub static CFF_STANDARD_ENCODING: &[u16; 256] = &postscript::STANDARD_ENCODING;
 
 use cff::{Cff, Version};
-use fixed::{Scale, div_fix, mul_fix};
 use glyf::Glyf;
+use hinting::TrueTypeHinting;
 use kern::Kern;
 use metrics::{Head, Hhea, LongMetrics};
 use name::Names;
@@ -90,146 +106,107 @@ pub enum OutlineFormat {
     Cff2,
 }
 
-/// FreeType's style flags, from `OS/2.fsSelection` (italic or oblique, bold) or,
-/// without `OS/2`, from `head.macStyle`.
+/// A face's style flags, from `OS/2.fsSelection` or, without `OS/2`, from
+/// `head.macStyle`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
+    /// `fsSelection` bit 5, or `macStyle` bit 0.
     pub bold: bool,
+    /// `fsSelection` bit 0 (italic) or 9 (oblique), or `macStyle` bit 1.
     pub italic: bool,
 }
 
-/// Face-wide vertical metrics in font units, chosen as FreeType chooses them:
-/// typographic metrics when `OS/2` sets USE_TYPO_METRICS, else `hhea`, else when
-/// both `hhea` values are zero the typographic and then the Windows metrics.
-/// Values are 16-bit, as FreeType stores them, and the height is positive.
+/// Face-wide vertical metrics in font units: typographic metrics when `OS/2`
+/// sets USE_TYPO_METRICS, else `hhea`, else when both `hhea` values are zero
+/// the typographic and then the Windows metrics. Values are kept to 16 bits,
+/// and a negative height is negated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerticalMetrics {
+    /// From the baseline up to the top of a line.
     pub ascender: i32,
+    /// From the baseline to the bottom of a line, negative below it.
     pub descender: i32,
     /// Baseline to baseline.
     pub height: i32,
 }
 
-/// What loading a glyph reports besides its outline, at the scale it loads
-/// at, as FreeType's glyph slot reports it. A TrueType composite takes the
-/// metrics of its last `USE_MY_METRICS` component; a CFF FontMatrix scales and
-/// offsets the advances.
-///
-/// Loaded unhinted ([`Font::outline_into`] in font units, [`SizedFont::outline_into`]
-/// or [`SizedFont::load`] with [`Load::Unhinted`] at a size), the advances
-/// are scaled and the box is the outline's exact control box. With
-/// [`Load::Default`], FreeType's default load, the advances are rounded to
-/// whole pixels and the box is fitted outwards to the pixel grid
-/// (`ft_glyphslot_grid_fit_metrics`, or the auto-hinter's own fitting in
-/// `af_loader_load_glyph`), unless the size has zero pixels per em, which
-/// loads as unhinted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GlyphMetrics {
-    /// The advance: `advance.x` unhinted, `metrics.horiAdvance` of the
-    /// default load.
-    pub advance: i32,
-    /// The vertical advance (`metrics.vertAdvance`): the `vmtx` advance
-    /// height where the face has vertical metrics
-    /// ([`Font::has_vertical_metrics`]), else the one FreeType makes up from
-    /// the typographic ascender and descender. A TrueType glyph measures it
-    /// between its scaled phantom points, from its header's `yMax` plus the
-    /// top side bearing down by the advance height, and reads the distance
-    /// back in font units as a 16-bit value before scaling it again.
-    pub vertical_advance: i32,
-    /// `linearVertAdvance`: the vertical advance in font units, scaled to
-    /// 16.16 pixels by the size's y scale for a glyph loaded at a size, by
-    /// either load.
-    pub linear_vertical_advance: i64,
-    /// `horiBearingX`: from the origin to the left of the outline's control
-    /// box (every point, off-curve ones too; zero for an outline without
-    /// points).
-    pub bearing_x: i32,
-    /// `horiBearingY`: from the origin up to the top of the control box.
-    pub bearing_y: i32,
-    /// `width`: the control box's width.
-    pub width: i32,
-    /// `height`: the control box's height, positive.
-    pub height: i32,
+/// The name IDs a family name is read from, the WWS family first.
+const FAMILY_NAMES: [NameId; 3] = [NameId::WwsFamily, NameId::TypographicFamily, NameId::Family];
+
+/// The preferred record of the first of `ids` that has one, skipping the
+/// first (the WWS name) when `fsSelection` sets the WWS bit.
+fn first_name<'d>(
+    names: Names,
+    data: &'d [u8],
+    os2: Option<Os2>,
+    ids: &[NameId; 3],
+) -> Option<NameRecord<'d>> {
+    let wws_only = os2.is_some_and(|o| o.selection.wws());
+    let ids = if wws_only { &ids[1..] } else { &ids[..] };
+    ids.iter().find_map(|&id| names.preferred(data, id))
 }
 
-impl GlyphMetrics {
-    /// The metrics of `advances` and of the control box of `outline`.
-    fn of(advances: Advances, outline: &Outline) -> Result<Self> {
-        let [x_min, y_min, x_max, y_max] = control_box(outline);
-        Ok(Self {
-            advance: glyf::narrow(advances.horizontal)?,
-            vertical_advance: glyf::narrow(advances.vertical)?,
-            linear_vertical_advance: advances.vertical_units,
-            bearing_x: x_min,
-            bearing_y: y_max,
-            width: x_max.wrapping_sub(x_min),
-            height: y_max.wrapping_sub(y_min),
-        })
-    }
-}
-
-/// `FT_Outline_Get_CBox`: the box of every point of `outline`, as `[x_min,
-/// y_min, x_max, y_max]`; zero for an outline without points.
-fn control_box(outline: &Outline) -> [i32; 4] {
-    let mut points = outline.points().iter().map(|p| p.point);
-    let Some(first) = points.next() else {
-        return [0; 4];
-    };
-    points.fold([first.x, first.y, first.x, first.y], |[a, b, c, d], p| {
-        [a.min(p.x), b.min(p.y), c.max(p.x), d.max(p.y)]
-    })
-}
-
-/// A glyph's advances as FreeType's loading computes them at a scale, before
-/// any grid fitting: horizontal and vertical, and the vertical one in font
-/// units.
-#[derive(Clone, Copy, Debug)]
-struct Advances {
-    horizontal: i64,
-    vertical: i64,
-    vertical_units: i64,
-}
-
-/// A box in font units as a table stores it: the `head` box of all glyphs, or
-/// one glyph's `glyf` header box.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Bounds {
-    pub x_min: i16,
-    pub y_min: i16,
-    pub x_max: i16,
-    pub y_max: i16,
-}
-
-/// A glyph's control box before scaling, as its outline format records or draws
-/// it: [`Font::control_box`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ControlBox {
-    /// The glyph has no points: a `glyf` entry without data or contours, or a
-    /// charstring that draws nothing.
-    Empty,
-    /// A TrueType glyph's `glyf` header box, as stored: minimum and maximum are
-    /// not reordered, and a composite's box is its own header's.
-    Glyf(Bounds),
-    /// The box of every point a charstring draws, control points included, in
-    /// unrounded 16.16 font units before the FontMatrix. A subpath's start counts
-    /// once it draws.
-    Charstring(CharstringBounds),
-}
-
-/// The `hhea` line metrics, in font units.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HorizontalHeader {
-    pub ascender: i16,
-    pub descender: i16,
-    pub line_gap: i16,
-    /// `advanceWidthMax`.
-    pub advance_max: u16,
-}
-
+/// A face's glyph outlines: `glyf`, with how the default load hints it, or
+/// CFF and CFF2 charstrings.
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one per face, read in place by every load"
+)]
 enum Outlines {
-    Glyf(Glyf),
+    Glyf(Glyf, TrueTypeHinting),
     Cff(Box<Cff>),
+}
+
+/// A required table of the directory.
+fn required(table: Option<sfnt::Table>) -> Result<sfnt::Table> {
+    table.ok_or(Error::Invalid("missing required table"))
+}
+
+impl Outlines {
+    /// The `glyf` outlines of a TrueType face and its glyph count, with the
+    /// hinting its default load uses, which `family` names a tricky font
+    /// for.
+    fn truetype(
+        bytes: &[u8],
+        tables: &Tables,
+        head: &Head,
+        maxp_glyphs: u16,
+        family: Option<NameRecord<'_>>,
+        budget: &Budget,
+    ) -> Result<(Self, u16)> {
+        let (glyf, count) = Glyf::new(
+            required(tables.glyf)?,
+            required(tables.loca)?,
+            head.long_offsets,
+            maxp_glyphs,
+            tables.loca_room,
+        )?;
+        let program = |t: Option<sfnt::Table>| t.map(|t| t.bytes(bytes));
+        let hinting =
+            TrueTypeHinting::new(program(tables.fpgm), program(tables.prep), family, budget);
+        Ok((Self::Glyf(glyf, hinting), count))
+    }
+
+    /// The `CFF ` or, without it, `CFF2` charstrings of a face, its glyph
+    /// count and the charset of a `CFF ` table.
+    fn cff<'a>(
+        bytes: &'a [u8],
+        tables: &Tables,
+        units_per_em: u16,
+        budget: &Budget,
+        work: &mut WorkBudget,
+    ) -> Result<(Self, u16, Option<cff::Charset<'a>>)> {
+        let (table, version) = match (tables.cff, tables.cff2) {
+            (Some(t), _) => (t, Version::Cff1),
+            (None, Some(t)) => (t, Version::Cff2),
+            (None, None) => return Err(Error::Invalid("missing CFF table")),
+        };
+        let axes = sfnt::fvar_axes(bytes, tables.fvar);
+        let (cff, charset) = Cff::parse(bytes, table, version, units_per_em, axes, budget, work)?;
+        let count = cff.glyph_count();
+        Ok((Self::Cff(Box::new(cff)), count, charset))
+    }
 }
 
 /// One parsed face of an OpenType or TrueType font file or collection.
@@ -248,31 +225,30 @@ pub struct Font {
     os2: Option<Os2>,
     glyph_count: u16,
     hmtx: LongMetrics,
-    /// `vmtx`, where FreeType reads vertical metrics: `vhea` and `vmtx` both
+    /// `vmtx`, where the face has vertical metrics: `vhea` and `vmtx` both
     /// load and `vhea` lists at least one record.
     vmtx: Option<LongMetrics>,
     names: Names,
-    /// The `cmap` subtables FreeType makes selectable charmaps of.
+    /// The `cmap` subtables that are selectable charmaps.
     subtables: BudgetVec<cmap::Subtable>,
-    /// The Unicode charmap FreeType builds from a CFF face's glyph names.
+    /// The Unicode charmap built from a CFF face's glyph names.
     name_map: Option<postscript::UnicodeMap>,
-    /// The format 14 subtable FreeType reads variation sequences from.
+    /// The subtable variation sequences are read from.
     variation_sequences: Option<cmap::Variations>,
     outlines: Outlines,
     kern: Kern,
     /// `post` underline position and thickness.
     underline: (i16, i16),
-    /// How FreeType's default loading treats the face's advances.
-    default_load: sized::Hinting,
-    /// The auto-hinter's state, for a face FreeType auto-hints.
-    autofit: Option<autofit::Autofit>,
-    /// The TrueType interpreter, for a face whose programs it runs.
-    bytecode: Option<bytecode::Bytecode>,
     limits: Limits,
 }
 
 impl Font {
     /// The number of faces in a font file: one, or a collection's count.
+    ///
+    /// # Errors
+    ///
+    /// A collection with no faces or a truncated offset array returns
+    /// `Invalid`. An unrecognised container returns `Unsupported`.
     pub fn face_count(data: &[u8]) -> Result<u32> {
         sfnt::face_count(data)
     }
@@ -283,17 +259,15 @@ impl Font {
     ///
     /// `Unsupported` for files that are not sfnt fonts or collections (WOFF, Type 1,
     /// bare CFF) and for CFF features outside this reader; `Invalid` for malformed
-    /// required tables; `Policy` when `limits.work` runs out; and the budget's
-    /// errors.
+    /// required tables; `Policy` when either the directory scan or subsequent
+    /// table parsing uses more than `limits.work` units; and the budget's errors.
     pub fn new(data: Bytes, index: u32, budget: &Budget, limits: Limits) -> Result<Self> {
         let mut work = WorkBudget::new(limits.work);
         let bytes = data.as_ref();
         let (flavor, tables) = sfnt::directory(bytes, index, &mut work)?;
-        let required =
-            |table: Option<sfnt::Table>| table.ok_or(Error::Invalid("missing required table"));
         let head = metrics::head(required(tables.head)?.bytes(bytes))?;
-        // FreeType fails a face without horizontal metrics, and reads
-        // vertical ones where both tables load.
+        // A face needs horizontal metrics, and has vertical ones where both
+        // tables load.
         let (hhea, hmtx) = metrics::header_and_records(
             bytes,
             [tables.hhea, tables.extended_hhea],
@@ -307,51 +281,25 @@ impl Font {
         )?;
         let maxp_glyphs = metrics::glyph_count(required(tables.maxp)?.bytes(bytes))?;
         let os2 = tables.os2.and_then(|t| metrics::os2(t.bytes(bytes)));
-        // FreeType treats a broken `name` table as a missing one.
+        // A broken `name` table counts as a missing one.
         let names = tables
             .name
             .and_then(|t| Names::new(bytes, t.offset, t.len).ok())
             .unwrap_or_default();
-        // Tables already on core's work budget share it.
+        // Directory scanning and parsing use separate work budgets.
         let mut work = WorkBudget::new(limits.work);
         let cmap = match tables.cmap {
             Some(t) => cmap::parse(bytes, t, budget, &mut work)?,
-            None => cmap::Subtables {
-                list: BudgetVec::new(budget),
-                unicode_variations: false,
-                variation_sequences: None,
-            },
+            None => cmap::Subtables::empty(budget),
         };
-        let (outlines, glyph_count) = match flavor {
+        let (outlines, glyph_count, charset) = match flavor {
             Flavor::TrueType => {
-                let (glyf, count) = Glyf::new(
-                    required(tables.glyf)?,
-                    required(tables.loca)?,
-                    head.long_offsets,
-                    maxp_glyphs,
-                    tables.loca_room,
-                )?;
-                (Outlines::Glyf(glyf), count)
+                let family = first_name(names, bytes, os2, &FAMILY_NAMES);
+                let (outlines, count) =
+                    Outlines::truetype(bytes, &tables, &head, maxp_glyphs, family, budget)?;
+                (outlines, count, None)
             }
-            Flavor::Cff => {
-                let (table, version) = match (tables.cff, tables.cff2) {
-                    (Some(t), _) => (t, Version::Cff1),
-                    (None, Some(t)) => (t, Version::Cff2),
-                    (None, None) => return Err(Error::Invalid("missing CFF table")),
-                };
-                let axes = sfnt::fvar_axes(bytes, tables.fvar);
-                let cff = Cff::parse(
-                    bytes,
-                    table,
-                    version,
-                    head.units_per_em,
-                    axes,
-                    budget,
-                    &mut work,
-                )?;
-                let count = u16::try_from(cff.glyph_count()).map_err(|_| Error::Overflow)?;
-                (Outlines::Cff(Box::new(cff)), count)
-            }
+            Flavor::Cff => Outlines::cff(bytes, &tables, head.units_per_em, budget, &mut work)?,
         };
         let hmtx = LongMetrics::new(hmtx, hhea.metrics, glyph_count);
         let vmtx = vertical
@@ -362,20 +310,15 @@ impl Font {
             None => Kern::new(budget),
         };
         let underline = metrics::underline(tables.post.map(|t| t.bytes(bytes)));
-        // FreeType builds a Unicode charmap from the glyph names of a CFF face
-        // without a Windows BMP or Unicode-platform charmap (`cff_face_init`).
-        let unicode = cmap.unicode_variations
-            || cmap.list.iter().any(|s| {
-                s.platform() == Platform::Unicode
-                    || (s.platform() == Platform::Windows && s.encoding_id() == 1)
-            });
-        let name_map = match &outlines {
-            Outlines::Cff(cff) if !unicode && cff.has_charset() => {
-                postscript::UnicodeMap::new(cff.glyph_names(bytes), budget)?
+        // A CFF face without a Windows BMP or Unicode-platform charmap gets a
+        // Unicode charmap built from its glyph names.
+        let name_map = match &charset {
+            Some(charset) if !cmap.has_unicode() => {
+                postscript::UnicodeMap::new(charset.names(), budget)?
             }
             _ => None,
         };
-        let mut font = Self {
+        Ok(Self {
             data,
             index,
             tables,
@@ -392,20 +335,8 @@ impl Font {
             outlines,
             kern,
             underline,
-            default_load: sized::Hinting::Unhinted,
-            autofit: None,
-            bytecode: None,
             limits,
-        };
-        font.default_load = font.hinting();
-        match font.default_load {
-            sized::Hinting::Auto => font.autofit = Some(autofit::Autofit::new(budget.clone())),
-            sized::Hinting::Unhinted if matches!(font.outlines, Outlines::Glyf(_)) => {
-                font.bytecode = Some(bytecode::Bytecode::new(budget.clone()));
-            }
-            _ => {}
-        }
-        Ok(font)
+        })
     }
 
     /// The font bytes.
@@ -418,10 +349,9 @@ impl Font {
         self.limits
     }
 
-    /// The bytes of table `tag`: the first nonempty record with that tag whose
-    /// range lies inside the file, as FreeType's `FT_Load_Sfnt_Table` finds it.
-    /// Tables this crate does not read, such as `GDEF`, `GSUB` and `GPOS`, are
-    /// found the same way.
+    /// The bytes of table `tag`: the first nonempty directory record with
+    /// that tag whose range lies inside the file. Tables this crate does not
+    /// read, such as `GDEF`, `GSUB` and `GPOS`, are found the same way.
     pub fn table(&self, tag: [u8; 4]) -> Option<&[u8]> {
         let data = self.data.as_ref();
         sfnt::find(data, self.tables.records, tag).map(|t| t.bytes(data))
@@ -432,6 +362,8 @@ impl Font {
         self.index
     }
 
+    /// The number of glyphs: `maxp.numGlyphs`, cut to the glyphs `loca`
+    /// covers, or the CFF CharStrings count.
     pub const fn glyph_count(&self) -> u16 {
         self.glyph_count
     }
@@ -441,27 +373,25 @@ impl Font {
         (0..self.glyph_count).map(GlyphId)
     }
 
+    /// `head.unitsPerEm`, 16 to 16384.
     pub const fn units_per_em(&self) -> u16 {
         self.head.units_per_em
     }
 
+    /// The `head` box of all glyphs.
     pub const fn bounds(&self) -> Bounds {
-        let [x_min, y_min, x_max, y_max] = self.head.bounds;
-        Bounds {
-            x_min,
-            y_min,
-            x_max,
-            y_max,
-        }
+        self.head.bounds
     }
 
+    /// `head.macStyle`.
     pub const fn mac_style(&self) -> MacStyle {
         self.head.mac_style
     }
 
+    /// The outline technology of the face's glyphs.
     pub fn outline_format(&self) -> OutlineFormat {
         match &self.outlines {
-            Outlines::Glyf(_) => OutlineFormat::TrueType,
+            Outlines::Glyf(..) => OutlineFormat::TrueType,
             Outlines::Cff(cff) if cff.version() == Version::Cff1 => OutlineFormat::Cff,
             Outlines::Cff(_) => OutlineFormat::Cff2,
         }
@@ -472,6 +402,7 @@ impl Font {
         self.os2
     }
 
+    /// The `hhea` line metrics.
     pub const fn horizontal_header(&self) -> HorizontalHeader {
         HorizontalHeader {
             ascender: self.hhea.ascender,
@@ -481,6 +412,8 @@ impl Font {
         }
     }
 
+    /// The face's line metrics (see [`VerticalMetrics`] for the choice of
+    /// table).
     pub fn vertical_metrics(&self) -> VerticalMetrics {
         let HorizontalHeader {
             ascender: a,
@@ -491,7 +424,7 @@ impl Font {
         let short = |v: i32| i32::from(v as i16);
         let metrics = |ascender: i32, descender: i32, gap: i32| {
             let (ascender, descender) = (short(ascender), short(descender));
-            // FT_Open_Face makes a negative height positive.
+            // A negative height is made positive.
             let height = short(ascender - descender + gap);
             VerticalMetrics {
                 ascender,
@@ -512,7 +445,7 @@ impl Font {
                 if os2.typo_ascender != 0 || os2.typo_descender != 0 {
                     typo(&os2)
                 } else {
-                    // FreeType reads the unsigned Windows values as 16-bit signed.
+                    // The unsigned Windows values read as 16-bit signed.
                     metrics(
                         i32::from(os2.win_ascent.cast_signed()),
                         -i32::from(os2.win_descent.cast_signed()),
@@ -524,6 +457,7 @@ impl Font {
         }
     }
 
+    /// The face's style flags.
     pub fn style(&self) -> Style {
         match self.os2 {
             Some(os2) => Style {
@@ -543,39 +477,33 @@ impl Font {
         self.names.records(self.data.as_ref())
     }
 
-    /// The record FreeType reports for `name_id` (see [`Self::family_name`]).
-    pub fn preferred_name(&self, name_id: NameId) -> Option<NameRecord<'_>> {
-        self.names.preferred(self.data.as_ref(), name_id)
-    }
-
-    /// The family name FreeType reports: the WWS family (ID 21), then the
+    /// The family name: the WWS family (ID 21), then the
     /// typographic family (16), then the family (1); a face that sets the
-    /// `fsSelection` WWS bit skips ID 21. Each ID's record is chosen as
-    /// [`Self::preferred_name`] does.
+    /// `fsSelection` WWS bit skips ID 21. Of an ID's records it takes the last
+    /// English Windows one (Unicode or Symbol encoding), else the first
+    /// Windows one, unless a Macintosh record exists and the Windows one is
+    /// not English; then the last English (or Roman) Macintosh one; then the
+    /// last Unicode-platform one.
     pub fn family_name(&self) -> Option<NameRecord<'_>> {
-        self.first_name(&[NameId::WwsFamily, NameId::TypographicFamily, NameId::Family])
+        first_name(self.names, self.data.as_ref(), self.os2, &FAMILY_NAMES)
     }
 
-    /// The style name FreeType reports, by the rule of [`Self::family_name`] over
-    /// IDs 22, 17 and 2.
+    /// The style name, by the rule of [`Self::family_name`] over IDs 22, 17
+    /// and 2.
     pub fn style_name(&self) -> Option<NameRecord<'_>> {
-        self.first_name(&[
+        let ids = [
             NameId::WwsSubfamily,
             NameId::TypographicSubfamily,
             NameId::Subfamily,
-        ])
+        ];
+        first_name(self.names, self.data.as_ref(), self.os2, &ids)
     }
 
-    fn first_name(&self, ids: &[NameId; 3]) -> Option<NameRecord<'_>> {
-        let wws_only = self.os2.is_some_and(|o| o.selection.wws());
-        let ids = if wws_only { &ids[1..] } else { &ids[..] };
-        ids.iter().find_map(|&id| self.preferred_name(id))
-    }
-
-    /// The PostScript name record (ID 6) FreeType reads for an sfnt face: among
-    /// Windows records (encoding 0 or 1) the last US English one, else the first;
-    /// failing that, among Macintosh Roman records the last English one, else the
-    /// first. FreeType then keeps only printable ASCII other than `[](){}<>/%`.
+    /// The PostScript name record (ID 6): among Windows records (encoding 0
+    /// or 1) the last US English one, else the first; failing that, among
+    /// Macintosh Roman records the last English one, else the first. A
+    /// PostScript name proper keeps only the record's printable ASCII other
+    /// than `[](){}<>/%`.
     pub fn postscript_name(&self) -> Option<NameRecord<'_>> {
         let pick = |platform: Platform, encodings: &[CharEncoding], language: Language| {
             let mut found: Option<NameRecord<'_>> = None;
@@ -604,17 +532,16 @@ impl Font {
         })
     }
 
-    /// The face's charmaps in FreeType's order: the `cmap` subtables FreeType
-    /// accepts (formats 0, 2, 4, 6, 8, 10, 12 and 13), in directory order;
-    /// then, for a CFF face without a Windows BMP or Unicode-platform charmap
-    /// (of any format, 14 and 15 included), the Unicode charmap FreeType
-    /// builds from its glyph names when one maps a code point
-    /// ([`CharmapKind::GlyphNames`]), a CID-keyed face's CIDs read as string
-    /// IDs as FreeType reads them; then, for a name-keyed CFF face whose
-    /// encoding maps a code, the charmap of its encoding
-    /// ([`CharmapKind::CffEncoding`]). FreeType also lists the
-    /// variation-sequence subtables of formats 14 and 15, which cannot be
-    /// selected and are left out.
+    /// The face's charmaps: the `cmap` subtables that pass validation
+    /// (formats 0, 2, 4, 6, 8, 10, 12 and 13), in directory order; then, for
+    /// a CFF face without a Windows BMP or Unicode-platform charmap (of any
+    /// format, 14 and 15 included), the Unicode charmap built from its glyph
+    /// names when one maps a code point ([`CharmapKind::GlyphNames`]), a
+    /// CID-keyed face's CIDs read as string IDs; then, for a name-keyed CFF
+    /// face whose encoding maps a code, the charmap of its encoding
+    /// ([`CharmapKind::CffEncoding`]). The variation-sequence subtables of
+    /// formats 14 and 15 map no codes on their own and are left out
+    /// ([`Self::variation_sequences`]).
     pub fn charmaps(&self) -> impl Iterator<Item = Charmap<'_>> + Clone + '_ {
         let (data, glyphs, work) = (
             self.data.as_ref(),
@@ -624,7 +551,7 @@ impl Font {
         let charmap = move |source| Charmap::new(data, glyphs, source, work);
         let encoding = match &self.outlines {
             Outlines::Cff(cff) => cff.encoding(),
-            Outlines::Glyf(_) => None,
+            Outlines::Glyf(..) => None,
         };
         self.subtables
             .as_slice()
@@ -639,9 +566,9 @@ impl Font {
         self.charmaps().nth(index)
     }
 
-    /// The Unicode variation sequences FreeType reads
-    /// (`FT_Face_GetCharVariantIndex`): its first variation-sequence charmap,
-    /// the first (0, 5) subtable of format 14 or 15 its validation keeps.
+    /// The Unicode variation sequences of the face: the first
+    /// variation-sequence subtable, of format 14 or 15, that an encoding
+    /// record lists for (0, 5) and that passes validation.
     pub fn variation_sequences(&self) -> Option<VariationSequences<'_>> {
         let variations = self.variation_sequences?;
         Some(VariationSequences::new(
@@ -650,63 +577,12 @@ impl Font {
         ))
     }
 
-    /// The charmap libass 0.17.5 uses for text, as it selects one when it opens
-    /// a face (`ass_charmap_magic`). In [`Self::charmaps`] order: the first
-    /// Windows full-Unicode charmap (3, 10); else the first Windows BMP
-    /// charmap (3, 1), which may be the one FreeType builds from glyph names;
-    /// else the first other Windows charmap, such as Symbol (3, 0). A face
-    /// without Windows charmaps keeps the charmap FreeType selects on opening
-    /// it: the last full-Unicode charmap ((0, 4), or (0, 6) in format 13),
-    /// else the last Unicode- or ISO-platform one. Without one of those, it is
-    /// the first charmap.
-    pub fn text_charmap(&self) -> Option<Charmap<'_>> {
-        self.text_charmap_index()
-            .and_then(|index| self.charmap(index))
-    }
-
-    /// The index of [`Self::text_charmap`] in [`Self::charmaps`].
-    pub fn text_charmap_index(&self) -> Option<usize> {
-        cmap::text_charmap(self.charmaps())
-    }
-
-    /// The charmap `FT_Select_Charmap` selects for `FT_ENCODING_UNICODE`
-    /// (`find_unicode_charmap`), whatever charmap libass reads text through.
-    fn unicode_charmap(&self) -> Option<Charmap<'_>> {
-        cmap::freetype_default(self.charmaps()).and_then(|index| self.charmap(index))
-    }
-
-    /// `charmap`, one of this face's, read as libass 0.17.5 reads text through
-    /// it (`ass_font_index_magic`).
-    ///
-    /// # Errors
-    ///
-    /// `Unsupported` where libass converts codes for the charmap and this
-    /// crate does not: through iconv for the Windows Shift-JIS, PRC, Big5,
-    /// Wansung and Johab charmaps (encodings 2 to 6), and by its legacy Arabic
-    /// tables for the Symbol charmap of a face declaring an Arabic character
-    /// set (`OS/2.fsSelection` high byte 178 or 179).
-    pub fn text_lookup<'f>(&'f self, charmap: Charmap<'f>) -> Result<TextLookup<'f>> {
-        if charmap.platform() != Platform::Windows {
-            return Ok(TextLookup::new(charmap, false));
-        }
-        match charmap.encoding_id() {
-            2..=6 => Err(Error::Unsupported("libass's multibyte charmap conversion")),
-            0 if self
-                .os2
-                .is_some_and(|os2| matches!(os2.selection.bits() >> 8, 178 | 179)) =>
-            {
-                Err(Error::Unsupported("libass's legacy Arabic charmaps"))
-            }
-            encoding => Ok(TextLookup::new(charmap, encoding == 0)),
-        }
-    }
-
-    /// The glyph for `c` through [`Self::text_charmap`], as libass looks it up
-    /// ([`Self::text_lookup`]); `None` also where libass would convert the
-    /// code and this crate does not.
-    pub fn glyph_index(&self, c: char) -> Option<GlyphId> {
-        let lookup = self.text_lookup(self.text_charmap()?).ok()?;
-        lookup.glyph(u32::from(c))
+    /// The charmap Unicode text is read through: the last full-Unicode
+    /// charmap ((3, 10), (0, 4), or (0, 6) in format 13), else the last
+    /// Unicode one (any Unicode- or ISO-platform subtable, Windows (3, 1),
+    /// or the charmap built from glyph names).
+    pub fn unicode_charmap(&self) -> Option<Charmap<'_>> {
+        cmap::preferred_unicode(self.charmaps().enumerate()).map(|(_, charmap)| charmap)
     }
 
     /// Every (left, right) pair the `kern` table lists, in table order, possibly
@@ -722,28 +598,18 @@ impl Font {
     }
 
     /// The `hmtx` left side bearing of `glyph` in font units; zero where the
-    /// table has no value for it, as FreeType reads a short table.
+    /// table is too short to hold it.
     pub fn side_bearing(&self, glyph: GlyphId) -> Result<i16> {
         let glyph = self.check(glyph)?;
         Ok(self.hmtx.bearing(self.data.as_ref(), glyph))
     }
 
-    /// Whether FreeType reads vertical metrics for the face: `vhea` and `vmtx`
-    /// both load and `vhea` lists at least one record. Without them, it makes
-    /// up a vertical advance from the face's ascender and descender
+    /// Whether the face has vertical metrics: `vhea` and `vmtx` both load and
+    /// `vhea` lists at least one record. Without them, a glyph's vertical
+    /// advance is made up from the face's ascender and descender
     /// ([`GlyphMetrics::vertical_advance`]).
     pub const fn has_vertical_metrics(&self) -> bool {
         self.vmtx.is_some()
-    }
-
-    /// The vertical advance FreeType makes up for a face without vertical
-    /// metrics: the typographic ascender minus descender of `OS/2`, else those
-    /// of `hhea`, in font units.
-    fn made_up_vertical_advance(&self) -> i64 {
-        match self.os2 {
-            Some(os2) => i64::from(os2.typo_ascender) - i64::from(os2.typo_descender),
-            None => i64::from(self.hhea.ascender) - i64::from(self.hhea.descender),
-        }
     }
 
     /// The `kern` table value for the pair, in font units.
@@ -755,227 +621,6 @@ impl Font {
         (glyph.0 < self.glyph_count)
             .then_some(glyph.0)
             .ok_or(Error::Invalid("glyph index outside the face"))
-    }
-
-    /// Loads `glyph` into `outline`, replacing its contents, and returns its
-    /// metrics. Points are in font units, unhinted, at the default instance of a
-    /// variable font.
-    ///
-    /// A TrueType outline is shifted horizontally so that its left side bearing is
-    /// the `hmtx` value, by `lsb - xMin` of the glyph whose metrics apply, as
-    /// FreeType places it. CFF outlines are unshifted and, as FreeType's CFF
-    /// engine builds them, in whole font units (rounded down), then through the
-    /// FontMatrix in fixed point. [`Font::at_size`] loads outlines scaled to
-    /// pixels.
-    ///
-    /// # Errors
-    ///
-    /// `Invalid` for a glyph outside the face or malformed glyph data, `Policy` for
-    /// [`Limits`] and the outline budget's errors. On error the outline holds
-    /// whatever was loaded before the failure.
-    pub fn outline_into(&self, glyph: GlyphId, outline: &mut Outline) -> Result<GlyphMetrics> {
-        let mut work = WorkBudget::new(self.limits.work);
-        self.load(glyph, Scale::UNITS, outline, &mut work)
-    }
-
-    /// Loads `glyph` as FreeType does without hinting, at the 16.16 `scale` (one
-    /// for font units), and returns its advance at that scale.
-    pub(crate) fn load(
-        &self,
-        glyph: GlyphId,
-        scale: Scale,
-        outline: &mut Outline,
-        work: &mut WorkBudget,
-    ) -> Result<GlyphMetrics> {
-        let index = self.check(glyph)?;
-        let data = self.data.as_ref();
-        let advances = match &self.outlines {
-            Outlines::Glyf(table) => {
-                outline.begin(self.limits.points);
-                let m = table.outline(
-                    &self.glyf_context(),
-                    glyph,
-                    scale,
-                    outline,
-                    work,
-                    &mut glyf::Unhinted,
-                )?;
-                let (origin, advances) = self.glyf_advances(m, scale);
-                if origin != 0 {
-                    glyf::translate(outline.points_mut(), (-origin, 0))?;
-                }
-                advances
-            }
-            Outlines::Cff(cff) => {
-                cff.load(data, glyph, scale, outline, &self.limits, work)?;
-                self.cff_advances(cff, glyph, index, scale)?
-            }
-        };
-        GlyphMetrics::of(advances, outline)
-    }
-
-    /// The advances of `glyph` in font units, as an unscaled load reports
-    /// them, read without its points.
-    fn unscaled_advances(&self, glyph: GlyphId, work: &mut WorkBudget) -> Result<Advances> {
-        let index = self.check(glyph)?;
-        match &self.outlines {
-            Outlines::Glyf(table) => {
-                let m = table.walk(&self.glyf_context(), index, work, &mut |_| Ok(()))?;
-                Ok(self.glyf_advances(m, Scale::UNITS).1)
-            }
-            Outlines::Cff(cff) => self.cff_advances(cff, glyph, index, Scale::UNITS),
-        }
-    }
-
-    /// The advances of a TrueType glyph whose metrics are `m`, between
-    /// FreeType's phantom points scaled by `scale`, and the scaled origin the
-    /// outline is moved by.
-    fn glyf_advances(&self, m: glyf::Metrics, scale: Scale) -> (i64, Advances) {
-        let data = self.data.as_ref();
-        // The horizontal phantom points: the origin and the advance.
-        let origin = i64::from(m.x_min) - i64::from(self.bearing(m.glyph));
-        let advance = i64::from(self.hmtx.advance(data, m.glyph));
-        let pp1 = mul_fix(origin, scale.x);
-        let pp2 = mul_fix(origin + advance, scale.x);
-        let vertical_units = match self.vmtx {
-            Some(vmtx) => {
-                // The vertical ones, scaled; their distance back in font
-                // units, as a 16-bit advance height.
-                let top = i64::from(m.y_max) + i64::from(vmtx.bearing(data, m.glyph));
-                let bottom = top - i64::from(vmtx.advance(data, m.glyph));
-                let (top, bottom) = (mul_fix(top, scale.y), mul_fix(bottom, scale.y));
-                if top <= bottom {
-                    0
-                } else {
-                    i64::from(div_fix(top - bottom, scale.y) as u16)
-                }
-            }
-            None => self.made_up_vertical_advance(),
-        };
-        let advances = Advances {
-            horizontal: pp2 - pp1,
-            vertical: mul_fix(vertical_units, scale.y),
-            vertical_units,
-        };
-        (pp1, advances)
-    }
-
-    /// The four phantom points of a TrueType glyph whose metrics are `m`,
-    /// in font units: its origin and advance on the baseline, then its top
-    /// origin and the end of its vertical advance.
-    fn phantom_points(&self, m: glyf::Metrics) -> [Point; 4] {
-        let data = self.data.as_ref();
-        let origin = i32::from(m.x_min) - self.bearing(m.glyph);
-        let advance = i32::from(self.hmtx.advance(data, m.glyph));
-        let (top, height) = if let Some(vmtx) = self.vmtx {
-            (
-                i32::from(m.y_max) + i32::from(vmtx.bearing(data, m.glyph)),
-                i32::from(vmtx.advance(data, m.glyph)),
-            )
-        } else {
-            let ascender = self.os2.map_or(self.hhea.ascender, |o| o.typo_ascender);
-            (i32::from(ascender), self.made_up_vertical_advance() as i32)
-        };
-        [
-            Point::new(origin, 0),
-            Point::new(origin + advance, 0),
-            Point::new(origin, top),
-            Point::new(origin, top - height),
-        ]
-    }
-
-    /// The advances of a CFF glyph at `scale`, through the FontMatrix.
-    fn cff_advances(
-        &self,
-        cff: &Cff,
-        glyph: GlyphId,
-        index: u16,
-        scale: Scale,
-    ) -> Result<Advances> {
-        let data = self.data.as_ref();
-        let vertical_units = match self.vmtx {
-            Some(vmtx) => i64::from(vmtx.advance(data, index)),
-            None => self.made_up_vertical_advance(),
-        };
-        Ok(Advances {
-            horizontal: cff.advance(data, glyph, self.hmtx.advance(data, index), scale)?,
-            vertical: cff.vertical_advance(data, glyph, vertical_units, scale)?,
-            vertical_units,
-        })
-    }
-
-    /// The charstring operators `glyph`'s program executes, with its subroutines
-    /// and `seac` components; empty for TrueType outlines. Corpus tools use it to
-    /// show which operators a comparison exercises.
-    pub fn charstring_operators(
-        &self,
-        glyph: GlyphId,
-        scratch: &mut Outline,
-    ) -> Result<OperatorSet> {
-        self.check(glyph)?;
-        match &self.outlines {
-            Outlines::Glyf(_) => Ok(OperatorSet::default()),
-            Outlines::Cff(cff) => {
-                let mut work = WorkBudget::new(self.limits.work);
-                cff.operators(self.data.as_ref(), glyph, scratch, &self.limits, &mut work)
-            }
-        }
-    }
-
-    /// The control box of `glyph`, read without building its outline: the
-    /// `glyf` header box of a TrueType glyph, the box of every point a CFF or CFF2
-    /// charstring draws. HarfBuzz takes TrueType glyph extents from it.
-    ///
-    /// # Errors
-    ///
-    /// `Invalid` for a glyph outside the face and malformed glyph data (a `glyf`
-    /// header cut short, a charstring that fails); `Policy` when a charstring
-    /// exceeds `work` or the [`Limits`] depth. No point limit applies.
-    pub fn control_box(&self, glyph: GlyphId, work: &mut WorkBudget) -> Result<ControlBox> {
-        self.check(glyph)?;
-        let data = self.data.as_ref();
-        match &self.outlines {
-            Outlines::Glyf(table) => Ok(table
-                .header(data, glyph.0)?
-                .map_or(ControlBox::Empty, |header| ControlBox::Glyf(header.bounds))),
-            Outlines::Cff(cff) => {
-                let bounds = cff.bounds(data, glyph, &self.limits, work)?;
-                Ok(bounds.map_or(ControlBox::Empty, ControlBox::Charstring))
-            }
-        }
-    }
-
-    /// Loads `glyph` into a new outline charged to `budget`.
-    pub fn outline(&self, glyph: GlyphId, budget: &Budget) -> Result<(Outline, GlyphMetrics)> {
-        let mut outline = Outline::new(budget);
-        let metrics = self.outline_into(glyph, &mut outline)?;
-        Ok((outline, metrics))
-    }
-
-    fn glyf_context(&self) -> glyf::Context<'_> {
-        glyf::Context {
-            data: self.data.as_ref(),
-            glyph_count: self.glyph_count,
-            limits: &self.limits,
-        }
-    }
-
-    /// The weight libass assigns the face: `OS/2.usWeightClass`, with classes 1
-    /// to 9 read as 100 to 900 (4 as 350), and 400 or 700 by the bold style when
-    /// it is zero or `OS/2` is absent.
-    pub fn weight(&self) -> u32 {
-        match self.os2.map_or(0, |o| o.weight_class) {
-            0 if self.style().bold => 700,
-            0 => 400,
-            4 => 350,
-            class @ 1..=9 => u32::from(class) * 100,
-            class => u32::from(class),
-        }
-    }
-
-    /// The `hmtx` left side bearing of a glyph known to be in the face.
-    fn bearing(&self, glyph: u16) -> i32 {
-        i32::from(self.hmtx.bearing(self.data.as_ref(), glyph))
     }
 
     /// Whether the face is CID-keyed CFF.

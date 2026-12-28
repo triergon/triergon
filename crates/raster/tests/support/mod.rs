@@ -3,9 +3,12 @@
 
 use triergon_core::{Budget, WorkBudget};
 use triergon_font::{OutlinePoint, Point, PointKind};
+use triergon_raster::compat::libass::{
+    Border, Clip, ClipFrame, Composite, Effects, FrameScale, GlyphRequest, Placement, Run, Shadow,
+};
 use triergon_raster::{
-    Bitmap, Border, Clip, ClipFrame, Effects, FrameScale, GlyphRequest, Limits, Matrix, Outline,
-    Pen, Placement, Projection, Quantized, Raster, Rect, Run, Shadow, Shape, Vector,
+    Bitmap, Limits, Matrix, OUTLINE_MAX, Outline, Pen, Projection, Quantized, Raster, Rect, Shape,
+    Vector,
 };
 
 /// xorshift64.
@@ -157,8 +160,7 @@ pub fn exercise(source: &Source, rng: &mut Rng, limits: Limits, work: u64) {
     let m = matrix(rng);
     let _ = outline.transform_into(&m, Projection::Affine, &mut moved);
     let _ = outline.transform_into(&m, Projection::Perspective, &mut moved);
-    let mut rotated = Outline::new(&budget);
-    if rotated.copy_from(&outline).is_ok() {
+    if let Ok(mut rotated) = outline.try_clone() {
         let _ = rotated.rotate_90(Vector::new(
             rng.signed(1 << 29) as i32,
             rng.signed(1 << 29) as i32,
@@ -211,17 +213,14 @@ pub fn exercise(source: &Source, rng: &mut Rng, limits: Limits, work: u64) {
         be: rng.below(12) as u32,
         blur: rng.scale() * 3.0,
     };
-    let request = GlyphRequest {
-        shape: &shape,
-        placement,
-        frame,
-        effects: &effects,
-        karaoke: rng.below(2) == 0,
-    };
+    let request = GlyphRequest::new(&shape, &placement, &frame, &effects);
+    if rng.below(2) == 0 {
+        let _ = shape.outlines()[0].min_transformed_x(request.matrix(), OUTLINE_MAX);
+    }
     let mut run = Run::default();
     let mut rendered = Vec::new();
     for _ in 0..2 {
-        match raster.render(&request, &mut run, &mut work) {
+        match run.render(&mut raster, &request, &mut work) {
             Ok(Some(bitmaps)) => rendered.push(bitmaps),
             Ok(None) => {}
             Err(_) => return,
@@ -235,7 +234,7 @@ pub fn exercise(source: &Source, rng: &mut Rng, limits: Limits, work: u64) {
     }
 
     let _ = effects.key(&frame);
-    let composite = raster.compose(&effects, &frame, &rendered, &mut work);
+    let composite = Composite::new(&mut raster, &effects, &frame, &rendered, &mut work);
 
     if let Ok(mut plain) = Bitmap::new(
         &budget,

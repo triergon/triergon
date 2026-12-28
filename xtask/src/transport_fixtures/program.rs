@@ -1,6 +1,9 @@
 //! Complete M2TS program controls derived from the authored TS188 fixture.
 use super::{R, program_m2ts};
-use crate::{checks::read_json, corpus::write_json, json::Value, sha256};
+use crate::{
+    json::{Value, read as read_json, write as write_json},
+    sha256,
+};
 use std::{fs, path::Path, process::Command};
 
 const ID: &str = "m2ts-replay-avc-aac-00-program";
@@ -15,7 +18,7 @@ pub fn record(root: &Path, reference: &Path) -> R<()> {
         .get("comparison_references")
         .and_then(|v| v.get("ffmpeg-formats-native"))
         .ok_or("missing pinned formats reference provenance")?;
-    if pin.get("sha256").and_then(Value::as_str) != Some(&hash(&reference)?)
+    if crate::json::string_field(pin, "sha256") != Some(&hash(&reference)?)
         || pin
             .get("reference_build")
             .and_then(|v| v.get("revision"))
@@ -26,16 +29,10 @@ pub fn record(root: &Path, reference: &Path) -> R<()> {
     }
     let path = root.join("harness/features/ts-program/corpus.json");
     let mut manifest = read_json(&path)?;
-    let rows = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("missing cases")?;
+    let rows = manifest.list("cases")?;
     for row in rows {
-        let file = row
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("missing file")?;
-        if row.get("sha256").and_then(Value::as_str) != Some(&hash(&root.join(file))?) {
+        let file = row.text("file")?;
+        if crate::json::string_field(row, "sha256") != Some(&hash(&root.join(file))?) {
             return Err(format!("input pin mismatch: {file}"));
         }
         let argument = row
@@ -86,7 +83,7 @@ pub fn record(root: &Path, reference: &Path) -> R<()> {
     };
     if let Some(existing) = rows
         .iter()
-        .find(|r| r.get("id").and_then(Value::as_str) == Some(ID))
+        .find(|r| crate::json::string_field(r, "id") == Some(ID))
     {
         if existing != &row {
             return Err("combined program pin changed".into());

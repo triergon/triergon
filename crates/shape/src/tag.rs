@@ -1,4 +1,5 @@
 //! Scripts, languages, directions and OpenType tags.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use std::fmt;
 
@@ -28,8 +29,7 @@ impl Tag {
     }
 
     /// The tag as a big-endian number.
-    #[must_use]
-    pub const fn to_u32(self) -> u32 {
+    pub(crate) const fn to_u32(self) -> u32 {
         self.0
     }
 }
@@ -101,7 +101,7 @@ impl Script {
 
     /// The direction the script is written in horizontally, or `None` for scripts
     /// written in either (Old Hungarian, Old Italic, Runic, Tifinagh).
-    pub fn horizontal_direction(self) -> Option<Direction> {
+    pub(crate) fn horizontal_direction(self) -> Option<Direction> {
         const RIGHT_TO_LEFT: [&[u8; 4]; 36] = [
             b"Arab", b"Hebr", b"Syrc", b"Thaa", b"Cprt", b"Khar", b"Phnx", b"Nkoo", b"Lydi",
             b"Avst", b"Armi", b"Phli", b"Prti", b"Sarb", b"Orkh", b"Samr", b"Mand", b"Merc",
@@ -182,8 +182,7 @@ pub enum Direction {
 
 impl Direction {
     /// Whether glyphs come in the reverse of logical order: right to left.
-    #[must_use]
-    pub const fn is_backward(self) -> bool {
+    pub(crate) const fn is_backward(self) -> bool {
         matches!(self, Self::RightToLeft)
     }
 

@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::fetch::{Source, Transport};
-use crate::json::Value;
-use crate::prepare::{PinnedRelease, output, run, unpack_release, verify_xz_tree};
+use crate::json::{self, Value};
+use crate::prepare::{PinnedRelease, unpack_release, verify_release_tree};
+use crate::process::{output, run};
 use crate::sha256;
 
 pub const CACHE: &str = ".research/libass";
@@ -72,10 +73,7 @@ pub fn configure_argv(prefix: &Path) -> Vec<String> {
 /// configures libass now. `prepare` rebuilds a tree configured otherwise; this keeps
 /// a worker from linking one that was never rebuilt.
 pub fn check_prepared(build: &Value) -> Result<(), String> {
-    let recorded = build
-        .get("configure_argv")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let recorded = json::items(build, "configure_argv");
     let wanted = configure_argv(Path::new(""));
     let same = recorded.len() == wanted.len()
         && recorded
@@ -101,7 +99,7 @@ fn configured(
 ) -> Result<(PathBuf, Value), String> {
     let wanted = Value::strings(argv.iter().cloned());
     let record = cache.join("configure-argv.json");
-    let current = crate::checks::read_json(&record).ok();
+    let current = json::read(&record).ok();
     let source = cache.join(LIBASS.directory);
     if current.as_ref() != Some(&wanted) && source.exists() {
         fs::remove_dir_all(&source).map_err(|e| format!("{}: {e}", source.display()))?;
@@ -112,7 +110,7 @@ fn configured(
             .args(&argv[1..])
             .env("PKG_CONFIG_LIBDIR", pkgconfig)
             .current_dir(&source))?;
-        crate::corpus::write_json(&record, &wanted)?;
+        json::write(&record, &wanted)?;
     }
     Ok((source, wanted))
 }
@@ -121,7 +119,7 @@ fn configured(
 /// definitions, without warnings and include paths, which the worker build sets.
 fn library_cflags(source: &Path) -> Result<Vec<String>, String> {
     let makefile = source.join("Makefile");
-    let text = fs::read_to_string(&makefile).map_err(|e| format!("{}: {e}", makefile.display()))?;
+    let text = crate::files::read_text(&makefile)?;
     let mut flags = Vec::new();
     for variable in ["CFLAGS = ", "AM_CFLAGS = ", "DEFS = "] {
         let line = text
@@ -145,12 +143,12 @@ pub fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, S
     let cache = root.join(CACHE);
     let prefix = cache.join("install");
     let pkgconfig = prefix.join("lib/pkgconfig");
-    fs::create_dir_all(&pkgconfig).map_err(|e| format!("{}: {e}", pkgconfig.display()))?;
+    crate::files::make_directory(&pkgconfig)?;
     // Static linking resolves libass's requirements from this one directory.
     let mut dependencies = Vec::new();
     for (profile, command, files) in DEPENDENCIES {
         let build = root.join(profile).join("build.json");
-        let recorded = crate::checks::read_json(&build)
+        let recorded = json::read(&build)
             .map_err(|_| format!("{profile}: not built; run `{command}` first"))?;
         for file in files {
             let from = root.join(profile).join("install/lib/pkgconfig").join(file);
@@ -166,7 +164,7 @@ pub fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, S
             .args(target)
             .current_dir(&source))?;
     }
-    verify_xz_tree(&cache.join(LIBASS.file), &cache)?;
+    verify_release_tree(&cache.join(LIBASS.file), &cache)?;
 
     // The private headers and flags of the internal stages the worker calls.
     let cflags = library_cflags(&source)?;
@@ -189,7 +187,7 @@ pub fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, S
     .map_err(|e| e.to_string())?;
 
     let library = prefix.join("lib/libass.a");
-    let library = fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+    let library = crate::files::read(&library)?;
     let manifest = Value::object([
         ("schema", Value::int(1)),
         (
@@ -220,7 +218,7 @@ pub fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, S
         ),
     ]);
     let path = cache.join("build.json");
-    crate::corpus::write_json(&path, &manifest)?;
+    json::write(&path, &manifest)?;
     Ok(path)
 }
 

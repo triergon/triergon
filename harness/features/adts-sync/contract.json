@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "id": "adts-sync",
+  "gate": "required",
+  "operation": "adts-sync",
+  "candidate": "codec-views-worker",
+  "worker_operation": "adts-sync-",
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-codec-views-native",
+  "contract": [
+    "Repeatedly call adts::find_frame from the end of the previous hit. Compare with the AAC av_parser_parse2 output including the drained packet. A reference packet without an ADTS syncword and complete fixed and variable header contributes no frame.",
+    "Fold kind 1 with source offset, declared frame length, profile, sample-rate index, channel configuration, actual byte count, and exact received packet bytes. The parser publishes the source offset in frame_offset. A cut-short final frame retains its original length field and received extent."
+  ],
+  "required_profiles": [
+    "authored",
+    "fate",
+    "reader-aac",
+    "search"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ],
+  "open_deviations": [
+    {
+      "reading": "The declared frame must contain its whole header",
+      "clause": "ISO/IEC 13818-7 sections 6.2.1–6.2.2 and ISO/IEC 14496-3 section 1.A.2.2 define aac_frame_length including fixed and variable headers and CRC.",
+      "candidate": "skips length 6, protected length 8 and the length 3 prefix before the valid frames",
+      "reference": "publishes all three short declarations as packets with a recognizable sync prefix",
+      "cases": [
+        "short-extent-unprotected",
+        "short-extent-protected",
+        "bad-length-then-frames"
+      ]
+    },
+    {
+      "reading": "Reserved rate indices do not identify a plausible ADTS frame",
+      "clause": "ISO/IEC 14496-3 section 1.A.2.2 sampling_frequency_index reserves indices 13 through 15.",
+      "candidate": "does not yield a frame for any of those indices",
+      "reference": "publishes a nine-byte packet for each reserved index",
+      "cases": [
+        "frequency-13",
+        "frequency-14",
+        "frequency-15"
+      ]
+    },
+    {
+      "reading": "ADTS layer is zero",
+      "clause": "ISO/IEC 13818-7 section 6.2.1 and ISO/IEC 14496-3 section 1.A.2.2 define the zero layer bits.",
+      "candidate": "reports no frame at the layer-1 header",
+      "reference": "publishes the nine-byte packet carrying the reserved layer",
+      "cases": [
+        "layer-1"
+      ]
+    }
+  ]
+}

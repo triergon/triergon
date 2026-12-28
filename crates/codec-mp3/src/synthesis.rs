@@ -61,11 +61,17 @@ const WINDOW: [f32; 512] = {
 };
 
 /// `1 / (2 cos(π (2k + 1) / 2N))`: the odd-half factors of Lee's DCT for each size.
-struct LeeFactors {
+pub(crate) struct LeeFactors {
     n32: [f32; 16],
     n16: [f32; 8],
     n8: [f32; 4],
     n4: [f32; 2],
+}
+
+impl LeeFactors {
+    pub(crate) fn shared() -> &'static Self {
+        &LEE
+    }
 }
 
 static LEE: LazyLock<LeeFactors> = LazyLock::new(|| {
@@ -102,7 +108,7 @@ fn dct32(x: &[f32; 32], lee: &LeeFactors) -> [f32; 32] {
     v
 }
 
-/// Split every block of `N = 2H` values into its sums (first half) and scaled
+/// Splits every block of `N = 2H` values into its sums (first half) and scaled
 /// differences (second half).
 #[inline(always)]
 fn split<const N: usize, const H: usize>(v: &mut [f32; 32], factors: &[f32; H]) {
@@ -200,8 +206,8 @@ impl Synthesis {
     }
 
     /// Filter one time slot: 32 subband samples in, 32 output samples out.
-    pub(crate) fn run(&mut self, subbands: &[f32; 32], pcm: &mut [f32; 32]) {
-        let c = dct32(subbands, &LEE);
+    pub(crate) fn run(&mut self, subbands: &[f32; 32], pcm: &mut [f32; 32], lee: &LeeFactors) {
+        let c = dct32(subbands, lee);
         let folded = Folded {
             even: core::array::from_fn(|j| if j < 16 { c[16 + j] } else { 0.0 }),
             odd: core::array::from_fn(|j| c[16 - j]),
@@ -211,38 +217,34 @@ impl Synthesis {
         self.history[self.newest + 16] = folded;
         // An even age reads the first half of its vector, an odd age the second. Each
         // sum runs over the ages in order.
-        let (ages, []) = self.history[self.newest..][..16].as_chunks::<2>() else {
-            unreachable!("16 ages are 8 pairs");
-        };
-        let (low, high) = pcm.split_at_mut(16);
-        for (group, taps) in TAPS.iter().enumerate() {
-            let base = group * LANES;
-            let (taps, []) = taps.as_chunks::<2>() else {
-                unreachable!("16 ages are 8 pairs");
-            };
-            let mut sums = Taps {
-                low: [0.0; LANES],
-                high: [0.0; LANES],
-            };
-            for ([even, odd], [even_taps, odd_taps]) in ages.iter().zip(taps) {
-                accumulate(&mut sums, even_taps, &even.even, base);
-                accumulate(&mut sums, odd_taps, &odd.odd, base);
-            }
-            low[base..][..LANES].copy_from_slice(&sums.low);
-            for (l, &sum) in sums.high.iter().enumerate() {
-                high[15 - base - l] = sum;
-            }
-        }
+        let ages = self.history[self.newest..][..16].as_chunks::<2>().0;
+        window_group::<0>(ages, &TAPS[0], pcm);
+        window_group::<LANES>(ages, &TAPS[1], pcm);
     }
 }
 
-/// Add one age's products to the sums of a lane group: lane `l` of `low` reads
+/// Sum one output group across the ages of the matrixed vectors.
+#[inline(always)]
+fn window_group<const BASE: usize>(ages: &[[Folded; 2]], taps: &[Taps; 16], pcm: &mut [f32; 32]) {
+    let mut sums = Taps {
+        low: [0.0; LANES],
+        high: [0.0; LANES],
+    };
+    for ([even, odd], [even_taps, odd_taps]) in ages.iter().zip(taps.as_chunks::<2>().0) {
+        accumulate::<BASE>(&mut sums, even_taps, &even.even);
+        accumulate::<BASE>(&mut sums, odd_taps, &odd.odd);
+    }
+    pcm[BASE..BASE + LANES].copy_from_slice(&sums.low);
+    for (lane, sum) in sums.high.into_iter().enumerate() {
+        pcm[31 - BASE - lane] = sum;
+    }
+}
+
+/// Adds one age's products to the sums of a lane group: lane `l` of `low` reads
 /// `values[base + l]`, of `high` `values[base + l + 1]`.
 #[inline(always)]
-fn accumulate(sums: &mut Taps, taps: &Taps, values: &[f32; 17], base: usize) {
-    let Some(values) = values[base..].first_chunk::<{ LANES + 1 }>() else {
-        unreachable!("a lane group lies within the first 16 values");
-    };
+fn accumulate<const BASE: usize>(sums: &mut Taps, taps: &Taps, values: &[f32; 17]) {
+    let values = &values[BASE..].as_chunks::<{ LANES + 1 }>().0[0];
     for l in 0..LANES {
         sums.low[l] += taps.low[l] * values[l];
         sums.high[l] += taps.high[l] * values[l + 1];
@@ -297,7 +299,7 @@ mod tests {
                 (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
             });
             let mut pcm = [0.0; 32];
-            fast.run(&s, &mut pcm);
+            fast.run(&s, &mut pcm, &LEE);
             let expected = reference.run(&s);
             for (got, want) in pcm.iter().zip(expected) {
                 worst = worst.max((f64::from(*got) - want).abs());

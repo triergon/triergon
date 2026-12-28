@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "id": "bridge-mp4-packets",
+  "gate": "required",
+  "operation": "bridge-mp4-packets",
+  "candidate": "playback-views-worker",
+  "worker_operation": "mp4-bridges-",
+  "reference": "ffmpeg-bridge-views-native",
+  "runner": "cargo xtask report",
+  "contract": [
+    "Bind AacBridge to the MP4 track and its current AudioSpecificConfig, then step and fold every emitted ADTS frame. The FFmpeg 9.0.2 ADTS muxer writes the same stream to an in-memory AVIO sink.",
+    "Fold stream ordinal, frame length and all ADTS bytes, including any program configuration element, followed by a clean terminal or an input and framing refusal.",
+    "Preload the file before opening the pipeline. Container opening, sample extraction, bridge or muxer setup, framing and teardown are inside the operation."
+  ],
+  "required_profiles": [
+    "forward",
+    "range"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "Triergon refuses a fragment whose sample runs past the source",
+      "undecided": "ISO/IEC 14496-12:2015 sections 8.8.8.2 and 8.8.8.3: a track run's samples lie in the media data; this file ends inside a declared sample.",
+      "rule": "Checks the whole sample plan first and publishes no access unit.",
+      "documented": "crates/bridge/README.md#access-units",
+      "reference_rule": "Publishes the complete earlier packets, then logs a partial file at sample offset 0xd25.",
+      "compat": "none: the AAC bridge requires a complete declared sample before it can wrap one in ADTS",
+      "cases": [
+        "forward-forward-fragment-aac-short-1-aac"
+      ],
+      "states": "A fragmented MP4 sample that extends beyond the source fails sample-plan validation"
+    }
+  ]
+}

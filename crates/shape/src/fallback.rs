@@ -1,10 +1,12 @@
 //! Mark positioning without GPOS: marks are placed around their base by
 //! combining class and glyph extents, as HarfBuzz's fallback does.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use crate::buffer::{Buffer, Info, Position};
 use crate::metrics::{Extents, Scaled};
 use crate::tag::Direction;
 use crate::unicode::GeneralCategory;
+use std::ops::Range;
 
 const ATTACHED_BELOW_LEFT: u8 = 200;
 const ATTACHED_BELOW: u8 = 202;
@@ -64,102 +66,44 @@ pub(crate) fn recategorize_marks(buffer: &mut Buffer) {
     }
 }
 
-/// Positions every mark cluster that GPOS did not.
+/// Positions the marks GPOS did not, each cluster's around its first glyph that
+/// is not a mark.
 pub(crate) fn position_marks(
     buffer: &mut Buffer,
     font: &Scaled<'_>,
     direction: Direction,
     plan_direction: Direction,
-    adjust_offsets: bool,
 ) {
     let starts = |i: &Info| !i.is_unicode_mark() && !i.is_hidden() && !i.is_default_ignorable();
     let mut start = 0;
-    for i in 1..buffer.len() {
-        if starts(&buffer.infos()[i]) {
-            position_cluster(
-                buffer,
-                font,
-                direction,
-                plan_direction,
-                start,
-                i,
-                adjust_offsets,
-            );
-            start = i;
+    while start < buffer.len() {
+        let end = buffer.group_end(start, |_, next| !starts(next));
+        let base = (start..end).find(|&i| !buffer.infos()[i].is_unicode_mark());
+        if let Some(base) = base
+            && base + 1 < end
+        {
+            position_around_base(buffer, font, direction, plan_direction, base..end);
         }
-    }
-    let len = buffer.len();
-    position_cluster(
-        buffer,
-        font,
-        direction,
-        plan_direction,
-        start,
-        len,
-        adjust_offsets,
-    );
-}
-
-fn position_cluster(
-    buffer: &mut Buffer,
-    font: &Scaled<'_>,
-    direction: Direction,
-    plan_direction: Direction,
-    start: usize,
-    end: usize,
-    adjust_offsets: bool,
-) {
-    if end - start < 2 {
-        return;
-    }
-    let mut i = start;
-    while i < end {
-        if buffer.infos()[i].is_unicode_mark() {
-            i += 1;
-            continue;
-        }
-        let mut j = i + 1;
-        while j < end {
-            let info = &buffer.infos()[j];
-            if !info.is_hidden() && !info.is_default_ignorable() && !info.is_unicode_mark() {
-                break;
-            }
-            j += 1;
-        }
-        position_around_base(
-            buffer,
-            font,
-            direction,
-            plan_direction,
-            i,
-            j,
-            adjust_offsets,
-        );
-        i = j;
+        start = end;
     }
 }
 
+/// Positions the marks of `cluster` around its first glyph.
 fn position_around_base(
     buffer: &mut Buffer,
     font: &Scaled<'_>,
     direction: Direction,
     plan_direction: Direction,
-    base: usize,
-    end: usize,
-    adjust_offsets: bool,
+    cluster: Range<usize>,
 ) {
+    let Range { start: base, end } = cluster;
     let base_info = buffer.infos()[base];
     let Some(mut base_extents) = font.extents(base_info.glyph) else {
         // Without extents marks only lose their advance.
         for k in base + 1..end {
             if buffer.infos()[k].category() == GeneralCategory::NonSpacingMark {
-                let p = &mut buffer.pos.as_mut_slice()[k].position;
-                if adjust_offsets {
-                    p.x_offset = p.x_offset.saturating_sub(p.x_advance);
-                    p.y_offset = p.y_offset.saturating_sub(p.y_advance);
-                }
-                p.x_advance = 0;
-                p.y_advance = 0;
+                let pos = &mut buffer.pos.as_mut_slice()[k].position;
+                pos.drop_advance(!direction.is_backward());
             }
         }
         return;
@@ -306,5 +250,48 @@ fn position_mark(
             base.height = base.height.saturating_add(mark.height);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::position_marks;
+    use crate::Direction;
+    use crate::buffer::UnicodeProps;
+    use crate::shapers::testing::{TestFont, scaled, text_buffer};
+    use crate::unicode::GeneralCategory;
+    use triergon_core::Budget;
+
+    #[test]
+    fn marks_after_a_base_without_extents_only_lose_their_advance() {
+        const MARK: u32 = 0x0301;
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut buffer = text_buffer(&budget, &[MARK, 0x41, MARK, MARK, 0x42, MARK]);
+        for info in buffer.infos_mut() {
+            if info.glyph == MARK {
+                info.unicode = UnicodeProps::new(GeneralCategory::NonSpacingMark);
+            }
+        }
+        buffer.clear_positions().unwrap();
+        for pos in buffer.pos.as_mut_slice() {
+            pos.position.x_advance = 500;
+        }
+        let direction = Direction::LeftToRight;
+        position_marks(&mut buffer, &scaled(&TestFont(&[])), direction, direction);
+        // The first mark has no base and keeps its place.
+        let placed = buffer.pos.as_slice().iter().map(|pos| pos.position);
+        assert_eq!(
+            placed
+                .map(|p| (p.x_advance, p.x_offset))
+                .collect::<Vec<_>>(),
+            [
+                (500, 0),
+                (500, 0),
+                (0, -500),
+                (0, -500),
+                (500, 0),
+                (0, -500)
+            ]
+        );
     }
 }

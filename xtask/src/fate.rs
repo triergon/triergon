@@ -134,7 +134,7 @@ pub fn inventory(source: &Path) -> Result<Value, String> {
     let mut cases: BTreeMap<String, Case> = BTreeMap::new();
     let mut definitions = Vec::new();
     for path in files {
-        let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = crate::files::read(&path)?;
         let relative = format!(
             "tests/fate/{}",
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -230,9 +230,7 @@ pub fn annotate(report: &mut Value, configured_list: &[u8]) -> Result<(), String
     for (key, value) in members.iter_mut() {
         if let (true, Value::Array(rows)) = (key == "cases", value) {
             for row in rows {
-                let id = row
-                    .get("id")
-                    .and_then(Value::as_str)
+                let id = crate::json::string_field(row, "id")
                     .unwrap_or_default()
                     .to_owned();
                 if let Value::Object(fields) = row {
@@ -260,7 +258,7 @@ mod tests {
     use super::*;
 
     fn inventory_of(definition: &str) -> Value {
-        let root = crate::walk::scratch("fate");
+        let root = crate::files::scratch("fate");
         fs::create_dir_all(root.join("tests/fate")).unwrap();
         fs::write(root.join("tests/fate/authored.mak"), definition).unwrap();
         let report = inventory(&root).unwrap();
@@ -292,9 +290,9 @@ mod tests {
         );
         let case = only_case(&report);
         assert_eq!(strings(case, "sample_references"), ["transport/change.ts"]);
-        assert_eq!(case.get("status").and_then(Value::as_str), Some("unmapped"));
+        assert_eq!(crate::json::string_field(case, "status"), Some("unmapped"));
         assert_eq!(
-            case.get("rights").and_then(Value::as_str),
+            crate::json::string_field(case, "rights"),
             Some("unreviewed")
         );
         assert_eq!(

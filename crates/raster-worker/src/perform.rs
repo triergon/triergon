@@ -4,13 +4,15 @@
 use std::io;
 
 use triergon_core::{Budget, Error, Result as CoreResult, WorkBudget};
+use triergon_raster::compat::libass::{
+    Clip, ClipFrame, Colour, Composite, GlyphBitmaps, GlyphRequest, Run,
+};
 use triergon_raster::{
-    Bitmap, Border, Clip, ClipFrame, Colour, Effects, FrameScale, GlyphBitmaps, GlyphRequest,
-    Limits, OUTLINE_MAX, Outline, Pen, Placement, Raster, Rect, Run, Shadow, Shape, Vector,
+    Bitmap, Limits, Matrix, OUTLINE_MAX, Outline, Pen, Projection, Raster, Rect, Shape, Vector,
 };
 
 use crate::case::{Case, Glyph, Random, RunCase, Source};
-use crate::record::{Kind, Sink};
+use crate::record::{Kind, Values};
 
 /// Status values of a record. The first three are the reference's: the source
 /// or parameters are invalid, the operation succeeded, or it failed as libass
@@ -20,31 +22,34 @@ use crate::record::{Kind, Sink};
 /// `Error::Limit`), its storage budget ran out (`Error::Backpressure` and
 /// `Error::Allocation`), or it failed with any other error, which the crate
 /// does not return for these operations.
-const INVALID: i64 = 0;
-const OK: i64 = 1;
-const FAILED: i64 = 2;
-const POLICY: i64 = 3;
-const BUDGET: i64 = 4;
-const ERROR: i64 = 5;
+#[repr(i64)]
+enum Status {
+    Invalid = 0,
+    Ok = 1,
+    Failed = 2,
+    Policy = 3,
+    Budget = 4,
+    Error = 5,
+}
 
 /// The work one case may do: the work of a frame, which a case stands for.
 const CASE_WORK: u64 = 1 << 32;
 
 /// The status of an operation that failed with `error`.
-fn refused(error: &Error) -> i64 {
+fn refused(error: &Error) -> Status {
     match error {
-        Error::Invalid(_) => FAILED,
-        Error::Policy(_) | Error::Limit { .. } => POLICY,
-        Error::Backpressure { .. } | Error::Allocation => BUDGET,
-        _ => ERROR,
+        Error::Invalid(_) => Status::Failed,
+        Error::Policy(_) | Error::Limit { .. } => Status::Policy,
+        Error::Backpressure { .. } | Error::Allocation => Status::Budget,
+        _ => Status::Error,
     }
 }
 
 /// The status of a source that does not convert: invalid as libass rejects it,
 /// or refused.
-fn unconverted(error: &Error) -> i64 {
+fn unconverted(error: &Error) -> Status {
     match error {
-        Error::Invalid(_) => INVALID,
+        Error::Invalid(_) => Status::Invalid,
         error => refused(error),
     }
 }
@@ -87,184 +92,147 @@ impl<'g> Runner<'g> {
         Ok(outline)
     }
 
-    pub fn perform(&mut self, case: Option<&Case>, sink: &mut impl Sink) -> io::Result<()> {
+    pub fn perform(&mut self, case: Option<&Case>, sink: &mut impl Values) -> io::Result<()> {
         self.work = WorkBudget::new(CASE_WORK);
         let Some(case) = case else {
             sink.begin(Kind::Unparsed)?;
             return sink.end();
         };
+        sink.begin(case.kind())?;
         match case {
-            Case::Convert(source) => {
-                sink.begin(Kind::Convert)?;
-                match self.convert(source) {
-                    Ok(outline) => {
-                        sink.value(OK)?;
-                        sink.outline(&outline)?;
-                    }
-                    Err(error) => sink.value(unconverted(&error))?,
-                }
-            }
-            Case::Rotate(offset, source) => {
-                sink.begin(Kind::Rotate)?;
-                match self.convert(source) {
-                    Err(error) => sink.value(unconverted(&error))?,
-                    Ok(mut outline) => match outline.rotate_90(*offset) {
-                        Ok(()) => {
-                            sink.value(OK)?;
-                            sink.outline(&outline)?;
-                        }
-                        Err(error) => sink.value(refused(&error))?,
-                    },
-                }
-            }
+            Case::Convert(source) => self.record_outline(source, sink, Ok),
+            Case::Rotate(offset, source) => self.record_outline(source, sink, |mut outline| {
+                outline.rotate_90(*offset)?;
+                Ok(outline)
+            }),
             Case::Stroke([bx, by, eps], source) => {
-                sink.begin(Kind::Stroke)?;
-                self.stroke(Vector::new(*bx, *by), *eps, source, sink)?;
+                self.stroke(Vector::new(*bx, *by), *eps, source, sink)
             }
             Case::Transform(projection, m, source) => {
-                sink.begin(Kind::Transform)?;
-                let outline = match self.convert(source) {
-                    Ok(outline) => outline,
-                    Err(error) => {
-                        sink.value(unconverted(&error))?;
-                        return sink.end();
-                    }
-                };
-                let mut out = Outline::new(&self.budget);
-                match outline.transform_into(m, *projection, &mut out) {
-                    Ok(()) => {
-                        sink.value(OK)?;
-                        sink.outline(&out)?;
-                    }
-                    Err(error) => sink.value(refused(&error))?,
-                }
-            }
-            Case::Raster(projection, m, sources) => {
-                sink.begin(Kind::Raster)?;
-                let mut outlines = Vec::with_capacity(2);
-                for source in sources {
-                    let outline = match self.convert(source) {
-                        Ok(outline) => outline,
-                        Err(error) => {
-                            sink.value(unconverted(&error))?;
-                            return sink.end();
-                        }
-                    };
+                self.record_outline(source, sink, |outline| {
                     let mut out = Outline::new(&self.budget);
-                    // A transform out of range leaves the outline empty; a
-                    // refusal for storage is recorded.
-                    match outline.transform_into(m, *projection, &mut out) {
-                        Ok(()) | Err(Error::Invalid(_)) => {}
-                        Err(error) => {
-                            sink.value(refused(&error))?;
-                            return sink.end();
-                        }
-                    }
-                    outlines.push(out);
-                }
-                let second = outlines.pop().unwrap_or_else(|| Outline::new(&self.budget));
-                let first = outlines.pop().unwrap_or_else(|| Outline::new(&self.budget));
-                let shape = Shape::from_outlines(first, second);
-                self.result(sink, |runner| {
-                    runner.raster.rasterize(&shape, &mut runner.work)
-                })?;
+                    outline.transform_into(m, *projection, &mut out)?;
+                    Ok(out)
+                })
             }
-            Case::Run(run) => {
-                sink.begin(Kind::Run)?;
-                self.run(run, sink)?;
-            }
+            Case::Raster(projection, m, sources) => self.rasterize(*projection, m, sources, sink),
+            Case::Run(run) => self.run(run, sink),
             Case::Blur {
                 bitmap,
                 variance,
                 be,
-            } => {
-                sink.begin(Kind::Blur)?;
-                self.result(sink, |runner| {
-                    let mut out = runner.random(*bitmap)?;
-                    runner
-                        .raster
-                        .blur(&mut out, *be, *variance, &mut runner.work)?;
-                    Ok(Some(out))
-                })?;
-            }
+            } => self.result(sink, |runner| {
+                let mut out = runner.random(*bitmap)?;
+                runner
+                    .raster
+                    .blur(&mut out, *be, *variance, &mut runner.work)?;
+                Ok(Some(out))
+            }),
             Case::Add {
                 seed,
                 target,
                 added,
                 at,
-            } => {
-                sink.begin(Kind::Add)?;
-                self.result(sink, |runner| {
-                    let mut rng = Rng::seeded(*seed);
-                    let mut out = rng.bitmap(&runner.budget, *target)?;
-                    let added = rng.bitmap(&runner.budget, *added)?;
-                    out.add(&added, at[0], at[1]);
-                    Ok(Some(out))
-                })?;
-            }
-            Case::Multiply { bitmap, inverse } => {
-                sink.begin(if *inverse {
-                    Kind::MultiplyInverse
+            } => self.result(sink, |runner| {
+                let mut rng = Rng::seeded(*seed);
+                let mut out = rng.bitmap(&runner.budget, *target)?;
+                let added = rng.bitmap(&runner.budget, *added)?;
+                out.add(&added, at[0], at[1]);
+                Ok(Some(out))
+            }),
+            Case::Multiply { bitmap, inverse } => self.result(sink, |runner| {
+                let mut rng = Rng::seeded(bitmap.seed);
+                let size = [bitmap.width, bitmap.height];
+                let mut out = rng.bitmap(&runner.budget, size)?;
+                let other = rng.bitmap(&runner.budget, size)?;
+                if *inverse {
+                    out.multiply_inverse(&other, 0, 0);
                 } else {
-                    Kind::Multiply
-                })?;
-                self.result(sink, |runner| {
-                    let mut rng = Rng::seeded(bitmap.seed);
-                    let size = [bitmap.width, bitmap.height];
-                    let mut out = rng.bitmap(&runner.budget, size)?;
-                    let other = rng.bitmap(&runner.budget, size)?;
-                    if *inverse {
-                        out.multiply_inverse(&other, 0, 0);
-                    } else {
-                        out.multiply(&other, 0, 0);
-                    }
-                    Ok(Some(out))
-                })?;
+                    out.multiply(&other, 0, 0);
+                }
+                Ok(Some(out))
+            }),
+            Case::Fix { seed, fill, border } => self.result(sink, |runner| {
+                let mut rng = Rng::seeded(*seed);
+                let mut placed = |(size, [left, top]): ([usize; 2], [i32; 2])| {
+                    let mut bitmap = rng.bitmap(&runner.budget, size)?;
+                    bitmap.position = Vector::new(left, top);
+                    CoreResult::Ok(bitmap)
+                };
+                let fill = placed(*fill)?;
+                let mut out = placed(*border)?;
+                out.subtract_fill(&fill);
+                Ok(Some(out))
+            }),
+            Case::Shift { bitmap, by } => self.result(sink, |runner| {
+                let mut out = runner.random(*bitmap)?;
+                out.shift_by(Vector::new(by[0], by[1]));
+                Ok(Some(out))
+            }),
+            Case::Clip { bitmap, values } => self.clip(*bitmap, values, sink),
+        }?;
+        sink.end()
+    }
+
+    fn record_outline(
+        &self,
+        source: &Source,
+        sink: &mut impl Values,
+        operation: impl FnOnce(Outline) -> CoreResult<Outline>,
+    ) -> io::Result<()> {
+        let outline = match self.convert(source) {
+            Ok(outline) => outline,
+            Err(error) => return sink.int(unconverted(&error) as i64),
+        };
+        match operation(outline) {
+            Ok(outline) => {
+                sink.int(Status::Ok as i64)?;
+                sink.outline(&outline)
             }
-            Case::Fix { seed, fill, border } => {
-                sink.begin(Kind::Fix)?;
-                self.result(sink, |runner| {
-                    let mut rng = Rng::seeded(*seed);
-                    let mut placed = |(size, [left, top]): ([usize; 2], [i32; 2])| {
-                        let mut bitmap = rng.bitmap(&runner.budget, size)?;
-                        bitmap.position = Vector::new(left, top);
-                        CoreResult::Ok(bitmap)
-                    };
-                    let fill = placed(*fill)?;
-                    let mut out = placed(*border)?;
-                    out.subtract_fill(&fill);
-                    Ok(Some(out))
-                })?;
-            }
-            Case::Shift { bitmap, by } => {
-                sink.begin(Kind::Shift)?;
-                self.result(sink, |runner| {
-                    let mut out = runner.random(*bitmap)?;
-                    out.shift_by(Vector::new(by[0], by[1]));
-                    Ok(Some(out))
-                })?;
-            }
-            Case::Clip { bitmap, values } => {
-                sink.begin(Kind::Clip)?;
-                self.clip(*bitmap, values, sink)?;
+            Err(error) => sink.int(refused(&error) as i64),
+        }
+    }
+
+    fn rasterize(
+        &mut self,
+        projection: Projection,
+        matrix: &Matrix,
+        sources: &[Source; 2],
+        sink: &mut impl Values,
+    ) -> io::Result<()> {
+        let mut outlines = [(); 2].map(|()| Outline::new(&self.budget));
+        for (source, out) in sources.iter().zip(&mut outlines) {
+            let outline = match self.convert(source) {
+                Ok(outline) => outline,
+                Err(error) => return sink.int(unconverted(&error) as i64),
+            };
+            // An out-of-range transform leaves the outline empty.
+            match outline.transform_into(matrix, projection, out) {
+                Ok(()) | Err(Error::Invalid(_)) => {}
+                Err(error) => return sink.int(refused(&error) as i64),
             }
         }
-        sink.end()
+        let [first, second] = outlines;
+        self.result(sink, |runner| {
+            runner
+                .raster
+                .rasterize(&Shape::from_outlines(first, second), &mut runner.work)
+        })
     }
 
     /// A bitmap result: `OK` and the bitmap, or the status of the crate's
     /// refusal; libass draws every one.
     fn result(
         &mut self,
-        sink: &mut impl Sink,
+        sink: &mut impl Values,
         operation: impl FnOnce(&mut Self) -> CoreResult<Option<Bitmap>>,
     ) -> io::Result<()> {
         match operation(self) {
             Ok(bitmap) => {
-                sink.value(OK)?;
+                sink.int(Status::Ok as i64)?;
                 sink.bitmap(bitmap.as_ref())
             }
-            Err(error) => sink.value(refused(&error)),
+            Err(error) => sink.int(refused(&error) as i64),
         }
     }
 
@@ -277,15 +245,15 @@ impl<'g> Runner<'g> {
         width: Vector,
         tolerance: i32,
         source: &Source,
-        sink: &mut impl Sink,
+        sink: &mut impl Values,
     ) -> io::Result<()> {
         let radius = width.x.max(width.y);
         let outline = match self.convert(source) {
             Ok(outline) => outline,
-            Err(error) => return sink.value(unconverted(&error)),
+            Err(error) => return sink.int(unconverted(&error) as i64),
         };
         if !(tolerance >= 1 && radius >= tolerance && radius <= OUTLINE_MAX) {
-            return sink.value(INVALID);
+            return sink.int(Status::Invalid as i64);
         }
         let pen = Pen { width, tolerance };
         let mut border = Shape::new(&self.budget);
@@ -294,19 +262,19 @@ impl<'g> Runner<'g> {
             .stroke(&outline, &pen, &mut border, &mut self.work)
         {
             Ok(()) => {
-                sink.value(OK)?;
+                sink.int(Status::Ok as i64)?;
                 let [outer, inner] = border.outlines();
                 sink.outline(outer)?;
                 sink.outline(inner)
             }
-            Err(error) => sink.value(refused(&error)),
+            Err(error) => sink.int(refused(&error) as i64),
         }
     }
 
-    fn clip(&self, bitmap: Random, v: &[i32; 16], sink: &mut impl Sink) -> io::Result<()> {
+    fn clip(&self, bitmap: Random, v: &[i32; 16], sink: &mut impl Values) -> io::Result<()> {
         let mut source = match self.random(bitmap) {
             Ok(source) => source,
-            Err(error) => return sink.value(refused(&error)),
+            Err(error) => return sink.int(refused(&error) as i64),
         };
         source.position = Vector::new(v[0], v[1]);
         let rect = |at: usize| Rect::new(v[at], v[at + 1], v[at + 2], v[at + 3]);
@@ -320,14 +288,14 @@ impl<'g> Runner<'g> {
             content: rect(12),
         };
         let parts = clip.parts(&source, Vector::new(v[2], v[3]), v[4], &frame);
-        sink.value(OK)?;
-        sink.value(parts.len() as i64)?;
+        sink.int(Status::Ok as i64)?;
+        sink.int(parts.len() as i64)?;
         for part in parts {
             let colour = match part.colour {
                 Colour::First => 1,
                 Colour::Second => 2,
             };
-            sink.values(&[
+            sink.ints(&[
                 part.position.x.into(),
                 part.position.y.into(),
                 part.source_x as i64,
@@ -341,82 +309,37 @@ impl<'g> Runner<'g> {
     }
 
     /// One run: every glyph's origin and bitmaps, the run's karaoke leftmost
-    /// x, then the composite's fill, border and shadow. The case's flags are
-    /// the style's: an opaque box, a border, a shadow, a shadow and a border
-    /// that keep the fill, and `\kf` karaoke.
-    fn run(&mut self, case: &RunCase, sink: &mut impl Sink) -> io::Result<()> {
-        let bit = |b: u32| case.flags & b != 0;
-        let r = &case.reals;
-        let frame = FrameScale {
-            blur: [r[3], r[4]],
-            border: [r[5], r[6]],
-            pixel_aspect: r[7],
-        };
-        // The case gives each glyph its border size, which libass keeps for a
-        // whole run; the composite does not depend on it.
-        let effects = |size| Effects {
-            border: if bit(1) {
-                Border::OpaqueBox {
-                    size,
-                    shown: bit(2),
-                }
-            } else if bit(2) {
-                Border::Outline {
-                    size,
-                    keeps_fill: bit(16),
-                }
-            } else {
-                Border::None
-            },
-            shadow: Shadow {
-                offset: if bit(4) { [r[1], r[2]] } else { [0.0, 0.0] },
-                keeps_fill: bit(8),
-            },
-            blur: r[0],
-            be: case.be,
-        };
+    /// x, then the composite's fill, border and shadow.
+    fn run(&mut self, case: &RunCase, sink: &mut impl Values) -> io::Result<()> {
+        let frame = case.frame();
         let mut run = Run::default();
+        let mut leftmost_x = OUTLINE_MAX;
         let mut drawn = Vec::new();
         for glyph in &case.glyphs {
             let outline = match self.convert(&glyph.source) {
                 Ok(outline) => outline,
                 Err(Error::Invalid(_)) => {
-                    sink.value(INVALID)?;
+                    sink.int(Status::Invalid as i64)?;
                     continue;
                 }
-                Err(error) => return sink.value(refused(&error)),
+                Err(error) => return sink.int(refused(&error) as i64),
             };
             let shape = Shape::from_outlines(outline, Outline::new(&self.budget));
-            let (gr, gi) = (&glyph.reals, &glyph.ints);
-            let glyph_effects = effects([gr[11], gr[12]]);
-            let request = GlyphRequest {
-                shape: &shape,
-                placement: Placement {
-                    rotation: [gr[0], gr[1], gr[2]],
-                    shear: [gr[3], gr[4]],
-                    scale: [gr[5], gr[6]],
-                    outline_scale: [gr[7], gr[8]],
-                    outline_offset: [gr[9], gr[10]],
-                    shift: Vector::new(gi[0], gi[1]),
-                    ascender: gi[2],
-                    descender: gi[3],
-                    position: Vector::new(gi[4], gi[5]),
-                    advance: gi[6].wrapping_add(gi[7]),
-                    scale_fix: gr[13],
-                },
-                frame,
-                effects: &glyph_effects,
-                karaoke: bit(32),
-            };
-            let bitmaps = match self.raster.render(&request, &mut run, &mut self.work) {
+            let effects = case.effects(glyph.border_size());
+            let placement = glyph.placement();
+            let request = GlyphRequest::new(&shape, &placement, &frame, &effects);
+            if case.fills_karaoke() {
+                leftmost_x = shape.outlines()[0].min_transformed_x(request.matrix(), leftmost_x);
+            }
+            let bitmaps = match run.render(&mut self.raster, &request, &mut self.work) {
                 Ok(bitmaps) => bitmaps,
-                Err(error) => return sink.value(refused(&error)),
+                Err(error) => return sink.int(refused(&error) as i64),
             };
-            sink.value(OK)?;
+            sink.int(Status::Ok as i64)?;
             let origin = bitmaps
                 .as_ref()
                 .map_or(Vector::default(), GlyphBitmaps::origin);
-            sink.values(&[origin.x.into(), origin.y.into()])?;
+            sink.ints(&[origin.x.into(), origin.y.into()])?;
             // Both bitmaps are recorded against the glyph's origin.
             for placed in [GlyphBitmaps::fill, GlyphBitmaps::border] {
                 let placed = bitmaps.as_ref().and_then(placed);
@@ -424,20 +347,19 @@ impl<'g> Runner<'g> {
             }
             drawn.extend(bitmaps);
         }
-        sink.value(run.leftmost_x().into())?;
+        sink.int(leftmost_x.into())?;
         if drawn.is_empty() {
             for _ in 0..3 {
                 sink.absent()?;
             }
             return Ok(());
         }
+        // The composite does not depend on the border's size.
+        let effects = case.effects([0.0; 2]);
         let composite =
-            match self
-                .raster
-                .compose(&effects([0.0; 2]), &frame, &drawn, &mut self.work)
-            {
+            match Composite::new(&mut self.raster, &effects, &frame, &drawn, &mut self.work) {
                 Ok(composite) => composite,
-                Err(error) => return sink.value(refused(&error)),
+                Err(error) => return sink.int(refused(&error) as i64),
             };
         for bitmap in [&composite.fill, &composite.border, &composite.shadow] {
             sink.bitmap(bitmap.as_ref())?;

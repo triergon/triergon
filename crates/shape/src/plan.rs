@@ -1,14 +1,17 @@
 //! The shape plan: which features apply, the mask bits they get, the lookups of
 //! each stage in order, and which positioning methods run — HarfBuzz's map
 //! builder and shape planner.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use crate::Language;
 use crate::face::Face;
+use crate::ot::apply::LookupSettings;
 use crate::ot::digest::Digest;
 use crate::ot::layout::{FeatureSubstitutions, LayoutTable};
-use crate::shapers::{Pause, Shaper};
+use crate::shapers::{Pause, Shaper, ZeroMarks};
 use crate::tag::{Direction, Script, Tag};
 use crate::work;
+use triergon_core::checked::bsearch;
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 
 /// A feature the caller sets for the whole item, such as `kern=0`.
@@ -228,10 +231,7 @@ pub(crate) struct FeatureMap {
     pub(crate) shift: u32,
     pub(crate) mask: u32,
     one_mask: u32,
-    auto_zwnj: bool,
-    auto_zwj: bool,
-    random: bool,
-    per_syllable: bool,
+    settings: LookupSettings,
     /// Not found in the font: a fallback implements it.
     needs_fallback: bool,
 }
@@ -241,10 +241,7 @@ pub(crate) struct FeatureMap {
 pub(crate) struct LookupMap {
     pub(crate) index: u16,
     pub(crate) mask: u32,
-    pub(crate) auto_zwnj: bool,
-    pub(crate) auto_zwj: bool,
-    pub(crate) random: bool,
-    pub(crate) per_syllable: bool,
+    pub(crate) settings: LookupSettings,
     /// The glyphs the lookup can apply at.
     pub(crate) digest: Digest,
 }
@@ -254,12 +251,20 @@ impl LookupMap {
     const DEFAULT: Self = Self {
         index: 0,
         mask: 0,
-        auto_zwnj: true,
-        auto_zwj: true,
-        random: false,
-        per_syllable: false,
+        settings: LookupSettings::DEFAULT,
         digest: Digest::EMPTY,
     };
+}
+
+/// How a plan kerns besides GPOS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kerning {
+    /// Only GPOS kerns, if anything does.
+    None,
+    /// The legacy `kern` table.
+    Table,
+    /// The font functions' pair kerning, where they give it.
+    FontFunctions,
 }
 
 /// The lookups up to `last_lookup`, then an optional pause.
@@ -267,6 +272,22 @@ impl LookupMap {
 pub(crate) struct StageMap {
     pub(crate) last_lookup: usize,
     pub(crate) pause: Option<Pause>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MarkZeroing {
+    None,
+    At {
+        phase: ZeroMarks,
+        adjust_offsets: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FractionMasks {
+    pub(crate) fraction: u32,
+    pub(crate) numerator: u32,
+    pub(crate) denominator: u32,
 }
 
 /// Everything decided before shaping a run of one face, direction, script,
@@ -283,18 +304,13 @@ pub struct Plan {
     pub(crate) chosen_script: [Option<Tag>; 2],
     pub(crate) fallback_glyph_classes: bool,
     pub(crate) apply_gpos: bool,
-    pub(crate) apply_kern: bool,
-    pub(crate) apply_fallback_kern: bool,
-    pub(crate) zero_marks: bool,
+    pub(crate) kerning: Kerning,
+    pub(crate) mark_zeroing: MarkZeroing,
     pub(crate) has_gpos_mark: bool,
-    pub(crate) adjust_mark_positioning_when_zeroing: bool,
     pub(crate) fallback_mark_positioning: bool,
     pub(crate) kern_mask: u32,
     pub(crate) rtlm_mask: u32,
-    pub(crate) frac_mask: u32,
-    pub(crate) numr_mask: u32,
-    pub(crate) dnom_mask: u32,
-    pub(crate) has_frac: bool,
+    pub(crate) fraction_masks: Option<FractionMasks>,
 }
 
 const GLOBAL_BIT_SHIFT: u32 = 31;
@@ -390,8 +406,7 @@ impl Plan {
     fn feature(&self, tag: &[u8; 4]) -> Option<&FeatureMap> {
         let tag = Tag::new(tag);
         let features = self.features.as_slice();
-        crate::ot::data::bsearch(features.len(), |i| features[i].tag.cmp(&tag))
-            .map(|i| &features[i])
+        bsearch(features.len(), |i| features[i].tag.cmp(&tag)).map(|i| &features[i])
     }
 
     /// Whether feature `tag` has a mask but no lookups in the font.
@@ -415,38 +430,44 @@ impl Plan {
         lookups.get(start..end).unwrap_or_default()
     }
 
-    fn feature_index(&self, table: usize, tag: &[u8; 4]) -> Option<u16> {
-        self.feature(tag).and_then(|f| f.index[table])
-    }
-
     /// Chooses glyph classes, substitution and positioning as HarfBuzz's planner.
     fn decide(&mut self, face: &Face<'_>) {
-        self.frac_mask = self.one_mask(b"frac");
-        self.numr_mask = self.one_mask(b"numr");
-        self.dnom_mask = self.one_mask(b"dnom");
-        self.has_frac = self.frac_mask != 0 || (self.numr_mask != 0 && self.dnom_mask != 0);
+        let fraction = self.one_mask(b"frac");
+        let numerator = self.one_mask(b"numr");
+        let denominator = self.one_mask(b"dnom");
+        self.fraction_masks =
+            (fraction != 0 || (numerator != 0 && denominator != 0)).then_some(FractionMasks {
+                fraction,
+                numerator,
+                denominator,
+            });
         self.rtlm_mask = self.one_mask(b"rtlm");
         self.kern_mask = self.mask(b"kern").0;
-        let has_gpos_kern = self.feature_index(1, b"kern").is_some();
+        let has_gpos_kern = self.feature(b"kern").is_some_and(|f| f.index[1].is_some());
         let disable_gpos = self
             .shaper
             .gpos_tag()
             .is_some_and(|tag| Some(tag) != self.chosen_script[1]);
         self.fallback_glyph_classes = !face.gdef.has_glyph_classes();
         let fallback_position = self.shaper.fallback_position();
-        let has_gpos = !disable_gpos && face.gpos.has_data();
-        self.apply_gpos = has_gpos;
-        if !has_gpos_kern || !self.apply_gpos {
-            self.apply_kern = face.kern.has_data() && fallback_position;
-        }
-        self.apply_fallback_kern = fallback_position && !(self.apply_gpos || self.apply_kern);
-        self.zero_marks = self.shaper.zero_width_marks().is_some()
-            && (!self.apply_kern || !face.kern.has_state_machine());
+        self.apply_gpos = !disable_gpos && face.gpos.has_data();
+        let kern_table = (!has_gpos_kern || !self.apply_gpos) && face.kern.has_data();
+        self.kerning = match (fallback_position, kern_table, self.apply_gpos) {
+            (true, true, _) => Kerning::Table,
+            (true, false, false) => Kerning::FontFunctions,
+            _ => Kerning::None,
+        };
+        let applies_kern = self.kerning == Kerning::Table;
         self.has_gpos_mark = self.one_mask(b"mark") != 0;
-        self.adjust_mark_positioning_when_zeroing =
-            !self.apply_gpos && (!self.apply_kern || !face.kern.has_cross_stream());
-        self.fallback_mark_positioning =
-            self.adjust_mark_positioning_when_zeroing && fallback_position;
+        let adjust_offsets = !self.apply_gpos && (!applies_kern || !face.kern.has_cross_stream());
+        self.mark_zeroing = match self.shaper.zero_width_marks() {
+            Some(phase) if !applies_kern || !face.kern.has_state_machine() => MarkZeroing::At {
+                phase,
+                adjust_offsets,
+            },
+            _ => MarkZeroing::None,
+        };
+        self.fallback_mark_positioning = adjust_offsets && fallback_position;
     }
 }
 
@@ -460,7 +481,7 @@ struct Features {
 }
 
 impl Builder<'_> {
-    /// Compiles the plan as `hb_ot_map_builder_t::compile` does: merges
+    /// Compiles the plan as HarfBuzz's map builder does: merges
     /// duplicate features, allocates their mask bits and collects each stage's
     /// lookups.
     fn compile(
@@ -473,8 +494,10 @@ impl Builder<'_> {
         if let Some(error) = self.error.take() {
             return Err(error);
         }
-        let merged = self.merge_features(budget)?;
+        let mut merged = std::mem::replace(&mut self.features, BudgetVec::new(budget));
+        Self::merge_features(&mut merged);
         let features = self.map_features(&merged, budget)?;
+        drop(merged);
         self.add_gsub_pause(None);
         self.add_gpos_pause(None);
         if let Some(error) = self.error.take() {
@@ -497,46 +520,41 @@ impl Builder<'_> {
             chosen_script: self.chosen_script,
             fallback_glyph_classes: false,
             apply_gpos: false,
-            apply_kern: false,
-            apply_fallback_kern: false,
-            zero_marks: false,
+            kerning: Kerning::None,
+            mark_zeroing: MarkZeroing::None,
             has_gpos_mark: false,
-            adjust_mark_positioning_when_zeroing: false,
             fallback_mark_positioning: false,
             kern_mask: 0,
             rtlm_mask: 0,
-            frac_mask: 0,
-            numr_mask: 0,
-            dnom_mask: 0,
-            has_frac: false,
+            fraction_masks: None,
         })
     }
 
-    /// The features added, one per tag: a stable sort by tag keeps the order
-    /// they were added in, and a later global feature replaces the value of
-    /// earlier ones.
-    fn merge_features(&mut self, budget: &Budget) -> Result<BudgetVec<FeatureInfo>> {
-        self.features.sort_by_key(|f| (f.tag, f.seq));
-        let mut merged = BudgetVec::<FeatureInfo>::new(budget);
-        merged.try_reserve_exact(self.features.len())?;
-        for f in self.features.iter().copied() {
-            match merged.last_mut() {
-                Some(last) if last.tag == f.tag => {
-                    if f.flags.global {
-                        last.flags.global = true;
-                        last.max_value = f.max_value;
-                        last.default_value = f.default_value;
-                    } else {
-                        last.flags.global = false;
-                        last.max_value = last.max_value.max(f.max_value);
-                    }
-                    last.flags.has_fallback |= f.flags.has_fallback;
-                    last.stage = [last.stage[0].min(f.stage[0]), last.stage[1].min(f.stage[1])];
-                }
-                _ => merged.try_push(f).map_err(|e| e.error)?,
+    /// Merges features of each tag in insertion order. A later global
+    /// feature replaces the value of earlier ones.
+    fn merge_features(list: &mut BudgetVec<FeatureInfo>) {
+        let features = list.as_mut_slice();
+        features.sort_unstable_by_key(|f| (f.tag, f.seq));
+        let mut kept = 0;
+        for i in 0..features.len() {
+            let f = features[i];
+            if kept == 0 || features[kept - 1].tag != f.tag {
+                features[kept] = f;
+                kept += 1;
+                continue;
             }
+            let last = &mut features[kept - 1];
+            last.flags.global = f.flags.global;
+            if f.flags.global {
+                last.max_value = f.max_value;
+                last.default_value = f.default_value;
+            } else {
+                last.max_value = last.max_value.max(f.max_value);
+            }
+            last.flags.has_fallback |= f.flags.has_fallback;
+            last.stage = [last.stage[0].min(f.stage[0]), last.stage[1].min(f.stage[1])];
         }
-        Ok(merged)
+        list.truncate(kept);
     }
 
     /// Finds each merged feature in the font and gives the ones found (or
@@ -603,10 +621,12 @@ impl Builder<'_> {
                 shift,
                 mask,
                 one_mask: (1 << shift) & mask,
-                auto_zwnj: !info.flags.manual_zwnj,
-                auto_zwj: !info.flags.manual_zwj,
-                random: info.flags.random,
-                per_syllable: info.flags.per_syllable,
+                settings: LookupSettings {
+                    auto_zwnj: !info.flags.manual_zwnj,
+                    auto_zwj: !info.flags.manual_zwj,
+                    per_syllable: info.flags.per_syllable,
+                    random: info.flags.random,
+                },
                 needs_fallback: !found,
             };
             maps.try_push(map).map_err(|e| e.error)?;
@@ -652,10 +672,7 @@ impl Builder<'_> {
                 };
                 let map = LookupMap {
                     mask: f.mask,
-                    auto_zwnj: f.auto_zwnj,
-                    auto_zwj: f.auto_zwj,
-                    random: f.random,
-                    per_syllable: f.per_syllable,
+                    settings: f.settings,
                     ..LookupMap::DEFAULT
                 };
                 self.add_lookups(t, index, map, lookups)?;
@@ -701,11 +718,11 @@ impl Builder<'_> {
     fn fill_digests(&mut self, t: usize, lookups: &mut [LookupMap], budget: &Budget) -> Result<()> {
         let mut order = BudgetVec::<usize>::new(budget);
         order.try_reserve_exact(lookups.len())?;
-        for i in 0..lookups.len() {
-            order.try_push(i).map_err(|e| e.error)?;
-        }
+        order.try_extend_with(lookups.len(), |i| i)?;
         work::charge(&mut self.work, lookups.len())?;
-        order.sort_by_key(|&i| lookups[i].index);
+        order
+            .as_mut_slice()
+            .sort_unstable_by_key(|&i| lookups[i].index);
         let mut rest = order.as_slice();
         while let Some(&first) = rest.first() {
             let index = lookups[first].index;
@@ -736,15 +753,12 @@ fn merge_stage_lookups(list: &mut BudgetVec<LookupMap>, start: usize) {
     for i in 1..stage.len() {
         if stage[i].index == stage[j].index {
             stage[j].mask |= stage[i].mask;
-            stage[j].auto_zwnj &= stage[i].auto_zwnj;
-            stage[j].auto_zwj &= stage[i].auto_zwj;
+            stage[j].settings.auto_zwnj &= stage[i].settings.auto_zwnj;
+            stage[j].settings.auto_zwj &= stage[i].settings.auto_zwj;
         } else {
             j += 1;
             stage[j] = stage[i];
         }
     }
-    let keep = start + j + 1;
-    while list.len() > keep {
-        list.pop();
-    }
+    list.truncate(start + j + 1);
 }

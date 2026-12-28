@@ -1,10 +1,72 @@
 //! Letterbox output against digests captured from the reference converter
 //! (the same pseudo-random pictures through FFmpeg 9.0.2's `scale,pad,format=rgba`
 //! chain).
-use triergon_pixel::letterbox::{CANVAS_BYTES, Scaler};
-use triergon_pixel::{Colour, PictureView, Plane};
+use triergon_pixel::letterbox::{Canvas, Scaler};
+use triergon_pixel::{Colour, Error, PictureView, Plane, SampleAspectRatio};
 
 const FIXTURES: &str = include_str!("fixtures/rgba-reference-digests.txt");
+
+#[test]
+fn wrong_canvas_buffer_is_refused_before_writing() {
+    let mut scaler = Scaler::new(Canvas::new(1, 1).unwrap());
+    let picture = PictureView {
+        width: 1,
+        height: 1,
+        bit_depth: 8,
+        pts: None,
+        sar: None,
+        colour: Colour {
+            matrix: 2,
+            full_range: false,
+        },
+        planes: [Plane::U8 {
+            data: &[0],
+            stride: 1,
+            offset: 0,
+        }; 3],
+    };
+    let mut output = [42; 3];
+    assert_eq!(
+        scaler.letterbox(&picture, &mut output),
+        Err(Error::OutputLength {
+            expected: 4,
+            actual: 3
+        })
+    );
+    assert_eq!(output, [42; 3]);
+}
+
+#[test]
+fn an_empty_picture_is_refused_before_writing() {
+    let mut scaler = Scaler::new(Canvas::new(2, 2).unwrap());
+    for (width, height) in [(0, 2), (2, 0), (0, 0)] {
+        let picture = PictureView {
+            width,
+            height,
+            bit_depth: 8,
+            pts: None,
+            sar: None,
+            colour: Colour {
+                matrix: 2,
+                full_range: false,
+            },
+            planes: [Plane::U8 {
+                data: &[0; 4],
+                stride: 2,
+                offset: 0,
+            }; 3],
+        };
+        let mut output = [42; 16];
+        assert_eq!(
+            scaler.letterbox(&picture, &mut output),
+            Err(Error::Geometry {
+                width: width as u32,
+                height: height as u32
+            })
+        );
+        assert_eq!(output, [42; 16]);
+    }
+}
 
 /// The fixture generator's LCG (Knuth MMIX constants, top bits).
 fn plane(state: &mut u64, n: usize, bits: u8) -> Vec<u16> {
@@ -34,67 +96,39 @@ fn letterbox(
 ) -> Vec<u8> {
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let mut state = seed;
-    let y = plane(&mut state, w * h, bits);
-    let u = plane(&mut state, cw * ch, bits);
-    let v = plane(&mut state, cw * ch, bits);
-    let mut rgba = vec![0_u8; CANVAS_BYTES];
-    if bits == 8 {
-        let narrow = |p: &[u16]| p.iter().map(|&s| s as u8).collect::<Vec<_>>();
-        let (y, u, v) = (narrow(&y), narrow(&u), narrow(&v));
-        let view = PictureView {
-            width: w,
-            height: h,
-            bit_depth: 8,
-            planes: [
-                Plane::U8 {
-                    data: &y,
-                    stride: w,
-                    offset: 0,
-                },
-                Plane::U8 {
-                    data: &u,
-                    stride: cw,
-                    offset: 0,
-                },
-                Plane::U8 {
-                    data: &v,
-                    stride: cw,
-                    offset: 0,
-                },
-            ],
-            pts: None,
-            sar: (1, 1),
-            colour,
-        };
-        scaler.letterbox(&view, &mut rgba);
-    } else {
-        let view = PictureView {
-            width: w,
-            height: h,
-            bit_depth: bits,
-            planes: [
-                Plane::U16 {
-                    data: &y,
-                    stride: w,
-                    offset: 0,
-                },
-                Plane::U16 {
-                    data: &u,
-                    stride: cw,
-                    offset: 0,
-                },
-                Plane::U16 {
-                    data: &v,
-                    stride: cw,
-                    offset: 0,
-                },
-            ],
-            pts: None,
-            sar: (1, 1),
-            colour,
-        };
-        scaler.letterbox(&view, &mut rgba);
-    }
+    let wide = [(w * h, w), (cw * ch, cw), (cw * ch, cw)]
+        .map(|(samples, stride)| (plane(&mut state, samples, bits), stride));
+    // The same samples as bytes, for the pictures that are stored as bytes.
+    let narrow = wide
+        .each_ref()
+        .map(|(samples, _)| samples.iter().map(|&s| s as u8).collect::<Vec<_>>());
+    let planes = std::array::from_fn(|i| {
+        let (ref samples, stride) = wide[i];
+        if bits == 8 {
+            Plane::U8 {
+                data: &narrow[i],
+                stride,
+                offset: 0,
+            }
+        } else {
+            Plane::U16 {
+                data: samples,
+                stride,
+                offset: 0,
+            }
+        }
+    });
+    let view = PictureView {
+        width: w,
+        height: h,
+        bit_depth: bits,
+        planes,
+        pts: None,
+        sar: Some(SampleAspectRatio::SQUARE),
+        colour,
+    };
+    let mut rgba = vec![0_u8; Canvas::default().bytes()];
+    scaler.letterbox(&view, &mut rgba).unwrap();
     rgba
 }
 
@@ -140,7 +174,7 @@ fn letterbox_matches_reference_digests() {
 /// bits) to canvases in OUT, for comparison with the decode reference /
 /// `probe_rgba` output. With the optional fields IN holds whole coded CW x CH
 /// pictures and the W x H view starts at (LEFT, TOP), as the decoders hand it
-/// over (see `codec::Plane`). `RGBA_BENCH=N` converts the first picture N
+/// over (see [`Plane`]). `RGBA_BENCH=N` converts the first picture N
 /// times instead and prints the median time.
 #[test]
 #[ignore = "needs RGBA_RAW input"]
@@ -166,7 +200,7 @@ fn raw_letterbox() {
     let samples = cw * ch + 2 * ccw * cch;
     let bytes = if bits > 8 { 2 } else { 1 };
     let mut scaler = Scaler::default();
-    let mut rgba = vec![0_u8; CANVAS_BYTES];
+    let mut rgba = vec![0_u8; Canvas::default().bytes()];
     let mut out = Vec::new();
     let mut timings = Vec::new();
     let reps: usize = std::env::var("RGBA_BENCH")
@@ -216,11 +250,11 @@ fn raw_letterbox() {
             bit_depth: bits,
             planes,
             pts: None,
-            sar: (1, 1),
+            sar: Some(SampleAspectRatio::SQUARE),
             colour,
         };
         let start = std::time::Instant::now();
-        scaler.letterbox(&view, &mut rgba);
+        scaler.letterbox(&view, &mut rgba).unwrap();
         timings.push(start.elapsed().as_nanos());
         if reps == 0 {
             out.extend_from_slice(&rgba);

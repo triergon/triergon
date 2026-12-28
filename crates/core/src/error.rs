@@ -1,62 +1,111 @@
+use crate::{Backpressure, Step};
 use std::{fmt, io};
 
-/// The one error type of every format, playback and core operation. Variants
-/// keep their typed detail; nothing converts it away.
+/// The error of every format, codec, playback and core operation.
+///
+/// It is `Copy` and small: a class, with the numbers or the `&'static str` that
+/// tell one cause from another. Building one allocates and formats nothing.
+///
+/// | Class | At fault | Can the same call succeed later? |
+/// |---|---|---|
+/// | [`Invalid`](Self::Invalid), [`Truncated`](Self::Truncated), [`Unsupported`](Self::Unsupported) | the media | no |
+/// | [`Overflow`](Self::Overflow) | the media: a size, offset or time it declares | no |
+/// | [`Misuse`](Self::Misuse), the stale and foreign input responses | the calling code | no; correct the call |
+/// | [`Limit`](Self::Limit) (bytes), [`Policy`](Self::Policy) (other units) | a configured bound | only with a larger bound |
+/// | [`Backpressure`](Self::Backpressure) | pool capacity now in use | yes, after charges are released |
+/// | [`Allocation`](Self::Allocation), [`Transport`](Self::Transport), [`Io`](Self::Io), [`Cancelled`](Self::Cancelled) | the environment | perhaps |
+/// | [`Closed`](Self::Closed) | an earlier failure or close | no |
+/// | [`Internal`](Self::Internal) | this library | no; it is a defect |
+///
+/// `Invalid` is for the bytes of the media only. An argument or call order the
+/// documentation forbids is [`Misuse`](Self::Misuse); a state the library's own
+/// code should have made impossible is [`Internal`](Self::Internal).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    /// The media breaks its format's syntax; the text names what.
     Invalid(&'static str),
-    /// Live capacity request above the budget policy.
+    /// The caller passed an argument, or called in an order, that the operation's
+    /// documentation forbids; the text names the broken precondition. The media
+    /// is not at fault.
+    Misuse(&'static str),
+    /// A request for more bytes than a permanent or configured byte bound allows.
     Limit {
+        /// Bytes asked for.
         requested: usize,
+        /// The most a single request may take.
         maximum: usize,
     },
-    /// A named format policy limit (element count, depth, scan bytes, ...).
+    /// A named limit measured in units other than bytes.
     Policy(&'static str),
-    Backpressure {
-        requested: usize,
-        available: usize,
-    },
+    /// The requested bytes and the space currently available for them.
+    Backpressure(Backpressure),
+    /// The allocator refused memory the pool had granted.
     Allocation,
+    /// A size, offset or time does not fit its integer type.
     Overflow,
+    /// The source ended inside a structure, or before the length declared for
+    /// the source. A structure that declares more bytes than its parent holds,
+    /// while the source continues, is [`Invalid`](Self::Invalid).
     Truncated,
+    /// The caller reported a failed source ([`SourceFailure::Transport`](crate::SourceFailure)).
     Transport,
+    /// The cancellation flag was set, or the caller reported
+    /// [`SourceFailure::Cancelled`](crate::SourceFailure).
     Cancelled,
+    /// An input response carries the token of an earlier
+    /// [`InputCursor::reset`](crate::InputCursor::reset) or of another cursor of
+    /// the same pool.
     StaleGeneration {
+        /// The cursor's generation.
         expected: u64,
+        /// The response's generation.
         received: u64,
     },
+    /// An input response answers a range request the cursor has since replaced.
     StaleRequest {
+        /// The cursor's request number.
         expected: u64,
+        /// The response's request number.
         received: u64,
     },
+    /// An input response's token or bytes belong to another [`Budget`](crate::Budget).
     ForeignPool,
+    /// An input response names another [`SourceId`](crate::SourceId) than the
+    /// cursor reads.
     SourceMismatch,
+    /// Valid input that uses a feature this implementation does not have; the
+    /// text names it.
     Unsupported(&'static str),
-    /// A blocking adapter's reader failed; end of file is [`Error::Truncated`].
+    /// A [`blocking`](crate::blocking) adapter's source failed. An unexpected
+    /// end of file is [`Error::Truncated`] instead.
     Io(io::ErrorKind),
-    /// The owner was closed or poisoned by an earlier failure.
+    /// The owner was closed, or an earlier failure left it unusable.
     Closed,
+    /// A library invariant failed. The text names the affected operation.
+    Internal(&'static str),
 }
 
+/// A result whose error is [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(reason) => write!(f, "invalid data: {reason}"),
+            Self::Misuse(precondition) => write!(f, "caller misuse: {precondition}"),
             Self::Limit { requested, maximum } => {
-                write!(f, "capacity request {requested} exceeds policy {maximum}")
+                write!(f, "capacity request {requested} exceeds limit {maximum}")
             }
-            Self::Backpressure {
+            Self::Backpressure(Backpressure {
                 requested,
                 available,
-            } => {
+            }) => {
                 write!(
                     f,
                     "capacity request {requested} needs released output; {available} available"
                 )
             }
-            Self::Policy(limit) => write!(f, "resource limit: {limit}"),
+            Self::Policy(policy) => write!(f, "resource policy: {policy}"),
             Self::Allocation => f.write_str("allocation failed"),
             Self::Overflow => f.write_str("arithmetic overflow"),
             Self::Truncated => f.write_str("truncated input"),
@@ -73,29 +122,31 @@ impl fmt::Display for Error {
             Self::Unsupported(feature) => write!(f, "unsupported: {feature}"),
             Self::Io(kind) => write!(f, "I/O: {kind}"),
             Self::Closed => f.write_str("closed"),
+            Self::Internal(detail) => write!(f, "internal error: {detail}"),
         }
     }
 }
 
-// The derived format, written out: a derived `fmt` is compiled into every
-// crate that formats an error, this one once.
+// Written out: a derived `Debug` is compiled into every crate that formats an
+// error, this one once.
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid(reason) => f.debug_tuple("Invalid").field(reason).finish(),
+        match *self {
+            Self::Invalid(reason) => f.debug_tuple("Invalid").field(&reason).finish(),
+            Self::Misuse(precondition) => f.debug_tuple("Misuse").field(&precondition).finish(),
             Self::Limit { requested, maximum } => f
                 .debug_struct("Limit")
-                .field("requested", requested)
-                .field("maximum", maximum)
+                .field("requested", &requested)
+                .field("maximum", &maximum)
                 .finish(),
-            Self::Policy(limit) => f.debug_tuple("Policy").field(limit).finish(),
-            Self::Backpressure {
+            Self::Policy(name) => f.debug_tuple("Policy").field(&name).finish(),
+            Self::Backpressure(Backpressure {
                 requested,
                 available,
-            } => f
+            }) => f
                 .debug_struct("Backpressure")
-                .field("requested", requested)
-                .field("available", available)
+                .field("requested", &requested)
+                .field("available", &available)
                 .finish(),
             Self::Allocation => f.write_str("Allocation"),
             Self::Overflow => f.write_str("Overflow"),
@@ -104,24 +155,97 @@ impl fmt::Debug for Error {
             Self::Cancelled => f.write_str("Cancelled"),
             Self::StaleGeneration { expected, received } => f
                 .debug_struct("StaleGeneration")
-                .field("expected", expected)
-                .field("received", received)
+                .field("expected", &expected)
+                .field("received", &received)
                 .finish(),
             Self::StaleRequest { expected, received } => f
                 .debug_struct("StaleRequest")
-                .field("expected", expected)
-                .field("received", received)
+                .field("expected", &expected)
+                .field("received", &received)
                 .finish(),
             Self::ForeignPool => f.write_str("ForeignPool"),
             Self::SourceMismatch => f.write_str("SourceMismatch"),
-            Self::Unsupported(feature) => f.debug_tuple("Unsupported").field(feature).finish(),
-            Self::Io(kind) => f.debug_tuple("Io").field(kind).finish(),
+            Self::Unsupported(feature) => f.debug_tuple("Unsupported").field(&feature).finish(),
+            Self::Io(kind) => f.debug_tuple("Io").field(&kind).finish(),
             Self::Closed => f.write_str("Closed"),
+            Self::Internal(detail) => f.debug_tuple("Internal").field(&detail).finish(),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// The error of a caller that broke `precondition`, which names the argument
+    /// or call order at fault: `"zero read quantum"`, `"feed after end of stream"`.
+    #[inline]
+    pub const fn misuse(precondition: &'static str) -> Self {
+        Self::Misuse(precondition)
+    }
+
+    /// Checks a documented precondition of a public operation: `Ok` when `holds`,
+    /// otherwise [`Misuse`](Self::Misuse) naming `precondition`.
+    ///
+    /// ```
+    /// # use triergon_core::Error;
+    /// fn chunks(len: usize) -> triergon_core::Result<usize> {
+    ///     Error::require(len != 0, "zero chunk length")?;
+    ///     Ok(4096 / len)
+    /// }
+    /// assert_eq!(chunks(0), Err(Error::Misuse("zero chunk length")));
+    /// ```
+    #[inline]
+    pub const fn require(holds: bool, precondition: &'static str) -> Result<()> {
+        if holds {
+            Ok(())
+        } else {
+            Err(Self::Misuse(precondition))
+        }
+    }
+
+    /// The error of a state this library's own code should have made impossible;
+    /// `operation` names the operation that found it.
+    #[inline]
+    pub const fn internal(operation: &'static str) -> Self {
+        Self::Internal(operation)
+    }
+
+    /// The error of a request for `requested` bytes where at most `maximum` bytes
+    /// are ever allowed. A bound in another unit is a [`Policy`](Self::Policy).
+    #[inline]
+    pub const fn byte_limit(requested: usize, maximum: usize) -> Self {
+        Self::Limit { requested, maximum }
+    }
+
+    /// The step a reader returns for this error: backpressure becomes
+    /// [`Step::Backpressure`], which can clear when enough charges are released;
+    /// every other error stays an error.
+    #[inline]
+    pub fn into_step<T>(self) -> Result<Step<T, Backpressure>> {
+        match self {
+            Self::Backpressure(pressure) => Ok(Step::Backpressure(pressure)),
+            error => Err(error),
+        }
+    }
+}
+
+impl From<Backpressure> for Error {
+    #[inline]
+    fn from(pressure: Backpressure) -> Self {
+        Self::Backpressure(pressure)
+    }
+}
+
+impl From<crate::SourceFailure> for Error {
+    /// The error every later read of a failed input returns.
+    #[inline]
+    fn from(failure: crate::SourceFailure) -> Self {
+        match failure {
+            crate::SourceFailure::Transport => Self::Transport,
+            crate::SourceFailure::Cancelled => Self::Cancelled,
+        }
+    }
+}
 
 impl From<io::Error> for Error {
     fn from(value: io::Error) -> Self {
@@ -135,98 +259,56 @@ impl From<io::Error> for Error {
 #[cfg(test)]
 mod tests {
     use super::Error;
-    use std::io::ErrorKind;
+    use crate::{Backpressure, Step};
 
-    /// The variants as `#[derive(Debug)]` formats them.
-    #[derive(Debug)]
-    #[expect(dead_code, reason = "read only through the derived Debug")]
-    enum Derived {
-        Invalid(&'static str),
-        Limit { requested: usize, maximum: usize },
-        Policy(&'static str),
-        Backpressure { requested: usize, available: usize },
-        Allocation,
-        Overflow,
-        Truncated,
-        Transport,
-        Cancelled,
-        StaleGeneration { expected: u64, received: u64 },
-        StaleRequest { expected: u64, received: u64 },
-        ForeignPool,
-        SourceMismatch,
-        Unsupported(&'static str),
-        Io(ErrorKind),
-        Closed,
-    }
-
-    /// The derived twin of `error`. The match is exhaustive, so a variant added
-    /// to [`Error`] fails to compile here until its twin is added.
-    fn twin(error: Error) -> Derived {
-        match error {
-            Error::Invalid(reason) => Derived::Invalid(reason),
-            Error::Limit { requested, maximum } => Derived::Limit { requested, maximum },
-            Error::Policy(limit) => Derived::Policy(limit),
-            Error::Backpressure {
-                requested,
-                available,
-            } => Derived::Backpressure {
-                requested,
-                available,
-            },
-            Error::Allocation => Derived::Allocation,
-            Error::Overflow => Derived::Overflow,
-            Error::Truncated => Derived::Truncated,
-            Error::Transport => Derived::Transport,
-            Error::Cancelled => Derived::Cancelled,
-            Error::StaleGeneration { expected, received } => {
-                Derived::StaleGeneration { expected, received }
-            }
-            Error::StaleRequest { expected, received } => {
-                Derived::StaleRequest { expected, received }
-            }
-            Error::ForeignPool => Derived::ForeignPool,
-            Error::SourceMismatch => Derived::SourceMismatch,
-            Error::Unsupported(feature) => Derived::Unsupported(feature),
-            Error::Io(kind) => Derived::Io(kind),
-            Error::Closed => Derived::Closed,
-        }
+    #[test]
+    fn backpressure_keeps_its_text_and_becomes_a_step() {
+        let pressure = Backpressure {
+            requested: 3,
+            available: 4,
+        };
+        let error = Error::from(pressure);
+        assert_eq!(
+            format!("{error:?}"),
+            "Backpressure { requested: 3, available: 4 }"
+        );
+        assert_eq!(
+            error.to_string(),
+            "capacity request 3 needs released output; 4 available"
+        );
+        assert!(matches!(
+            error.into_step::<()>(),
+            Ok(Step::Backpressure(step)) if step == pressure
+        ));
+        assert_eq!(
+            Error::Truncated.into_step::<()>().err(),
+            Some(Error::Truncated)
+        );
     }
 
     #[test]
-    fn debug_is_the_derived_format() {
-        let errors = [
-            Error::Invalid("a \"b\""),
+    fn caller_misuse_is_its_own_class_and_never_reads_as_invalid_data() {
+        assert_eq!(Error::require(true, "unused"), Ok(()));
+        let error = Error::require(false, "zero read quantum").unwrap_err();
+        assert_eq!(error, Error::misuse("zero read quantum"));
+        assert_ne!(error, Error::Invalid("zero read quantum"));
+        assert_eq!(error.to_string(), "caller misuse: zero read quantum");
+        assert_eq!(format!("{error:?}"), "Misuse(\"zero read quantum\")");
+        assert_eq!(error.into_step::<()>().err(), Some(error));
+        assert_eq!(
+            Error::byte_limit(9, 8),
             Error::Limit {
-                requested: 1,
-                maximum: 2,
-            },
-            Error::Policy("depth"),
-            Error::Backpressure {
-                requested: 3,
-                available: 4,
-            },
-            Error::Allocation,
-            Error::Overflow,
-            Error::Truncated,
-            Error::Transport,
-            Error::Cancelled,
-            Error::StaleGeneration {
-                expected: 5,
-                received: 6,
-            },
-            Error::StaleRequest {
-                expected: 7,
-                received: u64::MAX,
-            },
-            Error::ForeignPool,
-            Error::SourceMismatch,
-            Error::Unsupported("x"),
-            Error::Io(ErrorKind::UnexpectedEof),
-            Error::Closed,
-        ];
-        for error in errors {
-            assert_eq!(format!("{error:?}"), format!("{:?}", twin(error)));
-            assert_eq!(format!("{error:#?}"), format!("{:#?}", twin(error)));
-        }
+                requested: 9,
+                maximum: 8
+            }
+        );
+        assert_eq!(Error::internal("seek"), Error::Internal("seek"));
+    }
+
+    #[test]
+    fn an_error_is_24_bytes_at_most_and_adds_none_to_a_result() {
+        assert!(size_of::<Error>() <= 24);
+        assert_eq!(size_of::<crate::Result<()>>(), size_of::<Error>());
+        assert_eq!(size_of::<crate::Result<usize>>(), size_of::<Error>());
     }
 }

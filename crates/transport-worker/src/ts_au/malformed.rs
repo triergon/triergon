@@ -7,11 +7,12 @@ use triergon_core::{
     Budget, Error, InputCursor, InputWindow, Result, SourceLocation, Step, WorkBudget,
 };
 use triergon_mpegts::compat::pes::{
-    DemuxObserver, DemuxProfile, DemuxScope, MalformedInputCompletion, MalformedSourceDisposition,
+    DemuxObserver, DemuxScope, MalformedInputCompletion, MalformedSourceDisposition,
     NoPacketsConfirmation, RegisteredCarriage, SourceContext, TransportFaultRecovery,
 };
 use triergon_mpegts::psi::ProgramMap;
-use triergon_mpegts::{FaultKind, PacketFormat, ParseLimits, TraceEvent, TraceFault};
+use triergon_mpegts::stream::{FaultKind, TraceEvent, TraceFault};
+use triergon_mpegts::{PacketFormat, ParseLimits};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Diagnostic {
@@ -153,7 +154,6 @@ fn bind_observer(
         epochs: context.epochs,
     };
     let observer = DemuxObserver::new_registered(
-        DemuxProfile::PesPackets,
         scope,
         RegisteredCarriage::Avc,
         input.budget().clone(),
@@ -169,27 +169,16 @@ mod tests {
     use super::{Diagnostic, confirm};
     use crate::ts_input::{FIRST_SOURCE, Request};
     use std::sync::atomic::AtomicBool;
-    use triergon_core::{Budget, BudgetVec, Bytes, Error, SourceLocation};
-    use triergon_mpegts::psi::DescriptorNamespace;
-    use triergon_mpegts::{FaultKind, PacketFormat};
+    use triergon_core::{Budget, Error, SourceLocation};
+    use triergon_mpegts::stream::FaultKind;
 
     #[test]
     fn a_different_diagnostic_cannot_prove_empty_completion() {
         let pool = Budget::new(1 << 20).unwrap();
-        let request = Request {
-            input: Bytes::copy_from_slice(
-                &pool,
-                include_bytes!("../../../mpegts/tests/data/pes-start-prefix-invalid.ts"),
-            )
-            .unwrap(),
-            format: PacketFormat::Ts188,
-            program: 1,
-            namespace: DescriptorNamespace::Unspecified,
-            unlabelled_dts_core: None,
-            probe_dts_core: false,
-            pcr_policy: triergon_mpegts::compat::pes::PcrPolicy::Strict,
-            following: BudgetVec::new(&pool),
-        };
+        let request = Request::single_ts188(
+            &pool,
+            include_bytes!("../../../mpegts/tests/data/pes-start-prefix-invalid.ts"),
+        );
         let mut diagnostic = Diagnostic {
             kind: FaultKind::Pes,
             location: SourceLocation {

@@ -1,19 +1,4 @@
-//! `packets mov FILE [TRACK_ID@MICROSECONDS]`: every packet the neutral ISO BMFF
-//! reader (`triergon_isobmff::Reader`) emits, for `cargo xtask codecs isobmff-reader`.
-//!
-//! Each packet line holds what the reader reports: the track index and `track_id`,
-//! `time_base`, `pts`, `dts` and `duration` in that base, the payload `size`, the
-//! sample's source `position`, `sync` (1 for a stated sync sample, 0 for a stated
-//! non-sync sample, `null` where the source states nothing), the payload's MD5 as
-//! `hash`, the sample `ordinal` and its sample entry (`description`). With a seek, the
-//! reader is opened, `request_seek` asks for the track's time `MICROSECONDS` / 10^6
-//! seconds with `SeekPolicy::PreviousRandomAccess`, and the receipt is a line of its own
-//! (`{"event":"seek", ...}`, its times as `[numerator, denominator]` seconds) before the
-//! packets that follow it. The last line lists the tracks, each with its edit list as
-//! `[segment_duration, media_time, rate_integer, rate_fraction]` rows (`null` without
-//! one) and the movie timescale, and how reading ended: `eof`, or `error` with the
-//! reader's message. Reader errors are results, so the process exits 0 whenever it
-//! could read the file.
+//! The `packets mov` operation over the neutral ISO BMFF reader.
 
 use std::fs::File;
 use std::io::{BufReader, Write};
@@ -25,7 +10,7 @@ use triergon::{
 use triergon_harness_protocol::md5;
 use triergon_isobmff::{Reader, ReaderEvent, ReaderLimits, Track};
 
-use super::packets::{field, number, string, time_base};
+use super::packets::{field, number, string, time, time_base};
 
 /// The reader's memory pool: every input window and retained box.
 const POOL: usize = 1 << 30;
@@ -34,14 +19,14 @@ const WINDOW: usize = 1 << 16;
 
 /// A seek: the track by its `track_ID` and the target in microseconds.
 #[derive(Clone, Copy)]
-pub struct Seek {
+pub(crate) struct Seek {
     track: u64,
     micros: i64,
 }
 
 impl Seek {
     /// `TRACK_ID@MICROSECONDS`.
-    pub fn parse(text: &str) -> Result<Seek, String> {
+    pub(crate) fn parse(text: &str) -> Result<Seek, String> {
         let (track, micros) = text
             .split_once('@')
             .ok_or_else(|| format!("seek {text}: expected TRACK_ID@MICROSECONDS"))?;
@@ -50,10 +35,6 @@ impl Seek {
             micros: micros.parse().map_err(|_| format!("seek time {micros}"))?,
         })
     }
-}
-
-fn time(value: Time) -> String {
-    format!("[{},{}]", value.numerator(), value.denominator())
 }
 
 fn packet_line(reader: &Reader, packet: &triergon_isobmff::Packet) -> String {
@@ -161,7 +142,7 @@ fn read(
                             target,
                             policy: SeekPolicy::PreviousRandomAccess,
                         });
-                    if let Err(error) = request.and_then(|request| blocking.seek(request)) {
+                    if let Err(error) = request.and_then(|request| blocking.begin_seek(request)) {
                         return Ok(Err(error));
                     }
                 }
@@ -172,7 +153,7 @@ fn read(
 }
 
 /// Print the packets of `path`, seeking first when `seek` is given.
-pub fn packets(file: File, seek: Option<Seek>, out: &mut impl Write) -> std::io::Result<()> {
+pub(crate) fn packets(file: File, seek: Option<Seek>, out: &mut impl Write) -> std::io::Result<()> {
     let opened = Budget::new(POOL).and_then(|pool| {
         let capabilities = SourceCapabilities {
             length: Some(file.metadata()?.len()),

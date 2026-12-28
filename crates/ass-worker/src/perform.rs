@@ -4,45 +4,22 @@
 
 use std::io;
 use triergon_ass::{
-    Context, Drawing, Glyph, Karaoke, KaraokeGlyph, Placement, Script, ScriptType, ScrollDirection,
-    Style, Syllables, Symbol, WrapStyle, YCbCrMatrix,
+    Context, Drawing, Glyph, Karaoke, KaraokeGlyph, Placement, Script, Style, Syllables, Symbol,
 };
-use triergon_core::{Budget, Error};
+use triergon_core::Budget;
 use triergon_raster::Outline;
 
 use crate::fixture::Command;
-use crate::record::{Kind, Sink, fnv};
+use crate::record::{Kind, Values};
+use triergon_harness_runner::records::{FNV_OFFSET, fnv};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const fn wrap_code(wrap: WrapStyle) -> i64 {
-    match wrap {
-        WrapStyle::Smart => 0,
-        WrapStyle::EndOfLine => 1,
-        WrapStyle::Manual => 2,
-        WrapStyle::SmartLower => 3,
-    }
+fn karaoke_code(kind: Option<Karaoke>) -> i64 {
+    kind.map_or(0, |kind| kind as i64)
 }
 
-const fn justify_code(justify: triergon_ass::Justify) -> i64 {
-    match justify {
-        triergon_ass::Justify::Auto => 0,
-        triergon_ass::Justify::Left => 1,
-        triergon_ass::Justify::Center => 2,
-        triergon_ass::Justify::Right => 3,
-    }
-}
-
-const fn karaoke_code(kind: Option<Karaoke>) -> i64 {
-    match kind {
-        None => 0,
-        Some(Karaoke::Switch) => 1,
-        Some(Karaoke::Fill) => 2,
-        Some(Karaoke::Outline) => 3,
-    }
-}
-
-fn style(sink: &mut impl Sink, index: usize, s: &Style) -> io::Result<()> {
+fn style(sink: &mut impl Values, index: usize, s: &Style) -> io::Result<()> {
     sink.begin(Kind::Style)?;
     sink.int(index as i64)?;
     sink.text(s.name())?;
@@ -68,47 +45,29 @@ fn style(sink: &mut impl Sink, index: usize, s: &Style) -> io::Result<()> {
         m.left.into(),
         m.right.into(),
         m.vertical.into(),
-        s.encoding.into(),
+        i64::from(s.encoding.charset().unwrap_or(-1)),
     ])?;
     sink.real(s.blur)?;
-    sink.int(justify_code(s.justify))?;
+    sink.int(s.justify as i64)?;
     sink.end()
 }
 
 /// The track: header values, formats, styles, events and embedded fonts.
-pub fn record_script(sink: &mut impl Sink, script: &Script) -> io::Result<()> {
+pub fn record_script(sink: &mut impl Values, script: &Script) -> io::Result<()> {
     let info = script.info();
     sink.begin(Kind::Track)?;
-    let kind = match info.script_type {
-        ScriptType::Unknown => 0,
-        ScriptType::Ass => 1,
-        ScriptType::Ssa => 2,
-    };
-    let matrix = match info.ycbcr_matrix {
-        YCbCrMatrix::Default => 0,
-        YCbCrMatrix::Unknown => 1,
-        YCbCrMatrix::None => 2,
-        YCbCrMatrix::Bt601Tv => 3,
-        YCbCrMatrix::Bt601Pc => 4,
-        YCbCrMatrix::Bt709Tv => 5,
-        YCbCrMatrix::Bt709Pc => 6,
-        YCbCrMatrix::Smpte240mTv => 7,
-        YCbCrMatrix::Smpte240mPc => 8,
-        YCbCrMatrix::FccTv => 9,
-        YCbCrMatrix::FccPc => 10,
-    };
     sink.ints(&[
-        kind,
+        info.script_type as i64,
         info.play_res_x.into(),
         info.play_res_y.into(),
         info.layout_res_x.into(),
         info.layout_res_y.into(),
     ])?;
     sink.real(info.timer)?;
-    sink.int(wrap_code(info.wrap_style))?;
+    sink.int(info.wrap_style as i64)?;
     sink.flag(info.scaled_border_and_shadow)?;
     sink.flag(info.kerning)?;
-    sink.int(matrix)?;
+    sink.int(info.ycbcr_matrix as i64)?;
     sink.optional(info.language())?;
     sink.ints(&[
         script.default_style() as i64,
@@ -144,10 +103,7 @@ pub fn record_script(sink: &mut impl Sink, script: &Script) -> io::Result<()> {
         sink.begin(Kind::Font)?;
         sink.int(i as i64)?;
         sink.text(&font.name)?;
-        sink.ints(&[
-            font.data.len() as i64,
-            fnv(0xcbf2_9ce4_8422_2325, &font.data) as i64,
-        ])?;
+        sink.ints(&[font.data.len() as i64, fnv(FNV_OFFSET, &font.data) as i64])?;
         sink.end()?;
     }
     Ok(())
@@ -162,7 +118,7 @@ pub fn parse(
 ) -> Result<Option<Script>> {
     match Script::parse(budget, data, options) {
         Ok(script) => Ok(Some(script)),
-        Err(Error::Invalid("no script type")) => Ok(None),
+        Err(Script::NO_SCRIPT_TYPE) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -170,7 +126,7 @@ pub fn parse(
 /// A stream fixture's commands on a new track, recording it at every
 /// `@dump` and at the end.
 pub fn run_stream(
-    sink: &mut impl Sink,
+    sink: &mut impl Values,
     budget: &Budget,
     options: &triergon_ass::Options<'_>,
     commands: &[Command<'_>],
@@ -178,19 +134,8 @@ pub fn run_stream(
     let mut script = Script::new(budget, options)?;
     for command in commands {
         match command {
-            Command::Private(text) => script.process_codec_private(text)?,
-            Command::Data(text) => script.process_data(text)?,
-            Command::Styles(text) => script.process_styles(text)?,
-            Command::Chunk {
-                start,
-                duration,
-                packet,
-            } => script.process_chunk(packet, *start, *duration)?,
             Command::Dump => record_script(sink, &script)?,
-            Command::Flush => script.flush_events(),
-            Command::Prune(deadline) => script.prune_events(*deadline),
-            Command::CheckReadOrder(check) => script.set_check_read_order(*check),
-            Command::Frames(_) => {}
+            command => command.apply(&mut script)?,
         }
     }
     record_script(sink, &script)?;
@@ -224,7 +169,12 @@ impl Walker {
     }
 
     /// The play resolution, then every event at every time.
-    pub fn walk_all(&mut self, sink: &mut impl Sink, script: &Script, times: &[i64]) -> Result<()> {
+    pub fn walk_all(
+        &mut self,
+        sink: &mut impl Values,
+        script: &Script,
+        times: &[i64],
+    ) -> Result<()> {
         let (x, y) = script.info().play_res();
         sink.begin(Kind::PlayRes)?;
         sink.ints(&[x.into(), y.into()])?;
@@ -239,7 +189,7 @@ impl Walker {
 
     fn drawing(
         &mut self,
-        sink: &mut impl Sink,
+        sink: &mut impl Values,
         kind: Kind,
         text: &[u8],
         script: &Script,
@@ -252,7 +202,7 @@ impl Walker {
 
     fn walk(
         &mut self,
-        sink: &mut impl Sink,
+        sink: &mut impl Values,
         script: &Script,
         index: usize,
         now: i64,
@@ -293,12 +243,12 @@ impl Walker {
         self.karaoke(sink, now.wrapping_sub(event.start))
     }
 
-    /// Karaoke over synthetic positions: run starts where libass's style-run
-    /// split puts them for karaoke alone, every glyph 10 pixels plus its
-    /// index mod 3 wide, spaces invisible.
-    fn karaoke(&mut self, sink: &mut impl Sink, elapsed: i64) -> Result<()> {
+    /// Karaoke over synthetic positions: runs start at the first glyph, a
+    /// nonzero karaoke time, a new karaoke kind and either side of a drawing;
+    /// every glyph is 10 pixels plus its index mod 3 wide, spaces invisible.
+    fn karaoke(&mut self, sink: &mut impl Values, elapsed: i64) -> Result<()> {
         let mut last_kind = self.glyphs.first().and_then(|g| g.karaoke.mark.kind);
-        let mut x = 0;
+        let mut x = 0_i32;
         self.karaoke.clear();
         for (i, g) in self.glyphs.iter().enumerate() {
             let kind = g.karaoke.mark.kind;
@@ -317,7 +267,7 @@ impl Walker {
                 advance,
                 ..g.karaoke
             });
-            x += advance;
+            x = x.wrapping_add(advance);
         }
         let mut syllables = Syllables::new(&self.karaoke, elapsed).peekable();
         for (i, (glyph, walked)) in self.karaoke.iter().zip(&self.glyphs).enumerate() {
@@ -345,7 +295,7 @@ impl Walker {
     }
 }
 
-fn record_glyph(sink: &mut impl Sink, g: &Glyph<'_>) -> io::Result<()> {
+fn record_glyph(sink: &mut impl Values, g: &Glyph<'_>) -> io::Result<()> {
     sink.begin(Kind::Glyph)?;
     sink.int(g.offset as i64)?;
     match g.symbol {
@@ -380,7 +330,7 @@ fn record_glyph(sink: &mut impl Sink, g: &Glyph<'_>) -> io::Result<()> {
     ])?;
     let k = g.karaoke;
     sink.ints(&[
-        s.encoding.into(),
+        i64::from(s.encoding.charset().unwrap_or(-1)),
         g.fade.into(),
         karaoke_code(k.kind),
         k.timing.into(),
@@ -390,13 +340,13 @@ fn record_glyph(sink: &mut impl Sink, g: &Glyph<'_>) -> io::Result<()> {
     sink.end()
 }
 
-fn record_state(sink: &mut impl Sink, context: &Context<'_>) -> io::Result<()> {
+fn record_state(sink: &mut impl Values, context: &Context<'_>) -> io::Result<()> {
     let s = context.state();
     sink.begin(Kind::State)?;
     sink.ints(&[
         s.alignment.bits().into(),
-        justify_code(s.justify),
-        wrap_code(s.wrap_style),
+        s.justify as i64,
+        s.wrap_style as i64,
     ])?;
     let (positioned, (x, y)) = match s.placement {
         Placement::Margins => (false, (0.0, 0.0)),
@@ -424,13 +374,7 @@ fn record_state(sink: &mut impl Sink, context: &Context<'_>) -> io::Result<()> {
     sink.real(s.drawing_baseline)?;
     match s.scroll {
         Some(scroll) => {
-            let direction = match scroll.direction {
-                ScrollDirection::LeftToRight => 0,
-                ScrollDirection::RightToLeft => 1,
-                ScrollDirection::TopToBottom => 2,
-                ScrollDirection::BottomToTop => 3,
-            };
-            sink.int(direction)?;
+            sink.int(scroll.direction as i64)?;
             sink.real(scroll.shift)?;
             match scroll.band {
                 Some((y0, y1)) => sink.ints(&[y0.into(), y1.into()])?,

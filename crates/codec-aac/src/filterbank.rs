@@ -1,10 +1,10 @@
 //! Filterbank: block switching, sine/KBD windows, IMDCT and overlap-add
 //! (ISO/IEC 14496-3 4.6.11), plus the forward MDCT used by LTP.
 
-use crate::fft::Mdct;
-use crate::ics::{EIGHT_SHORT, LONG_START, LONG_STOP};
+use crate::fft::{DctLength, Mdct};
+use crate::ics::{WindowSequence, WindowShape};
 
-/// Rising half (n < N/2) of the KBD window of length `n2 * 2` (ISO/IEC 14496-3 4.6.11.3.2).
+/// Rising half (n < N/2) of the KBD window of length `n2 * 2`.
 fn kbd_window(n2: usize, alpha: f64) -> Vec<f32> {
     let mut w = vec![0.0; n2];
     triergon_codec::kbd_window(alpha, &mut w);
@@ -20,13 +20,12 @@ pub(crate) fn sine_window(n2: usize) -> Vec<f32> {
 }
 
 #[derive(Debug)]
-pub(crate) struct Windows {
+struct Windows {
     /// [shape][n], rising halves
-    pub long: [Vec<f32>; 2],
-    pub short: [Vec<f32>; 2],
+    long: [Vec<f32>; 2],
+    short: [Vec<f32>; 2],
     /// Effective 1024-sample window of the first half of a long block, [shape of the
     /// previous frame]: ONLY_LONG / LONG_START, and LONG_STOP (zeros, short rise, ones).
-    rise_long: [Vec<f32>; 2],
     rise_stop: [Vec<f32>; 2],
     /// Same for the second half (time order), [current shape]: ONLY_LONG / LONG_STOP, and
     /// LONG_START (ones, short fall, zeros).
@@ -35,7 +34,7 @@ pub(crate) struct Windows {
 }
 
 impl Windows {
-    pub(crate) fn new() -> Windows {
+    fn new() -> Windows {
         let long = [sine_window(1024), kbd_window(1024, 4.0)];
         let short = [sine_window(128), kbd_window(128, 6.0)];
         let stop = |ws: &[f32]| {
@@ -51,25 +50,12 @@ impl Windows {
                 })
                 .collect()
         };
-        let start = |ws: &[f32]| {
-            (0..1024)
-                .map(|n| {
-                    if n < 448 {
-                        1.0
-                    } else if n < 576 {
-                        ws[575 - n]
-                    } else {
-                        0.0
-                    }
-                })
-                .collect()
-        };
-        let fall = |wl: &[f32]| wl.iter().rev().copied().collect();
+        let fall = |samples: &[f32]| samples.iter().rev().copied().collect();
+        let rise_stop: [Vec<f32>; 2] = [stop(&short[0]), stop(&short[1])];
         Windows {
-            rise_long: long.clone(),
-            rise_stop: [stop(&short[0]), stop(&short[1])],
+            fall_start: [fall(&rise_stop[0]), fall(&rise_stop[1])],
+            rise_stop,
             fall_long: [fall(&long[0]), fall(&long[1])],
-            fall_start: [start(&short[0]), start(&short[1])],
             long,
             short,
         }
@@ -78,7 +64,7 @@ impl Windows {
 
 #[derive(Debug)]
 pub(crate) struct Filterbank {
-    pub win: Windows,
+    win: Windows,
     imdct_long: Mdct,
     imdct_short: Mdct,
     mdct_long: Mdct,
@@ -86,16 +72,16 @@ pub(crate) struct Filterbank {
     tmp: Vec<f32>,
 }
 
-/// Output scaling: FFmpeg's float output is the ISO 16-bit PCM scale divided by 32768.
+/// Scales the 16-bit PCM domain to normalised floating-point samples.
 pub(crate) const OUT_SCALE: f64 = 1.0 / 32768.0;
 
 impl Filterbank {
     pub(crate) fn new() -> Filterbank {
         Filterbank {
             win: Windows::new(),
-            imdct_long: Mdct::new(2048, 2.0 / 2048.0 * OUT_SCALE),
-            imdct_short: Mdct::new(256, 2.0 / 256.0 * OUT_SCALE),
-            mdct_long: Mdct::new(2048, 2.0 * 32768.0),
+            imdct_long: Mdct::new(DctLength::LongWindow, 2.0 / 2048.0 * OUT_SCALE),
+            imdct_short: Mdct::new(DctLength::ShortWindow, 2.0 / 256.0 * OUT_SCALE),
+            mdct_long: Mdct::new(DctLength::LongWindow, 2.0 * 32768.0),
             buf: vec![0.0; 2048],
             tmp: vec![0.0; 256],
         }
@@ -103,25 +89,24 @@ impl Filterbank {
 
     /// Inverse transform + windowing of one frame. `out` receives 1024 samples
     /// (overlap + new first half), `overlap` is replaced by the new second half.
-    /// If `full` is given it receives the complete windowed 2048-sample block (for LTP).
     pub(crate) fn synth(
         &mut self,
         coef: &[f32],
-        seq: u8,
-        shape: u8,
-        prev_shape: u8,
+        seq: WindowSequence,
+        shape: WindowShape,
+        prev_shape: WindowShape,
         overlap: &mut [f32],
         out: &mut [f32],
     ) {
-        if seq != EIGHT_SHORT {
+        if seq != WindowSequence::EightShort {
             let w = &self.win;
-            let rise = if seq == LONG_STOP {
+            let rise = if seq == WindowSequence::LongStop {
                 &w.rise_stop
             } else {
-                &w.rise_long
+                &w.long
             }[prev_shape as usize]
                 .as_slice();
-            let fall = if seq == LONG_START {
+            let fall = if seq == WindowSequence::LongStart {
                 &w.fall_start
             } else {
                 &w.fall_long
@@ -186,21 +171,26 @@ impl Filterbank {
         let buf = &mut self.buf;
         let ws_prev = &self.win.short[prev_shape as usize];
         let ws_cur = &self.win.short[shape as usize];
-        for v in buf.iter_mut() {
-            *v = 0.0;
-        }
-        for w in 0..8 {
-            self.imdct_short
-                .imdct(&coef[w * 128..w * 128 + 128], &mut self.tmp);
-            let wr = if w == 0 { ws_prev } else { ws_cur };
-            let base = 448 + 128 * w;
-            for i in 0..128 {
-                buf[base + i] += self.tmp[i] * wr[i];
-                buf[base + 128 + i] += self.tmp[128 + i] * ws_cur[127 - i];
+        buf.fill(0.0);
+        for (window, spectrum) in coef[..1024].as_chunks::<128>().0.iter().enumerate() {
+            self.imdct_short.imdct(spectrum, &mut self.tmp);
+            let rise = if window == 0 { ws_prev } else { ws_cur };
+            let base = 448 + 128 * window;
+            let (first, second) = buf[base..base + 256].split_at_mut(128);
+            let (head, tail) = self.tmp.split_at(128);
+            for ((out, &sample), &gain) in first.iter_mut().zip(head).zip(rise) {
+                *out += sample * gain;
+            }
+            for ((out, &sample), &gain) in second.iter_mut().zip(tail).zip(ws_cur.iter().rev()) {
+                *out += sample * gain;
             }
         }
-        for i in 0..1024 {
-            out[i] = overlap[i] + buf[i];
+        for ((out, &previous), &next) in out[..1024]
+            .iter_mut()
+            .zip(&overlap[..1024])
+            .zip(&buf[..1024])
+        {
+            *out = previous + next;
         }
         overlap[..1024].copy_from_slice(&buf[1024..2048]);
     }
@@ -210,9 +200,9 @@ impl Filterbank {
     pub(crate) fn mdct_windowed(
         &mut self,
         time: &[f32],
-        seq: u8,
-        shape: u8,
-        prev_shape: u8,
+        seq: WindowSequence,
+        shape: WindowShape,
+        prev_shape: WindowShape,
         out: &mut [f32],
     ) {
         let wl_prev = &self.win.long[prev_shape as usize];
@@ -222,38 +212,34 @@ impl Filterbank {
         let buf = &mut self.buf;
         buf[..2048].copy_from_slice(&time[..2048]);
         match seq {
-            LONG_STOP => {
-                for v in &mut buf[0..448] {
-                    *v = 0.0;
-                }
-                for i in 0..128 {
-                    buf[448 + i] *= ws_prev[i];
+            WindowSequence::LongStop => {
+                buf[..448].fill(0.0);
+                for (value, gain) in buf[448..576].iter_mut().zip(ws_prev) {
+                    *value *= gain;
                 }
             }
             _ => {
-                for i in 0..1024 {
-                    buf[i] *= wl_prev[i];
+                for (value, gain) in buf[..1024].iter_mut().zip(wl_prev) {
+                    *value *= gain;
                 }
             }
         }
         match seq {
-            LONG_START => {
-                for i in 0..128 {
-                    buf[1472 + i] *= ws_cur[127 - i];
+            WindowSequence::LongStart => {
+                for (value, gain) in buf[1472..1600].iter_mut().zip(ws_cur.iter().rev()) {
+                    *value *= gain;
                 }
-                for v in &mut buf[1600..2048] {
-                    *v = 0.0;
-                }
+                buf[1600..2048].fill(0.0);
             }
             _ => {
-                for i in 0..1024 {
-                    buf[1024 + i] *= wl_cur[1023 - i];
+                for (value, gain) in buf[1024..2048].iter_mut().zip(wl_cur.iter().rev()) {
+                    *value *= gain;
                 }
             }
         }
         let b: &[f32] = &self.buf;
-        // MDCT of a windowed block; the spec forward MDCT has no extra factor, our time
-        // samples are float-scaled (1/32768) so the transform scale restores the spectral domain.
+        // MDCT of a windowed block. The specification's forward MDCT has no extra factor;
+        // the time samples are at float scale (1/32768), which the transform's scale undoes.
         self.mdct_long.mdct(b, out);
     }
 }

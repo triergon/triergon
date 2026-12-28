@@ -1,10 +1,10 @@
-mod common;
+use crate::common;
 use common::{child, children, roots, table};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Error, WorkBudget};
 use triergon_isobmff::{
-    BuildStatus, Limits, SampleTable, TrackHeader,
-    reference_trace::mov::sample_entry::{RawVisualEntriesJob, SampleEntryHeaderProfile},
+    BuildStatus, Limits, movie::TrackHeader,
+    reference_trace::mov::sample_entry::RawVisualEntriesJob, table::SampleTable,
 };
 
 const CARRIAGE: &[u8] = include_bytes!("fixtures/r-private-carriage.mov");
@@ -30,8 +30,7 @@ fn track(pool: &Budget, data: &[u8]) -> (TrackHeader, SampleTable) {
 
 fn run(header: &TrackHeader, table: &SampleTable, quantum: u64) -> Result<(), Error> {
     let cancel = AtomicBool::new(false);
-    let mut job =
-        RawVisualEntriesJob::new(header, table, Limits::default(), SampleEntryHeaderProfile);
+    let mut job = RawVisualEntriesJob::new(header, table, Limits::default());
     for _ in 0..10_000 {
         if job.poll(&mut WorkBudget::new(quantum), &cancel)? == BuildStatus::Ready {
             return Ok(());
@@ -49,8 +48,7 @@ fn a_rejected_raw_entry_fails_and_keeps_failing() {
     assert_eq!(run(&header, &table, 4096), refused);
 
     let cancel = AtomicBool::new(false);
-    let mut job =
-        RawVisualEntriesJob::new(&header, &table, Limits::default(), SampleEntryHeaderProfile);
+    let mut job = RawVisualEntriesJob::new(&header, &table, Limits::default());
     assert!(job.poll(&mut WorkBudget::new(4096), &cancel).is_err());
     assert_eq!(
         job.poll(&mut WorkBudget::new(4096), &cancel),

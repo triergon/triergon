@@ -20,6 +20,7 @@ pub fn shared_inputs(root: &Path) -> Result<Vec<String>, String> {
         "harness/fate/index.json",
         "harness/oracles.py",
         "xtask/src/corpus.rs",
+        "xtask/src/files.rs",
         "xtask/src/harness/acceptance.rs",
         "xtask/src/harness/build.rs",
         "xtask/src/harness/comparison.rs",
@@ -34,6 +35,8 @@ pub fn shared_inputs(root: &Path) -> Result<Vec<String>, String> {
         "xtask/src/harness/parity.rs",
         "xtask/src/harness/policy.rs",
         "xtask/src/harness/provenance.rs",
+        "xtask/src/harness/fold_refusal.rs",
+        "xtask/src/harness/registry.rs",
         "xtask/src/harness/report.rs",
         "xtask/src/harness/timing.rs",
         "xtask/src/harness/validation.rs",
@@ -43,6 +46,7 @@ pub fn shared_inputs(root: &Path) -> Result<Vec<String>, String> {
         "harness/content_oracle.py",
         "harness/colour_oracle.py",
         "harness/catalogue_oracle.py",
+        "harness/zlib_oracle.py",
         "harness/reference.c",
         "harness/reference_digest.h",
         "harness/reference_catalogue.h",
@@ -103,16 +107,27 @@ pub fn shared_inputs(root: &Path) -> Result<Vec<String>, String> {
     for contract in super::features::discover(root)? {
         let id = &contract.id;
         names.push(format!("harness/features/{id}/contract.json"));
-        let generator =
-            crate::generators::for_contract(&contract.document).filter(|_| contract.generated());
         let manifest = contract.manifest();
-        if manifest.is_file() {
-            names.push(format!("harness/features/{id}/corpus.json"));
-        } else if generator.is_none() {
+        if !manifest.is_file()
+            && crate::generators::for_contract(&contract.document).is_none()
+            && !manifest.with_file_name("pins.json").is_file()
+        {
             return Err(format!("{}: no corpus manifest", manifest.display()));
         }
-        if let Some(generator) = generator {
+        if manifest.is_file()
+            && contract.generated()
+            && let Some(generator) = crate::generators::for_contract(&contract.document)
+        {
             names.extend(generator.inputs(root, id));
+        }
+        for input in super::manifest::sources(root, &manifest) {
+            names.push(
+                input
+                    .strip_prefix(root)
+                    .map_err(|_| "manifest input outside workspace")?
+                    .display()
+                    .to_string(),
+            );
         }
     }
     names.extend(crate::transport_fixtures::source_inputs());
@@ -206,7 +221,7 @@ pub fn file_identity(root: &Path, path: &Path) -> Result<(String, String), Strin
             ));
         }
     }
-    let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data = crate::files::read(&path)?;
     let name = relative
         .components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -258,9 +273,8 @@ fn package_files(root: &Path, dir: &Path, out: &mut Vec<(String, Value)>) -> Res
 
 fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("cargo metadata without {key}"))
+        .text(key)
+        .map_err(|_| format!("cargo metadata without {key}"))
 }
 
 /// The selected graph of `package` with its SHA-256 (`canonical` JSON).
@@ -271,10 +285,7 @@ pub fn selected_graph(
     extra_files: &[String],
 ) -> Result<Value, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let packages = metadata
-        .get("packages")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let packages = json::items(metadata, "packages");
     let nodes = metadata
         .get("resolve")
         .and_then(|r| r.get("nodes"))
@@ -283,17 +294,17 @@ pub fn selected_graph(
     let by_id = |id: &str| {
         packages
             .iter()
-            .find(|p| p.get("id").and_then(Value::as_str) == Some(id))
+            .find(|p| json::string_field(p, "id") == Some(id))
     };
     let node_of = |id: &str| {
         nodes
             .iter()
-            .find(|n| n.get("id").and_then(Value::as_str) == Some(id))
+            .find(|n| json::string_field(n, "id") == Some(id))
     };
     let roots: Vec<&str> = packages
         .iter()
-        .filter(|p| p.get("name").and_then(Value::as_str) == Some(package))
-        .filter_map(|p| p.get("id").and_then(Value::as_str))
+        .filter(|p| json::string_field(p, "name") == Some(package))
+        .filter_map(|p| json::string_field(p, "id"))
         .collect();
     if roots.len() != 1 {
         return Err(format!(
@@ -309,11 +320,7 @@ pub fn selected_graph(
             .filter(|_| by_id(&id).is_some())
             .ok_or("selected dependency is missing from Cargo metadata")?;
         selected.push(id);
-        for dep in node
-            .get("deps")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
+        for dep in json::items(node, "deps") {
             pending.push(text(dep, "pkg")?.to_owned());
         }
     }
@@ -339,15 +346,8 @@ pub fn selected_graph(
         if directory == root {
             return Err("selected production packages must have their own directory".into());
         }
-        for target in package
-            .get("targets")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
-            let kinds = target
-                .get("kind")
-                .and_then(Value::as_array)
-                .unwrap_or_default();
+        for target in json::items(package, "targets") {
+            let kinds = json::items(target, "kind");
             if kinds
                 .iter()
                 .any(|k| matches!(k.as_str(), Some("custom-build" | "proc-macro")))
@@ -360,11 +360,7 @@ pub fn selected_graph(
         package_files(&root, directory, &mut files)?;
         let node = node_of(id).expect("selected node");
         let mut dependencies = Vec::new();
-        for dep in node
-            .get("deps")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
+        for dep in json::items(node, "deps") {
             let other = by_id(text(dep, "pkg")?).ok_or("dependency package missing")?;
             let (other_manifest, _) =
                 file_identity(&root, Path::new(text(other, "manifest_path")?))?;
@@ -375,18 +371,12 @@ pub fn selected_graph(
                     ("alias", Value::str(text(dep, "name")?)),
                     ("package", Value::str(text(other, "name")?)),
                     ("manifest", Value::str(other_manifest)),
-                    (
-                        "kinds",
-                        dep.get("dep_kinds").cloned().unwrap_or(Value::Null),
-                    ),
+                    ("kinds", json::or_null(dep, "dep_kinds")),
                 ]),
             ));
         }
         dependencies.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        let mut features: Vec<String> = node
-            .get("features")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let mut features: Vec<String> = json::items(node, "features")
             .iter()
             .filter_map(|f| f.as_str().map(str::to_owned))
             .collect();
@@ -467,7 +457,7 @@ pub fn source_identity_error(root: &Path, identity: &Value) -> Option<String> {
             Some(1.0) => {
                 // Historical collections keep the original whole-workspace rule.
                 let mut sources = Vec::new();
-                for path in crate::walk::files(&root.join("crates"), &|rel| {
+                for path in crate::files::walk(&root.join("crates"), &|rel| {
                     rel.extension().is_some_and(|e| e == "rs")
                         && rel
                             .parent()
@@ -512,6 +502,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_module_the_oracle_entry_imports_is_bound() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let inputs = shared_inputs(root).unwrap();
+        let entry = fs::read_to_string(root.join("harness/oracles.py")).unwrap();
+        let modules: Vec<_> = entry
+            .lines()
+            .filter_map(|line| line.strip_prefix("from ."))
+            .filter_map(|line| line.split_once(" import"))
+            .map(|(module, _)| format!("harness/{module}.py"))
+            .collect();
+        assert_eq!(modules.len(), 5);
+        for module in modules {
+            assert!(inputs.contains(&module), "missing source binding: {module}");
+        }
+    }
+
+    #[test]
     fn the_media_worker_graph_binds_its_sources_and_inputs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let graph = selected_graph(
@@ -525,7 +532,7 @@ mod tests {
         assert!(
             packages
                 .iter()
-                .any(|p| p.get("name").and_then(Value::as_str) == Some("media-worker"))
+                .any(|p| json::string_field(p, "name") == Some("media-worker"))
         );
         let shared = graph.get("shared_files").unwrap();
         assert!(
@@ -565,10 +572,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            graph.get("sha256").and_then(Value::as_str).map(str::len),
-            Some(64)
-        );
+        assert_eq!(json::string_field(&graph, "sha256").map(str::len), Some(64));
         assert!(
             graph
                 .get("workspace_settings")

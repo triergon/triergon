@@ -2,6 +2,8 @@
 //! regenerated from the specification's formulas. Large tables live in `spec_tables.rs`,
 //! which is generated from the specification text.
 
+use crate::substream::ExpStrategy;
+
 /// Table 7.6 slowdec[].
 pub(crate) const SLOWDEC: [i32; 4] = [0x0f, 0x11, 0x13, 0x15];
 /// Table 7.7 fastdec[].
@@ -39,12 +41,12 @@ pub(crate) fn spx_band_start(sbnd: usize) -> usize {
     25 + 12 * sbnd
 }
 
-/// Annex E Table E2.10: frame exponent strategy combinations (0 = reuse, 1 = D15, 2 = D25, 3 = D45).
-pub(crate) const FRM_EXPSTR: [[u8; 6]; 32] = {
-    const R: u8 = 0;
-    const A: u8 = 1; // D15
-    const B: u8 = 2; // D25
-    const C: u8 = 3; // D45
+/// Annex E Table E2.10: frame exponent strategy combinations.
+pub(crate) const FRM_EXPSTR: [[ExpStrategy; 6]; 32] = {
+    const R: ExpStrategy = ExpStrategy::Reuse;
+    const A: ExpStrategy = ExpStrategy::D15;
+    const B: ExpStrategy = ExpStrategy::D25;
+    const C: ExpStrategy = ExpStrategy::D45;
     [
         [A, R, R, R, R, R],
         [A, R, R, R, R, C],
@@ -114,9 +116,22 @@ pub(crate) fn frac16(v: u16) -> f32 {
 
 /// Annex E Table E3.14 spxattentab[code][bin], regenerated from its closed form
 /// 2^(-(code+1)(bin+1)/15) (verified against the printed table in a unit test).
-pub(crate) fn spx_atten(code: usize, bin: usize) -> f32 {
-    2f64.powf(-(((code + 1) * (bin + 1)) as f64) / 15.0) as f32
-}
+pub(crate) const SPX_ATTENUATION: [[f32; 3]; 32] = {
+    const ROOT: f64 = 0.954_841_603_910_416_5; // 2^(-1/15)
+    let mut table = [[0.0; 3]; 32];
+    let mut code = 0;
+    let mut gain = ROOT;
+    while code < table.len() {
+        table[code] = [
+            gain as f32,
+            (gain * gain) as f32,
+            (gain * gain * gain) as f32,
+        ];
+        gain *= ROOT;
+        code += 1;
+    }
+    table
+};
 
 /// First half (256 values) of the 512-point transform window of A/52:2018 Table 7.33,
 /// a Kaiser-Bessel-derived window with alpha = 5 regenerated at full precision
@@ -168,7 +183,13 @@ mod tests {
         ];
         for (code, row) in printed {
             for (bin, v) in row.iter().enumerate() {
-                assert!((spx_atten(code, bin) as f64 - v).abs() < 1e-7);
+                assert!((f64::from(SPX_ATTENUATION[code][bin]) - v).abs() < 1e-7);
+            }
+        }
+        for (code, row) in SPX_ATTENUATION.iter().enumerate() {
+            for (bin, &gain) in row.iter().enumerate() {
+                let analytic = 2f64.powf(-(((code + 1) * (bin + 1)) as f64) / 15.0);
+                assert_eq!(gain, analytic as f32);
             }
         }
     }

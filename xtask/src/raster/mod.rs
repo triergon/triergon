@@ -38,18 +38,8 @@ pub const USAGE: &str = "usage: cargo xtask raster prepare [--jobs N]
 
 pub fn main(root: &Path, args: &[String]) -> Result<(), String> {
     match args {
-        [help] if help == "--help" || help == "-h" => {
-            println!("{USAGE}");
-            Ok(())
-        }
         [command, rest @ ..] if command == "prepare" => {
-            let jobs = match rest {
-                [] => 4,
-                [flag, value] if flag == "--jobs" => {
-                    value.parse().map_err(|_| "jobs must be 1..8")?
-                }
-                _ => return Err(USAGE.into()),
-            };
+            let jobs = crate::prepare::jobs_option(rest, USAGE)?;
             let built = prepare_libass(root, jobs, &fetch::Network)?;
             println!("{}", built.display());
             Ok(())

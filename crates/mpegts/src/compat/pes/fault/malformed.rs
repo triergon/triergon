@@ -1,0 +1,831 @@
+//! The AVC carriers the demuxer discards for malformed transport or PES syntax (H.222.0
+//! §§2.4.3.3, 2.4.3.6), each reported beside the source view's own refusal, and the
+//! confirmation that an input held no packet once every carrier is accounted for.
+use super::{SourceContext, TransportFaultRecovery};
+use crate::compat::check_cancel;
+use crate::compat::input::{check_token, confirm_end};
+use crate::compat::pes::observer::DemuxScope;
+use crate::pes::{HeaderTarget, PacketPrefix, stream_id};
+use crate::psi::{DescriptorNamespace, Section, fields, stream_type};
+use crate::stream::{
+    FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TraceFault, TransportStream,
+};
+use crate::transport::carrier::TS188_BYTES;
+use crate::transport::{CarrierHeader, TransportPacket, pid};
+use crate::{PacketFormat, ParseLimits};
+use std::sync::atomic::AtomicBool;
+use triergon_core::{
+    Budget, Bytes, Error, InputCursor, InputToken, Result, SourceLocation, Step, WorkBudget,
+};
+
+/// The malformation a reported carrier was discarded for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MalformedInputKind {
+    /// The adaptation field control takes the reserved value 0.
+    ReservedAdaptationControl,
+    /// The adaptation field length overruns the packet or contradicts its control.
+    AdaptationLengthOverrun,
+    /// The payload unit does not start with the PES start code prefix.
+    PesStartCode,
+    /// The PES header is longer than the declared PES packet length.
+    PesHeaderLength,
+}
+impl MalformedInputKind {
+    fn error(self) -> Error {
+        Error::Invalid(match self {
+            Self::ReservedAdaptationControl => "reserved adaptation control",
+            Self::AdaptationLengthOverrun => "adaptation length/control",
+            Self::PesStartCode => crate::pes::START_CODE,
+            Self::PesHeaderLength => "PES header exceeds length",
+        })
+    }
+}
+
+/// The carrier a reported discard is about.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the accepted carrier stays inline, as in the option this replaces"
+)]
+enum DiscardedCarrier {
+    /// The transport inspector accepted it; only its PES syntax is malformed.
+    Accepted(TransportPacket),
+    /// The transport inspector rejected it: its original bytes, prefix included.
+    Rejected(Bytes),
+}
+
+/// One reported discard: what was malformed, the carrier (rejected by transport checks, or
+/// accepted with invalid PES syntax) and the context it was read in.
+#[derive(Debug)]
+pub struct MalformedInputFact {
+    kind: MalformedInputKind,
+    carrier: DiscardedCarrier,
+    input: SourceContext,
+    fault: TraceFault,
+    diagnostic: SourceContext,
+}
+impl MalformedInputFact {
+    /// The malformation the carrier was discarded for.
+    pub fn kind(&self) -> MalformedInputKind {
+        self.kind
+    }
+    /// The carrier, when the transport inspector accepted it and only its PES syntax is malformed.
+    pub fn accepted_transport(&self) -> Option<&TransportPacket> {
+        match &self.carrier {
+            DiscardedCarrier::Accepted(packet) => Some(packet),
+            DiscardedCarrier::Rejected(_) => None,
+        }
+    }
+    /// The source's diagnostic for the malformation; a rejected carrier's bytes stay in it.
+    pub fn source_fault(&self) -> &TraceFault {
+        &self.fault
+    }
+    /// The event ordinal and source epochs of the carrier that was discarded.
+    pub fn input_context(&self) -> SourceContext {
+        self.input
+    }
+    /// The event ordinal and source epochs at the matching discarded-carrier fault.
+    pub fn diagnostic_context(&self) -> SourceContext {
+        self.diagnostic
+    }
+    /// The carrier's original bytes, prefix included.
+    pub fn source_bytes(&self) -> &Bytes {
+        match &self.carrier {
+            DiscardedCarrier::Accepted(packet) => &packet.source,
+            DiscardedCarrier::Rejected(bytes) => bytes,
+        }
+    }
+}
+
+/// What to do with an event [`MalformedInputCompletion`] issued.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "original charged carriers remain inline"
+)]
+pub enum MalformedSourceDisposition {
+    /// Pass the event on unchanged.
+    Forward,
+    /// Hold the event until the matching source diagnostic arrives.
+    AwaitDiagnostic,
+    /// The event completes a reported discard.
+    Reported(MalformedInputFact),
+}
+
+/// An event issued by the completion's source advance. It borrows that
+/// operation and its cursor until the caller has handled the event.
+#[derive(Debug)]
+pub struct MalformedSourceEvent<'a> {
+    completion: &'a mut MalformedInputCompletion,
+    input: &'a mut InputCursor,
+    event: TraceEvent,
+    context: SourceContext,
+}
+impl MalformedSourceEvent<'_> {
+    /// The event issued by the bound parser, with its original bytes and source facts.
+    pub fn event(&self) -> &TraceEvent {
+        &self.event
+    }
+    /// The bound source event’s ordinal, epochs and optional elementary byte run.
+    pub fn context(&self) -> SourceContext {
+        self.context
+    }
+    /// The issuing cursor at the physical input position reached by this event.
+    pub fn input(&self) -> &InputCursor {
+        self.input
+    }
+    /// Whether the source has quarantined the program clock.
+    pub fn clock_is_quarantined(&self) -> bool {
+        self.completion.stream.clock_is_quarantined()
+    }
+
+    /// Stage a parser-issued final-carrier diagnostic in the matching recovery observer.
+    /// A foreign pool, unrelated observer or diagnostic outside its terminal policy is refused.
+    pub fn hold_terminal_transport(&self, observer: &mut TransportFaultRecovery) -> Result<()> {
+        let origin = self.completion.stream.trace_origin(self.input)?;
+        observer.hold_terminal_diagnostic(&self.event, &origin, self.context)
+    }
+    /// Work units [`observe`](Self::observe) charges for this event; a smaller grant leaves it
+    /// available.
+    ///
+    /// Fails with `Overflow` when the count does not fit in a `u64`.
+    pub fn required_work(&self) -> Result<u64> {
+        MalformedInputCompletion::required_work(&self.event)
+    }
+    /// Classify this issued event within the work grant. `Ok(None)` leaves it pending
+    /// for retry. A mismatched source or recovery observer is refused, and forwarded
+    /// source facts remain available through [`Self::event`].
+    pub fn observe(
+        &mut self,
+        observer: Option<&mut TransportFaultRecovery>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<MalformedSourceDisposition>> {
+        self.completion.observe_source(
+            &self.event,
+            self.context,
+            self.input,
+            observer,
+            work,
+            cancel,
+        )
+    }
+}
+
+/// Confirmation that an input produced no packet: every carrier was control traffic or a
+/// reported discard. The discards themselves came as `Reported` dispositions.
+#[derive(Debug)]
+pub struct NoPacketsConfirmation {
+    end: MediaEntityEnd,
+    finished: SourceContext,
+    carriers: u64,
+    discarded: u64,
+}
+impl NoPacketsConfirmation {
+    /// Where the physical input ended.
+    pub fn physical_end(&self) -> SourceLocation {
+        self.end.location()
+    }
+    /// The event ordinal and source epochs at confirmed logical EOF.
+    pub fn source_finished(&self) -> SourceContext {
+        self.finished
+    }
+    /// Count of complete carriers in the covered entity, including reported discards.
+    pub fn physical_carriers(&self) -> u64 {
+        self.carriers
+    }
+    /// Subset of the physical carrier count classified as malformed.
+    pub fn discarded_carriers(&self) -> u64 {
+        self.discarded
+    }
+}
+
+#[derive(Debug)]
+struct Control {
+    packet: TransportPacket,
+    section: Option<Bytes>,
+}
+impl Control {
+    /// Whether the carrier is `section` from its first payload byte, then stuffing.
+    fn is_whole(&self, section: &Section) -> bool {
+        let table = if self.packet.pid == pid::PAT {
+            fields::PAT_TABLE_ID
+        } else {
+            fields::PMT_TABLE_ID
+        };
+        let bytes = section.bytes().as_ref();
+        // One section with a zero pointer field, cut from this carrier alone.
+        self.packet.payload_unit_start
+            && section.pid() == self.packet.pid
+            && bytes.first() == Some(&table)
+            && section.crc_remainder() == Some(0)
+            && matches!(section.source_ranges(), [range]
+                if range.offset == self.packet.payload_source_offset + 1)
+            && self
+                .packet
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.as_ref().strip_prefix(&[0]))
+                .and_then(|payload| payload.strip_prefix(bytes))
+                .is_some_and(|rest| rest.iter().all(|&byte| byte == 0xff))
+    }
+}
+#[derive(Debug)]
+struct Pending {
+    packet: TransportPacket,
+    context: SourceContext,
+    kind: MalformedInputKind,
+}
+
+/// Reads one TS188 entity with one selected AVC stream and reports each carrier the demuxer
+/// discards for reserved adaptation control, an adaptation overrun, an invalid PES start code
+/// or an overlong PES header, once the source view has reported the same fault.
+///
+/// Create it before the cursor's first byte. Advance the source with [`Self::poll_source`]
+/// and handle each issued event before advancing again; other selected payload goes to the
+/// wrapped observer and rules out a [`NoPacketsConfirmation`]. At the end, seal the physical
+/// end and the logical end of the source here, then handle its `Finished` event.
+#[derive(Debug)]
+pub struct MalformedInputCompletion {
+    stream: TransportStream,
+    pool: Budget,
+    token: InputToken,
+    source: triergon_core::SourceId,
+    program: u16,
+    format: PacketFormat,
+    next_ordinal: u64,
+    next_offset: u64,
+    last: Option<SourceContext>,
+    carriers: u64,
+    discarded: u64,
+    control: Option<Control>,
+    pmt_pid: Option<u16>,
+    scope: Option<DemuxScope>,
+    pending: Option<Pending>,
+    after_discard: bool,
+    blocked: bool,
+    end: Option<MediaEntityEnd>,
+    finished: Option<SourceContext>,
+    confirmed: bool,
+}
+impl MalformedInputCompletion {
+    /// A completion for `program` bound to `input` before its first byte, with no descriptor
+    /// namespace; see [`new_with_namespace`](Self::new_with_namespace).
+    ///
+    /// Fails with `Invalid` for program 0, and as
+    /// [`new_with_namespace`](Self::new_with_namespace) does.
+    pub fn new(
+        input: &InputCursor,
+        format: PacketFormat,
+        limits: ParseLimits,
+        program: u16,
+    ) -> Result<Self> {
+        if program == 0 {
+            return Err(Error::Invalid(
+                "malformed completion requires a nonzero program number",
+            ));
+        }
+        Self::new_with_namespace(
+            input,
+            format,
+            limits,
+            program,
+            DescriptorNamespace::Unspecified,
+        )
+    }
+    /// A completion for `program` bound to `input` before its first byte, reading PMTs in
+    /// `namespace`.
+    ///
+    /// Fails with `Invalid` once `input` has advanced, and when the transport stream cannot be
+    /// created for `format`, `limits` and `program`.
+    pub fn new_with_namespace(
+        input: &InputCursor,
+        format: PacketFormat,
+        limits: ParseLimits,
+        program: u16,
+        namespace: DescriptorNamespace,
+    ) -> Result<Self> {
+        if input.position() != 0 {
+            return Err(Error::Invalid(
+                "malformed completion must bind before input",
+            ));
+        }
+        Ok(Self {
+            stream: TransportStream::new_with_namespace(
+                input.budget().clone(),
+                format,
+                limits,
+                program,
+                namespace,
+            )?,
+            pool: input.budget().clone(),
+            token: input.token(),
+            source: input.source(),
+            program,
+            format,
+            next_ordinal: 0,
+            next_offset: 0,
+            last: None,
+            carriers: 0,
+            discarded: 0,
+            control: None,
+            pmt_pid: None,
+            scope: None,
+            pending: None,
+            after_discard: false,
+            blocked: format != PacketFormat::Ts188,
+            end: None,
+            finished: None,
+            confirmed: false,
+        })
+    }
+    /// Number of carriers discarded as malformed so far.
+    pub fn discarded_carriers(&self) -> u64 {
+        self.discarded
+    }
+    /// The clock and configuration epochs of the source parser.
+    pub fn source_epochs(&self) -> crate::SourceEpochs {
+        self.stream.source_epochs()
+    }
+    /// Witness the original parser’s `Finished` event on the bound cursor.
+    /// A wrong cursor or missing logical EOF is invalid.
+    pub fn source_finished(&self, input: &InputCursor) -> Result<ObservedTrace<()>> {
+        self.identity(input)?;
+        if self.finished.is_none() {
+            return Err(Error::Invalid(
+                "malformed completion missing source Finished",
+            ));
+        }
+        self.stream.source_finished(input)
+    }
+
+    /// Advance the bound source and issue its original event with the context
+    /// captured by that advance.
+    pub fn poll_source<'a>(
+        &'a mut self,
+        input: &'a mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Step<MalformedSourceEvent<'a>>> {
+        check_cancel(cancel)?;
+        self.identity(input)?;
+        Ok(match self.stream.poll(input, work, cancel)? {
+            Step::Ready(event) => {
+                let context = SourceContext {
+                    source_event_ordinal: self.next_ordinal,
+                    epochs: self.source_epochs(),
+                    byte_run_epoch: None,
+                };
+                self.next_ordinal = self.next_ordinal.checked_add(1).ok_or(Error::Overflow)?;
+                Step::Ready(MalformedSourceEvent {
+                    completion: self,
+                    input,
+                    event,
+                    context,
+                })
+            }
+            Step::NeedInput(request) => Step::NeedInput(request),
+            Step::Yield => Step::Yield,
+            Step::End(location) => Step::End(location),
+        })
+    }
+    fn required_work(event: &TraceEvent) -> Result<u64> {
+        let entries = match event {
+            TraceEvent::Pat(table) => table.programs.len(),
+            _ => 0,
+        };
+        u64::try_from(entries)
+            .map_err(|_| Error::Overflow)?
+            .checked_add(4096)
+            .ok_or(Error::Overflow)
+    }
+    fn identity(&self, input: &InputCursor) -> Result<()> {
+        if !self.pool.same_pool(input.budget()) {
+            return Err(Error::ForeignPool);
+        }
+        if self.source != input.source() {
+            return Err(Error::SourceMismatch);
+        }
+        check_token(&self.token, &input.token())
+    }
+    fn coverage(&mut self, offset: u64) -> Result<()> {
+        if offset < self.next_offset {
+            return Err(Error::Invalid(
+                "malformed completion physical coverage order",
+            ));
+        }
+        if offset != self.next_offset {
+            self.blocked = true;
+        }
+        self.next_offset = offset
+            .checked_add(self.format.bytes() as u64)
+            .ok_or(Error::Overflow)?;
+        self.carriers = self.carriers.checked_add(1).ok_or(Error::Overflow)?;
+        Ok(())
+    }
+    fn retire_control(&mut self) {
+        if let Some(control) = self.control.take()
+            && control.section.is_none()
+        {
+            self.blocked = true;
+        }
+    }
+    fn observer<'a>(
+        &self,
+        observer: Option<&'a mut TransportFaultRecovery>,
+        context: SourceContext,
+    ) -> Result<&'a mut TransportFaultRecovery> {
+        let observer = observer.ok_or(Error::Unsupported(
+            "malformed completion needs source-selected AVC",
+        ))?;
+        if self.scope != Some(observer.scope())
+            || context.epochs != observer.scope().epochs
+            || observer.pending.is_some()
+            || observer.boundaries.check_input().is_err()
+            || !observer.inner.recovery_idle()
+        {
+            return Err(Error::Unsupported(
+                "malformed completion requires drained source scope",
+            ));
+        }
+        Ok(observer)
+    }
+    fn carrier(
+        &mut self,
+        packet: &TransportPacket,
+        context: SourceContext,
+        observer: Option<&mut TransportFaultRecovery>,
+        cancel: &AtomicBool,
+    ) -> Result<MalformedSourceDisposition> {
+        if self.pending.is_some() {
+            return Err(Error::Invalid("malformed PES diagnostic missing"));
+        }
+        check_cancel(cancel)?;
+        // poll_source issues this carrier from the bound stream's strict decode.
+        let selected = self.scope.is_some_and(|scope| scope.pid == packet.pid);
+        if selected && self.after_discard && packet.payload.is_some() && !packet.payload_unit_start
+        {
+            return Err(Error::Unsupported(
+                "PES continuation after malformed discard",
+            ));
+        }
+        let control = !packet.transport_error
+            && packet.scrambling == 0
+            && (packet.payload.is_none() || (packet.is_null() && !packet.payload_unit_start));
+        let psi = packet.pid == pid::PAT || self.pmt_pid == Some(packet.pid);
+        let kind = if !psi
+            && selected
+            && !packet.transport_error
+            && packet.scrambling == 0
+            && packet.payload_unit_start
+            && packet.prefix.is_none()
+            && !packet.discontinuity_indicator()
+            && packet
+                .adaptation
+                .as_ref()
+                .is_none_or(|a| a.pcr.is_none() && a.opcr.is_none())
+        {
+            packet.payload.as_ref().and_then(|payload| {
+                let raw = payload.as_ref();
+                if raw.len() < HeaderTarget::PACKET_PREFIX.bytes()
+                    || raw[3] != stream_id::VIDEO_FIRST
+                {
+                    return None;
+                }
+                let Some(prefix) = PacketPrefix::read(raw) else {
+                    return Some(MalformedInputKind::PesStartCode);
+                };
+                let header = raw.get(..HeaderTarget::OPTIONAL_PREFIX.bytes())?;
+                let length = HeaderTarget::with_optional_data(header[8]).bytes();
+                (header[6] & 0xc0 == 0x80
+                    && prefix.declared_total().is_some_and(|total| length > total))
+                .then_some(MalformedInputKind::PesHeaderLength)
+            })
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            let inner = self.observer(observer, context)?;
+            inner.inner.transport_fault_input(packet, context, None)?;
+            self.coverage(packet.source_offset)?;
+            self.retire_control();
+            self.pending = Some(Pending {
+                packet: packet.clone(),
+                context,
+                kind,
+            });
+            return Ok(MalformedSourceDisposition::AwaitDiagnostic);
+        }
+        self.coverage(packet.source_offset)?;
+        self.retire_control();
+        if selected && packet.payload_unit_start && packet.payload.is_some() {
+            self.after_discard = false;
+        }
+        if !control && psi {
+            self.control = Some(Control {
+                packet: packet.clone(),
+                section: None,
+            });
+        } else if !control {
+            self.blocked = true;
+        }
+        Ok(MalformedSourceDisposition::Forward)
+    }
+    fn section(&mut self, section: &Section) {
+        match self.control.as_mut() {
+            Some(control) if control.is_whole(section) => {
+                control.section = Some(section.bytes().clone());
+            }
+            _ => self.blocked = true,
+        }
+    }
+    /// Whether the last control carrier is the section `source` a table was read from.
+    fn is_control_section(&self, source: &Bytes) -> bool {
+        self.control
+            .as_ref()
+            .and_then(|control| control.section.as_ref())
+            .is_some_and(|section| section.as_ref() == source.as_ref())
+    }
+    /// Reports a discarded carrier; the observer goes on after its continuity `counter`.
+    fn discard(
+        &mut self,
+        observer: &mut TransportFaultRecovery,
+        counter: u8,
+        fact: MalformedInputFact,
+    ) -> Result<MalformedSourceDisposition> {
+        observer.inner.note_recovered(
+            counter,
+            fact.fault.location.offset,
+            fact.diagnostic.source_event_ordinal,
+        );
+        self.discarded = self.discarded.checked_add(1).ok_or(Error::Overflow)?;
+        self.after_discard = true;
+        Ok(MalformedSourceDisposition::Reported(fact))
+    }
+    fn diagnostic(
+        &mut self,
+        fault: &TraceFault,
+        context: SourceContext,
+        observer: Option<&mut TransportFaultRecovery>,
+    ) -> Result<MalformedSourceDisposition> {
+        if let Some(pending) = self.pending.as_ref() {
+            if fault.kind != FaultKind::Pes
+                || fault.error != pending.kind.error()
+                || fault.pid != Some(pending.packet.pid)
+                || fault.location.offset != pending.packet.source_offset
+                || context.epochs != pending.context.epochs
+            {
+                return Err(Error::Invalid(
+                    "malformed completion source diagnostic mismatch",
+                ));
+            }
+            let observer = self.observer(observer, context)?;
+            let pending = self
+                .pending
+                .take()
+                .ok_or(Error::Internal("malformed completion carrier missing"))?;
+            let counter = pending.packet.continuity_counter;
+            let fact = MalformedInputFact {
+                kind: pending.kind,
+                carrier: DiscardedCarrier::Accepted(pending.packet),
+                input: pending.context,
+                fault: fault.clone(),
+                diagnostic: context,
+            };
+            return self.discard(observer, counter, fact);
+        }
+        let Some(rejected) = fault.rejected.as_ref() else {
+            self.blocked = true;
+            return Ok(MalformedSourceDisposition::Forward);
+        };
+        let raw = rejected.bytes().as_ref();
+        let discarded = CarrierHeader::parse(raw)
+            .ok()
+            .filter(|header| raw.len() == TS188_BYTES && !header.tei && header.scrambling == 0)
+            .and_then(|header| match header.afc {
+                0 => Some((header, MalformedInputKind::ReservedAdaptationControl)),
+                3 if raw[4] > 183 => Some((header, MalformedInputKind::AdaptationLengthOverrun)),
+                _ => None,
+            });
+        let Some((header, kind)) = discarded else {
+            self.blocked = true;
+            self.coverage(rejected.source_offset())?;
+            return Ok(MalformedSourceDisposition::Forward);
+        };
+        if fault.error != kind.error()
+            || rejected.secondary_error().is_some()
+            || self.scope.is_none_or(|scope| scope.pid != header.pid)
+            || fault.location.offset != self.next_offset
+        {
+            return Err(Error::Invalid(
+                "malformed completion rejected source mismatch",
+            ));
+        }
+        let observer = self.observer(observer, context)?;
+        observer.inner.rejected_fault_input(rejected, context)?;
+        self.coverage(fault.location.offset)?;
+        self.retire_control();
+        let fact = MalformedInputFact {
+            kind,
+            carrier: DiscardedCarrier::Rejected(rejected.bytes().clone()),
+            input: context,
+            fault: fault.clone(),
+            diagnostic: context,
+        };
+        self.discard(observer, header.cc, fact)
+    }
+    /// Follows the tables and the end of the source; other events need no observer.
+    fn source_fact(&mut self, event: &TraceEvent, context: SourceContext) -> Result<()> {
+        match event {
+            TraceEvent::Section(section) => self.section(section),
+            TraceEvent::Pat(table) => match table.source_sections.as_slice() {
+                [section] if table.header.current_next && self.is_control_section(section) => {
+                    self.pmt_pid = table
+                        .programs
+                        .as_slice()
+                        .iter()
+                        .find(|entry| entry.program_number == self.program)
+                        .map(|entry| entry.pid);
+                }
+                _ => self.blocked = true,
+            },
+            TraceEvent::ProgramMap {
+                map, active: true, ..
+            } => match map.streams.as_slice() {
+                [stream]
+                    if stream.stream_type == stream_type::H264
+                        && self.is_control_section(&map.source) =>
+                {
+                    self.scope = Some(DemuxScope {
+                        program: self.program,
+                        pid: stream.pid,
+                        stream_type: stream_type::H264,
+                        stream_id: stream_id::VIDEO_FIRST,
+                        entity: self.source,
+                        epochs: context.epochs,
+                    });
+                }
+                _ => self.blocked = true,
+            },
+            TraceEvent::Pes(_) | TraceEvent::Discontinuity { .. } | TraceEvent::Timeline { .. } => {
+                self.blocked = true;
+            }
+            TraceEvent::Finished => {
+                let end = self.end.as_ref().ok_or(Error::Invalid(
+                    "malformed completion Finished without physical End",
+                ))?;
+                if end.epochs != context.epochs {
+                    return Err(Error::Invalid("malformed completion Finished epochs"));
+                }
+                self.finished = Some(context);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn observe_source(
+        &mut self,
+        event: &TraceEvent,
+        context: SourceContext,
+        input: &mut InputCursor,
+        observer: Option<&mut TransportFaultRecovery>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<MalformedSourceDisposition>> {
+        check_cancel(cancel)?;
+        let quarantined = self.stream.clock_is_quarantined();
+        if !quarantined && let Some(observer) = observer.as_ref() {
+            if !observer.inner.recovery_budget().same_pool(input.budget()) {
+                return Err(Error::ForeignPool);
+            }
+            observer.check_source_input(input)?;
+        }
+        // Check sticky I/O failure even when no new bytes are requested.
+        input.read_into(&mut [], &mut WorkBudget::new(0), cancel)?;
+        // The source issues events in order, so only one handled twice is out of order.
+        let expected = self.last.map_or(0, |last| last.source_event_ordinal + 1);
+        if context.source_event_ordinal < expected {
+            return Err(Error::Invalid("malformed completion source event order"));
+        }
+        if !work.try_charge(Self::required_work(event)?) {
+            return Ok(None);
+        }
+        if quarantined {
+            self.blocked = true;
+            self.last = Some(context);
+            return Ok(Some(MalformedSourceDisposition::Forward));
+        }
+        if context.source_event_ordinal != expected {
+            self.blocked = true;
+        }
+        let disposition = match event {
+            TraceEvent::Transport(packet) => self.carrier(packet, context, observer, cancel)?,
+            TraceEvent::Diagnostic(fault) => self.diagnostic(fault, context, observer)?,
+            _ => {
+                self.source_fact(event, context)?;
+                MalformedSourceDisposition::Forward
+            }
+        };
+        self.last = Some(context);
+        Ok(Some(disposition))
+    }
+    /// Seals the physical end of the input once the source parser reaches it; `None` when it is not
+    /// reached yet or `work` is spent.
+    ///
+    /// Fails with `Invalid` when the end was sealed already, an event is pending, or the end does
+    /// not follow the last accounted carrier, and with `Cancelled` when `cancel` is set.
+    pub fn seal_physical_end(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<MediaEntityEnd>> {
+        check_cancel(cancel)?;
+        self.identity(input)?;
+        if self.end.is_some() || self.pending.is_some() {
+            return Err(Error::Invalid(
+                "malformed completion original physical End mismatch",
+            ));
+        }
+        let Some(end) = self.stream.media_entity_end(input, work, cancel)? else {
+            return Ok(None);
+        };
+        if (!self.blocked && end.location.offset != self.next_offset)
+            || self.last.is_some_and(|c| c.epochs != end.epochs)
+        {
+            return Err(Error::Invalid(
+                "malformed completion original physical End mismatch",
+            ));
+        }
+        self.retire_control();
+        self.end = Some(end.clone());
+        Ok(Some(end))
+    }
+    /// Start logical drain after sealing the physical end of this input.
+    /// Returns `Invalid` if the end has not been sealed or the parser is undrained.
+    pub fn end_of_source(&mut self) -> Result<()> {
+        if self.end.is_none() {
+            return Err(Error::Invalid("malformed completion missing physical End"));
+        }
+        self.stream.end_of_source()
+    }
+    /// Confirm the zero-packet outcome of a completely classified input. An empty
+    /// physical source qualifies. Missing physical or logical EOF, a mismatched
+    /// cursor, or unproved packet work is refused. A short work grant yields `Ok(None)`.
+    pub fn confirm_no_packets(
+        &mut self,
+        observer: Option<&mut TransportFaultRecovery>,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<NoPacketsConfirmation>> {
+        check_cancel(cancel)?;
+        self.identity(input)?;
+        let end = self
+            .end
+            .as_ref()
+            .ok_or(Error::Invalid("malformed completion missing physical End"))?;
+        let finished = self.finished.ok_or(Error::Invalid(
+            "malformed completion missing source Finished",
+        ))?;
+        if self.confirmed
+            || self.blocked
+            || self.pending.is_some()
+            || (self.next_offset != 0 && (self.discarded == 0 || self.scope.is_none()))
+        {
+            return Err(Error::Unsupported(
+                "malformed completion has unproved packet work",
+            ));
+        }
+        if self.next_offset != 0 {
+            let observer = self.observer(observer, finished)?;
+            if !observer.inner.recovery_budget().same_pool(input.budget()) {
+                return Err(Error::ForeignPool);
+            }
+            observer.check_source_input(input)?;
+        }
+        if input.position() != end.location.offset
+            || end.token != self.token
+            || self.next_offset != end.location.offset
+        {
+            return Err(Error::Invalid("malformed completion EOF moved"));
+        }
+        if !work.try_charge(1) {
+            return Ok(None);
+        }
+        confirm_end(
+            input,
+            end.location,
+            cancel,
+            Error::Invalid("malformed completion requires real core EOF"),
+        )?;
+        let confirmation = NoPacketsConfirmation {
+            end: end.clone(),
+            finished,
+            carriers: self.carriers,
+            discarded: self.discarded,
+        };
+        self.confirmed = true;
+        Ok(Some(confirmation))
+    }
+}

@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "id": "mov-pcm-packets",
+  "gate": "required",
+  "operation": "mov-pcm",
+  "candidate": "isobmff-views-worker",
+  "worker_operation": "mov-pcm-",
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-isobmff-views-native",
+  "contract": [
+    "Compare QuickTime PCM packet grouping and cross-track delivery order with the MOV demuxer with +noparse+nofillin, reading each packet through the compatibility payload reader.",
+    "Each packet folds stream index, PTS and DTS with their presence bits and raw values, duration, physical position, flags, size and every payload byte in delivery order.",
+    "Fold a terminal record for EOF or refusal.",
+    "Input loading and schedule parsing precede the operation. Both sides open, consume and release their readers inside it."
+  ],
+  "required_profiles": [
+    "pcm"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "A version 0 description outside the version 0 layout",
+      "undecided": "Apple QuickTime File Format 'Sound sample description version 0 (stsd)': version 0 is uncompressed raw or twos audio with one or two channels, 8 or 16 bits per sample and compression ID 0; this description lies outside it (more than two channels, or sowt byte order)",
+      "rule": "refuses the description (Unsupported: QT v0 PCM channel count other than 1 or 2; Unsupported: QT v0 PCM other than 8-bit raw or 8- or 16-bit twos)",
+      "documented": "crates/isobmff/README.md#behaviour-and-limits",
+      "reference_rule": "reads it as PCM: 3 to 8 channels, 16- to 32-bit sowt and 24- and 32-bit twos",
+      "compat": "none: the PCM view publishes only supported complete channel layouts and declared byte encodings",
+      "cases": [
+        "raw-16bit-4ch",
+        "raw-8bit-3ch",
+        "sowt-16bit-2ch",
+        "sowt-24bit-7ch",
+        "sowt-32bit-8ch",
+        "twos-24bit-5ch",
+        "twos-32bit-6ch"
+      ],
+      "states": "PcmSampleReader reads version 0"
+    },
+    {
+      "policy": "Zero channels in a version 0 description",
+      "undecided": "Apple QuickTime File Format ‘Sound sample description version 0 (stsd)’ and ‘Sound sample data’: the supported channel counts are 1 and 2",
+      "rule": "refuses the description (Unsupported: QT v0 PCM channel count other than 1 or 2)",
+      "documented": "crates/isobmff/README.md#behaviour-and-limits",
+      "reference_rule": "reports a zero channel count and reads 16 payload bytes",
+      "compat": "none: zero channels give no PCM frame width",
+      "cases": [
+        "raw-8bit-0ch"
+      ],
+      "states": "PcmSampleReader reads version 0"
+    },
+    {
+      "policy": "Compressed-audio fields carried in a version 0 PCM entry",
+      "undecided": "Apple QuickTime File Format ‘Sound sample description version 0 (stsd)’ and ‘Sound sample data’ requires compression ID zero; Apple QuickTime File Format ‘Sound sample description version 1 (stsd)’ uses -2 for redefined sample tables",
+      "rule": "refuses the description (Unsupported: QT v0 compressed/nonzero packet layout)",
+      "documented": "crates/isobmff/README.md#behaviour-and-limits",
+      "reference_rule": "reads 32 bytes as ordinary PCM",
+      "compat": "none: compressed data and a raw PCM frame have different sample extent rules",
+      "cases": [
+        "compression-and-packet-size"
+      ],
+      "states": "PcmSampleReader reads version 0"
+    },
+    {
+      "policy": "A sample that ends inside a PCM frame",
+      "undecided": "Apple QuickTime File Format ‘Sound sample description version 0 (stsd)’ and ‘Sound sample data’ defines the sample width and interleaved layout; Apple QuickTime File Format ‘Sound sample description version 1 (stsd)’ defines one frame as one sample from each channel; ISO/IEC 14496-12:2015 §8.7.3.2.2 fixes each sample extent",
+      "rule": "refuses the track (Unsupported: PCM source samples are not consecutive one-tick sync frames)",
+      "documented": "crates/isobmff/README.md#behaviour-and-limits",
+      "reference_rule": "reads the configured two-byte width over the one-byte sample and emits 32 bytes, one past the declared extent",
+      "compat": "none: each emitted packet must contain complete PCM frames in validated sample order",
+      "cases": [
+        "partial-frame"
+      ],
+      "states": "SampleReader::new requires the sample inside the caller's mdat payload extent"
+    },
+    {
+      "policy": "Version 0 revision and vendor fields that must be zero",
+      "undecided": "Apple QuickTime File Format 'Sound sample description version 0 (stsd)': revision level and vendor must be set to 0; this entry has revision 37 and vendor test",
+      "rule": "refuses the description (Unsupported: PCM description revision, vendor or data reference other than 0, 0 and 1)",
+      "documented": "crates/isobmff/README.md#behaviour-and-limits",
+      "reference_rule": "reads 32 bytes as PCM at an integer 48000 Hz from the 48000.5 Hz rate field",
+      "compat": "none: unrecognised sample description fields cannot establish the declared version 0 layout",
+      "cases": [
+        "fractional-rate"
+      ],
+      "states": "PcmSampleReader reads version 0"
+    },
+    {
+      "policy": "A chunk stored in the Movie Box",
+      "undecided": "ISO/IEC 14496-12:2015 6.1.3: the media data of a file is contained within its Media Data Boxes; stco places the second chunk of eight one-byte samples at offset 44, where the Movie Box starts (the mdat payload is 28..44)",
+      "rule": "reads the eight samples of the first chunk and refuses the second packet (Unsupported: PCM packet read outside the media extent)",
+      "documented": "crates/isobmff/README.md#container-reader",
+      "reference_rule": "reads the first eight bytes of the Movie Box as the second packet, at position 44",
+      "compat": "none: reading bytes outside media would reinterpret container metadata as audio",
+      "cases": [
+        "twos-8bit-1ch"
+      ],
+      "states": "media outside an mdat are refused"
+    }
+  ]
+}

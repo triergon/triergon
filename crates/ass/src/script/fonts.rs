@@ -1,4 +1,5 @@
 //! Fonts embedded in `[Fonts]` with SSA's uuencode variant.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use triergon_core::{BudgetVec, Bytes, Result};
 
@@ -39,14 +40,12 @@ fn decode(encoded: &[u8], out: &mut BudgetVec<u8>) -> Result<bool> {
 }
 
 impl Script {
-    /// libass's `process_fonts_line`: a `fontname:` line starts a font and
-    /// ends the previous one; other lines append to the current font, or are
-    /// ignored before any.
+    /// A `[Fonts]` line: a `fontname:` line starts a font and ends the
+    /// previous one; other lines append to the current font, or are ignored
+    /// before any.
     pub(super) fn fonts_line(&mut self, line: &[u8]) -> Result<()> {
         if let Some(name) = line.strip_prefix(b"fontname:") {
-            if self.pending_font.is_some() {
-                self.decode_font()?;
-            }
+            self.decode_font()?;
             self.pending_font = Some(PendingFont {
                 name: Bytes::copy_from_slice(&self.budget, crate::scan::trim_start(name))?,
                 encoded: BudgetVec::new(&self.budget),
@@ -61,23 +60,21 @@ impl Script {
     }
 
     /// Decodes the pending font and, when fonts are extracted and the result
-    /// is not empty, keeps it.
+    /// is not empty, keeps it. It stays pending when the budget refuses it.
     pub(super) fn decode_font(&mut self) -> Result<()> {
-        let Some(font) = self.pending_font.take() else {
-            return Ok(());
-        };
-        if !self.extract_fonts {
-            return Ok(());
+        if let Some(font) = &self.pending_font
+            && self.extract_fonts
+        {
+            let mut data = BudgetVec::new(&self.budget);
+            if decode(font.encoded.as_slice(), &mut data)? && !data.is_empty() {
+                let font = EmbeddedFont {
+                    name: font.name.clone(),
+                    data: data.freeze()?,
+                };
+                self.fonts.try_push(font)?;
+            }
         }
-        let mut data = BudgetVec::new(&self.budget);
-        if decode(font.encoded.as_slice(), &mut data)? && !data.is_empty() {
-            let data = data.freeze().map_err(|e| e.error)?;
-            let font = EmbeddedFont {
-                name: font.name,
-                data,
-            };
-            self.fonts.try_push(font).map_err(|e| e.error)?;
-        }
+        self.pending_font = None;
         Ok(())
     }
 }
@@ -85,7 +82,32 @@ impl Script {
 #[cfg(test)]
 mod tests {
     use super::decode;
+    use crate::{Options, Script};
     use triergon_core::{Budget, BudgetVec};
+
+    #[test]
+    fn a_font_the_budget_refuses_is_decoded_by_the_next_text() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let options = Options {
+            extract_fonts: true,
+            ..Options::default()
+        };
+        let mut script = Script::new(&budget, &options).unwrap();
+        script
+            .process_line(b"[Fonts]", &mut script.limits.work())
+            .unwrap();
+        script.fonts_line(b"fontname: a.ttf").unwrap();
+        script.fonts_line(b"0000").unwrap();
+        let blocker = budget.reserve(budget.available()).unwrap();
+        assert!(script.process_data(b"").is_err());
+        assert!(script.fonts().is_empty());
+        drop(blocker);
+        script.process_data(b"").unwrap();
+        assert_eq!(script.fonts().len(), 1);
+        assert_eq!(&*script.fonts()[0].name, b"a.ttf");
+        script.process_data(b"").unwrap();
+        assert_eq!(script.fonts().len(), 1);
+    }
 
     #[test]
     fn groups_decode_to_bytes() {

@@ -2,20 +2,23 @@
 //! code). Each scenario is a deterministic stream used to compare this decoder with the
 //! FFmpeg oracle (`harness/codecs/dca/run_all.sh`) or to recover codebooks
 //! (`harness/codecs/dca/recover_vq.py`, `recover_pr.py`).
-#![allow(dead_code, clippy::needless_range_loop, clippy::too_many_arguments)]
+#![allow(
+    dead_code,
+    clippy::too_many_arguments,
+    reason = "scenario builders that spell out every syntax field; not every test uses all of them"
+)]
 
 use super::synth::*;
-use triergon_codec_dca::Packing;
+use crate::Packing;
 
-pub struct Rng(pub u64);
-impl Rng {
-    pub fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    pub fn range(&mut self, lo: i32, hi: i32) -> i32 {
+pub use triergon_harness_test_support::mutation::Rng;
+
+/// A value in `lo..=hi` from the generator.
+pub trait Pick {
+    fn range(&mut self, lo: i32, hi: i32) -> i32;
+}
+impl Pick for Rng {
+    fn range(&mut self, lo: i32, hi: i32) -> i32 {
         lo + (self.next() % ((hi - lo + 1) as u64)) as i32
     }
 }
@@ -44,7 +47,7 @@ fn no_post(_: &mut Frame, _: &mut Rng) {}
 
 /// Impulse response of an ADPCM codebook entry stays bounded.
 fn stable(pvq: usize) -> bool {
-    let c = triergon_codec_dca::vq::ADPCM_VQ[pvq].map(|v| f64::from(v) / 8192.0);
+    let c = crate::vq::ADPCM_VQ[pvq].map(|v| f64::from(v) / 8192.0);
     let mut x = [0f64; 96];
     x[4] = 1.0;
     for t in 5..96 {

@@ -4,8 +4,9 @@
 use triergon_bitstream::LsbReader;
 use triergon_codec::{Budget, BudgetVec};
 
+use crate::DecodeError;
+use crate::setup::{FloorIndex, ilog, push};
 use crate::window::Block;
-use crate::{DecodeError, ilog, push};
 
 /// One square-polar coupling step.
 #[derive(Clone, Copy, Debug)]
@@ -17,7 +18,7 @@ pub(crate) struct Coupling {
 /// The floor and residue configuration numbers of one submap.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Submap {
-    pub(crate) floor: u8,
+    pub(crate) floor: FloorIndex,
     pub(crate) residue: u8,
 }
 
@@ -35,7 +36,7 @@ impl Mapping {
     pub(crate) fn read(
         r: &mut LsbReader<'_>,
         channels: usize,
-        floors: usize,
+        floors: &[FloorIndex],
         residues: usize,
         budget: &Budget,
     ) -> Result<Mapping, DecodeError> {
@@ -79,15 +80,13 @@ impl Mapping {
         let mut submaps = BudgetVec::new(budget);
         submaps.try_reserve_exact(submap_count)?;
         for _ in 0..submap_count {
-            r.read(8);
-            let submap = Submap {
-                floor: r.read(8) as u8,
-                residue: r.read(8) as u8,
-            };
-            if usize::from(submap.floor) >= floors || usize::from(submap.residue) >= residues {
-                return Err(DecodeError::Invalid("mapping floor or residue number"));
-            }
-            push(&mut submaps, submap)?;
+            r.read(8); // Reserved time configuration placeholder (Vorbis I 4.2.4).
+            let floor = floors.get(r.read(8) as usize).copied();
+            let residue = r.read(8) as u8;
+            let floor = floor
+                .filter(|_| usize::from(residue) < residues)
+                .ok_or(DecodeError::Invalid("mapping floor or residue number"))?;
+            push(&mut submaps, Submap { floor, residue })?;
         }
         if r.overrun() {
             return Err(DecodeError::Invalid("truncated mapping"));
@@ -128,9 +127,7 @@ impl Mode {
 
 /// Inverse square-polar coupling (section 4.3.5) of one magnitude and angle vector.
 ///
-/// A zero magnitude takes the positive branch, as in FFmpeg: the specification's
-/// "greater than zero" gives the opposite signs when the magnitude is exactly zero and
-/// the angle is not, which FFmpeg's own encoder produces.
+/// With `REFERENCE`, a zero magnitude takes the positive branch.
 ///
 /// The four cases of the specification fold into two: with the angle's sign flipped
 /// for a negative magnitude, a positive angle gives `(m, m - a)` and any other
@@ -141,17 +138,18 @@ impl Mode {
 /// as they fail the float comparisons. On ARMv7 an integer comparison sets the flags
 /// the selects read directly, where a float comparison has to move them over from the
 /// VFP status register.
-pub(crate) fn decouple(magnitude: &mut [f32], angle: &mut [f32]) {
+pub(crate) fn decouple<const REFERENCE: bool>(magnitude: &mut [f32], angle: &mut [f32]) {
     const INFINITY: u32 = 0x7f80_0000;
     const NEGATIVE_ZERO: u32 = 0x8000_0000;
     for (m, a) in magnitude.iter_mut().zip(angle) {
         let (mv, av) = (*m, *a);
         let (mb, ab) = (mv.to_bits(), av.to_bits());
-        let signed = if mb <= INFINITY || mb == NEGATIVE_ZERO {
-            av
+        let positive = if REFERENCE {
+            mb <= INFINITY || mb == NEGATIVE_ZERO
         } else {
-            -av
+            mb.wrapping_sub(1) < INFINITY
         };
+        let signed = if positive { av } else { -av };
         (*m, *a) = if ab.wrapping_sub(1) < INFINITY {
             (mv, mv - signed)
         } else {
@@ -168,9 +166,18 @@ mod tests {
     fn decoupling_follows_the_four_quadrants() {
         let mut m = [2.0, 2.0, -2.0, -2.0, 0.0, 0.0];
         let mut a = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0];
-        decouple(&mut m, &mut a);
+        decouple::<true>(&mut m, &mut a);
         assert_eq!(m, [2.0, 1.0, -2.0, -1.0, 0.0, -1.0]);
         assert_eq!(a, [1.0, 2.0, -1.0, -2.0, -1.0, 0.0]);
+    }
+
+    #[test]
+    fn either_sign_of_zero_takes_the_specification_branch() {
+        let mut m = [0.0, -0.0];
+        let mut a = [1.0, -1.0];
+        decouple::<false>(&mut m, &mut a);
+        assert_eq!(m, [0.0, 1.0]);
+        assert_eq!(a, [1.0, 0.0]);
     }
 
     #[test]
@@ -196,7 +203,7 @@ mod tests {
                     (mv + signed, mv)
                 };
                 let (mut m, mut a) = ([mv], [av]);
-                decouple(&mut m, &mut a);
+                decouple::<true>(&mut m, &mut a);
                 // Which NaN arithmetic returns is not specified: a NaN only has to stay one.
                 let same = |got: f32, want: f32| {
                     got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan())

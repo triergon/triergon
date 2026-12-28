@@ -1,0 +1,9 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "9a2e083d7d929500cb9e6c3a58ab50a912d0451fe63d7820978a8c1da9e921ad",
+  "pins": {
+    "range-dav1-0-av1": {"expected": {"trace_sha256": "2a9d5c6af7fa136b1d64dcc99b511c17f9bc19f401af5d771a46d4a89afa19a8"}},
+    "mp4-six-frames-0-av1": {"expected": {"trace_sha256": "2a9d5c6af7fa136b1d64dcc99b511c17f9bc19f401af5d771a46d4a89afa19a8"}},
+    "webm-six-frames-0-av1": {"expected": {"trace_sha256": "2a9d5c6af7fa136b1d64dcc99b511c17f9bc19f401af5d771a46d4a89afa19a8"}}
+  }
+}

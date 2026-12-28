@@ -1,29 +1,18 @@
 //! Additional demux global-seek boundaries.
-mod common;
-#[path = "support/demux.rs"]
-mod support;
+use crate::common;
+use crate::common::demux as support;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Error, TimeBase, WorkBudget};
 use triergon_isobmff::{
-    BuildStatus,
-    compat::mov::{
-        packets::{CursorStatus, DemuxProfile},
-        seek::{
-            GlobalSeekJob, GlobalSeekPlan, IndexCursor, IndexEntry, IndexLimits, SeekJob,
-            SeekLimits,
-        },
+    BuildStatus, CursorStatus,
+    compat::mov::seek::{
+        GlobalSeekJob, GlobalSeekPlan, IndexCursor, IndexEntry, IndexLimits, SeekJob, SeekLimits,
     },
 };
 fn entries(pool: &Budget, movie: &support::Movie) -> Vec<IndexEntry> {
     let tracks = movie.demux();
-    let mut c = IndexCursor::new_complete_source(
-        pool,
-        tracks[0],
-        &movie.media,
-        IndexLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
+    let mut c =
+        IndexCursor::new(pool, tracks[0], &movie.media, IndexLimits::default(), None).unwrap();
     let mut out = Vec::new();
     for _ in 0..4096 {
         match c
@@ -46,7 +35,6 @@ fn global<'a>(pool: &Budget, movie: &'a support::Movie, id: u32, ticks: i64) -> 
         id,
         ticks,
         SeekLimits::default(),
-        DemuxProfile::NoParseNoFillin,
     )
     .unwrap();
     assert_eq!(
@@ -284,7 +272,7 @@ fn fragmented_multitrack_seek_retains_exact_source_ranges_and_payloads() {
     }
 }
 #[test]
-fn unsupported_rescale_and_overlapping_query_never_guess_a_demux_time() {
+fn unsupported_rescale_never_guesses_a_demux_time() {
     let pool = Budget::new(4 * 1024 * 1024).unwrap();
     let movie = support::parse(&pool, include_bytes!("fixtures/r-multitrack.mov"));
     let mut tracks = movie.demux();
@@ -297,28 +285,196 @@ fn unsupported_rescale_and_overlapping_query_never_guess_a_demux_time() {
             1,
             1500,
             SeekLimits::default(),
-            DemuxProfile::NoParseNoFillin
         ),
         Err(Error::Unsupported(_))
     ));
+}
+#[test]
+fn repeated_edit_seek_lands_on_the_last_key_at_or_before_the_target_in_index_order() {
+    // Index: 0@735 key, 1000@747, 2000@759 discard, 3000@771 key and discard,
+    // 2000@771 key, 3000@783, 4000@795 discard, 4000@735 key. The second edit replays
+    // media 3000 from 2000, the third media 0 from 4000 (ISO/IEC 14496-12 §8.6.6).
+    let pool = Budget::new(4 * 1024 * 1024).unwrap();
     let movie = support::parse(&pool, include_bytes!("fixtures/r-edits-repeat.mov"));
     let tracks = movie.demux();
-    let mut job = SeekJob::new_complete_source(
-        &pool,
-        tracks[0],
-        &movie.media,
-        3500,
-        SeekLimits::default(),
-        DemuxProfile::NoParseNoFillin,
-    )
-    .unwrap();
-    for _ in 0..4096 {
-        match job.poll(&mut WorkBudget::new(1), &AtomicBool::new(false)) {
-            Err(Error::Unsupported(_)) => return,
-            Err(e) => panic!("wrong refusal {e}"),
-            Ok(BuildStatus::Yield) => {}
-            Ok(BuildStatus::Ready) => panic!("overlapping native index query guessed"),
+    for (target, entry, timestamp, position) in [
+        (1500, 0, 0, 735),
+        (3500, 4, 2000, 771),
+        (4500, 7, 4000, 735),
+    ] {
+        let mut job = SeekJob::new_complete_source(
+            &pool,
+            tracks[0],
+            &movie.media,
+            target,
+            SeekLimits::default(),
+        )
+        .unwrap();
+        let mut ready = false;
+        for _ in 0..4096 {
+            if job
+                .poll(&mut WorkBudget::new(1), &AtomicBool::new(false))
+                .unwrap()
+                == BuildStatus::Ready
+            {
+                ready = true;
+                break;
+            }
+        }
+        assert!(
+            ready,
+            "target {target} did not finish within the work bound"
+        );
+        let landing = job.finish().unwrap().landing().selected.clone();
+        assert_eq!(
+            (landing.ordinal, landing.timestamp, landing.position),
+            (entry, timestamp, position),
+            "target {target}"
+        );
+    }
+}
+
+#[test]
+fn seek_lowers_the_target_by_the_composition_shift() {
+    // The demuxer lowers a query by the largest amount a composition time it took into
+    // account precedes its decode time (ISO/IEC 14496-12 section 8.6.1.3). A regular
+    // track's index times are lowered by the same amount, so the key at decode time
+    // 3000 is the landing from 3000 on: with a smallest offset of -1000, and of -100
+    // where the -700 of a `ctts` table's last two rows is not taken into account. A
+    // fragmented track's index keeps its decode times, so its key at 3000 is the
+    // landing only from 4000 on.
+    type Landing = (i64, u64, i64, i64);
+    let cases: [(&[u8], [Landing; 2]); 3] = [
+        (
+            include_bytes!("fixtures/r-ctts-v1.mov"),
+            [(2999, 0, -1000, 731), (3000, 3, 2000, 767)],
+        ),
+        (
+            include_bytes!("fixtures/native-followup/follow-clock-later-minimum-four.mov"),
+            [(2999, 0, -100, 28), (3000, 3, 2900, 64)],
+        ),
+        (
+            include_bytes!("fixtures/f-ctts-v1.mp4"),
+            [(3999, 0, 0, 771), (4000, 3, 3000, 975)],
+        ),
+    ];
+    for (bytes, landings) in cases {
+        let pool = Budget::new(4 * 1024 * 1024).unwrap();
+        let movie = support::parse(&pool, bytes);
+        let tracks = movie.demux();
+        for (target, entry, timestamp, position) in landings {
+            // One work unit a poll takes the entry-by-entry seek, a large budget the
+            // seek that reads the tables.
+            for work in [1, 4096] {
+                let mut job = SeekJob::new_complete_source(
+                    &pool,
+                    tracks[0],
+                    &movie.media,
+                    target,
+                    SeekLimits::default(),
+                )
+                .unwrap();
+                let ready = (0..8192).any(|_| {
+                    job.poll(&mut WorkBudget::new(work), &AtomicBool::new(false))
+                        .unwrap()
+                        == BuildStatus::Ready
+                });
+                assert!(
+                    ready,
+                    "target {target} did not finish within the work bound"
+                );
+                let landing = job.finish().unwrap().landing().selected.clone();
+                assert_eq!(
+                    (landing.ordinal, landing.timestamp, landing.position),
+                    (entry, timestamp, position),
+                    "target {target}, work {work}"
+                );
+            }
         }
     }
-    panic!("ambiguous query refusal stalled");
+}
+
+#[test]
+fn fragmented_range_seek_uses_the_index_composition_shift() {
+    use triergon_isobmff::compat::mov::packets::{PacketCursor, PacketLimits, PacketSource};
+
+    let pool = Budget::new(4 * 1024 * 1024).unwrap();
+    let mut bytes = include_bytes!("fixtures/f-ctts-v1.mp4").to_vec();
+    // Keep only the first, sync run in each fragment. The second runs start on
+    // non-sync samples, outside the checkpoint admission rules.
+    for kind in [715..719, 919..923] {
+        assert_eq!(&bytes[kind.clone()], b"trun");
+        bytes[kind].copy_from_slice(b"free");
+    }
+    let movie = support::parse(&pool, &bytes);
+    let tracks = movie.demux();
+    let track = tracks[0].track_id;
+    let cancel = AtomicBool::new(false);
+    let mut cursor = PacketCursor::with_source(
+        &pool,
+        &tracks,
+        &movie.media,
+        PacketLimits::default(),
+        PacketSource::COMPLETE,
+    )
+    .unwrap();
+    cursor.enable_range_seek_checkpoints();
+    let mut ended = false;
+    for _ in 0..100 {
+        match cursor.poll(&mut WorkBudget::new(64), &cancel).unwrap() {
+            CursorStatus::Ready => {
+                cursor.take_occurrence().unwrap();
+            }
+            CursorStatus::Yield => {}
+            CursorStatus::End => {
+                ended = true;
+                break;
+            }
+        }
+    }
+    assert!(ended);
+    cursor.rewind_at_end().unwrap();
+
+    for (target, expected) in [(3999, 0), (4000, 1)] {
+        let mut range = cursor
+            .prepare_checked_range_seek(track, target, SeekLimits::default())
+            .unwrap()
+            .expect("the fragment track supplies checkpoints");
+        assert!((0..100).any(|_| {
+            range.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Ready
+        }));
+        let (_, landing) = range.finish().unwrap();
+        let full = global(&pool, &movie, track, target);
+        let selected = &full.landing().selected;
+        assert_eq!(selected.ordinal, expected);
+        assert_eq!(
+            (
+                landing.selected.ordinal,
+                landing.selected.timestamp,
+                landing.selected.position
+            ),
+            (selected.ordinal, selected.timestamp, selected.position),
+            "target {target}"
+        );
+    }
+}
+
+#[test]
+fn entries_read_across_tracks_past_the_index_limit_are_a_policy_refusal() {
+    let pool = Budget::new(4 * 1024 * 1024).unwrap();
+    let movie = support::parse(&pool, include_bytes!("fixtures/f-multitrack.mp4"));
+    let tracks = movie.demux();
+    let mut limits = SeekLimits::default();
+    // Each track has six entries, so only the total passes the limit.
+    limits.index.max_entries = 6;
+    let mut job =
+        GlobalSeekJob::new_complete_source(&pool, &tracks, &movie.media, 2, 3500, limits).unwrap();
+    let error = loop {
+        match job.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)) {
+            Ok(BuildStatus::Yield) => {}
+            Ok(BuildStatus::Ready) => panic!("the entry limit was waived"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error, Error::Policy("MOV seek index entry count"));
 }

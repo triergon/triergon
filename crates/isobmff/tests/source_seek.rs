@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::{child, fixtures::CASES};
 use std::{
     ops::Range,
@@ -6,9 +6,12 @@ use std::{
 };
 use triergon_core::{Budget, Error, WorkBudget};
 use triergon_isobmff::{
-    BoxView, BuildStatus, FragmentBuilder, FragmentContext, FragmentIndex, ImplicitBase, Limits,
-    Sample, SampleStep, SampleTable, SourceSeekLimits, SourceSeekPlan, SourceSeekPlanner,
-    SourceSeekRequest, SourceTrack, Trex,
+    BuildStatus, Limits, Next, Sample,
+    boxes::BoxView,
+    fragment::{FragmentBuilder, FragmentContext, FragmentIndex, ImplicitBase, Trex},
+    interleave::SourceTrack,
+    seek::{SourceSeekLimits, SourceSeekPlan, SourceSeekPlanner, SourceSeekRequest},
+    table::SampleTable,
 };
 
 fn regular(pool: &Budget, name: &str) -> (SampleTable, Vec<Range<u64>>) {
@@ -21,7 +24,7 @@ fn regular(pool: &Budget, name: &str) -> (SampleTable, Vec<Range<u64>>) {
     let table = common::table(stbl, pool, 1).unwrap();
     let mut cursor = table.cursor();
     for expected in case.samples {
-        let SampleStep::Sample(actual) = cursor.poll(&mut WorkBudget::new(1)).unwrap() else {
+        let Next::Item(actual) = cursor.poll(&mut WorkBudget::new(1)).unwrap() else {
             panic!()
         };
         assert_eq!(actual.ordinal, expected.ordinal);
@@ -62,9 +65,9 @@ fn samples(plan: &SourceSeekPlan<'_>, quantum: u64) -> Vec<Sample> {
     let cancel = AtomicBool::new(false);
     for _ in 0..2048 {
         match cursor.poll(&mut WorkBudget::new(quantum), &cancel).unwrap() {
-            SampleStep::Sample(sample) => output.push(sample),
-            SampleStep::Yield => {}
-            SampleStep::End => return output,
+            Next::Item(sample) => output.push(sample),
+            Next::Yield => {}
+            Next::End => return output,
         }
     }
     panic!("seek sample iteration stalled");
@@ -258,8 +261,7 @@ fn fragmented_seek_prerolls_across_indexes_without_filling_unknown_source_clock(
         for (which, index) in indexes.iter().enumerate() {
             let mut cursor = index.cursor();
             for local in 0..3 {
-                let SampleStep::Sample(sample) = cursor.poll(&mut WorkBudget::new(1)).unwrap()
-                else {
+                let Next::Item(sample) = cursor.poll(&mut WorkBudget::new(1)).unwrap() else {
                     panic!()
                 };
                 let expected = (which == 0).then_some((1i128 << 63) + local * 10);
@@ -337,6 +339,46 @@ fn seek_checks_preroll_media_extents_before_publishing_a_landing() {
     ));
 }
 
+fn planning_work(source: SourceTrack<'_>, request: SourceSeekRequest, media: &[Range<u64>]) -> u64 {
+    let limits = SourceSeekLimits::default();
+    let mut planner = SourceSeekPlanner::new(source, request, media, limits).unwrap();
+    let mut work = WorkBudget::new(1 << 20);
+    assert_eq!(
+        planner.poll(&mut work, &AtomicBool::new(false)),
+        Ok(BuildStatus::Ready)
+    );
+    (1 << 20) - work.remaining()
+}
+
+#[test]
+fn each_planned_sample_is_sought_from_the_extent_of_the_one_before() {
+    let pool = Budget::new(1024 * 1024).unwrap();
+    let (table, media) = regular(&pool, "r-description-change");
+    let source = SourceTrack::new(1, Some(&table), &[]).unwrap();
+    // Sync sample 4 with one sample of preroll: samples 3 to 6 are checked.
+    let request = SourceSeekRequest {
+        target_ordinal: 6,
+        preroll_samples: 1,
+    };
+    let alone = planning_work(source, request, &media);
+    let mut late = vec![0..0; 1000];
+    late.extend_from_slice(&media);
+    let behind_others = planning_work(source, request, &late);
+    // The thousand empty extents are checked once and passed once, not once a sample.
+    assert!(behind_others - alone <= 2000, "{alone} {behind_others}");
+
+    // Extents in any order hold their samples: the search goes round to the first.
+    let case = CASES
+        .iter()
+        .find(|c| c.name == "r-description-change")
+        .unwrap();
+    let split = case.samples[4].offset;
+    let whole = media[0].clone();
+    let reversed = [split..whole.end, whole.start..split];
+    let plan = plan(source, request, &reversed, SourceSeekLimits::default(), 1).unwrap();
+    assert_eq!(samples(&plan, 1).len(), 4);
+}
+
 #[test]
 fn seek_work_yields_cancel_is_sticky_and_range_limit_is_not_a_poll_limit() {
     let pool = Budget::new(1024 * 1024).unwrap();
@@ -375,10 +417,7 @@ fn seek_work_yields_cancel_is_sticky_and_range_limit_is_not_a_poll_limit() {
     };
     assert!(matches!(
         plan(source, request, &media, limited, 1),
-        Err(Error::Limit {
-            requested: 4,
-            maximum: 3
-        })
+        Err(Error::Policy("seek range samples"))
     ));
 }
 

@@ -1,9 +1,10 @@
 //! Duplicate detection for Matroska packets by their ReadOrder field.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use triergon_core::{Budget, BudgetVec, Result};
 
-/// libass's ReadOrder bitmap. It is absent until a packet needs it, and
-/// dropped whenever an identifier falls outside 0 to 2^23·10 − 1; while
+/// The ReadOrder values seen. The bitmap is absent until a packet needs it,
+/// and dropped whenever an identifier falls outside 0 to 2^23·10 − 1; while
 /// absent, duplicates are found by scanning the held events instead, which
 /// differs for events that were rejected after their identifier was marked.
 #[derive(Debug)]
@@ -12,7 +13,8 @@ pub(crate) struct ReadOrder {
     budget: Budget,
 }
 
-/// The largest identifier plus one that the bitmap holds (10 MiB of bits).
+/// The largest identifier plus one that the bitmap holds: 10 MiB of bits. The
+/// bitmap grows to twice what an identifier needs, so to 20 MiB at most.
 const CAPACITY: i32 = 10 * 1024 * 1024 * 8;
 
 impl ReadOrder {
@@ -43,7 +45,7 @@ impl ReadOrder {
             .words
             .get_or_insert_with(|| BudgetVec::new(&self.budget));
         if index >= words.len() {
-            // libass's growth: ((id + 31) / 32 + 1) * 2 words.
+            // Grow to ((id + 31) / 32 + 1) * 2 words.
             let len = (((id + 31) / 32 + 1) * 2) as usize;
             if let Err(error) = words.try_resize(len, 0) {
                 self.words = None;

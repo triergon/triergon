@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::harness::report::{self, Options, PrefixFeature};
-use crate::{checks, corpus, json, sha256};
+use crate::{json, sha256};
 use json::Value;
 
 #[path = "../../harness/features/packet-framing/fixtures.rs"]
@@ -70,14 +70,14 @@ fn options(root: &Path, args: &[String]) -> Result<Options, String> {
 pub(crate) fn generate(output: &Path) -> Result<(), String> {
     let original = fixtures::load()?;
     let additional = fixtures::load_additional()?;
-    fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    crate::files::make_directory(output)?;
     for (id, bytes) in original
         .into_iter()
         .map(|case| (case.id, case.bytes))
         .chain(additional.into_iter().map(|case| (case.id, case.bytes)))
     {
         let path = output.join(format!("{id}.bsf"));
-        fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::write(&path, bytes)?;
     }
     Ok(())
 }
@@ -91,7 +91,7 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
         &options.manifest,
         Some(&options.corpus),
     )?;
-    let identity = checks::read_json(&root.join("target/harness/identity.json"))?;
+    let identity = json::read(&root.join("target/harness/identity.json"))?;
     let reference = feature.reference_worker(root, &identity)?;
     fs::create_dir_all(&options.corpus).map_err(|e| e.to_string())?;
     let mut cases = feature.cases;
@@ -102,7 +102,7 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
     if previous.iter().any(|row| {
         !inputs
             .iter()
-            .any(|input| row.get("id").and_then(Value::as_str) == Some(input.id.as_str()))
+            .any(|input| json::string_field(row, "id") == Some(input.id.as_str()))
     }) {
         return Err("packet framing manifest has an unexpected additional case".into());
     }
@@ -110,7 +110,7 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
     for fixtures::AdditionalInput { id, bytes, group } in inputs {
         let file = format!("{id}.bsf");
         let path = options.corpus.join(&file);
-        fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::write(&path, &bytes)?;
         let output = Command::new(&reference)
             .arg("nal-fold")
             .arg(&path)
@@ -146,7 +146,7 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
         if !replace
             && let Some(previous) = previous
                 .iter()
-                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                .find(|entry| json::string_field(entry, "id") == Some(id.as_str()))
             && (previous.get("sha256") != row.get("sha256")
                 || previous.get("expected") != row.get("expected"))
         {
@@ -158,7 +158,7 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
     }
     cases.truncate(fixtures::ORIGINAL_CASE_COUNT);
     cases.extend(additional);
-    let mut manifest = checks::read_json(&options.manifest)?;
+    let mut manifest = json::read(&options.manifest)?;
     let Value::Object(entries) = &mut manifest else {
         return Err("packet framing manifest must be an object".into());
     };
@@ -168,16 +168,12 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
         .ok_or("cases missing")?;
     *rows = Value::Array(cases);
     let temporary = options.manifest.with_extension("json.part");
-    corpus::write_json(&temporary, &manifest)?;
+    json::write(&temporary, &manifest)?;
     fs::rename(&temporary, &options.manifest).map_err(|e| e.to_string())
 }
 
 /// Run the full packet-framing contract without a separate measurement engine.
 pub fn main(root: &Path, args: &[String]) -> Result<i32, String> {
-    if args == ["--help"] {
-        println!("{USAGE}");
-        return Ok(0);
-    }
     if args.first().is_some_and(|s| s == "manifest") {
         let replace = match args {
             [_, record] if record == "--record" => false,

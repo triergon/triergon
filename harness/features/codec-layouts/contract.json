@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "id": "codec-layouts",
+  "gate": "required",
+  "operation": "codec-layouts",
+  "candidate": "codec-views-worker",
+  "worker_operation": "layouts-",
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-codec-views-native",
+  "contract": [
+    "Compare each decoded audio frame’s sample rate, channel count, order, mask, speaker for every plane and exact layout description. A generic native-order description compares its speaker list without the channel-count wrapper. Speaker discriminants are the public AVChannel IDs. Unknown positions have no mask.",
+    "Compute the native plane permutation from each published order and the Vorbis I or Opus family 1 permutation for the same channel count. Fold kind 4 for geometry, positions and UTF-8 name, kind 3 for each permutation with its count, and kind 3 for effective and published stereo downmix when present.",
+    "Downmix gains use nearest 1/100000, independently of floating-point representation. Vorbis and Opus include wide authored streams with one to eight channels. The pinned AAC encoder does not produce an ADTS PCE beyond eight channels. DTS did not publish downmix information in the 7.1 probe. DTS compares the core operation, including a typed refusal of standalone XLL without a core.",
+    "This operation adds layout facts to audio decode. Decode and output mixing are measured by the codec workloads."
+  ],
+  "required_profiles": [
+    "aac",
+    "ac3",
+    "eac3",
+    "dts",
+    "flac",
+    "mp1",
+    "mp2",
+    "mp3",
+    "vorbis",
+    "opus",
+    "wide"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "parity_timeout_seconds": 180,
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Codec workloads measure audio decode. This operation adds layout views and downmix metadata."
+    },
+    {
+      "bound": "heap",
+      "cause": "Codec workloads measure audio decode. This operation adds layout views and downmix metadata."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Codec workloads measure audio decode. This operation adds layout views and downmix metadata."
+    }
+  ],
+  "open_refusals": [
+    {
+      "reason": "ADTS configuration 2 declares a stereo pair but the raw block contains one single channel element.",
+      "clause": "ISO/IEC 14496-3:2009 §1.A.4.3 and Table 1.19 assign a channel pair element to channel configuration 2.",
+      "class": "invalid",
+      "detail": "invalid data: element not in channel configuration",
+      "evidence": "trace",
+      "cases": ["aac-aac-sce-in-stereo.adts"]
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "The caller controls discard of leading ADTS samples",
+      "undecided": "ISO/IEC 14496-3:2009 §1.A.4.3 defines the ADTS fields and assigns no priming trim to an encoder signature.",
+      "rule": "Publishes the layout of the first frame and the following 860 frames.",
+      "documented": "crates/codec-aac/README.md#behaviour-and-limits",
+      "states": "ADTS leaves leading sample discard to the caller by default",
+      "reference_rule": "Recognizes the encoder signature and skips the initial block, publishing layout records for 860 frames.",
+      "compat": "triergon_codec_aac::compat::ffmpeg::Policy::Reference",
+      "cases": ["aac-ct_faac-adts.adts"]
+    },
+    {
+      "policy": "Fixed AAC channel configuration 6 names its surround pair side left and side right; the reference names it back left and back right",
+      "undecided": "ISO/IEC 14496-3:2009/Amd.4 §1.6.3.5 and Table 1.19 name left and right surround. ISO/IEC 23001-8 Table 7 distinguishes Ls/Rs from rear Lsr/Rsr. An Ls and Rs pair at 110 degrees lies between the 90 degree side and the 135 degree rear positions the two labels stand for, so no clause decides the label; the PCM planes agree.",
+      "rule": "Publishes FL, FR, FC, LFE, SL and SR (mask 1551) in plane order.",
+      "documented": "crates/codec-aac/README.md#usage",
+      "reference_rule": "Publishes the corresponding PCM planes as FL, FR, FC, LFE, BL and BR (mask 63).",
+      "compat": "triergon_codec_aac::compat::layout::Policy::ConventionalSurround",
+      "cases": [
+        "aac-aac-lc-5.1.aac"
+      ],
+      "states": "a back pair in configurations 5, 6, 11 and 14"
+    },
+    {
+      "policy": "Choose published downmix metadata from the independent substream",
+      "undecided": "ATSC A/52:2018 Annex E §2.3.1.9 defines mixing fields per syncframe. It leaves the choice of one published record for a decoded access unit to the decoder.",
+      "rule": "Report the independent substream's Lt/Rt preference and centre and surround gains of 0.707107.",
+      "documented": "crates/codec-ac3/README.md#reference-compatibility",
+      "states": "reports the independent substream's downmix levels",
+      "reference_rule": "Publish the last decoded syncframe's unknown preference, centre gain of 0.594604 and surround gain of 0.500000. Its Lt/Rt gains are both 1.414214.",
+      "compat": "triergon_codec_ac3::compat::ffmpeg::Policy::Reference",
+      "cases": [
+        "eac3-the_great_wall_7.1.eac3",
+        "eac3-the_great_wall_7.1.eac3-fate-samples"
+      ]
+    },
+    {
+      "policy": "Publish the optional alternate-syntax stereo downmix preference",
+      "undecided": "ATSC A/52:2018 Annex D §1 makes decoder use optional, and §2.3.1.2 and Table D2.2 define 01 as Lt/Rt.",
+      "rule": "The default decoder reports the signalled Lt/Rt preference.",
+      "documented": "crates/codec-ac3/README.md#reference-compatibility",
+      "states": "publishes an Annex D preferred stereo downmix when signalled",
+      "reference_rule": "The reference reports no preference.",
+      "compat": "triergon_codec_ac3::compat::ffmpeg::Policy::Reference",
+      "cases": [
+        "ac3-mp3ac325_a0.ac3"
+      ]
+    }
+  ],
+  "open_deviations": [
+    {
+      "reading": "Reserved downmix indication 11 has no defined mode",
+      "clause": "ATSC A/52:2018 Annex E §2.2 carries over the Annex D meaning, and Annex D §2.3.1.2 and Table D2.2 reserve 11.",
+      "candidate": "The default decoder reports an unknown preference.",
+      "reference": "The reference reports a Dolby Pro Logic II preference.",
+      "compat": "triergon_codec_ac3::compat::ffmpeg::Policy::Reference",
+      "cases": [
+        "eac3-serenity_english_5.1_1536_small.eac3",
+        "eac3-serenity_english_5.1_1536_small.eac3-fate-samples"
+      ]
+    }
+  ]
+}

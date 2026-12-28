@@ -3,7 +3,7 @@
 
 use triergon_bitstream::CachedBitReader;
 
-use super::side_info::{BlockType, GranuleChannel};
+use super::side_info::{GranuleChannel, Window};
 
 /// The scalefactors of one channel. They persist between the granules of a frame,
 /// which `scfsi` relies on.
@@ -50,7 +50,7 @@ const LSF_GROUP_SIZES: [[[u8; 4]; 3]; 6] = [
 ];
 
 impl Scalefactors {
-    /// Read the MPEG-1 scalefactors of granule `g`; groups with `reuse` set keep the
+    /// Reads the MPEG-1 scalefactors of granule `g`; groups with `reuse` set keep the
     /// values of the previous granule.
     pub(crate) fn read_mpeg1(
         &mut self,
@@ -59,21 +59,17 @@ impl Scalefactors {
         reuse: [bool; 4],
     ) {
         let (slen1, slen2) = MPEG1_SLEN[usize::from(g.scalefac_compress & 15)];
-        match g.block_type {
-            BlockType::Short => {
-                let first_short = if g.mixed {
-                    for band in 0..8 {
-                        self.long[band] = read(reader, slen1);
-                    }
+        match g.window {
+            Window::Short { mixed, .. } => {
+                let first_short = if mixed {
+                    self.long[..8].fill_with(|| read(reader, slen1));
                     3
                 } else {
                     0
                 };
-                for band in first_short..12 {
+                for (band, windows) in self.short[..12].iter_mut().enumerate().skip(first_short) {
                     let slen = if band < 6 { slen1 } else { slen2 };
-                    for window in &mut self.short[band] {
-                        *window = read(reader, slen);
-                    }
+                    windows.fill_with(|| read(reader, slen));
                 }
             }
             _ => {
@@ -82,15 +78,13 @@ impl Scalefactors {
                         continue;
                     }
                     let slen = if group < 2 { slen1 } else { slen2 };
-                    for band in bands {
-                        self.long[band] = read(reader, slen);
-                    }
+                    self.long[bands].fill_with(|| read(reader, slen));
                 }
             }
         }
     }
 
-    /// Read the scalefactors of the low sampling frequencies and set `g.preflag`. For
+    /// Reads the scalefactors of the low sampling frequencies and sets `g.preflag`. For
     /// the right channel of an intensity-stereo frame (`intensity_right`) the fields
     /// are intensity positions; the result is then `intensity_scale`.
     pub(crate) fn read_lsf(
@@ -101,62 +95,74 @@ impl Scalefactors {
     ) -> bool {
         let (slen, table) = lsf_slen(u32::from(g.scalefac_compress), intensity_right);
         g.preflag = table == 2;
-        let (shape, long_bands, short_bands) = match (g.block_type, g.mixed) {
-            (BlockType::Short, false) => (1, 0..0, 0..12),
-            (BlockType::Short, true) => (2, 0..6, 3..12),
+        self.fill_lsf(g.window, table, slen, |width| read(reader, width));
+        g.scalefac_compress & 1 == 1
+    }
+
+    /// The position that disables intensity coding in each band, when transmitted.
+    pub(super) fn lsf_intensity_limits(g: &GranuleChannel) -> Scalefactors {
+        let (widths, table) = lsf_slen(u32::from(g.scalefac_compress), true);
+        let mut limits = Scalefactors {
+            long: [u8::MAX; 22],
+            short: [[u8::MAX; 3]; 13],
+        };
+        limits.fill_lsf(g.window, table, widths, |width| {
+            // Omitting a field also omits its reserved code.
+            if width == 0 {
+                u8::MAX
+            } else {
+                (1 << width) - 1
+            }
+        });
+        limits
+    }
+
+    fn fill_lsf(
+        &mut self,
+        window: Window,
+        table: usize,
+        widths: [u32; 4],
+        mut value: impl FnMut(u32) -> u8,
+    ) {
+        let (shape, long, short) = match window {
+            Window::Short { mixed: false, .. } => (1, 0..0, 0..12),
+            Window::Short { mixed: true, .. } => (2, 0..6, 3..12),
             _ => (0, 0..21, 0..0),
         };
-        let mut slots = long_bands.map(Slot::Long).chain(
-            short_bands.flat_map(|band| (0..3).map(move |window| Slot::Short(band, window))),
-        );
-        for (&count, slen) in LSF_GROUP_SIZES[table][shape].iter().zip(slen) {
+        let mut slots = self.long[long]
+            .iter_mut()
+            .chain(self.short[short].as_flattened_mut());
+        for (&count, width) in LSF_GROUP_SIZES[table][shape].iter().zip(widths) {
             for slot in slots.by_ref().take(usize::from(count)) {
-                let value = read(reader, slen);
-                match slot {
-                    Slot::Long(band) => self.long[band] = value,
-                    Slot::Short(band, window) => self.short[band][window] = value,
-                }
+                *slot = value(width);
             }
         }
-        g.scalefac_compress & 1 == 1
     }
 }
 
 /// The four `slen` widths and the `nr_of_sfb` table of a `scalefac_compress` value
 /// (ISO/IEC 13818-3 2.4.3.2), for an intensity-coded right channel or not.
 fn lsf_slen(compress: u32, intensity_right: bool) -> ([u32; 4], usize) {
-    if intensity_right {
+    let (last, table) = if intensity_right {
         match compress >> 1 {
-            c @ 0..180 => ([c / 36, (c % 36) / 6, c % 6, 0], 3),
+            c @ 0..180 => return ([c / 36, (c % 36) / 6, c % 6, 0], 3),
             c @ 180..244 => {
                 let c = c - 180;
-                ([(c % 64) >> 4, (c % 16) >> 2, c % 4, 0], 4)
+                return ([c >> 4, (c & 15) >> 2, c & 3, 0], 4);
             }
-            c => {
-                let c = c - 244;
-                ([c / 3, c % 3, 0, 0], 5)
-            }
+            c => (c - 244, 5),
         }
     } else {
         match compress {
-            c @ 0..400 => ([(c >> 4) / 5, (c >> 4) % 5, (c & 15) >> 2, c & 3], 0),
+            c @ 0..400 => return ([(c >> 4) / 5, (c >> 4) % 5, (c & 15) >> 2, c & 3], 0),
             c @ 400..500 => {
                 let c = c - 400;
-                ([(c >> 2) / 5, (c >> 2) % 5, c & 3, 0], 1)
+                return ([(c >> 2) / 5, (c >> 2) % 5, c & 3, 0], 1);
             }
-            c => {
-                let c = c - 500;
-                ([c / 3, c % 3, 0, 0], 2)
-            }
+            c => (c - 500, 2),
         }
-    }
-}
-
-/// Where one scalefactor of the low-sampling-frequency scheme goes.
-#[derive(Clone, Copy)]
-enum Slot {
-    Long(usize),
-    Short(usize, usize),
+    };
+    ([last / 3, last % 3, 0, 0], table)
 }
 
 fn read(reader: &mut CachedBitReader<'_>, bits: u32) -> u8 {

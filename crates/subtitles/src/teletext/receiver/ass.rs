@@ -10,6 +10,10 @@ use super::settings::Palette;
 use crate::teletext::display::{Colour, ROWS};
 use triergon_core::Result;
 
+/// The row a subtitle at the bottom of the picture is counted up from; row 24
+/// below it holds navigation prompts.
+const LAST_TEXT_ROW: usize = ROWS - 2;
+
 /// Horizontal placement of a subtitle, kept from page to page; the decoder
 /// starts centred.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,7 +31,7 @@ pub(super) fn write_page(
     first_row: usize,
     alignment: &mut Alignment,
     palette: &Palette,
-    out: &mut Out<'_>,
+    out: &mut Out,
 ) -> Result<()> {
     if let Some(block) = Block::new(rows, first_row) {
         block.align(alignment);
@@ -51,7 +55,7 @@ pub(super) fn write_subtitle(
     first_row: usize,
     alignment: &mut Alignment,
     palette: &Palette,
-    out: &mut Out<'_>,
+    out: &mut Out,
 ) -> Result<bool> {
     let Some(block) = Block::new(rows, first_row) else {
         return Ok(false);
@@ -88,7 +92,7 @@ pub(super) fn write_subtitle(
         out.str(" \\N")?;
     }
     if vertical == Vertical::Bottom {
-        blank_lines(23usize.saturating_sub(bottom) / 2, out)?;
+        blank_lines(LAST_TEXT_ROW.saturating_sub(bottom) / 2, out)?;
     }
     Ok(true)
 }
@@ -211,7 +215,7 @@ impl Vertical {
     }
 }
 
-fn blank_lines(count: usize, out: &mut Out<'_>) -> Result<()> {
+fn blank_lines(count: usize, out: &mut Out) -> Result<()> {
     (0..count).try_for_each(|_| out.str(" \\N"))
 }
 
@@ -231,7 +235,7 @@ impl<'a> Pen<'a> {
         }
     }
 
-    fn cell(&mut self, position: &Position, out: &mut Out<'_>) -> Result<()> {
+    fn cell(&mut self, position: &Position, out: &mut Out) -> Result<()> {
         if position.foreground != self.foreground {
             self.foreground = position.foreground;
             out.str("{\\c&H")?;
@@ -245,6 +249,7 @@ impl<'a> Pen<'a> {
             out.str("&}")?;
         }
         match position.symbol {
+            // The `text` format escapes a backslash and braces differently.
             Symbol::Char(c) if position.visible && position.symbol.is_ink() => match c {
                 '\\' => out.str("\\\\"),
                 '{' => out.str("\\{"),

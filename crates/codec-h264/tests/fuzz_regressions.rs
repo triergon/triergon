@@ -6,8 +6,9 @@
 
 use std::path::PathBuf;
 use triergon_codec_h264::{DecodeError, Decoder};
-use triergon_framing::AnnexBUnits;
+use triergon_framing::nal::AnnexBUnits;
 use triergon_harness_protocol::md5::hex_digest;
+use triergon_harness_protocol::test_report::skipped;
 
 enum Edit {
     /// Remove `remove` bytes at `at`, then insert `bytes` there.
@@ -188,9 +189,10 @@ fn rebuild(seed: &[u8], edits: &[Edit]) -> Vec<u8> {
 fn fuzz_findings_decode_to_typed_errors() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../.research/fate-samples/h264-conformance");
+    let mut absent = 0;
     for case in CASES {
         let Ok(seed) = std::fs::read(dir.join(case.seed)) else {
-            eprintln!("skipped: no {} in {}", case.seed, dir.display());
+            absent += 1;
             continue;
         };
         assert_eq!(hex_digest(&seed), case.seed_md5, "{}", case.seed);
@@ -209,5 +211,12 @@ fn fuzz_findings_decode_to_typed_errors() {
             "{}: decoded without an error",
             case.seed
         );
+    }
+    if absent > 0 {
+        skipped(format_args!(
+            "{absent} of {} H.264 fuzz findings: seeds absent from {}",
+            CASES.len(),
+            dir.display()
+        ));
     }
 }

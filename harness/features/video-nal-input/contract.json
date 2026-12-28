@@ -1,0 +1,188 @@
+{
+  "schema": 1,
+  "id": "video-nal-input",
+  "gate": "required",
+  "operation": "video-nal-input",
+  "candidate": "codec-views-worker",
+  "worker_operation": "video-nal-",
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-codec-views-native",
+  "contract": [
+    "Feed complete NAL units from RawAnnexBReader through Decoder::send_nal. The AVC send_nals schedule takes the original seeded one-to-4096-byte cuts, including cuts inside NAL units. Feed only the complete NAL units available at each cut and retain incomplete bytes for the next cut. Every original Annex B byte stays in the same order.",
+    "Supply the access unit ordinal as PTS once, on the first AVC slice or the chunk that contains it, or on the first HEVC NAL. FFmpeg assigns the ordinal once to each raw demuxer packet. Flush both decoders after the last input.",
+    "Fold kind 1 with exact conformance-window geometry, depth, plane count, optional signed PTS and a 16-byte MD5 of every visible plane in decoder output order. Apply the reference crop without alignment rounding. A failed decode without any pictures folds kind 8. The six nal-workloads rows use the codec workload RGBA fold and native reference worker."
+  ],
+  "required_profiles": [
+    "h264",
+    "hevc"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "parity_timeout_seconds": 240,
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "The NAL workload list holds the deferred decode bounds. This operation checks native planes and timestamps."
+    },
+    {
+      "bound": "heap",
+      "cause": "The NAL workload list holds the deferred decode bounds. This operation checks native planes and timestamps."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "The NAL workload list holds the deferred decode bounds. This operation checks native planes and timestamps."
+    }
+  ],
+  "open_unimplemented": [
+    {
+      "feature": "Flexible macroblock ordering (more than one slice group)",
+      "documented": "crates/codec-h264/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.264 (08/2024) §§7.4.2.2 and 8.2.2",
+      "candidate": "Refuses the stream as unsupported: AVC flexible macroblock ordering",
+      "reference": "Does not implement flexible macroblock ordering either: it conceals, and its output differs between hosts",
+      "detail": "AVC flexible macroblock ordering",
+      "not_comparable": true,
+      "cases": [
+        "FM1_FT_E.264-nal",
+        "FM1_FT_E.264-nals-split"
+      ],
+      "states": "flexible macroblock ordering (more than one slice group)"
+    },
+    {
+      "feature": "4:2:2 and 4:4:4 chroma",
+      "documented": "crates/codec-h264/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.264 (08/2024) §7.4.2.1.1 and Annex A",
+      "candidate": "Refuses the stream as unsupported: chroma format 4:2:2 / 4:4:4",
+      "reference": "Decodes the stream",
+      "detail": "chroma format 4:2:2 / 4:4:4",
+      "cases": [
+        "Hi422FR10_SONY_B.264-nal",
+        "Hi422FR10_SONY_B.264-nals-split",
+        "Hi422FR1_SONY_A.jsv-nal",
+        "Hi422FR1_SONY_A.jsv-nals-split"
+      ],
+      "states": "bit depth above 8, 4:2:2 and 4:4:4"
+    },
+    {
+      "feature": "Bit depth above 8",
+      "documented": "crates/codec-h264/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.264 (08/2024) §7.4.2.1.1 and Annex A",
+      "candidate": "Refuses the stream as unsupported: bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)",
+      "reference": "Decodes the stream",
+      "detail": "bit depth > 8 (High 10 / High 4:2:2 / High 4:4:4)",
+      "cases": [
+        "Hi422FR13_SONY_B.264-nal",
+        "Hi422FR13_SONY_B.264-nals-split",
+        "Hi422FR6_SONY_A.jsv-nal",
+        "Hi422FR6_SONY_A.jsv-nals-split",
+        "PPH10I1_Panasonic_A.264-nal",
+        "PPH10I1_Panasonic_A.264-nals-split",
+        "PPH10I2_Panasonic_A.264-nal",
+        "PPH10I2_Panasonic_A.264-nals-split",
+        "PPH10I3_Panasonic_A.264-nal",
+        "PPH10I3_Panasonic_A.264-nals-split",
+        "PPH10I4_Panasonic_A.264-nal",
+        "PPH10I4_Panasonic_A.264-nals-split",
+        "PPH10I5_Panasonic_A.264-nal",
+        "PPH10I5_Panasonic_A.264-nals-split",
+        "PPH10I6_Panasonic_A.264-nal",
+        "PPH10I6_Panasonic_A.264-nals-split",
+        "PPH10I7_Panasonic_A.264-nal",
+        "PPH10I7_Panasonic_A.264-nals-split",
+        "PPH422I1_Panasonic_A.264-nal",
+        "PPH422I1_Panasonic_A.264-nals-split",
+        "PPH422I2_Panasonic_A.264-nal",
+        "PPH422I2_Panasonic_A.264-nals-split",
+        "PPH422I3_Panasonic_A.264-nal",
+        "PPH422I3_Panasonic_A.264-nals-split",
+        "PPH422I4_Panasonic_A.264-nal",
+        "PPH422I4_Panasonic_A.264-nals-split",
+        "PPH422I5_Panasonic_A.264-nal",
+        "PPH422I5_Panasonic_A.264-nals-split",
+        "PPH422I6_Panasonic_A.264-nal",
+        "PPH422I6_Panasonic_A.264-nals-split",
+        "PPH422I7_Panasonic_A.264-nal",
+        "PPH422I7_Panasonic_A.264-nals-split"
+      ],
+      "states": "bit depth above 8"
+    },
+    {
+      "feature": "SP/SI slices",
+      "documented": "crates/codec-h264/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.264 (08/2024) §§7.4.3 and 8.6.2",
+      "candidate": "Refuses the first SP or SI slice as unsupported after outputting the same ten pictures as the reference.",
+      "reference": "Decodes the stream",
+      "detail": "SP/SI slices (Extended profile)",
+      "cases": [
+        "sp1_bt_a.h264-nal",
+        "sp1_bt_a.h264-nals-split",
+        "sp2_bt_b.h264-nal",
+        "sp2_bt_b.h264-nals-split"
+      ],
+      "states": "SP/SI slices"
+    },
+    {
+      "feature": "4:2:2 chroma",
+      "documented": "crates/codec-hevc/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.265 (01/2026) §7.4.3.2.1 and Annex A",
+      "candidate": "Refuses the stream as unsupported: chroma_format_idc 2 (4:2:2, RExt)",
+      "reference": "Decodes the stream",
+      "detail": "chroma_format_idc 2 (4:2:2, RExt)",
+      "cases": [
+        "ADJUST_IPRED_ANGLE_A_RExt_Mitsubishi_1.bit-nal",
+        "IPCM_A_RExt_NEC.bit-nal",
+        "Main_422_10_A_RExt_Sony_1.bin-nal",
+        "Main_422_10_B_RExt_Sony_1.bin-nal"
+      ],
+      "states": "monochrome, 4:2:2, 4:4:4"
+    },
+    {
+      "feature": "4:4:4 chroma",
+      "documented": "crates/codec-hevc/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.265 (01/2026) §7.4.3.2.1 and Annex A",
+      "candidate": "Refuses the stream as unsupported: chroma_format_idc 3 (4:4:4, RExt)",
+      "reference": "Decodes the stream",
+      "detail": "chroma_format_idc 3 (4:4:4, RExt)",
+      "cases": [
+        "IPCM_B_RExt_NEC.bit-nal",
+        "PERSIST_RPARAM_A_RExt_Sony_1.bit-nal",
+        "PERSIST_RPARAM_A_RExt_Sony_3.bit-nal",
+        "QMATRIX_A_RExt_Sony_1.bit-nal",
+        "SAO_A_RExt_MediaTek_1.bit-nal"
+      ],
+      "states": "monochrome, 4:2:2, 4:4:4"
+    },
+    {
+      "feature": "Intra 4×4 transform-skip rotation",
+      "documented": "crates/codec-hevc/README.md#behaviour-and-limits",
+      "clause": "ITU-T H.265 (01/2026) §7.4.3.2.2 and §8.6",
+      "candidate": "Refuses the stream as unsupported: transform_skip_rotation_enabled_flag (RExt)",
+      "reference": "Decodes the stream",
+      "detail": "transform_skip_rotation_enabled_flag (RExt)",
+      "cases": [
+        "WPP_HIGH_TP_444_8BIT_RExt_Apple_2.bit-nal"
+      ],
+      "states": "every SPS range-extension tool"
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "Refuse the access-unit sequence at the damaged AVC slice",
+      "undecided": "ITU-T H.264 (08/2024) sections 7.3.3 and 7.4.3 require a complete slice header and a picture parameter set ID in the range 0 through 255. Annex B.2 defines NAL byte-stream framing.",
+      "rule": "reports truncation while framing the first damaged slice and emits no pictures through either NAL submission route",
+      "documented": "crates/codec-h264/README.md#behaviour-and-limits",
+      "reference_rule": "diagnoses PPS ID 3199971767 and recovers 12 output pictures",
+      "compat": "none: the sequence cannot produce a valid access unit after its slice framing fails",
+      "cases": [
+        "h264-damaged-slice-nal",
+        "h264-damaged-slice-nals-split"
+      ],
+      "states": "A damaged slice returns Invalid"
+    }
+  ]
+}

@@ -15,7 +15,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::json::{self, Value};
 
@@ -38,11 +38,49 @@ fn run(cmd: &mut Command) -> Result<(), String> {
     }
 }
 
+fn build_ps_input(root: &Path) -> Result<PathBuf, String> {
+    let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .current_dir(root)
+        .env("CARGO_INCREMENTAL", "0")
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "triergon-codec-aac",
+            "--example",
+            "ps_input",
+            "--features",
+            "reference-trace",
+            "--message-format=json-render-diagnostics",
+        ])
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("build the AAC QMF input example: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "build the AAC QMF input example: {}",
+            output.status
+        ));
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| json::parse(line).ok())
+        .find_map(|artifact| {
+            let name = artifact.get("target")?.get("name")?.as_str()?;
+            if name == "ps_input" {
+                artifact.get("executable")?.as_str().map(PathBuf::from)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| "cargo did not report the AAC QMF input executable".into())
+}
+
 pub(super) fn main(root: &Path, opts: &Options) -> Result<i32, String> {
     let ffmpeg = opts
         .ffmpeg
         .clone()
-        .unwrap_or_else(|| root.join(".research/reference-decode/install/bin/ffmpeg"));
+        .unwrap_or_else(|| root.join(crate::DECODER));
     let version = Command::new(&ffmpeg)
         .arg("-version")
         .output()
@@ -54,29 +92,10 @@ pub(super) fn main(root: &Path, opts: &Options) -> Result<i32, String> {
         .work
         .clone()
         .unwrap_or_else(|| root.join("target/aac-ps-tables"));
-    fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    crate::files::make_directory(&work)?;
     let work = fs::canonicalize(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    // this decoder's PS input, for the fits of the signal side
-    run(
-        Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-            .current_dir(root)
-            .env("CARGO_INCREMENTAL", "0")
-            .args([
-                "build",
-                "--quiet",
-                "--release",
-                "-p",
-                "triergon-codec-aac",
-                "--features",
-                "inspect",
-                "--example",
-                "ps_input",
-            ]),
-    )?;
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
     let ps_input = work.join("ps_input");
-    fs::copy(target.join("release/examples/ps_input"), &ps_input)
+    fs::copy(build_ps_input(root)?, &ps_input)
         .map_err(|e| format!("{}: {e}", ps_input.display()))?;
     let out = work.join("tables.json");
     let mut recover = Command::new(&opts.python);
@@ -90,7 +109,7 @@ pub(super) fn main(root: &Path, opts: &Options) -> Result<i32, String> {
         recover.arg("--rerun");
     }
     run(recover.arg(&work).arg(&out))?;
-    let text = fs::read_to_string(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let text = crate::files::read_text(&out)?;
     let value = json::parse(&text).map_err(|e| format!("{}: {e:?}", out.display()))?;
     let books = render_books(&value)?;
     let (tables, precision) = render_tables(&value)?;
@@ -117,17 +136,15 @@ pub(super) fn main(root: &Path, opts: &Options) -> Result<i32, String> {
 
 fn rustfmt(work: &Path, text: &str) -> Result<String, String> {
     let path = work.join("generated.rs");
-    fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::files::write(&path, text)?;
     run(Command::new("rustfmt")
         .args(["--edition", "2024"])
         .arg(&path))?;
-    fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::files::read_text(&path)
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("tables.json: missing string {key}"))
+    json::string_field(v, key).ok_or_else(|| format!("tables.json: missing string {key}"))
 }
 
 fn array_of<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {

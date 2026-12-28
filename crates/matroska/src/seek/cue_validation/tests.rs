@@ -1,0 +1,362 @@
+use super::*;
+use crate::ebml_kit::{abc_laces, element, mkv, track, uint, zlib_encoding};
+use crate::seek::plan::{LandingPlan, RecoveryAudio, SeekPlanJob};
+use crate::test_kit;
+use crate::test_kit::{seed_configuration, seed_configuration_tracks};
+use triergon_core::{InputRequest, SourceId};
+
+fn validate(
+    job: &mut CueValidationJob,
+    reader: &mut ElementReader,
+    raw: &[u8],
+    quantum: u64,
+    mut on_request: impl FnMut(&InputRequest),
+) -> Result<ValidatedCue> {
+    let cancel = AtomicBool::new(false);
+    for _ in 0..100_000 {
+        let mut work = WorkBudget::new(quantum);
+        let step = job.step(reader, &mut work, &cancel);
+        assert!(work.spent() <= quantum);
+        match step? {
+            ParseStep::Yield => (),
+            ParseStep::NeedInput(request) => {
+                on_request(&request);
+                test_kit::feed_envelope(reader, raw, request, 1)?;
+            }
+            ParseStep::Event(value) => return Ok(value),
+            other => panic!("cue validation step: {other:?}"),
+        }
+    }
+    panic!("cue validation did not finish");
+}
+
+fn cluster_anchor(pool: &Budget, tail: &[u8]) -> (ElementReader, ClusterCheckpoint, Vec<u8>) {
+    let reader = test_kit::envelope(pool, SourceId(11), None, true, 1);
+    test_kit::cluster_anchor(reader, mkv(tail), 1, 1)
+}
+
+#[test]
+fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_receipt() {
+    use crate::{element::ElementEvent, seek::Cue};
+    let pool = Budget::new(128 * 1024).unwrap();
+    let configuration = seed_configuration(&pool, &zlib_encoding(1));
+    let block = element(0xa3, &abc_laces(false));
+    let timestamp = uint(0xe7, 2);
+    let (mut reader, anchor, raw) = cluster_anchor(
+        &pool,
+        &element(0x1f43b675, &[timestamp.clone(), block].concat()),
+    );
+    let generation = reader.generation();
+    let cue = Cue {
+        ticks: 2,
+        track: 1,
+        cluster: anchor.offset(),
+        relative: Some(timestamp.len() as u64),
+        block: Some(1),
+        codec_state: 0,
+    };
+    let configuration = configuration.rebind(generation, 3);
+    let mut job = CueValidationJob::new(
+        CueTarget {
+            cue,
+            track: 0,
+            scale: NonZeroU64::new(1_000_000).unwrap(),
+            anchor,
+            segment_data: 0,
+            whole_cluster: false,
+        },
+        configuration,
+        Limits::default(),
+        &pool,
+    )
+    .unwrap();
+    let mut request_tokens = Vec::new();
+    let result = validate(&mut job, &mut reader, &raw, 1, |request| {
+        assert!(request.offset < raw.len() as u64);
+        request_tokens.push(request.token);
+    })
+    .unwrap();
+    assert_eq!(result.actual_ns, 2_000_000);
+    assert!(result.scanned_bytes > 0);
+    assert_eq!(reader.generation(), generation);
+    assert!(
+        request_tokens
+            .iter()
+            .all(|token| token.generation() == generation)
+    );
+    assert_eq!(reader.position(), result.location.block_offset());
+    // A replay range has a fresh core request token before a receipt can escape.
+    assert_ne!(reader.request().token, *request_tokens.last().unwrap());
+    let mut replay = None;
+    for _ in 0..100_000 {
+        match reader
+            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
+            .unwrap()
+        {
+            ParseStep::NeedInput(request) => {
+                test_kit::feed_envelope(&mut reader, &raw, request, 1).unwrap();
+            }
+            ParseStep::Yield => (),
+            ParseStep::Event(ElementEvent::Leaf { header, data }) => {
+                replay = Some((header, data));
+                break;
+            }
+            other => panic!("replayed block: {other:?}"),
+        }
+    }
+    let (header, data) = replay.unwrap();
+    assert_eq!(header.id, 0xa3);
+    assert_eq!(data.as_ref(), abc_laces(false).as_slice());
+}
+
+#[test]
+fn cue_validation_rejects_a_bad_zlib_checksum_or_wrong_block_position() {
+    use crate::seek::Cue;
+    for bad_checksum in [false, true] {
+        let pool = Budget::new(128 * 1024).unwrap();
+        let configuration = seed_configuration(&pool, &zlib_encoding(1));
+        let timestamp = uint(0xe7, 2);
+        let (mut reader, anchor, raw) = cluster_anchor(
+            &pool,
+            &element(
+                0x1f43b675,
+                &[timestamp.clone(), element(0xa3, &abc_laces(bad_checksum))].concat(),
+            ),
+        );
+        let cue = Cue {
+            ticks: 2,
+            track: 1,
+            cluster: anchor.offset(),
+            relative: Some(timestamp.len() as u64 + 1),
+            block: Some(1),
+            codec_state: 0,
+        };
+        let mut job = CueValidationJob::new(
+            CueTarget {
+                cue,
+                track: 0,
+                scale: NonZeroU64::new(1_000_000).unwrap(),
+                anchor,
+                segment_data: 0,
+                whole_cluster: true,
+            },
+            configuration.rebind(reader.generation(), 3),
+            Limits::default(),
+            &pool,
+        )
+        .unwrap();
+        let expected = if bad_checksum {
+            "Adler-32 mismatch"
+        } else {
+            "cue position disagrees with referenced block"
+        };
+        assert!(matches!(
+            validate(&mut job, &mut reader, &raw, 1, |_| {}),
+            Err(Error::Invalid(message)) if message == expected
+        ));
+    }
+}
+
+#[test]
+fn playback_preroll_plan_validates_video_but_replays_the_earlier_interleaved_audio() {
+    use crate::{element::ElementEvent, seek::Cue};
+    let pool = Budget::new(128 * 1024).unwrap();
+    let entries = [track(1, 1, &[]), track(2, 2, &uint(0x56bb, 2_000_000))].concat();
+    let configuration = seed_configuration_tracks(&pool, &entries);
+    let timestamp = uint(0xe7, 2);
+    let audio = element(0xa3, &[0x82, 0xff, 0xff, 0x80, b'A']);
+    let video = element(0xa3, &[0x81, 0, 0, 0x80, b'V']);
+    let (mut reader, anchor, raw) = cluster_anchor(
+        &pool,
+        &element(
+            0x1f43b675,
+            &[timestamp.clone(), audio.clone(), video].concat(),
+        ),
+    );
+    let configuration = configuration.rebind(reader.generation(), 3);
+    let cues = [Cue {
+        ticks: 2,
+        track: 1,
+        cluster: anchor.offset(),
+        relative: Some((timestamp.len() + audio.len()) as u64),
+        block: Some(2),
+        codec_state: 0,
+    }];
+    let mut plan = SeekPlanJob::new(
+        configuration.clone(),
+        0,
+        2_000_000,
+        true,
+        NonZeroU64::new(1_000_000).unwrap(),
+        anchor.offset(),
+        RecoveryAudio::Overlap,
+    )
+    .unwrap();
+    let mut result = None;
+    for _ in 0..1000 {
+        match plan
+            .step(&cues, &mut WorkBudget::new(1), &AtomicBool::new(false))
+            .unwrap()
+        {
+            ParseStep::Yield => (),
+            ParseStep::Event(value) => {
+                result = Some(value);
+                break;
+            }
+            other => panic!("preroll plan: {other:?}"),
+        }
+    }
+    let result = result.unwrap();
+    assert_eq!(result.preroll_ns, 2_000_000);
+    assert_eq!(result.discard_until_ns, 2_000_000);
+    let LandingPlan::Cue {
+        cue,
+        whole_cluster,
+        scan_after_validation: None,
+    } = result.landing
+    else {
+        panic!("single-cue preroll")
+    };
+    assert!(whole_cluster);
+    let mut job = CueValidationJob::new(
+        CueTarget {
+            cue,
+            track: 0,
+            scale: NonZeroU64::new(1_000_000).unwrap(),
+            anchor,
+            segment_data: 0,
+            whole_cluster,
+        },
+        configuration,
+        Limits::default(),
+        &pool,
+    )
+    .unwrap();
+    let landing = validate(&mut job, &mut reader, &raw, 1, |request| {
+        assert!(request.offset < raw.len() as u64);
+    })
+    .unwrap();
+    assert_eq!(landing.actual_ns, 2_000_000);
+    assert_eq!(landing.replay_cluster_time, None);
+    assert_eq!(reader.position(), cue.cluster);
+    let mut first_block = None;
+    for _ in 0..100_000 {
+        match reader
+            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
+            .unwrap()
+        {
+            ParseStep::Yield => (),
+            ParseStep::NeedInput(request) => {
+                test_kit::feed_envelope(&mut reader, &raw, request, 1).unwrap();
+            }
+            ParseStep::Event(ElementEvent::Leaf { header, data }) if header.id == 0xa3 => {
+                first_block = Some(data);
+                break;
+            }
+            ParseStep::Event(_) => (),
+            other => panic!("whole-Cluster replay: {other:?}"),
+        }
+    }
+    assert_eq!(
+        first_block.unwrap().as_ref(),
+        &[0x82, 0xff, 0xff, 0x80, b'A']
+    );
+}
+
+fn landing(
+    group: bool,
+    relative: bool,
+    number: bool,
+    laced: bool,
+    conflict: bool,
+    quantum: u64,
+) -> Result<()> {
+    let pool = Budget::new(128 * 1024).unwrap();
+    let config = seed_configuration(&pool, &[]);
+    let stamp = uint(0xe7, 2);
+    let mut content = stamp;
+    let mut target = 0;
+    for index in 1..=3 {
+        if index == 3 {
+            target = content.len() as u64;
+        }
+        let mut body = vec![0x81, 0, 0, if group { 0 } else { 0x80 }];
+        if laced && index == 3 {
+            body[3] |= 4;
+            body.extend([1, 7, 8]);
+        } else {
+            body.push(index);
+        }
+        let block = if group {
+            element(0xa0, &element(0xa1, &body))
+        } else {
+            element(0xa3, &body)
+        };
+        content.extend(block);
+        content.extend(element(0xec, &[0; 3]));
+    }
+    let cluster = element(0x1f43b675, &content);
+    let (mut reader, anchor, raw) = cluster_anchor(&pool, &cluster);
+    let expected = anchor.offset() + (cluster.len() - content.len()) as u64 + target;
+    let cue = Cue {
+        ticks: 2,
+        track: 1,
+        cluster: anchor.offset(),
+        relative: relative.then_some(target),
+        block: number.then_some(if conflict { 2 } else { 3 }),
+        codec_state: 0,
+    };
+    let mut job = CueValidationJob::new(
+        CueTarget {
+            cue,
+            track: 0,
+            scale: NonZeroU64::new(1_000_000).unwrap(),
+            anchor,
+            segment_data: 0,
+            whole_cluster: false,
+        },
+        config.rebind(reader.generation(), 3),
+        Limits::default(),
+        &pool,
+    )?;
+    let cancel = AtomicBool::new(false);
+    let mut zero = WorkBudget::new(0);
+    let before = reader.position();
+    assert!(matches!(
+        job.step(&mut reader, &mut zero, &cancel)?,
+        ParseStep::Yield
+    ));
+    assert_eq!(reader.position(), before);
+    let result = validate(&mut job, &mut reader, &raw, quantum, |_| {})?;
+    assert_eq!(result.location.block_offset(), expected);
+    assert_eq!(reader.position(), expected);
+    Ok(())
+}
+
+#[test]
+fn direct_relative_selector_reaches_later_equal_time_simple_rap() {
+    landing(false, true, false, false, false, 1).unwrap();
+}
+
+#[test]
+fn direct_number_selector_reaches_later_equal_time_simple_rap() {
+    landing(false, false, true, false, false, 1).unwrap();
+}
+
+#[test]
+fn direct_both_selectors_reach_later_equal_time_group() {
+    landing(true, true, true, false, false, 7).unwrap();
+}
+
+#[test]
+fn direct_referenced_lace_validates_and_positions_the_whole_batch() {
+    landing(false, true, true, true, false, 1).unwrap();
+}
+
+#[test]
+fn direct_conflicting_selectors_remain_invalid() {
+    assert!(matches!(
+        landing(false, true, true, false, true, 1),
+        Err(Error::Invalid(_))
+    ));
+}

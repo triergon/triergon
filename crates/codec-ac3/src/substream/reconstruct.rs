@@ -1,10 +1,12 @@
 //! Coefficient reconstruction (decoupling, rematrixing, spectral extension, dynamic
 //! range) and the inverse transform with overlap-add (7.4-7.9).
 
+use super::SpectralRange;
 use super::{BlockSink, CPL, LFE, NCH, NoiseMode, Substream};
+use crate::header::AudioCodingMode;
 use crate::imdct::Imdct;
 use crate::noise::Rng;
-use crate::tables::{REMAT_BANDS, spx_atten, spx_band_start};
+use crate::tables::{REMAT_BANDS, SPX_ATTENUATION, spx_band_start};
 
 impl Substream {
     pub(super) fn reconstruct(&mut self, rng: &mut Rng, noise: NoiseMode) {
@@ -13,9 +15,9 @@ impl Substream {
         // range; only the bins below the higher of the two are converted.
         let mut top = [0; NCH];
         for ch in 0..nfch {
-            let end = self.endmant[ch];
-            top[ch] = if self.cplinu && self.chincpl[ch] {
-                let (lo, hi) = (self.cplstrtmant, self.cplendmant);
+            let end = self.end_bin[ch];
+            top[ch] = if self.coupling.active && self.coupling.channels[ch] {
+                let (lo, hi) = (self.coupling.start, self.coupling.end);
                 if end < lo {
                     self.icoef[ch][end..lo].fill(0);
                 }
@@ -25,52 +27,20 @@ impl Substream {
             };
         }
         top[LFE] = 7;
-        // Decoupling (7.4.3).
-        if self.cplinu {
-            let begf = self.cplbegf as usize;
-            let shared_noise = rng.compatible();
-            for ch in 0..nfch {
-                if !self.chincpl[ch] {
-                    continue;
-                }
-                let dith = self.dithflag[ch] && noise == NoiseMode::Normal && !self.aht[CPL];
-                for sb in 0..self.ncplsubnd {
-                    let bnd = self.cpl_sb_band[sb] as usize;
-                    let co = i64::from(self.cplco[ch][bnd]);
-                    // Phase flags negate after the coordinate product (matters for the
-                    // rounding of the Q23 result; matches FFmpeg 9.0.2).
-                    let flip = ch == 1 && self.acmod == 2 && self.phsflginu && self.phsflg[bnd];
-                    let lo = (begf + sb) * 12 + 37;
-                    for bin in lo..lo + 12 {
-                        let v = if self.bap[CPL][bin] != 0 {
-                            self.icoef[CPL][bin]
-                        } else if shared_noise {
-                            if self.dithflag[ch] {
-                                self.icoef[CPL][bin]
-                            } else {
-                                0
-                            }
-                        } else if self.aht[CPL] {
-                            self.icoef[CPL][bin]
-                        } else if dith {
-                            rng.dither_q23() >> self.exps[CPL][bin]
-                        } else {
-                            0
-                        };
-                        // 8 * v * cplco rounded down: Q29 * 8 is a shift by 26.
-                        let p = saturate((i64::from(v) * co) >> 26);
-                        self.icoef[ch][bin] = if flip { -p } else { p };
-                    }
-                }
+        if self.coupling.active {
+            if rng.compatible() {
+                self.decouple::<true>(rng, noise);
+            } else {
+                self.decouple::<false>(rng, noise);
             }
         }
         // Rematrixing (7.5.4), limited to the lower bandwidth of the two channels.
-        if self.acmod == 2 && self.nrematbd > 0 {
-            let upper = self.endmant[0].min(self.endmant[1]);
+        if self.audio_coding_mode == AudioCodingMode::Stereo && self.rematrix.bands > 0 {
+            let upper = self.end_bin[0].min(self.end_bin[1]);
             let (l, r) = self.icoef.split_at_mut(1);
             let (l, r) = (&mut l[0], &mut r[0]);
-            for b in 0..self.nrematbd {
-                if !self.rematflg[b] {
+            for b in 0..self.rematrix.bands {
+                if !self.rematrix.flags[b] {
                     continue;
                 }
                 let lo = REMAT_BANDS[b];
@@ -83,13 +53,13 @@ impl Substream {
             }
         }
         // Conversion to float with the dynamic range gain (7.7.1) of each channel.
-        let g0 = self.dynrng[0] * Q23_SCALE;
-        let g1 = if self.acmod == 0 {
-            self.dynrng[1] * Q23_SCALE
+        let g0 = self.dynamic_range[0] * Q23_SCALE;
+        let g1 = if self.audio_coding_mode == AudioCodingMode::DualMono {
+            self.dynamic_range[1] * Q23_SCALE
         } else {
             g0
         };
-        for ch in (0..nfch).chain(self.lfeon.then_some(LFE)) {
+        for ch in self.channels(false) {
             let g = if ch == 1 { g1 } else { g0 };
             let n = top[ch];
             for (d, &s) in self.coef[ch][..n].iter_mut().zip(&self.icoef[ch][..n]) {
@@ -101,52 +71,104 @@ impl Substream {
             self.coef_end[ch] = n;
         }
         // Spectral extension (Annex E 3.6).
-        if self.eac3 && self.spxinu {
+        if self.is_eac3()
+            && let Some(range) = self.spectral.range
+        {
             for ch in 0..nfch {
-                if self.chinspx[ch] {
-                    let end = self.apply_spx(ch, rng, noise);
+                if self.spectral.channels[ch] {
+                    let end = self.apply_spx(ch, range, rng, noise);
                     self.coef_end[ch] = self.coef_end[ch].max(end);
                 }
             }
         }
     }
 
+    /// Reconstructs the coupling bands (7.4.3) and dithers unallocated bins (7.3.4).
+    #[inline(always)]
+    fn decouple<const REFERENCE: bool>(&mut self, rng: &mut Rng, noise: NoiseMode) {
+        let begin = self.coupling.begin_code as usize * 12 + 37;
+        for ch in 0..self.nfchans {
+            if !self.coupling.channels[ch] {
+                continue;
+            }
+            let dither = self.dither_flags[ch] && (REFERENCE || noise == NoiseMode::Normal);
+            if dither {
+                self.decouple_channel::<REFERENCE, true>(ch, begin, rng);
+            } else {
+                self.decouple_channel::<REFERENCE, false>(ch, begin, rng);
+            }
+        }
+    }
+
+    // Keep the per-channel coupling loop outside the block decoder's register set.
+    #[inline(never)]
+    fn decouple_channel<const REFERENCE: bool, const DITHER: bool>(
+        &mut self,
+        ch: usize,
+        begin: usize,
+        rng: &mut Rng,
+    ) {
+        let phase = ch == 1
+            && self.audio_coding_mode == AudioCodingMode::Stereo
+            && self.coupling.uses_phase_flags;
+        for sb in 0..self.coupling.subbands {
+            let band = usize::from(self.coupling.band_of_subband[sb]);
+            let coordinate = i64::from(self.coupling.coordinates[ch][band]);
+            let flip = phase && self.coupling.phase_flags[band];
+            let first = begin + sb * 12;
+            for bin in first..first + 12 {
+                self.icoef[ch][bin] = if !(REFERENCE && DITHER) && self.bap[CPL][bin] == 0 {
+                    if DITHER {
+                        rng.dither_q23() >> self.exponents[CPL][bin]
+                    } else {
+                        0
+                    }
+                } else {
+                    let v = saturate((i64::from(self.icoef[CPL][bin]) * coordinate) >> 26);
+                    if flip { -v } else { v }
+                };
+            }
+        }
+    }
+
     /// Returns the end of the extended bins.
-    fn apply_spx(&mut self, ch: usize, rng: &mut Rng, noise: NoiseMode) -> usize {
+    fn apply_spx(
+        &mut self,
+        ch: usize,
+        range: SpectralRange,
+        rng: &mut Rng,
+        noise: NoiseMode,
+    ) -> usize {
         let tc = &mut self.coef[ch];
-        let copystart = spx_band_start(self.spxstrtf);
-        let copyend = spx_band_start(self.spx_begin);
+        let copystart = spx_band_start(range.copy_start);
+        let copyend = spx_band_start(range.start.get());
         let mut copy = copystart;
         let mut insert = copyend;
         let mut wrap = [false; 18];
-        for bnd in 0..self.nspxbnds {
-            let bandsize = self.spxbndsz[bnd];
+        let mut rms = [0.0; 18];
+        for bnd in 0..self.spectral.bands {
+            let bandsize = self.spectral.band_lengths[bnd];
             if copy + bandsize > copyend {
                 copy = copystart;
                 wrap[bnd] = true;
             }
+            let mut energy = 0.0;
             for _ in 0..bandsize {
                 if copy == copyend {
                     copy = copystart;
                 }
-                tc[insert] = tc[copy];
+                let coefficient = tc[copy];
+                tc[insert] = coefficient;
+                energy += coefficient * coefficient;
                 insert += 1;
                 copy += 1;
             }
-        }
-        // Banded RMS energy of the translated coefficients.
-        let mut rms = [0f32; 18];
-        let mut m = copyend;
-        for bnd in 0..self.nspxbnds {
-            let bs = self.spxbndsz[bnd];
-            let acc: f32 = tc[m..m + bs].iter().map(|v| v * v).sum();
-            rms[bnd] = (acc / bs as f32).sqrt();
-            m += bs;
+            rms[bnd] = (energy / bandsize as f32).sqrt();
         }
         // Band border notch filter.
-        if self.chinspxatten[ch] {
-            let code = self.spxattencod[ch] as usize;
-            let att = [spx_atten(code, 0), spx_atten(code, 1), spx_atten(code, 2)];
+        if self.spectral.attenuated[ch] {
+            let code = self.spectral.attenuation_codes[ch] as usize;
+            let att = SPX_ATTENUATION[code];
             let notch = |tc: &mut [f32; 256], border: usize| {
                 tc[border - 2] *= att[0];
                 tc[border - 1] *= att[1];
@@ -155,30 +177,30 @@ impl Substream {
                 tc[border + 2] *= att[0];
             };
             notch(tc, copyend);
-            let mut border = copyend + self.spxbndsz[0];
-            for bnd in 1..self.nspxbnds {
+            let mut border = copyend + self.spectral.band_lengths[0];
+            for bnd in 1..self.spectral.bands {
                 if wrap[bnd] {
                     notch(tc, border);
                 }
-                border += self.spxbndsz[bnd];
+                border += self.spectral.band_lengths[bnd];
             }
             self.features.spx_atten = true;
         }
         // Noise blending and coordinate scaling.
         let mut m = copyend;
-        for bnd in 0..self.nspxbnds {
-            let bs = self.spxbndsz[bnd];
-            let co = self.spxco[ch][bnd] * 32.0;
+        for bnd in 0..self.spectral.bands {
+            let bs = self.spectral.band_lengths[bnd];
+            let co = self.spectral.coordinates[ch][bnd] * 32.0;
             let band = &mut tc[m..m + bs];
             if rng.compatible() {
-                let signal = self.sblend[ch][bnd] * co;
-                let amplitude = (self.nblend[ch][bnd] * co) * rms[bnd];
+                let signal = self.spectral.signal_blend[ch][bnd] * co;
+                let amplitude = (self.spectral.noise_blend[ch][bnd] * co) * rms[bnd];
                 for v in band {
                     *v = *v * signal + rng.compatible_spx_noise(amplitude);
                 }
             } else {
-                let nscale = rms[bnd] * self.nblend[ch][bnd];
-                let sscale = self.sblend[ch][bnd];
+                let nscale = rms[bnd] * self.spectral.noise_blend[ch][bnd];
+                let sscale = self.spectral.signal_blend[ch][bnd];
                 for v in band {
                     let n = if noise == NoiseMode::Normal {
                         rng.uniform() * SQRT3
@@ -193,48 +215,37 @@ impl Substream {
         m
     }
 
-    /// FFmpeg 9.0.2 compatibility (observed black-box): the first audio
-    /// block in which the full-bandwidth channels use different transform lengths
-    /// rewrites the overlap delay lines of the coded channels before the inverse
-    /// transform as if a previously down-mixed delay had to be up-mixed. A/52 does not
-    /// do this; it is applied only when `DecoderOptions::compat` is `Compat::Reference`.
-    pub(super) fn ffmpeg_first_mixed_transform_quirk(&mut self) {
+    /// Remaps the overlap delay lines before the first block that mixes transform
+    /// lengths, as if a previous downmix needed to be expanded to the coded channels.
+    pub(super) fn remap_mixed_transform_overlap(&mut self) {
         let d = &mut self.delay;
-        match self.acmod {
-            0 | 2 => d[1] = d[0],
-            4 => d[2].fill(0.0),
-            6 => {
+        match self.audio_coding_mode {
+            AudioCodingMode::DualMono | AudioCodingMode::Stereo => d[1] = d[0],
+            AudioCodingMode::StereoMonoSurround => d[2].fill(0.0),
+            AudioCodingMode::StereoSurroundPair => {
                 d[3].fill(0.0);
                 d[2].fill(0.0);
             }
-            3 | 5 | 7 => {
-                if self.acmod == 7 {
+            AudioCodingMode::ThreeFront
+            | AudioCodingMode::ThreeFrontMonoSurround
+            | AudioCodingMode::ThreeFrontSurroundPair => {
+                if self.audio_coding_mode == AudioCodingMode::ThreeFrontSurroundPair {
                     d[4].fill(0.0);
                 }
-                if self.acmod >= 5 {
+                if self.audio_coding_mode.has_surround() {
                     d[3].fill(0.0);
                 }
                 d[2] = d[1];
                 d[1].fill(0.0);
             }
-            _ => {}
+            AudioCodingMode::Mono => {}
         }
     }
 
     pub(super) fn synthesize(&mut self, blk: usize, imdct: &mut Imdct, sink: &mut BlockSink<'_>) {
-        let chans: [usize; 6] = [0, 1, 2, 3, 4, LFE];
-        for &ch in &chans {
-            if (ch == LFE && !self.lfeon) || (ch != LFE && ch >= self.nfchans) {
-                continue;
-            }
-            let short = ch != LFE && self.blksw[ch];
-            let out: &mut [f32] = match sink.map[ch] {
-                Some(p) => {
-                    let o = sink.base + blk * 256;
-                    &mut sink.planes[p][o..o + 256]
-                }
-                None => &mut sink.scratch[..],
-            };
+        for ch in self.channels(false) {
+            let short = ch != LFE && self.block_switch[ch];
+            let out = sink.block(ch, blk);
             if short {
                 imdct.short(&self.coef[ch], &mut self.delay[ch], out);
             } else {
@@ -253,3 +264,30 @@ fn saturate(x: i64) -> i32 {
 /// 2^-23: scale of the Q23 coefficient integers.
 const Q23_SCALE: f32 = 1.0 / 8388608.0;
 const SQRT3: f32 = 1.732_050_8;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dither_for_uncoded_coupled_bins_uses_each_channel_flag() {
+        let mut stream = Substream::new();
+        stream.nfchans = 2;
+        stream.coupling.channels[..2].fill(true);
+        stream.dither_flags[0] = true;
+        stream.coupling.subbands = 1;
+        stream.icoef[CPL][37] = 400;
+        let mut rng = Rng::new(false);
+        let first_dither = Rng::new(false).dither_q23();
+        stream.decouple::<false>(&mut rng, NoiseMode::Normal);
+        assert_eq!(stream.icoef[0][37], first_dither);
+        assert_ne!(first_dither, 0);
+        assert_eq!(stream.icoef[1][37], 0);
+        stream.decouple::<false>(&mut rng, NoiseMode::Off);
+        assert_eq!(stream.icoef[0][37], 0);
+        stream.coupling.coordinates[0][0] = 1 << 26;
+        stream.decouple::<true>(&mut Rng::new(true), NoiseMode::Normal);
+        assert_eq!(stream.icoef[0][37], 400);
+        assert_eq!(stream.icoef[1][37], 0);
+    }
+}

@@ -1,0 +1,465 @@
+//! Source-preserving TrackEntry extension parsing, RFC9559 §5.1.4.1.16–17.
+//! Registered codec meanings are deliberately separate from these wire facts.
+use crate::ebml::{self, ChildCursor, ChildStep};
+use crate::ids::{
+    BLOCK_ADD_ID_EXTRA_DATA, BLOCK_ADD_ID_NAME, BLOCK_ADD_ID_TYPE, BLOCK_ADD_ID_VALUE,
+    BLOCK_ADDITION_MAPPING, MAX_BLOCK_ADDITION_ID,
+};
+use crate::packet::block_group::{Presence, Span};
+use crate::step::{ParseStep, check};
+use crate::storage::{SharedBytes, copy_vec::CopyVec, text::TextJob};
+use crate::{Error, Limits, Result};
+use std::{
+    mem::size_of,
+    sync::{Arc, atomic::AtomicBool},
+};
+use triergon_core::{Backpressure, Budget, BudgetVec, Reservation, Step, WorkBudget};
+
+#[derive(Clone, Copy, Debug)]
+struct Mapping {
+    span: Span,
+    value: Option<(Span, u64)>,
+    kind: Option<(Span, u64)>,
+    name: Option<Span>,
+    name_end: usize,
+    extra: Option<Span>,
+}
+#[derive(Clone, Copy, Debug)]
+struct Unknown {
+    mapping: usize,
+    id: u64,
+    span: Span,
+}
+#[derive(Debug)]
+struct Data {
+    raw: SharedBytes,
+    maximum: Option<(Span, u64)>,
+    mappings: BudgetVec<Mapping>,
+    unknown: BudgetVec<Unknown>,
+    charge: Reservation,
+}
+/// Opaque immutable source owner; no public weak handle can escape its charge.
+#[derive(Clone, Debug)]
+pub struct TrackExtensions(Arc<Data>);
+impl TrackExtensions {
+    /// The TrackEntry payload these extensions were parsed from, every child included.
+    pub fn raw_track_entry(&self) -> &[u8] {
+        &self.0.raw
+    }
+    /// MaxBlockAdditionID: the largest BlockAddID the track's blocks may carry;
+    /// 0 (the default) when absent.
+    pub fn max_block_addition_id(&self) -> u64 {
+        self.0.maximum.map_or(0, |(_, value)| value)
+    }
+    pub(crate) fn has_addition_declarations(&self) -> bool {
+        self.0.maximum.is_some() || !self.0.mappings.is_empty()
+    }
+    /// How MaxBlockAdditionID appeared in the TrackEntry.
+    pub fn maximum_presence(&self) -> Presence {
+        Presence::of(self.0.maximum.map(|(span, _)| span))
+    }
+    /// The BlockAdditionMapping elements in source order.
+    pub fn mappings(&self) -> impl ExactSizeIterator<Item = MappingView<'_>> {
+        self.0.mappings.as_slice().iter().map(|record| MappingView {
+            owner: self,
+            record,
+        })
+    }
+    /// The BlockAdditionMapping children the parser does not interpret, in source order.
+    pub fn unknown_mapping_fields(&self) -> impl ExactSizeIterator<Item = MappingExtension<'_>> {
+        self.0
+            .unknown
+            .as_slice()
+            .iter()
+            .map(|record| MappingExtension {
+                owner: self,
+                record,
+            })
+    }
+    pub(crate) fn shares_owner_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+    pub(crate) fn structure_bytes(&self) -> Result<usize> {
+        self.0
+            .mappings
+            .capacity()
+            .checked_mul(size_of::<Mapping>())
+            .and_then(|n| {
+                n.checked_add(
+                    self.0
+                        .unknown
+                        .capacity()
+                        .checked_mul(size_of::<Unknown>())?,
+                )
+            })
+            .and_then(|n| n.checked_add(self.0.charge.bytes()))
+            .ok_or(Error::Overflow)
+    }
+}
+/// One BlockAdditionMapping, borrowed from its [`TrackExtensions`].
+#[derive(Clone, Copy, Debug)]
+pub struct MappingView<'a> {
+    owner: &'a TrackExtensions,
+    record: &'a Mapping,
+}
+impl<'a> MappingView<'a> {
+    /// BlockAddIDValue: the BlockAddID this mapping describes, as written; `None`
+    /// when absent. RFC 9559 allows 2 and above; a smaller value is reported, not
+    /// refused, and describes no BlockAddID.
+    pub fn value(self) -> Option<u64> {
+        self.record.value.map(|(_, value)| value)
+    }
+    /// How BlockAddIDValue appeared in the mapping.
+    pub fn value_presence(self) -> Presence {
+        Presence::of(self.record.value.map(|(span, _)| span))
+    }
+    /// BlockAddIDType: the registered type of the mapped additions; 0 (the
+    /// default) when absent.
+    pub fn kind(self) -> u64 {
+        self.record.kind.map_or(0, |(_, value)| value)
+    }
+    /// How BlockAddIDType appeared in the mapping.
+    pub fn kind_presence(self) -> Presence {
+        Presence::of(self.record.kind.map(|(span, _)| span))
+    }
+    /// Whether the mapping has BlockAddIDType zero and a BlockAddIDValue.
+    pub fn type_zero_value_conflict(self) -> bool {
+        self.kind() == 0 && self.value().is_some()
+    }
+    /// BlockAddIDName up to its first zero byte, checked as ASCII when parsed;
+    /// `None` when absent. Fails with [`Error::Invalid`] only if those bytes are not UTF-8.
+    pub fn name(self) -> Result<Option<&'a str>> {
+        self.record
+            .name
+            .map(|span| {
+                std::str::from_utf8(&self.owner.0.raw[span.data..self.record.name_end])
+                    .map_err(|_| Error::Invalid("ASCII mapping name"))
+            })
+            .transpose()
+    }
+    /// The whole BlockAddIDName payload, zero padding included; `None` when absent.
+    pub fn raw_name(self) -> Option<&'a [u8]> {
+        self.record
+            .name
+            .map(|span| &self.owner.0.raw[span.payload()])
+    }
+    /// The BlockAddIDExtraData payload, private data for the mapping's type;
+    /// `None` when absent.
+    pub fn extra_data(self) -> Option<&'a [u8]> {
+        self.record
+            .extra
+            .map(|span| &self.owner.0.raw[span.payload()])
+    }
+    /// The complete BlockAdditionMapping element, header included.
+    pub fn raw(self) -> &'a [u8] {
+        &self.owner.0.raw[self.record.span.header..self.record.span.end]
+    }
+}
+/// A BlockAdditionMapping child kept without interpretation, borrowed from its
+/// [`TrackExtensions`].
+#[derive(Clone, Copy, Debug)]
+pub struct MappingExtension<'a> {
+    owner: &'a TrackExtensions,
+    record: &'a Unknown,
+}
+impl<'a> MappingExtension<'a> {
+    /// Index in [`TrackExtensions::mappings`] of the mapping that contains this child.
+    pub fn mapping_index(self) -> usize {
+        self.record.mapping
+    }
+    /// The EBML element ID, marker bits included.
+    pub fn id(self) -> u64 {
+        self.record.id
+    }
+    /// The complete element, header included.
+    pub fn raw(self) -> &'a [u8] {
+        &self.owner.0.raw[self.record.span.header..self.record.span.end]
+    }
+    /// The element payload.
+    pub fn data(self) -> &'a [u8] {
+        &self.owner.0.raw[self.record.span.payload()]
+    }
+}
+#[derive(Debug)]
+enum MappingPhase {
+    Children,
+    Name(TextJob),
+    Unknown,
+}
+
+#[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one bounded mapping is retained inline, avoiding a separate allocation per mapping"
+)]
+enum Phase {
+    Root,
+    Mapping {
+        cursor: ChildCursor,
+        record: Mapping,
+        phase: MappingPhase,
+    },
+    Store,
+    Seal,
+    Done(TrackExtensions),
+}
+
+/// Resumable parsing of a charged TrackEntry's BlockAdditionMapping children.
+#[derive(Debug)]
+pub struct TrackExtensionsJob {
+    raw: SharedBytes,
+    pool: Budget,
+    limit: usize,
+    root: ChildCursor,
+    maximum: Option<(Span, u64)>,
+    mappings: CopyVec<Mapping>,
+    unknown: CopyVec<Unknown>,
+    phase: Phase,
+    pressure: Option<crate::storage::usage::Pressure>,
+    failed: bool,
+}
+impl TrackExtensionsJob {
+    pub(crate) fn new(raw: SharedBytes, limits: Limits, pool: &Budget) -> Result<Self> {
+        if !raw.belongs_to(pool) {
+            return Err(Error::ForeignPool);
+        }
+        crate::step::check_byte_limit(raw.len(), limits.metadata_bytes)?;
+        let length = raw.len();
+        Ok(Self {
+            raw,
+            pool: pool.clone(),
+            limit: limits.metadata_nodes,
+            root: ChildCursor::new(0..length),
+            maximum: None,
+            mappings: CopyVec::new(pool),
+            unknown: CopyVec::new(pool),
+            phase: Phase::Root,
+            pressure: None,
+            failed: false,
+        })
+    }
+    /// Parses within `work`: [`Step::Yield`] when the budget runs out,
+    /// [`Step::Backpressure`] when the pool is full, then [`Step::Ready`] with the
+    /// extensions, repeated on later calls. Fails with [`Error::Invalid`] for
+    /// malformed children, [`Error::Policy`] when mappings and their unrecognized
+    /// fields together exceed `Limits::metadata_nodes`, and [`Error::Cancelled`].
+    /// A failed job requires replacement.
+    pub fn step(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Step<TrackExtensions, Backpressure>> {
+        self.step_job(work, cancel)?.bounded()
+    }
+    pub(crate) fn step_job(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<TrackExtensions>> {
+        crate::step::finish_job_step!(self, ParseStep, self.advance_or_assess(work, cancel))
+    }
+    // After a refused allocation, first whether it can ever fit beside what the job holds.
+    fn advance_or_assess(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<TrackExtensions>> {
+        if let Some(mut pressure) = self.pressure.take() {
+            let step = pressure.step(self, &self.pool, work, cancel)?;
+            if matches!(step, ParseStep::Event(())) {
+                return Ok(ParseStep::Yield);
+            }
+            self.pressure = Some(pressure);
+            return crate::step::pending(step);
+        }
+        let step = self.advance(work, cancel);
+        if let Err(Error::Backpressure(pressure)) = &step {
+            self.pressure = Some(crate::storage::usage::Pressure::new(pressure.requested));
+        }
+        step
+    }
+    // Keep mapping assembly out of the track-opening frame.
+    #[inline(never)]
+    fn advance(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<TrackExtensions>> {
+        loop {
+            check(cancel)?;
+            match &mut self.phase {
+                Phase::Root => match self.root.step(&self.raw, work, cancel)? {
+                    ChildStep::Yield => return Ok(ParseStep::Yield),
+                    ChildStep::End => self.phase = Phase::Seal,
+                    ChildStep::Child(child) => {
+                        let span = Span::from_child(&child);
+                        match child.id {
+                            // A repeated child is passed over (RFC 8794 §12).
+                            MAX_BLOCK_ADDITION_ID => {
+                                if self.maximum.is_none() {
+                                    self.maximum =
+                                        Some((span, ebml::uint(&self.raw[span.payload()])?));
+                                }
+                            }
+                            BLOCK_ADDITION_MAPPING => {
+                                check_descriptor_limit(
+                                    self.mappings.len(),
+                                    self.unknown.len(),
+                                    0,
+                                    self.limit,
+                                )?;
+                                self.phase = Phase::Mapping {
+                                    cursor: ChildCursor::new(span.payload()),
+                                    record: Mapping {
+                                        span,
+                                        value: None,
+                                        kind: None,
+                                        name: None,
+                                        name_end: 0,
+                                        extra: None,
+                                    },
+                                    phase: MappingPhase::Children,
+                                };
+                            }
+                            _ => (), // The whole TrackEntry stays in the owner.
+                        }
+                    }
+                },
+                Phase::Mapping {
+                    cursor,
+                    record,
+                    phase,
+                } => match phase {
+                    MappingPhase::Children => match cursor.step(&self.raw, work, cancel)? {
+                        ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::End => {
+                            self.mappings.push(*record)?;
+                            self.phase = Phase::Store;
+                        }
+                        ChildStep::Child(child) => {
+                            let span = Span::from_child(&child);
+                            match child.id {
+                                BLOCK_ADD_ID_VALUE if record.value.is_none() => {
+                                    record.value =
+                                        Some((span, ebml::uint(&self.raw[span.payload()])?));
+                                }
+                                BLOCK_ADD_ID_TYPE if record.kind.is_none() => {
+                                    record.kind =
+                                        Some((span, ebml::uint(&self.raw[span.payload()])?));
+                                }
+                                BLOCK_ADD_ID_NAME if record.name.is_none() => {
+                                    record.name = Some(span);
+                                    *phase = MappingPhase::Name(TextJob::new(
+                                        self.raw.clone(),
+                                        span.payload(),
+                                        true,
+                                    )?);
+                                }
+                                BLOCK_ADD_ID_EXTRA_DATA => {
+                                    record.extra.get_or_insert(span);
+                                }
+                                BLOCK_ADD_ID_VALUE | BLOCK_ADD_ID_TYPE | BLOCK_ADD_ID_NAME => {}
+                                _ => {
+                                    check_descriptor_limit(
+                                        self.mappings.len(),
+                                        self.unknown.len(),
+                                        1,
+                                        self.limit,
+                                    )?;
+                                    self.unknown.push(Unknown {
+                                        mapping: self.mappings.len(),
+                                        id: child.id,
+                                        span,
+                                    })?;
+                                    *phase = MappingPhase::Unknown;
+                                }
+                            }
+                        }
+                    },
+                    MappingPhase::Name(text) => match text.step(work, cancel)? {
+                        ParseStep::Event(value) => {
+                            record.name_end = value.range.end;
+                            *phase = MappingPhase::Children;
+                        }
+                        other => return crate::step::pending(other),
+                    },
+                    MappingPhase::Unknown => match self.unknown.step(work, cancel)? {
+                        ParseStep::Event(()) => *phase = MappingPhase::Children,
+                        other => return crate::step::pending(other),
+                    },
+                },
+                Phase::Store => match self.mappings.step(work, cancel)? {
+                    ParseStep::Event(()) => self.phase = Phase::Root,
+                    other => return crate::step::pending(other),
+                },
+                Phase::Seal => {
+                    if !work.try_charge(1) {
+                        return Ok(ParseStep::Yield);
+                    }
+                    let charge = self
+                        .pool
+                        .reserve(size_of::<Data>() + 2 * size_of::<usize>())?;
+                    let mappings = self.mappings.take()?;
+                    let unknown = self.unknown.take()?;
+                    self.phase = Phase::Done(TrackExtensions(Arc::new(Data {
+                        raw: self.raw.clone(),
+                        maximum: self.maximum,
+                        mappings,
+                        unknown,
+                        charge,
+                    })));
+                }
+                Phase::Done(extensions) => return Ok(ParseStep::Event(extensions.clone())),
+            }
+        }
+    }
+}
+
+fn check_descriptor_limit(
+    mappings: usize,
+    unknown: usize,
+    pending_mappings: usize,
+    limit: usize,
+) -> Result<()> {
+    let count = mappings
+        .checked_add(unknown)
+        .and_then(|count| count.checked_add(pending_mappings))
+        .ok_or(Error::Overflow)?;
+    if count >= limit {
+        return Err(Error::Policy("track mapping descriptors"));
+    }
+    Ok(())
+}
+impl crate::storage::usage::Storage for TrackExtensions {
+    fn storage_slots(&self) -> Result<usize> {
+        Ok(2)
+    }
+    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
+        match index {
+            0 => Ok(Some(crate::storage::usage::Owner::TrackExtensions(
+                self.clone(),
+            ))),
+            1 => crate::storage::usage::Storage::storage_owner(&self.0.raw, 0),
+            _ => Ok(None),
+        }
+    }
+}
+crate::storage::usage::storage!(TrackExtensionsJob, |s| [
+    s.raw,
+    s.mappings,
+    s.unknown,
+    match &s.phase {
+        Phase::Mapping {
+            phase: MappingPhase::Name(text),
+            ..
+        } => Some(text),
+        _ => None,
+    },
+    match &s.phase {
+        Phase::Done(extensions) => Some(extensions),
+        _ => None,
+    }
+]);
+
+#[cfg(test)]
+mod tests;

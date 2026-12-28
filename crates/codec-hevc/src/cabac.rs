@@ -1,42 +1,47 @@
 //! CABAC context variable layout and initialization (clause 9.3.2.2, Tables 9-5 .. 9-31)
 //! and the level binarization, over the shared arithmetic engine.
 
-use triergon_bitstream::cabac::{Engine, init_state};
+use crate::DecodeError;
+use triergon_bitstream::cabac::{Engine, InvalidOffset, WithHeadroom, init_state};
+
+pub(crate) fn invalid_offset(_: InvalidOffset) -> DecodeError {
+    DecodeError::Invalid("arithmetic code offset out of range")
+}
 
 /// The arithmetic decoder of a slice.
-pub type Cabac<'a> = Engine<'a, true>;
+pub(crate) type Cabac<'a> = Engine<'a, WithHeadroom>;
 
 /// Context offsets (one context variable per entry).
-pub mod ctx {
-    pub const SAO_MERGE: usize = 0;
-    pub const SAO_TYPE: usize = 1;
-    pub const SPLIT_CU: usize = 2; // 3
-    pub const CU_TRANSQUANT_BYPASS: usize = 5;
-    pub const CU_SKIP: usize = 6; // 3
-    pub const PRED_MODE: usize = 9;
-    pub const PART_MODE: usize = 10; // 4
-    pub const PREV_INTRA_LUMA_PRED: usize = 14;
-    pub const INTRA_CHROMA_PRED_MODE: usize = 15;
-    pub const RQT_ROOT_CBF: usize = 16;
-    pub const MERGE_FLAG: usize = 17;
-    pub const MERGE_IDX: usize = 18;
-    pub const INTER_PRED_IDC: usize = 19; // 5
-    pub const REF_IDX: usize = 24; // 2
-    pub const MVP_FLAG: usize = 26;
-    pub const SPLIT_TRANSFORM: usize = 27; // 3
-    pub const CBF_LUMA: usize = 30; // 2
-    pub const CBF_CHROMA: usize = 32; // 5
-    pub const ABS_MVD_GT0: usize = 37;
-    pub const ABS_MVD_GT1: usize = 38;
-    pub const CU_QP_DELTA_ABS: usize = 39; // 2
-    pub const TRANSFORM_SKIP: usize = 41; // 2 (luma, chroma)
-    pub const LAST_X_PREFIX: usize = 43; // 18
-    pub const LAST_Y_PREFIX: usize = 61; // 18
-    pub const CODED_SUB_BLOCK: usize = 79; // 4
-    pub const SIG_COEFF: usize = 83; // 42
-    pub const GT1: usize = 125; // 24
-    pub const GT2: usize = 149; // 6
-    pub const NUM: usize = 155;
+pub(crate) mod ctx {
+    pub(crate) const SAO_MERGE: usize = 0;
+    pub(crate) const SAO_TYPE: usize = 1;
+    pub(crate) const SPLIT_CU: usize = 2; // 3
+    pub(crate) const CU_TRANSQUANT_BYPASS: usize = 5;
+    pub(crate) const CU_SKIP: usize = 6; // 3
+    pub(crate) const PRED_MODE: usize = 9;
+    pub(crate) const PART_MODE: usize = 10; // 4
+    pub(crate) const PREV_INTRA_LUMA_PRED: usize = 14;
+    pub(crate) const INTRA_CHROMA_PRED_MODE: usize = 15;
+    pub(crate) const RQT_ROOT_CBF: usize = 16;
+    pub(crate) const MERGE_FLAG: usize = 17;
+    pub(crate) const MERGE_IDX: usize = 18;
+    pub(crate) const INTER_PRED_IDC: usize = 19; // 5
+    pub(crate) const REF_IDX: usize = 24; // 2
+    pub(crate) const MVP_FLAG: usize = 26;
+    pub(crate) const SPLIT_TRANSFORM: usize = 27; // 3
+    pub(crate) const CBF_LUMA: usize = 30; // 2
+    pub(crate) const CBF_CHROMA: usize = 32; // 5
+    pub(crate) const ABS_MVD_GT0: usize = 37;
+    pub(crate) const ABS_MVD_GT1: usize = 38;
+    pub(crate) const CU_QP_DELTA_ABS: usize = 39; // 2
+    pub(crate) const TRANSFORM_SKIP: usize = 41; // 2 (luma, chroma)
+    pub(crate) const LAST_X_PREFIX: usize = 43; // 18
+    pub(crate) const LAST_Y_PREFIX: usize = 61; // 18
+    pub(crate) const CODED_SUB_BLOCK: usize = 79; // 4
+    pub(crate) const SIG_COEFF: usize = 83; // 42
+    pub(crate) const GT1: usize = 125; // 24
+    pub(crate) const GT2: usize = 149; // 6
+    pub(crate) const NUM: usize = 155;
 }
 
 /// initValue tables per initType (0, 1, 2), laid out to match `ctx`.
@@ -186,7 +191,7 @@ fn init_values(init_type: usize) -> [u8; ctx::NUM] {
 
 /// Initialize all context variables for SliceQpY and initType (9-4 .. 9-6). State byte is
 /// (pStateIdx << 1) | valMps.
-pub fn init_contexts(states: &mut [u8; ctx::NUM], slice_qp: i32, init_type: usize) {
+pub(crate) fn init_contexts(states: &mut [u8; ctx::NUM], slice_qp: i32, init_type: usize) {
     let iv = init_values(init_type);
     for (s, &init) in states.iter_mut().zip(iv.iter()) {
         let slope = (init >> 4) as i32;
@@ -196,11 +201,21 @@ pub fn init_contexts(states: &mut [u8; ctx::NUM], slice_qp: i32, init_type: usiz
 }
 
 /// Syntax on top of the shared engine.
-pub trait Bins {
+pub(crate) trait Bins {
     /// True if decoding has read past the end of the data (corrupt stream).
     fn overrun(&self) -> bool;
     /// coeff_abs_level_remaining (9.3.3.11) with cRiceParam `rice`.
     fn level_remaining(&mut self, rice: u32) -> u32;
+    /// k-th order Exp-Golomb bypass bins (9.3.3.3).
+    fn exp_golomb(&mut self, k: u32) -> u32;
+    /// CuQpDeltaVal after a cu_qp_delta_abs prefix of `prefix` (0..=5) context bins: the
+    /// EG0 suffix that follows a prefix of 5, then cu_qp_delta_sign_flag (9.3.3.10). A value
+    /// outside -(26 + QpBdOffsetY / 2)..=25 + QpBdOffsetY / 2 (7.4.9.14) is refused.
+    fn cu_qp_delta(&mut self, prefix: u32, qp_bd_offset: i32) -> Result<i32, DecodeError>;
+    /// One MvdLX component whose abs_mvd_greater0_flag is set (7.3.8.9): abs_mvd_minus2
+    /// (EG1) when `greater1`, then mvd_sign_flag. A value outside -2^15..=2^15 - 1
+    /// (7.4.9.10) is refused.
+    fn mvd_component(&mut self, greater1: bool) -> Result<i32, DecodeError>;
 }
 
 impl Bins for Cabac<'_> {
@@ -227,10 +242,59 @@ impl Bins for Cabac<'_> {
         if prefix <= 3 {
             (prefix << rice) + self.bypass_bits(rice)
         } else {
-            // A conforming stream's suffix is at most 32 bins.
+            // A conforming stream's suffix is at most 32 bins. A value past 32 bits is
+            // returned as the largest, which no level admits.
             let suf = self.bypass_bits((prefix - 3 + rice).min(32));
-            (((1u32 << (prefix - 3).min(31)) + 2) << rice).wrapping_add(suf)
+            let value = (((1u64 << (prefix - 3)) + 2) << rice) + u64::from(suf);
+            u32::try_from(value).unwrap_or(u32::MAX)
         }
+    }
+
+    /// The prefix ends at bit 32 of the value: no element it codes is that long, and the
+    /// next prefix bin would shift past the value's width.
+    fn exp_golomb(&mut self, mut k: u32) -> u32 {
+        let mut v = 0u32;
+        while k < 32 && self.bypass() == 1 {
+            v = v.saturating_add(1 << k);
+            k += 1;
+        }
+        if k > 0 {
+            v = v.saturating_add(self.bypass_bits(k.min(31)));
+        }
+        v
+    }
+
+    fn cu_qp_delta(&mut self, prefix: u32, qp_bd_offset: i32) -> Result<i32, DecodeError> {
+        let abs = if prefix == 5 {
+            prefix.saturating_add(self.exp_golomb(0))
+        } else {
+            prefix
+        };
+        let negative = abs != 0 && self.bypass() == 1;
+        let value = if negative {
+            -i64::from(abs)
+        } else {
+            i64::from(abs)
+        };
+        let half = i64::from(qp_bd_offset / 2);
+        if !(-(26 + half)..=25 + half).contains(&value) {
+            return Err(DecodeError::Invalid("CuQpDeltaVal"));
+        }
+        Ok(value as i32)
+    }
+
+    fn mvd_component(&mut self, greater1: bool) -> Result<i32, DecodeError> {
+        let abs = if greater1 {
+            self.exp_golomb(1).saturating_add(2)
+        } else {
+            1
+        };
+        let negative = self.bypass() == 1;
+        if abs > 32767 + u32::from(negative) {
+            return Err(DecodeError::Invalid("MvdLX"));
+        }
+        let value = abs as i32;
+        Ok(if negative { -value } else { value })
     }
 }
 
@@ -247,9 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn bypass_reads_raw_bits_when_range_max() {
-        // With range 510 bypass is not exactly raw bits, but decoding must not panic and
-        // terminate on zero data must return 0.
+    fn zero_input_decodes_zero_bypass_and_termination_bins() {
         let data = [0u8; 16];
         let mut c = Cabac::new(&data, 0).unwrap();
         for _ in 0..40 {
@@ -257,85 +319,74 @@ mod tests {
         }
         assert_eq!(c.terminate(), 0);
     }
-}
 
-#[cfg(test)]
-mod bench {
-    use super::*;
+    /// Offset 509 of range 510 doubles past the range with every one bit, so this input
+    /// decodes a one for every bypass bin.
+    fn ones() -> [u8; 64] {
+        let mut data = [0xff; 64];
+        data[0] = 0xfe;
+        data
+    }
 
-    /// Development micro-benchmark.
+    /// Data whose first `n` bypass bins are `bins` and the rest zero: with the range at
+    /// its initial 510, the bins are the quotient digits of the first 9 + n bits by 510.
+    fn bypass_data(bins: u64, n: u32) -> [u8; 24] {
+        let mut data = [0; 24];
+        let dividend = (u128::from(bins) * 510) << (128 - 9 - n);
+        data[..16].copy_from_slice(&dividend.to_be_bytes());
+        data
+    }
+
     #[test]
-    #[ignore = "timing probe; run on demand with --release"]
-    fn bench_cabac() {
-        let mut seed = 99u32;
-        let data: Vec<u8> = (0..1 << 20)
-            .map(|_| {
-                seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
-                (seed >> 16) as u8
-            })
-            .collect();
-        let mut states = [0u8; ctx::NUM];
-        init_contexts(&mut states, 30, 0);
-        let n = 4_000_000usize;
-        let mut best = f64::MAX;
-        for _ in 0..5 {
+    fn an_exp_golomb_value_past_32_bits_is_the_largest() {
+        let data = ones();
+        for k in [0, 1] {
             let mut c = Cabac::new(&data, 0).unwrap();
-            let mut st = states;
-            let t = std::time::Instant::now();
-            let mut acc = 0u32;
-            for i in 0..n {
-                acc = acc.wrapping_add(c.decision(&mut st[ctx::SIG_COEFF + (i & 7)]));
-            }
-            std::hint::black_box(acc);
-            best = best.min(t.elapsed().as_secs_f64() / n as f64);
+            assert_eq!(c.exp_golomb(k), u32::MAX);
         }
-        eprintln!("decode: {:.2} ns/bin", best * 1e9);
-        // Skewed: arithmetic-encode-free proxy: data with long zero runs gives mostly MPS for
-        // contexts adapted to 0.
-        let skew: Vec<u8> = data
-            .iter()
-            .enumerate()
-            .map(|(i, &b)| if i % 8 == 0 { b } else { 0 })
-            .collect();
-        for name in ["decode skew"] {
-            let mut best = f64::MAX;
-            for _ in 0..5 {
-                let mut c = Cabac::new(&skew, 0).unwrap();
-                let mut st = states;
-                let t = std::time::Instant::now();
-                let mut acc = 0u32;
-                for i in 0..n {
-                    let s = &mut st[ctx::SIG_COEFF + (i & 7)];
-                    acc = acc.wrapping_add(c.decision(s));
-                }
-                std::hint::black_box(acc);
-                best = best.min(t.elapsed().as_secs_f64() / n as f64);
-            }
-            eprintln!("{name}: {:.2} ns/bin", best * 1e9);
-        }
-        let mut best = f64::MAX;
-        for _ in 0..5 {
-            let mut c = Cabac::new(&data, 0).unwrap();
-            let t = std::time::Instant::now();
-            let mut acc = 0u32;
-            for _ in 0..n {
-                acc = acc.wrapping_add(c.bypass());
-            }
-            std::hint::black_box(acc);
-            best = best.min(t.elapsed().as_secs_f64() / n as f64);
-        }
-        eprintln!("bypass: {:.2} ns/bin", best * 1e9);
-        let mut best = f64::MAX;
-        for _ in 0..5 {
-            let mut c = Cabac::new(&data, 0).unwrap();
-            let t = std::time::Instant::now();
-            let mut acc = 0u32;
-            for _ in 0..n / 8 {
-                acc = acc.wrapping_add(c.bypass_bits(8));
-            }
-            std::hint::black_box(acc);
-            best = best.min(t.elapsed().as_secs_f64() / n as f64);
-        }
-        eprintln!("bypass_bits(8): {:.2} ns/bin", best * 1e9);
+    }
+
+    /// 32 prefix ones and a 31-bit suffix of 1 sum to 2^32, and 31 prefix ones from
+    /// order 1 with a suffix of 2 likewise: neither is the small value it is modulo 2^32.
+    #[test]
+    fn a_qp_delta_or_vector_difference_past_32_bits_is_refused() {
+        let data = bypass_data((0xffff_ffff << 32) | 2, 64);
+        let mut c = Cabac::new(&data, 0).unwrap();
+        let refused = Err(DecodeError::Invalid("CuQpDeltaVal"));
+        assert_eq!(c.cu_qp_delta(5, 12), refused);
+        let data = bypass_data((0x7fff_ffff << 32) | 4, 63);
+        let mut c = Cabac::new(&data, 0).unwrap();
+        assert_eq!(c.mvd_component(true), Err(DecodeError::Invalid("MvdLX")));
+    }
+
+    /// A 32-bin prefix with cRiceParam 4 codes at least 2^33 + 32.
+    #[test]
+    fn a_remaining_level_past_32_bits_is_the_largest() {
+        let data = bypass_data(0xffff_ffff << 32, 64);
+        let mut c = Cabac::new(&data, 0).unwrap();
+        assert_eq!(c.level_remaining(4), u32::MAX);
+    }
+
+    #[test]
+    fn a_qp_delta_suffix_is_checked_before_it_is_added() {
+        let data = ones();
+        let mut c = Cabac::new(&data, 0).unwrap();
+        let refused = Err(DecodeError::Invalid("CuQpDeltaVal"));
+        assert_eq!(c.cu_qp_delta(5, 0), refused);
+        let zeros = [0u8; 16];
+        let mut c = Cabac::new(&zeros, 0).unwrap();
+        assert_eq!(c.cu_qp_delta(5, 12), Ok(5));
+        assert_eq!(c.cu_qp_delta(0, 12), Ok(0));
+    }
+
+    #[test]
+    fn a_motion_vector_difference_must_fit_16_bits() {
+        let data = ones();
+        let mut c = Cabac::new(&data, 0).unwrap();
+        assert_eq!(c.mvd_component(true), Err(DecodeError::Invalid("MvdLX")));
+        let zeros = [0u8; 16];
+        let mut c = Cabac::new(&zeros, 0).unwrap();
+        assert_eq!(c.mvd_component(true), Ok(2));
+        assert_eq!(c.mvd_component(false), Ok(1));
     }
 }

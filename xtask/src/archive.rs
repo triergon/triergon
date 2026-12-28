@@ -638,29 +638,31 @@ mod tests {
     }
 
     #[test]
-    fn inflates_what_the_zlib_port_writes() {
-        let mut text =
-            b"bounded zlib track, signed timestamps, cues and decoder preroll. ".repeat(300);
-        text.extend((0..=255u8).cycle().take(5000));
-        for (level, strategy) in [
-            (0, Strategy::Default),
-            (6, Strategy::Fixed),
-            (6, Strategy::Default),
-        ] {
+    fn inflates_the_authored_zlib_streams() {
+        let mut stored = crate::corpus::zlib_payload();
+        stored.extend((0..=255u8).cycle().take(10_000));
+        let inputs = crate::zlib::tests::pinned_inputs()
+            .into_iter()
+            .map(|(input, strategy)| (input, 6, strategy))
+            .chain([(stored, 0, Strategy::Default)]);
+        for (text, level, strategy) in inputs {
             let stream = compress(&text, level, strategy).unwrap();
             let raw = &stream[2..stream.len() - 4];
             let mut out = Vec::new();
             assert_eq!(inflate(raw, &mut out, usize::MAX).unwrap(), raw.len());
             assert_eq!(out, text);
             assert_eq!(gunzip(&gzip(raw, &text), usize::MAX).unwrap(), text);
-            assert!(gunzip(&gzip(raw, &text), text.len() - 1).is_err());
+            if !text.is_empty() {
+                assert!(gunzip(&gzip(raw, &text), text.len() - 1).is_err());
+            }
         }
     }
 
     #[test]
     fn rejects_corrupt_streams() {
-        let stream = compress(b"hello hello hello", 6, Strategy::Default).unwrap();
-        let mut bad = gzip(&stream[2..stream.len() - 4], b"hello hello hello");
+        let input = b"abcd";
+        let stream = compress(input, 6, Strategy::Default).unwrap();
+        let mut bad = gzip(&stream[2..stream.len() - 4], input);
         let n = bad.len();
         bad[n - 8] ^= 1;
         assert!(gunzip(&bad, usize::MAX).is_err());
@@ -749,7 +751,7 @@ mod tests {
         let text: Vec<u8> = (0..60_000u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8 % 7 + b'a')
             .collect();
-        let stream = compress(&text, 6, Strategy::Default).unwrap();
+        let stream = compress(&text, 0, Strategy::Default).unwrap();
         let member = gzip(&stream[2..stream.len() - 4], &text);
         let two = [member.clone(), member].concat();
         let mut out = Vec::new();

@@ -1,4 +1,5 @@
 //! Bounded framing for byte-aligned audio with a fixed header width.
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, Result,
@@ -119,11 +120,10 @@ impl<const HEADER_BYTES: usize, Header: Copy> Reader<HEADER_BYTES, Header> {
         {
             let (header, size) = parse(prefix)?;
             self.check_size(size)?;
-            if size <= buffered.len() && size as u64 <= work.remaining() {
-                let offset = self.input.position();
-                let Step::Ready(bytes) = self.input.read_span(size, work, cancel)? else {
-                    unreachable!("the complete audio frame is buffered");
-                };
+            let offset = self.input.position();
+            if let Some(length) = NonZeroUsize::new(size)
+                && let Some(bytes) = self.input.take_buffered(length, work, cancel)?
+            {
                 return Ok(Step::Ready(Frame {
                     bytes,
                     offset,
@@ -170,14 +170,7 @@ impl<const HEADER_BYTES: usize, Header: Copy> Reader<HEADER_BYTES, Header> {
                 Step::Backpressure(never) => match never {},
             }
         }
-        let buffer = BudgetVec::new(self.buffer.budget());
-        let bytes = match std::mem::replace(&mut self.buffer, buffer).freeze() {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.buffer = error.buffer;
-                return Err(error.error);
-            }
-        };
+        let bytes = super::pes_storage::freeze_copy(&mut self.buffer)?;
         let offset = self.input.position() - size as u64;
         self.used = 0;
         self.frame = None;

@@ -2,12 +2,14 @@
 //!
 //! Computed through an N/2-point complex FFT: `z[m] = (x[2m] + i x[N-1-2m]) e^{-i pi (m + 1/4)/N}`,
 //! `Z = FFT(z)`, `Z'[m] = Z[m] e^{-i pi m / N}`, `y[2m] = Re Z'[m]`, `y[N-1-2m] = -Im Z'[m]`.
+//! Each output pair goes straight to the synthesis bank's two half-history vectors.
+//!
+//! `triergon_codec::mdct` runs its FFT stages in another order, which rounds differently.
 
 const MAX_M: usize = 32;
 
 #[derive(Debug)]
 pub(crate) struct Dct4 {
-    n: usize,
     pre: [(f32, f32); MAX_M],
     post: [(f32, f32); MAX_M],
     /// FFT twiddles e^{-2 pi i j / M}, j < M/2.
@@ -16,9 +18,9 @@ pub(crate) struct Dct4 {
 }
 
 impl Dct4 {
-    pub(crate) fn new(n: usize) -> Self {
-        assert!(n.is_power_of_two() && n / 2 <= MAX_M && n >= 4);
-        let m = n / 2;
+    pub(crate) fn new<const N: usize>() -> Self {
+        const { assert!(N == 32 || N == 64) };
+        let m = N / 2;
         let log2m = m.trailing_zeros();
         let pi = std::f64::consts::PI;
         let mut pre = [(0.0, 0.0); MAX_M];
@@ -26,9 +28,9 @@ impl Dct4 {
         let mut tw = [(0.0, 0.0); MAX_M / 2];
         let mut rev = [0; MAX_M];
         for k in 0..m {
-            let a = -pi * (k as f64 + 0.25) / n as f64;
+            let a = -pi * (k as f64 + 0.25) / N as f64;
             pre[k] = (a.cos() as f32, a.sin() as f32);
-            let a = -pi * k as f64 / n as f64;
+            let a = -pi * k as f64 / N as f64;
             post[k] = (a.cos() as f32, a.sin() as f32);
             rev[k] = ((k as u32).reverse_bits() >> (32 - log2m)) as u8;
         }
@@ -36,43 +38,27 @@ impl Dct4 {
             let a = -2.0 * pi * j as f64 / m as f64;
             *t = (a.cos() as f32, a.sin() as f32);
         }
-        Self {
-            n,
-            pre,
-            post,
-            tw,
-            rev,
-        }
+        Self { pre, post, tw, rev }
     }
 
-    /// Transform `x`, handing each output pair `(k, y[k], y[N-1-k])` for even `k` to
-    /// `emit`.
-    #[inline]
-    pub(crate) fn transform_pairs(&self, x: &[f32], emit: impl FnMut(usize, f32, f32)) {
-        match self.n {
-            32 => self.transform_n::<32, 16>(x, emit),
-            64 => self.transform_n::<64, 32>(x, emit),
-            _ => unreachable!("DCT-IV size"),
-        }
-    }
-
-    #[inline]
-    fn transform_n<const N: usize, const M: usize>(
+    /// Transforms `x` (N = 2 M, the size the transform was built for), handing each
+    /// output pair `(k, y[k], y[N-1-k])` for even `k` to `emit`.
+    ///
+    /// Inlining the transform adds 2.86% instructions on DTS 6.1.
+    #[inline(never)]
+    pub(crate) fn transform<const N: usize, const M: usize>(
         &self,
-        x: &[f32],
+        x: &[f32; N],
         mut emit: impl FnMut(usize, f32, f32),
     ) {
-        let x: &[f32; N] = x[..N].try_into().expect("DCT length");
-        let pre: &[(f32, f32); M] = self.pre[..M].try_into().expect("twiddles");
-        let post: &[(f32, f32); M] = self.post[..M].try_into().expect("twiddles");
-        let rev: &[u8; M] = self.rev[..M].try_into().expect("bit reversal");
+        const { assert!((N == 32 || N == 64) && N == 2 * M) };
         let mut re = [0f32; M];
         let mut im = [0f32; M];
         for k in 0..M {
             let a = x[2 * k];
             let b = x[N - 1 - 2 * k];
-            let (c, s) = pre[k];
-            let j = rev[k] as usize & (M - 1);
+            let (c, s) = self.pre[k];
+            let j = self.rev[k] as usize & (M - 1);
             re[j] = a * c - b * s;
             im[j] = a * s + b * c;
         }
@@ -98,7 +84,7 @@ impl Dct4 {
             half *= 2;
         }
         for k in 0..M {
-            let (c, s) = post[k];
+            let (c, s) = self.post[k];
             emit(2 * k, re[k] * c - im[k] * s, -(re[k] * s + im[k] * c));
         }
     }
@@ -110,28 +96,27 @@ mod tests {
 
     #[test]
     fn matches_direct_definition() {
-        for n in [32usize, 64] {
-            let d = Dct4::new(n);
-            let mut x: Vec<f32> = (0..n)
-                .map(|i| ((i * 7919 % 97) as f32 - 48.0) / 17.0)
-                .collect();
-            let src = x.clone();
-            d.transform_pairs(&src, |k, a, b| {
+        fn check<const N: usize, const HALF: usize>() {
+            let src = core::array::from_fn(|i| ((i * 7919 % 97) as f32 - 48.0) / 17.0);
+            let mut x = [0.0; N];
+            Dct4::new::<N>().transform::<N, HALF>(&src, |k, a, b| {
                 x[k] = a;
-                x[n - 1 - k] = b;
+                x[N - 1 - k] = b;
             });
-            for k in 0..n {
+            for k in 0..N {
                 let mut acc = 0f64;
                 for (i, &v) in src.iter().enumerate() {
-                    let a = std::f64::consts::PI / n as f64 * (i as f64 + 0.5) * (k as f64 + 0.5);
+                    let a = std::f64::consts::PI / N as f64 * (i as f64 + 0.5) * (k as f64 + 0.5);
                     acc += f64::from(v) * a.cos();
                 }
                 assert!(
                     (acc - f64::from(x[k])).abs() < 1e-4,
-                    "n={n} k={k}: {acc} vs {}",
+                    "n={N} k={k}: {acc} vs {}",
                     x[k]
                 );
             }
         }
+        check::<32, 16>();
+        check::<64, 32>();
     }
 }

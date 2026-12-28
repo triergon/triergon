@@ -1,0 +1,22 @@
+{
+  "schema": "triergon.views.pins.v1",
+  "manifest_sha256": "9b7a8a63c430064523780257fadb8f764521eb0c825c5d27eae2ef216276e7c5",
+  "pins": {
+    "no-flags": {"expected": {"trace_sha256": "c797765262cd2cfa725093131d37724a1ffaf44f4640f443d38d7b586df565fb"}},
+    "switch-first": {"expected": {"trace_sha256": "ba1d94882f9f16de2b4d8adc6a4210afd3528127951bd52e6ce73a995b46f02c"}},
+    "switch-last": {"expected": {"trace_sha256": "ba1d94882f9f16de2b4d8adc6a4210afd3528127951bd52e6ce73a995b46f02c"}},
+    "dither-last": {"expected": {"trace_sha256": "5f34c33643271c0c98b02a87da9a9a65f6faeccb4482787e85defafe5dab51fa"}},
+    "range-last": {"expected": {"trace_sha256": "93088c13fff47c3fab36aeed41fdbea6136036b8e3fb11ecbb4e58fa3fc6e369"}},
+    "rematrix-last": {"expected": {"trace_sha256": "5054595ab6ef3cc63e980fa5eb14a813d5aec7372a442dd40c81ed44dbc9b0a8"}},
+    "delta-first": {"expected": {"trace_sha256": "5296b3511b8c12a7a0d4e87fc6bb3fed3ff5566c1b9ab24d07aa0234a21db874"}},
+    "delta-last": {"expected": {"trace_sha256": "da4b9331d11ea9e4a74ff0c1f6c4629d56bee37e35d81f2b651dd1718eb08ce6"}},
+    "plain-coupling": {"expected": {"trace_sha256": "9609829180c6218b2d9777fb95dfb7508ece58b5a1bd04b5620b76f04bf883ee"}},
+    "phase-flags": {"expected": {"trace_sha256": "c8b9e2b57e68204029d70d21959a491dd8ea805667fff8e6959dfd59c49b5522"}},
+    "skip-first": {"expected": {"trace_sha256": "85101840e9f46428ceec6711c15e961cac5d777e778984cf5d45df9cb19d83e6"}},
+    "skip-last": {"expected": {"trace_sha256": "85101840e9f46428ceec6711c15e961cac5d777e778984cf5d45df9cb19d83e6"}},
+    "mixed": {"expected": {"trace_sha256": "6d3a503cb6170adcc634bc2de7526d39ad89e4da80eddb9a579faa2dda655f9c"}},
+    "feature-reset": {"expected": {"trace_sha256": "0217350eb53a310c511c37797ecc89a0b9625b4c3d86775b0b3737ab37fbe399"}},
+    "diatonis.ac3": {"expected": {"trace_sha256": "4b36e9163ab53a4e2168aaeee799199130294ab229604b4dfeed4bb3330d0e02"}},
+    "millers_crossing_4.0.ac3": {"expected": {"trace_sha256": "7bd159201579c6896e6fba4d1ab2495a708bf6295a52c6a07e115d9d52c4df73"}}
+  }
+}

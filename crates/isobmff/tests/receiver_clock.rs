@@ -1,9 +1,7 @@
 use triergon_core::{Budget, Time, TimeBase};
 use triergon_isobmff::{
     compat::mov::{clock::ClockField, packets::PacketView},
-    reference_trace::mov::receiver::{
-        ReceiverClock, ReceiverClockProfile, ReceiverOrigin, ReceiverPacketTimes,
-    },
+    reference_trace::mov::receiver::{ReceiverClock, ReceiverOrigin, ReceiverPacketTimes},
 };
 const M: i128 = i64::MAX as i128;
 const W: i128 = 1i128 << 48;
@@ -13,7 +11,7 @@ fn field(x: i128) -> ClockField {
     ClockField::from_exact_ticks(x).unwrap()
 }
 fn receiver(x: i128) -> ReceiverClock {
-    ReceiverClock::from_demux(field(x), ReceiverClockProfile).unwrap()
+    ReceiverClock::from_demux(field(x)).unwrap()
 }
 #[test]
 fn below_threshold_remains_literal() {
@@ -37,15 +35,15 @@ fn first_relative_value_uses_distinct_subtraction_origin() {
 }
 #[test]
 fn origin_minus_one_is_known_negative() {
-    assert_eq!(receiver(BASE - 1).public_api_ticks(), Some(-1));
+    assert_eq!(receiver(BASE - 1).public_raw_ticks(), -1);
 }
 #[test]
 fn origin_is_known_zero() {
-    assert_eq!(receiver(BASE).public_api_ticks(), Some(0));
+    assert_eq!(receiver(BASE).public_raw_ticks(), 0);
 }
 #[test]
 fn origin_plus_one_is_known_one() {
-    assert_eq!(receiver(BASE + 1).public_api_ticks(), Some(1));
+    assert_eq!(receiver(BASE + 1).public_raw_ticks(), 1);
 }
 #[test]
 fn signed_maximum_has_finite_public_value() {
@@ -53,15 +51,15 @@ fn signed_maximum_has_finite_public_value() {
 }
 #[test]
 fn original_actual_control01_literal_value() {
-    assert_eq!(receiver(M - 19).public_api_ticks(), Some(281474976710637));
+    assert_eq!(receiver(M - 19).public_raw_ticks(), 281474976710637);
 }
 #[test]
 fn original_actual_control02_literal_value() {
-    assert_eq!(receiver(M - 9).public_api_ticks(), Some(281474976710647));
+    assert_eq!(receiver(M - 9).public_raw_ticks(), 281474976710647);
 }
 #[test]
 fn negative_literal_is_not_relative() {
-    assert_eq!(receiver(-1).public_api_ticks(), Some(-1));
+    assert_eq!(receiver(-1).public_raw_ticks(), -1);
     assert_eq!(receiver(-W).origin(), ReceiverOrigin::DemuxValue);
 }
 #[test]
@@ -71,7 +69,6 @@ fn sentinel_bits_do_not_destroy_unsigned_source_knownness() {
     let r = receiver(source);
     assert_eq!(r.demux_field().exact_ticks, source);
     assert_eq!(r.public_raw_ticks(), i64::MIN);
-    assert_eq!(r.public_api_ticks(), None);
     assert_eq!(r.origin(), ReceiverOrigin::ApiSentinel);
     assert_eq!(
         time.to_ticks(
@@ -88,7 +85,7 @@ fn source_beyond_u64_stays_exact_while_demux_bits_are_separate() {
     let r = receiver(source);
     assert_eq!(r.demux_field().exact_ticks, source);
     assert_eq!(r.demux_field().signed_ticks(), 8);
-    assert_eq!(r.public_api_ticks(), Some(8));
+    assert_eq!(r.public_raw_ticks(), 8);
 }
 fn view(pts: i128, dts: i128) -> PacketView {
     let p = field(pts);
@@ -108,22 +105,22 @@ fn view(pts: i128, dts: i128) -> PacketView {
 #[test]
 fn pts_projection_does_not_change_literal_dts() {
     let v = view(BASE + 4, -7);
-    let r = ReceiverPacketTimes::from_demux(&v, ReceiverClockProfile).unwrap();
-    assert_eq!(r.pts.public_api_ticks(), Some(4));
-    assert_eq!(r.dts.public_api_ticks(), Some(-7));
+    let r = ReceiverPacketTimes::from_demux(&v).unwrap();
+    assert_eq!(r.pts.public_raw_ticks(), 4);
+    assert_eq!(r.dts.public_raw_ticks(), -7);
 }
 #[test]
 fn dts_projection_does_not_fill_absent_pts() {
     let v = view(1i128 << 63, BASE + 5);
-    let r = ReceiverPacketTimes::from_demux(&v, ReceiverClockProfile).unwrap();
-    assert_eq!(r.pts.public_api_ticks(), None);
-    assert_eq!(r.dts.public_api_ticks(), Some(5));
+    let r = ReceiverPacketTimes::from_demux(&v).unwrap();
+    assert_eq!(r.pts.public_raw_ticks(), i64::MIN);
+    assert_eq!(r.dts.public_raw_ticks(), 5);
 }
 #[test]
 fn demux_view_and_legacy_api_method_are_unchanged() {
     let v = view(M - 19, M - 9);
     let original = v.clone();
-    let r = ReceiverPacketTimes::from_demux(&v, ReceiverClockProfile).unwrap();
+    let r = ReceiverPacketTimes::from_demux(&v).unwrap();
     assert_eq!(v, original);
     assert_eq!(v.pts_field.api_ticks(), Some((M - 19) as i64));
     assert_eq!(v.dts_field.api_ticks(), Some((M - 9) as i64));
@@ -135,7 +132,7 @@ fn no_heap_or_pool_charge_is_created_by_scalar_projection() {
     let pool = Budget::new(4096).unwrap();
     let hold = pool.reserve(pool.available()).unwrap();
     let r = receiver(4);
-    assert_eq!(r.public_api_ticks(), Some(4));
+    assert_eq!(r.public_raw_ticks(), 4);
     assert_eq!(pool.available(), 0);
     drop(hold);
     assert_eq!(pool.used(), Budget::control_storage_bytes());

@@ -3,6 +3,7 @@
 //! Scripts are byte strings: libass never validates UTF-8, and every input is
 //! read only up to its first NUL byte, as libass reads C strings. The slices
 //! here never contain NUL; their end plays the part of the terminator.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 /// Spaces and tabs, the only blanks libass trims around fields and tokens.
 pub(crate) const fn is_blank(c: u8) -> bool {
@@ -19,10 +20,15 @@ pub(crate) fn until_nul(s: &[u8]) -> &[u8] {
     s.iter().position(|&c| c == 0).map_or(s, |end| &s[..end])
 }
 
+/// `s` from its first byte that `skipped` does not hold for.
+pub(crate) fn skip_while(s: &[u8], skipped: impl Fn(u8) -> bool) -> &[u8] {
+    let start = s.iter().position(|&c| !skipped(c)).unwrap_or(s.len());
+    &s[start..]
+}
+
 /// `s` without leading spaces and tabs.
 pub(crate) fn trim_start(s: &[u8]) -> &[u8] {
-    let start = s.iter().position(|&c| !is_blank(c)).unwrap_or(s.len());
-    &s[start..]
+    skip_while(s, is_blank)
 }
 
 /// `s` without trailing spaces and tabs.
@@ -31,15 +37,14 @@ pub(crate) fn trim_end(s: &[u8]) -> &[u8] {
     &s[..end]
 }
 
-/// Whether `s` starts with `prefix`, ignoring ASCII case (libass's
-/// `ass_strncasecmp(s, prefix, len) == 0`).
+/// Whether `s` starts with `prefix`, ignoring ASCII case.
 pub(crate) fn starts_with_ignore_case(s: &[u8], prefix: &[u8]) -> bool {
     s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
-/// Splits the next comma-separated token off `rest`, as libass's `next_token`:
-/// leading blanks are skipped, an exhausted string yields `None`, and the
-/// token is trimmed at the end only when `trim` is set.
+/// Splits the next comma-separated token off `rest`: leading blanks are
+/// skipped, an exhausted string yields `None`, and the token is trimmed at
+/// the end only when `trim` is set.
 pub(crate) fn next_token<'a>(rest: &mut &'a [u8], trim: bool) -> Option<&'a [u8]> {
     let s = trim_start(rest);
     if s.is_empty() {

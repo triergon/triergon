@@ -9,11 +9,13 @@ Taken from the RFC (CELT, `src/celt/tables.rs` and `src/celt/bands.rs`): the ban
 (`eband5ms`), mean band energies (`eMeans`), coarse energy prediction coefficients and
 Laplace models (`pred_coef`, `beta_coef`, `beta_intra`, `e_prob_model`), the static
 allocation vectors (`band_allocation`), `logN400`, the pulse cache (`cache_index50`,
-`cache_bits50`, `cache_caps50`), the 120-sample window (`window120`), `LOG2_FRAC_TABLE`,
+`cache_bits50`, `cache_caps50`), `LOG2_FRAC_TABLE`,
 `tf_select_table`, the inverse CDFs of the frame header (`trim_icdf`, `spread_icdf`,
 `tapset_icdf`, `small_energy_icdf`), the post-filter taps, the Hadamard order
 (`ordery_table`), the collapse-mask interleaving tables and `exp2_table8`. The SILK
-layer's tables (`src/silk`) come from the same source.
+layer's tables (`src/silk`) come from the same source. The 120-sample overlap
+window follows the formula in section 4.3.7, rounded to the eight significant decimal
+digits of the published table before conversion to single precision.
 
 ```
 Copyright 1994-2011 IETF Trust, Xiph.Org, Skype Limited, Octasic,

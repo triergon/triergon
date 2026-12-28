@@ -1,0 +1,121 @@
+{
+  "schema": 1,
+  "id": "elementary-metadata",
+  "gate": "required",
+  "operation": "elementary-metadata",
+  "candidate": "codec-views-worker",
+  "worker_operation": "elementary-metadata-",
+  "contract": [
+    "Force the same elementary format on both sides over a preloaded seekable source. Read the first packet carrying audio, skipping complete leading ID3 envelopes, then fold codec, sample rate, channels, declared duration in samples, and start trim in samples. For FLAC with STREAMINFO, compare its original bytes and read its source declarations independently of the reference demuxer’s first-packet context. AAC rate and channels and E-AC-3 channels are compared by the wire oracle.",
+    "Check AAC and E-AC-3 track rates and channel counts against the first frame's original source bytes, using its physical offset and extent. Apply the ADTS coded channel configuration and the Enhanced AC-3 sampling and coding-mode fields, including the low-frequency channel bit.",
+    "For MPEG audio, read through the footer in the candidate to include ID3v1 and APEv2 tags. Compare the sorted dictionary projection with the reference format dictionary. The projection includes the shared title, artist, album_artist, album, date, track, disc, composer, copyright, encoded_by, publisher, encoder and comment keys. Decode ID3v2 text frames by their encoding and ID3v1 fields as Latin-1. Compare the FLAC comment through the same key set. The FLAC display dictionary joins repeated values in source order with a semicolon.",
+    "The separate wire comparison covers physical metadata and tag layout, SEEKTABLE points that lack a public reference index view, first frame headers, Xing/Info fields and the LAME view. The reference's skip-sample side data is a decoder trim and is compared to candidate packet trim."
+  ],
+  "required_profiles": [
+    "aac",
+    "ac3",
+    "eac3",
+    "flac",
+    "mp3"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 20,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-codec-views-native",
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ],
+  "open_deviations": [
+    {
+      "reading": "Free-format MPEG audio is MPEG audio",
+      "clause": "ISO/IEC 11172-3 section 2.4.2.3 defines bitrate_index 0 as free format; the input is the standard's compliance stream he_free.bit.",
+      "candidate": "Reports MPEG audio at 44100 Hz with two channels and no duration.",
+      "reference": "Refuses the forced MP3 demux (it finds no two consecutive frames).",
+      "cases": [
+        "he-free.bit"
+      ]
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "The 4 MiB metadata retention limit drops a larger FLAC comment block",
+      "undecided": "RFC 9639 sections 8.1 and 8.6 allow comment blocks of up to 2^24 - 1 bytes; the elementary reader's Limits::retained_metadata_bytes keeps 4 MiB by default.",
+      "rule": "Returns the track without the unretained comments.",
+      "documented": "crates/elementary/README.md#behaviour-and-limits",
+      "reference_rule": "Publishes the 16770684-byte comment, or eight joined fields of up to 15848084 bytes in the combined file.",
+      "compat": "none: metadata retention is bounded independently of packet reading so comments cannot exhaust the source budget",
+      "cases": [
+        "51---extremely-large-vorbiscomment.flac",
+        "55---file-48-53-combined.flac"
+      ],
+      "states": "retained tags and metadata (4 MiB in all)"
+    },
+    {
+      "policy": "Stream facts from a CRC-checked frame of a file without a FLAC header",
+      "undecided": "RFC 9639 sections 6 and 9.1 require fLaC and STREAMINFO first, so this file is not conforming; a frame header carries its own rate and channels. The elementary reader documents markerless access.",
+      "rule": "Reports 44100 Hz and one channel from the first confirmed frame, with no STREAMINFO and no duration.",
+      "documented": "crates/elementary/README.md#behaviour-and-limits",
+      "reference_rule": "Reports no rate, channels, STREAMINFO or duration.",
+      "compat": "none: verified frame headers supply stream facts even when the file omits a separate header",
+      "cases": [
+        "11---file-starting-with-unparsable-data.flac"
+      ],
+      "states": "starts at the first frame header that a CRC-16-confirmed frame follows"
+    },
+    {
+      "policy": "A leading ID3v2 tag before AC-3 or E-AC-3 is read",
+      "undecided": "ID3v2.4 main structure section 3.1 and native frames section 4.2 define the tag; ATSC A/52 does not carry tags, and the elementary reader reads a leading tag before any audio format.",
+      "rule": "Reports the syncframe properties and the tag's text: TITLE Hello, or the twelve mapped text fields.",
+      "documented": "crates/elementary/README.md#behaviour-and-limits",
+      "reference_rule": "Reports the same syncframe properties with an empty dictionary.",
+      "compat": "none: a bounded tag gives source metadata and its extent, which can be retained before frame reading",
+      "cases": [
+        "ac3-tags.ac3",
+        "ac3-id3v2",
+        "eac3-id3v2"
+      ],
+      "states": "after any ID3v2 tag"
+    },
+    {
+      "policy": "APEv2 titles are read",
+      "undecided": "The APEv2 specification (layout of APE tags and of items) defines the APETAGEX header and footer and text items; Reader::tags exposes the trailing tag.",
+      "rule": "Adds title Test to the MPEG audio file's dictionary and title Hello in the standalone APEv2 case.",
+      "documented": "crates/elementary/README.md#behaviour-and-limits",
+      "reference_rule": "Does not read APEv2: keeps the MPEG file's encoder key alone, and an empty dictionary.",
+      "compat": "none: the reader preserves bounded title metadata declared in tags alongside the audio frames",
+      "cases": [
+        "mp3-tags-tail.mp3",
+        "apev2"
+      ],
+      "states": "trailing ID3v1 or APEv2 tag"
+    },
+    {
+      "policy": "A leading ID3v2 and a trailing ID3v1 tag disagree; no standard orders them",
+      "undecided": "ID3v2.4 section 3.1 places ID3v2 before the audio and ID3v1 is a 128-byte trailer; neither ISO/IEC 13818-7 nor the tag documents say which a reader shows.",
+      "rule": "Publishes the leading ID3v2 title Hello at the first packet; the trailer is not read for ADTS.",
+      "documented": "crates/elementary/README.md#behaviour-and-limits",
+      "reference_rule": "Publishes the trailing ID3v1 title Title, artist Artist and date 2026 at the same point.",
+      "compat": "none: the ordered tag precedence makes the title independent of whether the transport supports a backward read",
+      "cases": [
+        "adts-tags.aac"
+      ],
+      "states": "leading ID3v2 tags"
+    }
+  ]
+}

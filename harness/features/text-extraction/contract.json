@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "id": "text-extraction",
+  "gate": "required",
+  "operation": "text-extraction",
+  "candidate": "subtitle-views-worker",
+  "worker_operation": "text-extract-",
+  "reference": "ffmpeg-subtitle-views-native",
+  "runner": "cargo xtask report",
+  "contract": [
+    "Demux the selected subtitle track and project each sample as source text. Compare kind 1 rows with raw PTS and duration in the stream time base, UTF-8 text or opaque ASS bytes, and the WebVTT comment byte count. Kind 3 rows carry the identifier and settings. Kind 8 marks a refused sample. Matroska type-1 BlockAdditional is split as settings, identifier, comments when typed side data is absent."
+  ],
+  "required_profiles": [
+    "ass",
+    "tx3g",
+    "utf8",
+    "vtt"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ],
+  "open_deviations": [
+    {
+      "reading": "A zero-byte ASS Block is a packet",
+      "clause": "RFC 9559 section 10 frames each Block's data by the element size and sets no minimum frame size.",
+      "candidate": "Projects one opaque zero-byte cue.",
+      "reference": "Ends with no packet and no cue.",
+      "cases": [
+        "ass-empty-not-clear"
+      ]
+    },
+    {
+      "reading": "A negative Matroska Block time is kept",
+      "clause": "RFC 9559 section 11.2: the Block timestamp is signed, it SHOULD NOT be negative, and a frame with a negative timestamp MUST be decoded but not played.",
+      "candidate": "Keeps PTS -715 ms.",
+      "reference": "Reports PTS 0 with inferred timestamps enabled.",
+      "cases": [
+        "utf8-packet-negative-start"
+      ]
+    },
+    {
+      "reading": "The unsigned stts delta of 4294967295 ticks is kept",
+      "clause": "ISO/IEC 14496-12:2015 sections 8.6.1.2.2 and 8.6.1.2.3: sample_delta is an unsigned 32-bit count.",
+      "candidate": "Keeps the 4294967295-tick duration.",
+      "reference": "Returns a one-tick packet.",
+      "cases": [
+        "capsule-mov-text-overflow-clock"
+      ]
+    }
+  ]
+}

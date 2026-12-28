@@ -42,12 +42,9 @@ pub(super) struct Segment<'a> {
     pub(super) tail: &'a [u8],
 }
 
-/// Why the segment loop stopped before the end of the packet.
+/// A segment claims more bytes than the packet holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stop {
-    /// A segment claims more bytes than the packet holds.
-    Overrun,
-}
+pub(super) struct Overrun;
 
 /// The segments of a packet in order, while a sync byte and a complete
 /// header follow; anything after the last one is ignored.
@@ -68,7 +65,7 @@ impl<'a> Segments<'a> {
 }
 
 impl<'a> Iterator for Segments<'a> {
-    type Item = Result<Segment<'a>, Stop>;
+    type Item = Result<Segment<'a>, Overrun>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let (&[sync, kind, p0, p1, l0, l1], after) = self.rest.split_first_chunk::<6>()?;
@@ -78,7 +75,7 @@ impl<'a> Iterator for Segments<'a> {
         let length = usize::from(u16::from_be_bytes([l0, l1]));
         let Some((body, rest)) = after.split_at_checked(length) else {
             self.rest = &[];
-            return Some(Err(Stop::Overrun));
+            return Some(Err(Overrun));
         };
         self.rest = rest;
         Some(Ok(Segment {
@@ -123,28 +120,15 @@ impl DisplayDefinition {
     }
 }
 
-/// A page composition: time-out, version, state and region placements.
+/// A page composition: time-out, version and region placements.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PageComposition<'a> {
     pub(super) timeout: u8,
     pub(super) version: u8,
-    pub(super) state: PageState,
+    /// The page starts a new epoch, discarding regions, CLUTs and objects: an
+    /// acquisition point or a mode change.
+    pub(super) starts_epoch: bool,
     regions: &'a [u8],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PageState {
-    NormalCase,
-    AcquisitionPoint,
-    ModeChange,
-    Reserved,
-}
-
-impl PageState {
-    /// Whether the page starts a new epoch, discarding regions, CLUTs and objects.
-    pub(super) fn starts_epoch(self) -> bool {
-        matches!(self, Self::AcquisitionPoint | Self::ModeChange)
-    }
 }
 
 /// A region's place on the page.
@@ -164,17 +148,12 @@ impl<'a> PageComposition<'a> {
         Self {
             timeout: byte(0),
             version: flags >> 4,
-            state: match (flags >> 2) & 3 {
-                0 => PageState::NormalCase,
-                1 => PageState::AcquisitionPoint,
-                2 => PageState::ModeChange,
-                _ => PageState::Reserved,
-            },
+            starts_epoch: matches!(flags >> 2 & 3, 1 | 2),
             regions: segment.body.get(2..).unwrap_or_default(),
         }
     }
 
-    pub(super) fn regions(&self) -> impl Iterator<Item = Placement> + 'a {
+    pub(super) fn regions(&self) -> impl ExactSizeIterator<Item = Placement> + 'a {
         self.regions.chunks_exact(6).map(|entry| Placement {
             region: entry[0],
             x: be16(entry, 2),
@@ -228,6 +207,12 @@ impl<'a> RegionComposition<'a> {
             },
             objects: &body[10..],
         })
+    }
+
+    /// The receiver's admitted area, in pixels.
+    pub(super) fn pixel_count(&self) -> Option<usize> {
+        let size = usize::from(self.width) * usize::from(self.height);
+        (size != 0 && size <= 1280 * 1024).then_some(size)
     }
 
     /// Object placements; character objects carry two colour bytes more.
@@ -338,40 +323,32 @@ pub(super) struct ObjectData<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ObjectCoding<'a> {
-    /// Interlaced pixel data: the top field and the bottom one, which repeats
-    /// the top field when empty.
+    /// Interlaced pixel data: the top field and the bottom one, which is the
+    /// top field again when the segment leaves it empty.
     Pixels { top: &'a [u8], bottom: &'a [u8] },
     /// Character codes or another coding method.
     Other,
 }
 
-/// Why an object data segment cannot be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ObjectFault {
-    Short,
-    FieldsOverrun,
-}
-
 impl<'a> ObjectData<'a> {
-    pub(super) fn parse(body: &'a [u8]) -> Result<Self, ObjectFault> {
-        let (&[i0, i1, flags], rest) = body.split_first_chunk::<3>().ok_or(ObjectFault::Short)?;
+    /// `None` when the fixed fields are short, or pixel fields run past the
+    /// body.
+    pub(super) fn parse(body: &'a [u8]) -> Option<Self> {
+        let (&[i0, i1, flags], rest) = body.split_first_chunk::<3>()?;
         let coding = if (flags >> 2) & 3 == 0 {
-            let (&[t0, t1, b0, b1], fields) =
-                rest.split_first_chunk::<4>().ok_or(ObjectFault::Short)?;
+            let (&[t0, t1, b0, b1], fields) = rest.split_first_chunk::<4>()?;
             let top = usize::from(u16::from_be_bytes([t0, t1]));
             let bottom = usize::from(u16::from_be_bytes([b0, b1]));
             if top + bottom > fields.len() {
-                return Err(ObjectFault::FieldsOverrun);
+                return None;
             }
             let (top, rest) = fields.split_at(top);
-            ObjectCoding::Pixels {
-                top,
-                bottom: &rest[..bottom],
-            }
+            let bottom = if bottom == 0 { top } else { &rest[..bottom] };
+            ObjectCoding::Pixels { top, bottom }
         } else {
             ObjectCoding::Other
         };
-        Ok(Self {
+        Some(Self {
             id: u16::from_be_bytes([i0, i1]),
             non_modifying: flags & 0x02 != 0,
             coding,

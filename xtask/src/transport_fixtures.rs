@@ -11,8 +11,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::checks::read_json;
-use crate::corpus::{Paths, authored, write_json};
+use crate::corpus::{Paths, authored};
+use crate::fixtures::ts::{
+    CLOCK_MODULUS, Fill, Mux as Transport, Pes as Part, m2ts as wrap_m2ts, pat, pmt,
+};
 use crate::harness::worker;
 use crate::json::{self, Value};
 use crate::sha256;
@@ -29,7 +31,6 @@ const ORIGINAL_INPUTS_SHA: &str =
 const OPERATION: &str = "mpegts-access-unit-packets";
 const PROGRAM: u16 = 7;
 const PID: u16 = 256;
-const CLOCK_MODULUS: u64 = 1 << 33;
 const DVB_EAC3: &str = "harness/fixtures/hls/dvb-hevc-eac3-32000.ts";
 
 const ATSC_EAC3_SEED: &str = "harness/fixtures/hls/replay-avc-eac3-00.ts";
@@ -52,7 +53,7 @@ const SOURCES: [(&str, &str); 9] = [
         "ee2888ab6e9b6256177708023c8966c615b8feb90a6c52dc6f2a9a1d1c6aa4e1",
     ),
     (
-        "crates/media/tests/fixtures/cue-ties/aac-packet.bin",
+        "crates/matroska/tests/fixtures/cue-ties/aac-packet.bin",
         "4315bdf0b9ac88eaad1c09d9c4c7a2a934a3500904cace032ef527fbe4a30277",
     ),
     (
@@ -77,6 +78,7 @@ const SOURCES: [(&str, &str); 9] = [
 pub fn source_inputs() -> Vec<String> {
     [
         "xtask/src/transport_fixtures.rs",
+        "xtask/src/fixtures/ts.rs",
         "harness/features/mpegts-access-units/contract.json",
         "harness/features/mpegts-access-units/corpus.json",
     ]
@@ -86,12 +88,6 @@ pub fn source_inputs() -> Vec<String> {
     .collect()
 }
 
-fn text<'a>(v: &'a Value, key: &str) -> R<&'a str> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing {key}"))
-}
-
 fn cases(v: &Value) -> R<&[Value]> {
     v.get("cases")
         .and_then(Value::as_array)
@@ -99,15 +95,13 @@ fn cases(v: &Value) -> R<&[Value]> {
 }
 
 fn entities(row: &Value) -> &[Value] {
-    row.get("entities")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    json::items(row, "entities")
 }
 
 fn checked_input(root: &Path, record: &Value) -> R<String> {
-    let path = text(record, "file")?;
+    let path = record.text("file")?;
     let raw = fs::read(root.join(path)).map_err(|e| format!("{path}: {e}"))?;
-    if sha256::hex(&raw) != text(record, "sha256")? {
+    if sha256::hex(&raw) != record.text("sha256")? {
         return Err(format!("original input changed: {path}"));
     }
     Ok(path.to_owned())
@@ -115,7 +109,7 @@ fn checked_input(root: &Path, record: &Value) -> R<String> {
 
 /// Bind every entity consumed by the reference, including non-primary files.
 pub fn entity_inputs(root: &Path) -> R<Vec<String>> {
-    let manifest = read_json(&root.join(ORIGINAL))?;
+    let manifest = json::read(&root.join(ORIGINAL))?;
     cases(&manifest)?
         .iter()
         .flat_map(entities)
@@ -171,7 +165,7 @@ fn original_inputs(mut manifest: Value) -> R<Value> {
 }
 
 fn original(root: &Path) -> R<Vec<Case>> {
-    let manifest = original_inputs(read_json(&root.join(ORIGINAL))?)?;
+    let manifest = original_inputs(json::read(&root.join(ORIGINAL))?)?;
     let rows = cases(&manifest)?;
     let requests: usize = rows
         .iter()
@@ -198,69 +192,7 @@ fn original(root: &Path) -> R<Vec<Case>> {
         .collect()
 }
 
-// Independent fixture writer: H.222.0 PAT/PMT CRC, adaptation stuffing,
-// continuity counters and finite PES.
-struct Transport {
-    bytes: Vec<u8>,
-    counters: [u8; 8192],
-}
-
 impl Transport {
-    fn new() -> Self {
-        Self {
-            bytes: Vec::new(),
-            counters: [0; 8192],
-        }
-    }
-
-    fn payload(&mut self, pid: u16, raw: &[u8]) {
-        self.payload_chunks(pid, raw, 184);
-    }
-
-    fn payload_chunks(&mut self, pid: u16, raw: &[u8], size: usize) {
-        for (index, chunk) in raw.chunks(size).enumerate() {
-            let mut packet = [0xff; 188];
-            let cc = &mut self.counters[usize::from(pid)];
-            packet[..4].copy_from_slice(&[
-                0x47,
-                ((pid >> 8) as u8) | if index == 0 { 0x40 } else { 0 },
-                pid as u8,
-                0x10 | *cc,
-            ]);
-            *cc = (*cc + 1) & 15;
-            let at = if chunk.len() == 184 {
-                4
-            } else {
-                packet[3] |= 0x20;
-                packet[4] = (183 - chunk.len()) as u8;
-                if packet[4] != 0 {
-                    packet[5] = 0;
-                }
-                188 - chunk.len()
-            };
-            packet[at..].copy_from_slice(chunk);
-            self.bytes.extend_from_slice(&packet);
-        }
-    }
-
-    fn section(&mut self, pid: u16, mut section: Vec<u8>) {
-        let mut crc = u32::MAX;
-        for byte in &section {
-            crc ^= u32::from(*byte) << 24;
-            for _ in 0..8 {
-                crc = (crc << 1)
-                    ^ if crc & 0x8000_0000 != 0 {
-                        0x04c1_1db7
-                    } else {
-                        0
-                    };
-            }
-        }
-        section.extend_from_slice(&crc.to_be_bytes());
-        section.insert(0, 0);
-        self.payload(pid, &section);
-    }
-
     fn tables(&mut self, codec: &Codec, descriptors: &[u8]) -> R<()> {
         self.tables_for(&[(codec, PID, descriptors)])
     }
@@ -279,57 +211,12 @@ impl Transport {
                 return Err("DVB AC-3 descriptor requires its flags byte".into());
             }
         }
-        self.section(
-            0,
-            vec![0, 0xb0, 13, 0, 9, 0xc1, 0, 0, 0, PROGRAM as u8, 0xf0, 0],
-        );
-        let mut pmt = vec![
-            2,
-            0xb0,
-            (13 + streams.iter().map(|(_, _, d)| 5 + d.len()).sum::<usize>()) as u8,
-            0,
-            PROGRAM as u8,
-            0xc1 | (version << 1),
-            0,
-            0,
-            0xe1,
-            0,
-            0xf0,
-            0,
-        ];
-        for (codec, pid, descriptors) in streams {
-            pmt.extend_from_slice(&[
-                codec.stream_type,
-                0xe0 | (pid >> 8) as u8,
-                *pid as u8,
-                0xf0,
-                descriptors.len() as u8,
-            ]);
-            pmt.extend_from_slice(descriptors);
-        }
-        self.section(4096, pmt);
+        self.section(0, &pat(9, &[(PROGRAM, 4096)]), Fill::Adaptation);
+        let streams = streams
+            .iter()
+            .map(|(codec, pid, descriptors)| (codec.stream_type, *pid, *descriptors));
+        self.section(4096, &pmt(PROGRAM, version, PID, streams), Fill::Adaptation);
         Ok(())
-    }
-
-    fn pcr(&mut self, base: u64, discontinuity: bool) {
-        let mut packet = [0xff; 188];
-        packet[..6].copy_from_slice(&[
-            0x47,
-            (PID >> 8) as u8,
-            PID as u8,
-            0x20 | (self.counters[usize::from(PID)].wrapping_sub(1) & 15),
-            183,
-            0x10 | if discontinuity { 0x80 } else { 0 },
-        ]);
-        packet[6..12].copy_from_slice(&[
-            (base >> 25) as u8,
-            (base >> 17) as u8,
-            (base >> 9) as u8,
-            (base >> 1) as u8,
-            ((base & 1) as u8) << 7 | 0x7e,
-            0,
-        ]);
-        self.bytes.extend_from_slice(&packet);
     }
 
     fn pes(&mut self, stream_id: u8, part: &Part<'_>) -> R<()> {
@@ -337,54 +224,7 @@ impl Transport {
     }
 
     fn pes_at(&mut self, pid: u16, stream_id: u8, part: &Part<'_>) -> R<()> {
-        self.pes_at_chunks(pid, stream_id, part, 184)
-    }
-
-    fn pes_at_chunks(&mut self, pid: u16, stream_id: u8, part: &Part<'_>, size: usize) -> R<()> {
-        let mut optional = Vec::new();
-        for (value, prefix) in [
-            (part.pts, if part.dts.is_some() { 3 } else { 2 }),
-            (part.dts, 1),
-        ] {
-            if let Some(value) = value {
-                if value >= CLOCK_MODULUS {
-                    return Err("clock exceeds 33 source bits".into());
-                }
-                optional.extend_from_slice(&[
-                    (prefix << 4) | ((value >> 29) as u8 & 0x0e) | 1,
-                    (value >> 22) as u8,
-                    ((value >> 14) as u8 & 0xfe) | 1,
-                    (value >> 7) as u8,
-                    ((value << 1) as u8 & 0xfe) | 1,
-                ]);
-            }
-        }
-        let length = if part.unbounded {
-            0
-        } else {
-            u16::try_from(part.body.len() + optional.len() + 3).map_err(|e| e.to_string())?
-        };
-        let mut pes = vec![
-            0,
-            0,
-            1,
-            stream_id,
-            (length >> 8) as u8,
-            length as u8,
-            if part.aligned { 0x84 } else { 0x80 },
-            if part.dts.is_some() {
-                0xc0
-            } else if part.pts.is_some() {
-                0x80
-            } else {
-                0
-            },
-            optional.len() as u8,
-        ];
-        pes.extend(optional);
-        pes.extend_from_slice(part.body);
-        self.payload_chunks(pid, &pes, size);
-        Ok(())
+        self.append_pes(pid, stream_id, part, 184)
     }
 
     fn finish(self, m2ts: bool) -> Vec<u8> {
@@ -395,19 +235,9 @@ impl Transport {
     }
 }
 
-/// Give each whole transport packet the four-byte extra header of its carrier.
-fn wrap_m2ts(input: &[u8], header: impl Fn(u32) -> u32) -> Vec<u8> {
-    let mut output = Vec::with_capacity(input.len() / 188 * 192);
-    for (index, packet) in input.chunks_exact(188).enumerate() {
-        output.extend_from_slice(&header(index as u32).to_be_bytes());
-        output.extend_from_slice(packet);
-    }
-    output
-}
-
 /// Convert a TS188 fixture with 100 microseconds between packet arrivals.
 pub fn program_m2ts(source: &Path, target: &Path) -> R<()> {
-    let bytes = fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let bytes = crate::files::read(source)?;
     if bytes.is_empty() || !bytes.len().is_multiple_of(188) {
         return Err("input is not whole TS188 packets".into());
     }
@@ -415,7 +245,7 @@ pub fn program_m2ts(source: &Path, target: &Path) -> R<()> {
         return Err(format!("packet {index} has no sync byte"));
     }
     let output = wrap_m2ts(&bytes, |index| index.wrapping_mul(2700) & 0x3fff_ffff);
-    fs::write(target, output).map_err(|e| format!("{}: {e}", target.display()))
+    crate::files::write(target, output)
 }
 
 struct Codec {
@@ -426,14 +256,6 @@ struct Codec {
     bytes: Vec<u8>,
     first: usize,
     header: usize,
-}
-
-struct Part<'a> {
-    body: &'a [u8],
-    pts: Option<u64>,
-    dts: Option<u64>,
-    unbounded: bool,
-    aligned: bool,
 }
 
 fn part(body: &[u8], pts: Option<u64>, dts: Option<u64>) -> Part<'_> {
@@ -632,13 +454,10 @@ fn audio(root: &Path, ac3: bool) -> R<Codec> {
         let trace = json::parse(std::str::from_utf8(&trace).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         let trace = trace.get("data").ok_or("missing source data")?;
-        let tracks = trace
-            .get("tracks")
-            .and_then(Value::as_array)
-            .ok_or("missing source tracks")?;
+        let tracks = trace.list("tracks")?;
         if !tracks
             .iter()
-            .any(|t| t.get("private").and_then(Value::as_str) == Some("118856e500"))
+            .any(|t| json::string_field(t, "private") == Some("118856e500"))
         {
             return Err("AAC source is no longer LC/48kHz/mono".into());
         }
@@ -651,8 +470,8 @@ fn audio(root: &Path, ac3: bool) -> R<Codec> {
                     .find(|packet| packet.get("track") == Some(&Value::int(1)))
             })
             .ok_or("missing source AAC packet")?;
-        let payload: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
-        if packet.get("payload").and_then(Value::as_str) != Some(payload.as_str()) {
+        let payload = crate::files::hex(&body);
+        if json::string_field(packet, "payload") != Some(payload.as_str()) {
             return Err("AAC raw bytes differ from the recorded LC source".into());
         }
         let length = body.len() + 7;
@@ -776,7 +595,7 @@ fn interleaved_audio_case(ac3: &Codec, aac: &Codec, second_ac3: bool) -> R<Case>
 fn coded_input<'a>(cases: &'a [Case], id: &str) -> R<&'a [u8]> {
     cases
         .iter()
-        .find(|case| case.row.get("id").and_then(Value::as_str) == Some(id))
+        .find(|case| json::string_field(&case.row, "id") == Some(id))
         .and_then(|case| case.bytes.as_deref())
         .ok_or_else(|| format!("missing coded input {id}"))
 }
@@ -943,51 +762,41 @@ fn adts_unbounded_cases(codec: &Codec) -> R<[Case; 4]> {
     ])
 }
 
-fn loas_element(aac: &[u8], reuse_config: bool) -> R<Vec<u8>> {
-    // ISO/IEC 14496-3 §1.7.3: one stream, one subframe and a byte length.
-    let mut mux = Vec::new();
-    let mut used = 0;
-    let mut write = |value: u16, width: u8| {
-        for shift in (0..width).rev() {
-            if used == 0 {
-                mux.push(0);
-            }
-            *mux.last_mut().unwrap() |= ((value >> shift & 1) as u8) << (7 - used);
-            used = (used + 1) % 8;
+/// An ISO/IEC 14496-3 §1.7.3 AudioSyncStream with one AAC layer. A
+/// configuration uses a 48 kHz mono AAC-LC AudioSpecificConfig.
+fn loas_aac(payload: &[u8], configured: bool, subframes: u8) -> Option<Vec<u8>> {
+    let mut mux = crate::fixtures::BitWriter::default();
+    mux.flag(!configured);
+    if configured {
+        // Version zero, shared time framing, one program and layer.
+        mux.put(1 << 13 | u32::from(subframes.checked_sub(1)?) << 7, 15);
+        mux.put(0x1188, 16); // 1024 samples per frame
+        mux.put(0, 3); // Variable payload length.
+        mux.put(255, 8); // Variable-rate buffer fullness.
+        mux.put(0, 2); // No other data or header CRC.
+    }
+    for _ in 0..subframes {
+        for _ in 0..payload.len() / 255 {
+            mux.put(255, 8);
         }
-    };
-    write(u16::from(reuse_config), 1);
-    if !reuse_config {
-        write(0, 1); // audioMuxVersion
-        write(1, 1); // allStreamsSameTimeFraming
-        write(0, 6 + 4 + 3); // subframe, program and layer counts minus one
-        write(0x1188, 16); // AAC-LC, 48 kHz, mono, 1024 samples
-        write(0, 3); // frameLengthType
-        write(255, 8); // latmBufferFullness
-        write(0, 2); // no other data or CRC
+        mux.put((payload.len() % 255) as u32, 8);
+        for &byte in payload {
+            mux.put(u32::from(byte), 8);
+        }
     }
-    let mut chunks = aac.chunks_exact(255);
-    for _ in &mut chunks {
-        write(255, 8);
-    }
-    write(chunks.remainder().len() as u16, 8);
-    for &byte in aac {
-        write(u16::from(byte), 8);
-    }
-    let length = u16::try_from(mux.len()).map_err(|_| "LOAS element too large")?;
-    if length > 0x1fff {
-        return Err("LOAS element too large".into());
-    }
+    let length = u16::try_from(mux.data.len())
+        .ok()
+        .filter(|&n| n <= 0x1fff)?;
     let [high, low] = length.to_be_bytes();
-    let mut envelope = vec![0x56, 0xe0 | high, low];
-    envelope.extend(mux);
-    Ok(envelope)
+    let mut frame = vec![0x56, 0xe0 | high, low];
+    frame.extend(mux.data);
+    Some(frame)
 }
 
 fn latm_cases(aac: &Codec) -> R<[Case; 8]> {
     let raw = &aac.bytes[aac.header..aac.first];
-    let first = loas_element(raw, false)?;
-    let next = loas_element(raw, true)?;
+    let first = loas_aac(raw, true, 1).ok_or("LOAS element too large")?;
+    let next = loas_aac(raw, false, 1).ok_or("LOAS element too large")?;
     let codec = Codec {
         name: "latm-aac-lc",
         stream_type: 0x11,
@@ -1237,7 +1046,7 @@ fn contract(cases: &[Case]) -> R<Value> {
             Value::strings(
                 cases
                     .iter()
-                    .map(|c| text(&c.row, "profile"))
+                    .map(|c| c.row.text("profile"))
                     .collect::<R<Vec<_>>>()?,
             ),
         ),
@@ -1271,12 +1080,12 @@ impl Recording<'_> {
 }
 
 fn reference(root: &Path, input: &Path, row: &Value, recording: Recording<'_>) -> R<Value> {
-    let id = text(row, "id")?;
+    let id = row.text("id")?;
     let mut argv: Vec<OsString> = vec![recording.worker.into(), "ts-au-fold".into(), input.into()];
     argv.extend(crate::harness::report::case_arguments(row));
     let Some(done) = worker::run_in(&argv, &[], Some(root), worker::DEFAULT_TIMEOUT)? else {
         let timeout = Value::object([("status", Value::str("timeout"))]);
-        write_json(&recording.directory.join(format!("{id}.json")), &timeout)?;
+        json::write(&recording.directory.join(format!("{id}.json")), &timeout)?;
         return Ok(timeout);
     };
     save_reference_result(id, recording.directory, &argv, &done)
@@ -1316,12 +1125,12 @@ fn save_reference_result(
         ("stderr_sha256", Value::str(sha256::hex(&done.stderr))),
         ("observation", observation.clone()),
     ]);
-    write_json(&directory.join(format!("{id}.json")), &raw)?;
+    json::write(&directory.join(format!("{id}.json")), &raw)?;
     if done.code == 0
         && observation
             .get("data")
             .filter(|data| **data != Value::Null)
-            .is_some_and(|data| text(data, "operation").ok() != Some(OPERATION))
+            .is_some_and(|data| data.text("operation").ok() != Some(OPERATION))
     {
         return Err("reference worker ran a different operation".into());
     }
@@ -1330,19 +1139,13 @@ fn save_reference_result(
 
 // Bind completion/refusal facts and work, excluding raw logs and timing data.
 fn observation_hash(observation: &Value) -> String {
-    let mut data = observation.get("data").cloned().unwrap_or(Value::Null);
+    let mut data = json::or_null(observation, "data");
     if let Value::Object(fields) = &mut data {
         fields.retain(|(key, _)| key != "elapsed_ns");
     }
     let stable = Value::object([
-        (
-            "status",
-            observation.get("status").cloned().unwrap_or(Value::Null),
-        ),
-        (
-            "exit",
-            observation.get("exit").cloned().unwrap_or(Value::Null),
-        ),
+        ("status", json::or_null(observation, "status")),
+        ("exit", json::or_null(observation, "exit")),
         ("data", data),
     ]);
     sha256::hex(json::canonical(&stable).as_bytes())
@@ -1355,7 +1158,7 @@ fn expected(observation: &Value) -> Value {
     let Some(data) = observation.get("data") else {
         return Value::Null;
     };
-    if data.get("operation").and_then(Value::as_str) != Some(OPERATION)
+    if json::string_field(data, "operation") != Some(OPERATION)
         || data.get("iterations") != Some(&Value::int(1))
         || data.get("eof") != Some(&Value::Bool(true))
     {
@@ -1378,7 +1181,7 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
     let mut authored = all_cases(&paths.root)?;
     let pinned_path = paths.root.join("harness").join(FEATURE).join("corpus.json");
     let previous = if recording.is_none() || pinned_path.is_file() {
-        Some(read_json(&pinned_path)?)
+        Some(json::read(&pinned_path)?)
     } else {
         None
     };
@@ -1416,7 +1219,7 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
                 refusal.clone(),
             )?;
         }
-        let file = text(&case.row, "file")?;
+        let file = case.row.text("file")?;
         let input = if let Some(bytes) = &case.bytes {
             let input = paths.out.join(file);
             fs::write(&input, bytes).map_err(|e| e.to_string())?;
@@ -1429,7 +1232,7 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
         }
         let (work, result_hash) = if let Some(recording) = recording {
             let observation = reference(&paths.root, &input, &case.row, recording)?;
-            let id = text(&case.row, "id")?;
+            let id = case.row.text("id")?;
             let work = expected(&observation);
             if work == Value::Null {
                 return Err(format!(
@@ -1466,10 +1269,10 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
             if structural != case.row {
                 return Err(format!(
                     "AU input, arguments or request association changed: {}",
-                    text(&case.row, "id")?
+                    case.row.text("id")?
                 ));
             }
-            let digest = text(pin, "reference_result_sha256")?;
+            let digest = pin.text("reference_result_sha256")?;
             if digest.len() != 64
                 || !digest
                     .bytes()
@@ -1528,7 +1331,7 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
     }
     let contract = contract(&authored)?;
     if recording.is_none()
-        && read_json(
+        && json::read(
             &paths
                 .root
                 .join("harness")
@@ -1543,7 +1346,7 @@ fn produce(paths: &Paths, recording: Option<Recording<'_>>) -> R<String> {
     paths.manifest(&format!("{FEATURE}/corpus.json"), &manifest)?;
     paths.manifest(&format!("{FEATURE}/contract.json"), &contract)?;
     if let Some(recording) = recording {
-        write_json(
+        json::write(
             &recording.directory.join("INDEX.json"),
             &Value::object([
                 ("complete", Value::Bool(true)),
@@ -1645,7 +1448,7 @@ pub fn main(root: &Path, args: &[String]) -> R<()> {
         .transpose()?;
     let reference = reference
         .map(|worker| -> R<_> {
-            let identity = read_json(&root.join("target/harness/identity.json"))?;
+            let identity = json::read(&root.join("target/harness/identity.json"))?;
             if let Some(error) = crate::harness::provenance::source_identity_error(root, &identity)
             {
                 return Err(error);
@@ -1653,13 +1456,13 @@ pub fn main(root: &Path, args: &[String]) -> R<()> {
             let registered =
                 crate::harness::comparison::reference_named(&identity, "ffmpeg-formats-native")?;
             let path = root
-                .join(text(&registered, "path")?)
+                .join(registered.text("path")?)
                 .canonicalize()
                 .map_err(|e| e.to_string())?;
             if worker != path {
                 return Err("reference worker differs from the registered formats build".into());
             }
-            Ok((worker, text(&registered, "sha256")?.to_owned()))
+            Ok((worker, registered.text("sha256")?.to_owned()))
         })
         .transpose()?;
     let directory = observations
@@ -1679,513 +1482,4 @@ pub fn main(root: &Path, args: &[String]) -> R<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn root() -> &'static Path {
-        Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
-    }
-
-    #[test]
-    fn private_reference_archive_does_not_replace_the_result_used_for_pins() {
-        let out = crate::walk::scratch("transport-reference-result");
-        fs::create_dir_all(&out).unwrap();
-        let done = worker::Finished {
-            code: 0,
-            stdout: format!(
-                "{{\"operation\":\"{OPERATION}\",\"iterations\":1,\"packets\":2,\"bytes\":579,\"digest\":7,\"eof\":true}}\n"
-            ).into_bytes(),
-            stderr: b"[parser @ 0x1234] diagnostic\n".to_vec(),
-        };
-        let result = save_reference_result("sample", &out, &["worker".into()], &done).unwrap();
-        assert_eq!(expected(&result).get("packets"), Some(&Value::int(2)));
-        let raw = read_json(&out.join("sample.json")).unwrap();
-        assert_eq!(raw.get("observation"), Some(&result));
-        assert!(result.get("argv").is_none());
-        assert_eq!(fs::read(out.join("sample.stdout")).unwrap(), done.stdout);
-        assert_eq!(fs::read(out.join("sample.stderr")).unwrap(), done.stderr);
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    fn original_inputs_arguments_and_all272_request_associations_are_unchanged() {
-        let original = read_json(&root().join(ORIGINAL)).unwrap();
-        let generated = all_cases(root()).unwrap();
-        assert_eq!(generated.len(), 179);
-        for (old, new) in cases(&original).unwrap().iter().zip(&generated) {
-            assert!(new.bytes.is_none());
-            for key in [
-                "id",
-                "profile",
-                "file",
-                "sha256",
-                "rights",
-                "arguments",
-                "requests",
-            ] {
-                assert_eq!(old.get(key), new.row.get(key), "{key}");
-            }
-        }
-        assert_eq!(
-            cases(&original)
-                .unwrap()
-                .iter()
-                .map(|v| v.get("requests").unwrap().as_array().unwrap().len())
-                .sum::<usize>(),
-            272
-        );
-    }
-
-    #[test]
-    fn single_input_pins_stay_identical_when_sequence_reference_outputs_change() {
-        let manifest = read_json(&root().join(format!("harness/{FEATURE}/corpus.json"))).unwrap();
-        let rows = cases(&manifest).unwrap();
-        let mut prior = rows[..141].to_vec();
-        let mut sequences = 0;
-        for row in &mut prior {
-            if entities(row).len() > 1 {
-                sequences += 1;
-                assert!(row.get("reference_refusal").is_none());
-                let Value::Object(fields) = row else {
-                    unreachable!()
-                };
-                for (key, value) in fields {
-                    match key.as_str() {
-                        "single_input_reference_refusal" => *key = "reference_refusal".into(),
-                        "expected" => {
-                            *value = Value::object([
-                                ("packets", Value::int(0)),
-                                ("bytes", Value::int(0)),
-                                ("digest", Value::int(0)),
-                            ]);
-                        }
-                        "reference_result_sha256" => {
-                            *value = Value::str(
-                                "2345439b3fcd5eeec57a4a399ca8f944d7172120478247cbeb53500ff6eee257",
-                            );
-                        }
-                        _ => (),
-                    }
-                }
-            }
-        }
-        assert_eq!(sequences, 3);
-        let prior = Value::Array(prior);
-        assert_eq!(
-            sha256::hex(crate::harness::manifest::canonical(&prior).as_bytes()),
-            "70a05f8e72322c9b4966bc0751397f7cc06a7088c6819800cd22d35f1901ad6e"
-        );
-        for (row, (suffix, packets)) in rows[141..143].iter().zip([("eof", 2), ("lookahead", 3)]) {
-            assert_eq!(
-                text(row, "id").unwrap(),
-                format!("au-dvb-ac3-aac-interleaved-{suffix}")
-            );
-            assert_eq!(
-                row.get("expected").unwrap().get("packets"),
-                Some(&Value::int(packets))
-            );
-        }
-    }
-
-    #[test]
-    fn interleaved_audio_preserves_source_order_clocks_and_complete_frames() {
-        fn payload(packet: &[u8]) -> &[u8] {
-            let at = 4 + if packet[3] & 0x20 != 0 {
-                1 + usize::from(packet[4])
-            } else {
-                0
-            };
-            &packet[at..]
-        }
-        let ac3 = audio(root(), true).unwrap();
-        let aac = audio(root(), false).unwrap();
-        for second in [false, true] {
-            let case = interleaved_audio_case(&ac3, &aac, second).unwrap();
-            assert_eq!(
-                case.row.get("arguments"),
-                Some(&Value::strings(["188", "7", "--dvb"]))
-            );
-            let raw = case.bytes.unwrap();
-            let pmt = payload(raw.chunks_exact(188).nth(1).unwrap());
-            assert_eq!(&pmt[4..6], &PROGRAM.to_be_bytes());
-            assert_eq!(
-                &pmt[13..pmt.len() - 4],
-                &[6, 0xe1, 0, 0xf0, 3, 0x6a, 1, 0, 15, 0xe1, 1, 0xf0, 0]
-            );
-            let mut pes: Vec<(u16, Vec<u8>)> = Vec::new();
-            for packet in raw.chunks_exact(188).skip(2) {
-                let pid = (u16::from(packet[1] & 31) << 8) | u16::from(packet[2]);
-                if packet[1] & 0x40 != 0 {
-                    pes.push((pid, Vec::new()));
-                }
-                let (last_pid, bytes) = pes.last_mut().unwrap();
-                assert_eq!(*last_pid, pid);
-                bytes.extend_from_slice(payload(packet));
-            }
-            let mut expected = vec![(&ac3, PID, 90_000), (&aac, PID + 1, 6_000_000)];
-            if second {
-                expected.push((&ac3, PID, 92_880));
-            }
-            assert_eq!(pes.len(), expected.len());
-            for ((pid, bytes), (codec, expected_pid, pts)) in pes.iter().zip(expected) {
-                assert_eq!(*pid, expected_pid);
-                assert_eq!(&bytes[..4], &[0, 0, 1, codec.stream_id]);
-                assert_eq!(
-                    usize::from(u16::from_be_bytes([bytes[4], bytes[5]])) + 6,
-                    bytes.len()
-                );
-                assert_eq!(&bytes[6..9], &[0x80, 0x80, 5]);
-                let time = &bytes[9..14];
-                let raw_pts = (u64::from(time[0] & 0x0e) << 29)
-                    | (u64::from(time[1]) << 22)
-                    | (u64::from(time[2] & 0xfe) << 14)
-                    | (u64::from(time[3]) << 7)
-                    | u64::from(time[4] >> 1);
-                assert_eq!(raw_pts, pts);
-                assert_eq!(&bytes[14..], &codec.bytes[..codec.first]);
-            }
-        }
-    }
-
-    #[test]
-    fn coded_controls_keep_complete_source_bytes_and_distinct_pes_boundaries() {
-        for codec in [
-            video(root(), false).unwrap(),
-            video(root(), true).unwrap(),
-            audio(root(), false).unwrap(),
-            audio(root(), true).unwrap(),
-        ] {
-            assert!(codec.first > codec.header);
-            let one = &codec.bytes[..codec.first];
-            let whole =
-                authored_case(&codec, "whole", &[part(one, Some(90_000), None)], false).unwrap();
-            let split = authored_case(
-                &codec,
-                "split",
-                &[
-                    part(&one[..2], Some(90_000), None),
-                    part(&one[2..], None, None),
-                ],
-                false,
-            )
-            .unwrap();
-            assert_ne!(whole.bytes, split.bytes);
-            let m2ts = authored_case(&codec, "m2ts", &[part(one, Some(90_000), None)], true)
-                .unwrap()
-                .bytes
-                .unwrap();
-            assert_eq!(
-                m2ts.chunks_exact(192)
-                    .flat_map(|p| p[4..].iter().copied())
-                    .collect::<Vec<_>>(),
-                whole.bytes.unwrap()
-            );
-        }
-    }
-
-    #[test]
-    fn malformed_reference_results_do_not_gain_fabricated_work() {
-        for observation in [
-            Value::Null,
-            Value::object([("status", Value::str("timeout"))]),
-            Value::object([("exit", Value::int(2))]),
-        ] {
-            assert_eq!(expected(&observation), Value::Null);
-        }
-        let observation = Value::object([
-            ("exit", Value::int(0)),
-            (
-                "data",
-                Value::object([
-                    ("operation", Value::str(OPERATION)),
-                    ("iterations", Value::int(1)),
-                    ("packets", Value::int(0)),
-                    ("bytes", Value::int(0)),
-                    ("digest", Value::int(0)),
-                    ("eof", Value::Bool(false)),
-                ]),
-            ),
-        ]);
-        assert_eq!(expected(&observation), Value::Null);
-        assert_eq!(
-            observation.get("data").unwrap().get("eof"),
-            Some(&Value::Bool(false))
-        );
-    }
-
-    #[test]
-    fn wrap_control_encodes_all33_source_clock_bits() {
-        let authored = all_cases(root()).unwrap();
-        let case = authored
-            .iter()
-            .find(|c| text(&c.row, "id").unwrap() == "au-avc-clock-wrap")
-            .unwrap();
-        let timestamps: Vec<_> = case
-            .bytes
-            .as_ref()
-            .unwrap()
-            .chunks_exact(188)
-            .filter(|p| p[1] & 0x40 != 0 && p[1] & 31 == 1 && p[2] == 0)
-            .map(|p| {
-                let payload = 4 + if p[3] & 0x20 != 0 {
-                    1 + usize::from(p[4])
-                } else {
-                    0
-                };
-                p[payload + 9..payload + 14].to_vec()
-            })
-            .collect();
-        assert_eq!(
-            timestamps,
-            [
-                vec![0x2f, 0xff, 0xff, 0xf8, 0x31],
-                vec![0x21, 0, 1, 0x0f, 0xa1]
-            ]
-        );
-    }
-
-    #[test]
-    fn prefix_loading_uses_the_shared_report_and_keeps_all_required_profiles() {
-        let feature = root().join("harness").join(FEATURE);
-        let au = crate::harness::report::PrefixFeature::load(
-            root(),
-            &feature.join("contract.json"),
-            &feature.join("corpus.json"),
-            None,
-        )
-        .unwrap();
-        assert_eq!(au.prefix, "ts-au-");
-        assert_eq!(au.candidate, "transport-worker");
-        assert_eq!(au.reference, "ffmpeg-formats-native");
-        assert_eq!(au.cases.len(), 179);
-        let contract = read_json(&au.contract).unwrap();
-        assert_eq!(
-            contract.get("required_profiles"),
-            Some(&Value::strings(
-                au.cases.iter().map(|c| text(c, "profile").unwrap())
-            ))
-        );
-        assert!(contract.get("open_cases").is_none());
-        let old = crate::harness::report::PrefixFeature::load(
-            root(),
-            &root().join("harness/features/mpegts-pes/contract.json"),
-            &root().join(ORIGINAL),
-            None,
-        )
-        .unwrap();
-        assert_eq!(old.prefix, "ts-");
-        assert_eq!(old.candidate, "transport-worker");
-        assert_eq!(old.cases.len(), 97);
-    }
-
-    #[test]
-    fn reference_pins_prove_multiple_aus_per_pes_and_keep_raw_logs_private() {
-        let manifest = read_json(&root().join(format!("harness/{FEATURE}/corpus.json"))).unwrap();
-        let rows = cases(&manifest).unwrap();
-        for codec in ["avc", "hevc", "adts-aac-lc", "dvb-ac3"] {
-            for (suffix, count) in [
-                ("one", 1),
-                ("multiple-per-pes", 2),
-                ("header-across-pes", 1),
-                ("body-across-pes", 1),
-                ("final-au-at-eof", 2),
-                ("m2ts192", 2),
-            ] {
-                let id = format!("au-{codec}-{suffix}");
-                let row = rows.iter().find(|r| text(r, "id").unwrap() == id).unwrap();
-                assert_eq!(
-                    row.get("expected").unwrap().get("packets"),
-                    Some(&Value::int(count)),
-                    "{id}"
-                );
-            }
-        }
-        for id in [
-            "au-atsc-ac3-multiple-per-pes",
-            "au-atsc-eac3-multiple-per-pes",
-        ] {
-            let row = rows.iter().find(|r| text(r, "id").unwrap() == id).unwrap();
-            assert_eq!(
-                row.get("arguments"),
-                Some(&Value::strings(["188", "7", "--atsc"]))
-            );
-            assert_eq!(
-                row.get("expected").unwrap().get("packets"),
-                Some(&Value::int(2))
-            );
-        }
-        for (suffix, count) in [
-            ("two-opaque-pes", 1),
-            ("opaque-then-coded", 2),
-            ("coded-then-opaque", 2),
-            ("opaque-prefix-in-pes", 2),
-            ("opaque-suffix-in-pes", 2),
-            ("recover-pat-pointer", 1),
-            ("recover-pmt-pointer", 1),
-        ] {
-            let id = format!("au-adts-aac-lc-{suffix}");
-            let row = rows.iter().find(|r| text(r, "id").unwrap() == id).unwrap();
-            assert_eq!(
-                row.get("expected").unwrap().get("packets"),
-                Some(&Value::int(count))
-            );
-        }
-        for row in rows {
-            assert!(row.get("reference_observation").is_none());
-            assert!(row.get("stdout").is_none() && row.get("stderr").is_none());
-            let digest = text(row, "reference_result_sha256").unwrap();
-            assert_eq!(digest.len(), 64);
-            assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
-        }
-        let opaque = rows
-            .iter()
-            .find(|r| text(r, "id").unwrap() == "ts188-basic")
-            .unwrap();
-        assert!(opaque.get("construction").is_none());
-    }
-
-    #[test]
-    fn stable_hash_excludes_log_addresses_and_keeps_completion_facts() {
-        let mut observation = Value::object([
-            ("status", Value::str("ok")),
-            ("exit", Value::int(0)),
-            ("stderr", Value::str("[h264 @ 0x1234] missing picture")),
-            (
-                "data",
-                Value::object([
-                    ("operation", Value::str(OPERATION)),
-                    ("iterations", Value::int(1)),
-                    ("packets", Value::int(0)),
-                    ("bytes", Value::int(0)),
-                    ("digest", Value::int(0)),
-                    ("eof", Value::Bool(true)),
-                ]),
-            ),
-        ]);
-        let first = observation_hash(&observation);
-        put(
-            &mut observation,
-            "stderr",
-            Value::str("[h264 @ 0x9876] missing picture"),
-        )
-        .unwrap();
-        assert_eq!(observation_hash(&observation), first);
-        let mut data = observation.get("data").unwrap().clone();
-        put(&mut data, "eof", Value::Bool(false)).unwrap();
-        put(&mut observation, "data", data).unwrap();
-        assert_ne!(observation_hash(&observation), first);
-    }
-
-    #[test]
-    fn program_carrier_preserves_packets_and_checks_sync_before_writing() {
-        let dir = crate::walk::scratch("program-carrier");
-        fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("input.ts");
-        let dst = dir.join("output.m2ts");
-        let mut input = vec![0x47; 376];
-        input[187] = 0xaf;
-        fs::write(&src, &input).unwrap();
-        program_m2ts(&src, &dst).unwrap();
-        let output = fs::read(&dst).unwrap();
-        assert_eq!(&output[..4], &[0; 4]);
-        assert_eq!(&output[4..192], &input[..188]);
-        assert_eq!(&output[192..196], &2700u32.to_be_bytes());
-        assert_eq!(&output[196..], &input[188..]);
-        input[188] = 0;
-        for invalid in [&input[..0], &input[..187], input.as_slice()] {
-            fs::write(&src, invalid).unwrap();
-            assert!(program_m2ts(&src, &dst).is_err());
-            assert_eq!(fs::read(&dst).unwrap(), output);
-        }
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn authored_dvb_ac3_descriptor_rejects_missing_flags_byte() {
-        let codec = audio(root(), true).unwrap();
-        let mut ts = Transport::new();
-        assert!(ts.tables(&codec, &[0x6a, 0]).is_err());
-        assert!(ts.bytes.is_empty());
-        ts.tables(&codec, &[0x6a, 1, 0]).unwrap();
-        assert_eq!(ts.bytes.len(), 2 * 188);
-    }
-
-    #[test]
-    fn raw_recording_requires_a_fresh_directory_outside_the_repository() {
-        let out = crate::walk::scratch("transport-private-observations");
-        let repo = out.join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        assert!(private_directory(&repo, &repo.join("raw")).is_err());
-        assert!(!repo.join("raw").exists());
-        let private = out.join("raw");
-        private_directory(&repo, &private).unwrap();
-        assert!(private_directory(&repo, &private).is_err());
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    fn pes_input_pin_separates_reference_folds_from_source_associations() {
-        let manifest = read_json(&root().join(ORIGINAL)).unwrap();
-        let mutate = |key, value| {
-            let mut modified = manifest.clone();
-            let Value::Object(fields) = &mut modified else {
-                unreachable!()
-            };
-            let Some((_, Value::Array(rows))) = fields.iter_mut().find(|(key, _)| key == "cases")
-            else {
-                unreachable!()
-            };
-            put(&mut rows[0], key, value).unwrap();
-            original_inputs(modified)
-        };
-        assert!(mutate("expected", Value::Null).is_ok());
-        assert!(mutate("reference_refusal", Value::str("different PES result")).is_ok());
-        assert!(mutate("sha256", Value::str("different source pin")).is_err());
-        assert!(
-            mutate(
-                "arguments",
-                Value::Array(vec![Value::str("192"), Value::str("1")])
-            )
-            .is_err()
-        );
-        let mut requests = cases(&manifest).unwrap()[0]
-            .get("requests")
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .to_vec();
-        put(&mut requests[0], "ordinal", Value::int(272)).unwrap();
-        assert!(mutate("requests", Value::Array(requests)).is_err());
-    }
-
-    #[test]
-    fn regenerating_the_au_corpus_preserves_every_pin_and_file_hash() {
-        let out = crate::walk::scratch("transport-fixtures");
-        let paths = Paths {
-            root: root().to_path_buf(),
-            out: out.clone(),
-        };
-        generate(&paths).unwrap();
-        for name in ["contract.json", "corpus.json"] {
-            let file = format!("harness/{FEATURE}/{name}");
-            assert_eq!(
-                fs::read(root().join(&file)).unwrap(),
-                fs::read(out.join(&file)).unwrap()
-            );
-        }
-        let manifest = read_json(&out.join(format!("harness/{FEATURE}/corpus.json"))).unwrap();
-        for case in &cases(&manifest).unwrap()[97..] {
-            let file = Path::new(text(case, "file").unwrap());
-            let base = if file.starts_with(".research") {
-                out.as_path()
-            } else {
-                root()
-            };
-            assert_eq!(
-                sha256::hex(&fs::read(base.join(file)).unwrap()),
-                text(case, "sha256").unwrap()
-            );
-        }
-        fs::remove_dir_all(out).unwrap();
-    }
-}
+mod tests;

@@ -6,15 +6,23 @@ use std::{
     num::{NonZeroU64, NonZeroU128},
 };
 
+/// How a conversion to whole ticks treats a value between two of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rounding {
+    /// The tick nearer to zero.
     TowardZero,
+    /// The tick farther from zero.
     AwayFromZero,
+    /// The lower tick.
     Floor,
+    /// The upper tick.
     Ceil,
+    /// The nearest tick; halfway, the one farther from zero.
     NearestAway,
 }
 
+/// The length of one clock tick in seconds, as a reduced fraction of two
+/// non-zero `u64`: 1/90000 for an MPEG clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimeBase {
     numerator: NonZeroU64,
@@ -22,38 +30,91 @@ pub struct TimeBase {
 }
 
 impl TimeBase {
-    /// A clock tick lasting one microsecond.
+    /// One millisecond per tick.
+    pub const MILLISECONDS: Self = Self {
+        numerator: NonZeroU64::MIN,
+        denominator: NonZeroU64::new(1_000).unwrap(),
+    };
+
+    /// One microsecond per tick.
     pub const MICROSECONDS: Self = Self {
         numerator: NonZeroU64::MIN,
         denominator: NonZeroU64::new(1_000_000).unwrap(),
     };
 
-    /// One nanosecond, the Matroska packet clock after TimestampScale.
+    /// One nanosecond per tick.
     pub const NANOSECONDS: Self = Self {
         numerator: NonZeroU64::MIN,
-        denominator: match NonZeroU64::new(1_000_000_000) {
-            Some(value) => value,
-            None => unreachable!(),
-        },
+        denominator: NonZeroU64::new(1_000_000_000).unwrap(),
     };
 
+    /// 1/90000 second per tick: the 90 kHz clock of MPEG PTS and DTS values.
+    pub const HZ_90000: Self = Self {
+        numerator: NonZeroU64::MIN,
+        denominator: NonZeroU64::new(90_000).unwrap(),
+    };
+
+    /// `numerator / denominator` seconds per tick, reduced. A zero in either
+    /// is [`Error::Invalid`].
     pub fn new(numerator: u64, denominator: u64) -> Result<Self> {
         if numerator == 0 || denominator == 0 {
             return Err(Error::Invalid("zero timebase"));
         }
         let [numerator, denominator] =
             exact_quotients([numerator, denominator], gcd_u64(numerator, denominator));
+        // Positive terms divided exactly by their gcd stay positive.
+        // Cold invariant failures add 173 instructions on decorated ASS rendering.
         Ok(Self {
-            numerator: NonZeroU64::new(numerator).ok_or(Error::Invalid("timebase"))?,
-            denominator: NonZeroU64::new(denominator).ok_or(Error::Invalid("timebase"))?,
+            numerator: NonZeroU64::new(numerator)
+                .ok_or(Error::Internal("nonzero timebase quotient"))?,
+            denominator: NonZeroU64::new(denominator)
+                .ok_or(Error::Internal("nonzero timebase quotient"))?,
         })
     }
+    /// The reduced numerator.
     pub fn numerator(self) -> u64 {
         self.numerator.get()
     }
+    /// The reduced denominator.
     pub fn denominator(self) -> u64 {
         self.denominator.get()
     }
+    /// Whether a signed tick count denotes a time strictly before `target`.
+    ///
+    /// Compares the exact times without rounding or normalizing the tick count.
+    #[inline]
+    pub fn ticks_before(self, ticks: i64, target: Time) -> bool {
+        let scaled = widening_product(ticks.unsigned_abs(), self.numerator());
+        let numerator = target.numerator().unsigned_abs();
+        let denominator = target.denominator();
+        let negative = ticks < 0;
+        if negative != (target.numerator() < 0) {
+            return negative;
+        }
+
+        let order = if let (Ok(scaled), Ok(numerator), Ok(denominator)) = (
+            u64::try_from(scaled),
+            u64::try_from(numerator),
+            u64::try_from(denominator),
+        ) {
+            widening_product(scaled, denominator)
+                .cmp(&widening_product(numerator, self.denominator()))
+        } else {
+            positive_cmp(
+                scaled,
+                u128::from(self.denominator()),
+                numerator,
+                denominator,
+            )
+        };
+        if negative {
+            order.is_gt()
+        } else {
+            order.is_lt()
+        }
+    }
+    /// `ticks` of this base in ticks of `to`, rounded as asked.
+    /// [`Error::Overflow`] when the result does not fit `i64`.
     pub fn rescale(self, ticks: i64, to: Self, rounding: Rounding) -> Result<i64> {
         if self == to || ticks == 0 {
             return Ok(ticks);
@@ -98,6 +159,7 @@ pub struct TickScale {
 }
 
 impl TickScale {
+    /// The conversion of ticks of `from` into ticks of `to`.
     pub fn new(from: TimeBase, to: TimeBase) -> Self {
         // Both bases are reduced, so the ratio `(a · d) / (b · c)` of `a/b` in
         // `c/d` reduces by `gcd(a, c) · gcd(b, d)`.
@@ -114,15 +176,18 @@ impl TickScale {
         Self { from, to, reduced }
     }
 
-    pub fn from(&self) -> TimeBase {
+    /// The base converted from.
+    pub fn source(&self) -> TimeBase {
         self.from
     }
 
-    pub fn to(&self) -> TimeBase {
+    /// The base converted to.
+    pub fn target(&self) -> TimeBase {
         self.to
     }
 
-    /// `ticks` of `from` in ticks of `to`, rounded as asked.
+    /// `ticks` of `from` in ticks of `to`, rounded as asked: the result of
+    /// [`TimeBase::rescale`], error included.
     pub fn rescale(&self, ticks: i64, rounding: Rounding) -> Result<i64> {
         let Some((quotient, remainder, at_least_half)) = self.divide(ticks.unsigned_abs()) else {
             return self.from.rescale(ticks, self.to, rounding);
@@ -166,6 +231,20 @@ impl TickScale {
 /// instruction they divide.
 const SOFTWARE_DIVISION: bool = cfg!(target_pointer_width = "32");
 
+macro_rules! binary_gcd_steps {
+    ($a:ident, $b:ident) => {{
+        let shift = ($a | $b).trailing_zeros();
+        let (mut a, mut b) = ($a >> $a.trailing_zeros(), $b);
+        loop {
+            b >>= b.trailing_zeros();
+            (a, b) = (a.min(b), a.max(b) - a.min(b));
+            if b == 0 {
+                break a << shift;
+            }
+        }
+    }};
+}
+
 /// The greatest common divisor of two nonzero values by shifts and subtractions
 /// alone, in 32-bit registers when both values fit them.
 fn binary_gcd(a: u64, b: u64) -> u64 {
@@ -173,28 +252,12 @@ fn binary_gcd(a: u64, b: u64) -> u64 {
     if let (Ok(a), Ok(b)) = (u32::try_from(a), u32::try_from(b)) {
         return u64::from(binary_gcd_u32(a, b));
     }
-    let shift = (a | b).trailing_zeros();
-    let (mut a, mut b) = (a >> a.trailing_zeros(), b);
-    loop {
-        b >>= b.trailing_zeros();
-        (a, b) = (a.min(b), a.max(b) - a.min(b));
-        if b == 0 {
-            return a << shift;
-        }
-    }
+    binary_gcd_steps!(a, b)
 }
 
 /// [`binary_gcd`] of two nonzero 32-bit values.
 fn binary_gcd_u32(a: u32, b: u32) -> u32 {
-    let shift = (a | b).trailing_zeros();
-    let (mut a, mut b) = (a >> a.trailing_zeros(), b);
-    loop {
-        b >>= b.trailing_zeros();
-        (a, b) = (a.min(b), a.max(b) - a.min(b));
-        if b == 0 {
-            return a << shift;
-        }
-    }
+    binary_gcd_steps!(a, b)
 }
 
 /// A nonzero divisor prepared to divide its multiples without division: it is
@@ -309,21 +372,30 @@ impl Reciprocal {
     }
 }
 
-/// The high 64 bits of `a · b`, from 32-bit limbs: four multiplications that
-/// 32-bit targets execute as instructions.
+/// The high 64 bits of `a · b`.
 fn high_product(a: u64, b: u64) -> u64 {
+    product_limbs(a, b).0
+}
+
+/// The product's high and low words, from four native 32-bit limb products.
+#[inline]
+fn product_limbs(a: u64, b: u64) -> (u64, u64) {
     let (a_low, a_high) = (a & 0xffff_ffff, a >> 32);
     let (b_low, b_high) = (b & 0xffff_ffff, b >> 32);
     let low = a_low * b_low;
     let middle_a = a_high * b_low;
     let middle_b = a_low * b_high;
-    let carry = ((low >> 32) + (middle_a & 0xffff_ffff) + (middle_b & 0xffff_ffff)) >> 32;
-    a_high * b_high + (middle_a >> 32) + (middle_b >> 32) + carry
+    let middle = (low >> 32) + (middle_a & 0xffff_ffff) + (middle_b & 0xffff_ffff);
+    let high = a_high * b_high + (middle_a >> 32) + (middle_b >> 32) + (middle >> 32);
+    (high, (middle << 32) | (low & 0xffff_ffff))
 }
 
-/// Canonical exact source time. Unknown time is `Option<Time>`; no value is a
-/// sentinel. Arithmetic reduces before checking the public representation's
-/// bounds; a wider intermediate alone is not a reason to reject valid time.
+/// An exact time in seconds, possibly negative: an `i128` over a positive
+/// `u128`, always reduced, so equal times compare equal.
+///
+/// No value means "unknown"; that is `Option<Time>`. Arithmetic fails with
+/// [`Error::Overflow`] only when the reduced result does not fit, never because
+/// an intermediate product did not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Time {
     numerator: i128,
@@ -356,6 +428,8 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
 }
 
 impl Time {
+    /// `numerator / denominator` seconds, reduced. A zero denominator is
+    /// [`Error::Invalid`].
     pub fn new(numerator: i128, denominator: u128) -> Result<Self> {
         if denominator == 0 {
             return Err(Error::Invalid("zero time denominator"));
@@ -370,7 +444,7 @@ impl Time {
             return Ok(Self {
                 numerator: if numerator < 0 { -reduced } else { reduced },
                 denominator: NonZeroU128::new(u128::from(denominator))
-                    .ok_or(Error::Invalid("time denominator"))?,
+                    .ok_or(Error::Internal("nonzero time denominator"))?,
             });
         }
         Self::reduced_wide(magnitude, denominator, numerator < 0)
@@ -383,9 +457,23 @@ impl Time {
         Ok(Self {
             numerator: signed(magnitude / divisor, negative)?,
             denominator: NonZeroU128::new(denominator / divisor)
-                .ok_or(Error::Invalid("time denominator"))?,
+                .ok_or(Error::Internal("nonzero time denominator"))?,
         })
     }
+    /// The exact time of a signed 64-bit tick count on `base`.
+    pub fn from_i64_ticks(ticks: i64, base: TimeBase) -> Self {
+        let absolute = ticks.unsigned_abs();
+        let denominator = base.denominator();
+        let [quotient, denominator] =
+            exact_quotients([absolute, denominator], gcd_u64(absolute, denominator));
+        // An i64 times a u64 fits i128, and the positive gcd divides the denominator.
+        let magnitude = i128::from(quotient) * i128::from(base.numerator());
+        Self {
+            numerator: if ticks < 0 { -magnitude } else { magnitude },
+            denominator: NonZeroU128::new(u128::from(denominator)).unwrap_or(NonZeroU128::MIN),
+        }
+    }
+    /// The time of `ticks` ticks of `base`.
     pub fn from_ticks(ticks: i128, base: TimeBase) -> Result<Self> {
         let absolute = ticks.unsigned_abs();
         let base_denominator = base.denominator();
@@ -407,12 +495,15 @@ impl Time {
         // canonical zero; reducing the same result again is unnecessary.
         Ok(Self {
             numerator: signed(magnitude, ticks < 0)?,
-            denominator: NonZeroU128::new(denominator).ok_or(Error::Invalid("time denominator"))?,
+            denominator: NonZeroU128::new(denominator)
+                .ok_or(Error::Internal("nonzero time denominator"))?,
         })
     }
+    /// The reduced numerator, which carries the sign.
     pub fn numerator(self) -> i128 {
         self.numerator
     }
+    /// The reduced denominator, at least 1.
     pub fn denominator(self) -> u128 {
         self.denominator.get()
     }
@@ -490,12 +581,15 @@ impl Time {
             .ok_or(Error::Overflow)?;
         Self::new(signed(numerator, negative)?, denominator)
     }
+    /// The exact sum.
     pub fn checked_add(self, other: Self) -> Result<Self> {
         self.combine(other, false)
     }
+    /// The exact difference.
     pub fn checked_sub(self, other: Self) -> Result<Self> {
         self.combine(other, true)
     }
+    /// This time in ticks of `base`, rounded as asked.
     pub fn to_ticks(self, base: TimeBase, rounding: Rounding) -> Result<i128> {
         let exact_denominator = self.denominator();
         if base.numerator() == 1
@@ -547,9 +641,12 @@ impl Time {
             rounding,
         )
     }
+    /// [`to_ticks`](Self::to_ticks) as an `i64`; [`Error::Overflow`] when it
+    /// does not fit.
     pub fn to_i64_ticks(self, base: TimeBase, rounding: Rounding) -> Result<i64> {
         i64::try_from(self.to_ticks(base, rounding)?).map_err(|_| Error::Overflow)
     }
+    /// This time in nanoseconds, rounded as asked.
     pub fn to_nanoseconds(self, rounding: Rounding) -> Result<i64> {
         self.to_i64_ticks(TimeBase::NANOSECONDS, rounding)
     }
@@ -611,6 +708,11 @@ fn signed(magnitude: u128, negative: bool) -> Result<i128> {
     } else {
         i128::try_from(magnitude).map_err(|_| Error::Overflow)
     }
+}
+
+fn widening_product(a: u64, b: u64) -> u128 {
+    let (high, low) = product_limbs(a, b);
+    (u128::from(high) << 64) | u128::from(low)
 }
 
 fn positive_cmp(a: u128, b: u128, c: u128, d: u128) -> Ordering {
@@ -680,6 +782,93 @@ impl PartialOrd for Time {
 #[cfg(test)]
 mod tick_scale_tests {
     use super::*;
+
+    #[test]
+    fn ticks_before_compares_the_full_clock_range() {
+        let audio = TimeBase::new(1, 48_000).unwrap();
+        let wide = TimeBase::new(u64::MAX, u64::MAX - 1).unwrap();
+        for (ticks, base, target) in [
+            (-1024, audio, Time::new(-1, 48).unwrap()),
+            (1000, audio, Time::new(1, 48).unwrap()),
+            (i64::MIN, wide, Time::new(i128::MIN + 1, u128::MAX).unwrap()),
+            (i64::MAX, wide, Time::new(i128::MAX, u128::MAX).unwrap()),
+        ] {
+            let pts = Time::from_ticks(i128::from(ticks), base).unwrap();
+            assert_eq!(base.ticks_before(ticks, target), pts < target);
+        }
+        let bases = [
+            (1, 48_000),
+            (1, 90_000),
+            (1001, 30_000),
+            (1, 1),
+            (u64::MAX, 3),
+            (7, u64::MAX),
+        ]
+        .map(|(n, d)| TimeBase::new(n, d).unwrap());
+        let targets = [
+            (0, 1),
+            (3072, 125),
+            (-3072, 125),
+            (60, 1),
+            (1, 3),
+            (-1, 90_000),
+            (i128::from(i64::MAX), 1),
+            (i128::from(i64::MIN), 1),
+            (i128::MIN, 1),
+            (i128::MAX, u128::MAX),
+            (i128::from(i64::MAX) + 1, 7),
+            (5, u128::from(u64::MAX) + 2),
+        ]
+        .map(|(n, d)| Time::new(n, d).unwrap());
+        let ticks = [
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            1023,
+            -1023,
+            48_000,
+            -90_000,
+            i64::MAX,
+            i64::MIN,
+            1 << 40,
+        ];
+        for base in bases {
+            for target in targets {
+                for ticks in ticks {
+                    let pts = Time::from_ticks(i128::from(ticks), base).unwrap();
+                    assert_eq!(
+                        base.ticks_before(ticks, target),
+                        pts < target,
+                        "{ticks} in {base:?} before {target:?}"
+                    );
+                }
+            }
+        }
+        for (a, b) in [
+            (0, 0),
+            (u64::MAX, u64::MAX),
+            (u64::MAX, 1),
+            (1 << 32, 1 << 32),
+            (0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321),
+        ] {
+            assert_eq!(widening_product(a, b), u128::from(a) * u128::from(b));
+        }
+    }
+
+    #[test]
+    fn i64_ticks_cover_the_full_clock_range() {
+        for (numerator, denominator) in [(u64::MAX, 1), (1, u64::MAX), (5, 12)] {
+            let base = TimeBase::new(numerator, denominator).unwrap();
+            for ticks in [i64::MIN, -6, 0, 6, i64::MAX] {
+                assert_eq!(
+                    Time::from_i64_ticks(ticks, base),
+                    Time::from_ticks(i128::from(ticks), base).unwrap(),
+                );
+            }
+        }
+    }
 
     fn values() -> Vec<u64> {
         let mut values = vec![

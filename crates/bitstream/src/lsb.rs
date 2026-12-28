@@ -106,7 +106,8 @@ impl<'a> LsbReader<'a> {
         self.read(1) != 0
     }
 
-    /// Reads an unsigned field of up to 64 bits.
+    /// Reads an unsigned field of up to 64 bits as two reads: one that ends in its high
+    /// word keeps the low 32 bits.
     pub fn read_u64(&mut self, width: u32) -> u64 {
         debug_assert!(width <= 64);
         if width <= 32 {
@@ -123,20 +124,24 @@ impl<'a> LsbReader<'a> {
         self.overrun
     }
 
-    /// Bits consumed so far (the total once overrun).
+    /// Bits consumed so far, or the slice's bit length after overrun.
+    /// Counts greater than `usize::MAX` saturate.
     #[must_use]
     pub fn position(&self) -> usize {
-        if self.overrun {
-            return self.data.len() * 8;
-        }
-        self.next * 8 - self.bits as usize
+        let unread = self.bits as usize;
+        let bytes = self.next - unread.div_ceil(8);
+        bit_count(bytes, unread.wrapping_neg() % 8)
     }
 
-    /// Bits left before the end of the slice.
+    /// Bits left before the end of the slice, saturating at `usize::MAX`.
     #[must_use]
     pub fn left(&self) -> usize {
-        self.data.len() * 8 - self.position()
+        bit_count(self.data.len() - self.next, self.bits as usize)
     }
+}
+
+fn bit_count(bytes: usize, bits: usize) -> usize {
+    bytes.saturating_mul(8).saturating_add(bits)
 }
 
 /// Bits of one [`LsbWindow`].
@@ -202,7 +207,11 @@ impl<'r, 'a> LsbWindow<'r, 'a> {
         }
         let value = u64::from(self.ahead()) & ((1 << width) - 1);
         self.consume(width);
-        value as u32
+        if self.used <= self.reader.bits {
+            value as u32
+        } else {
+            0
+        }
     }
 }
 
@@ -215,7 +224,16 @@ impl Drop for LsbWindow<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LsbReader, LsbWindow, WINDOW};
+    use super::{LsbReader, LsbWindow, WINDOW, bit_count};
+
+    #[test]
+    fn bit_counts_saturate_only_after_the_last_representable_bit() {
+        let full_bytes = usize::MAX / 8;
+        assert_eq!(bit_count(full_bytes, 6), usize::MAX - 1);
+        assert_eq!(bit_count(full_bytes, 7), usize::MAX);
+        assert_eq!(bit_count(full_bytes, 8), usize::MAX);
+        assert_eq!(bit_count(full_bytes + 1, 0), usize::MAX);
+    }
 
     #[test]
     fn reads_fields_least_significant_bit_first() {
@@ -229,6 +247,21 @@ mod tests {
         assert!(!r.overrun());
         assert_eq!(r.read(8), 0);
         assert!(r.overrun());
+    }
+
+    #[test]
+    fn incomplete_reads_return_zero() {
+        let mut reader = LsbReader::new(&[0xff; 5]);
+        assert_eq!(reader.read_u64(41), 0xffff_ffff);
+        assert!(reader.overrun());
+        assert_eq!(reader.read_u64(41), 0);
+
+        let mut reader = LsbReader::new(&[0xff; 5]);
+        let mut window = LsbWindow::new(&mut reader);
+        assert_eq!(window.read(30), (1 << 30) - 1);
+        assert_eq!(window.read(11), 0);
+        drop(window);
+        assert!(reader.overrun());
     }
 
     #[test]

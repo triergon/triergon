@@ -5,14 +5,16 @@
 #![cfg_attr(not(test), no_main)]
 
 mod record;
+mod store;
 
-use record::{Dump, Record, Sink, Size, Style, Work};
+use record::{Dump, Kind, Sink, Style};
 use std::error::Error;
 use std::io::{self, BufWriter, Write};
 use std::process::ExitCode;
-use std::time::Instant;
 use triergon_core::{Budget, Bytes, WorkBudget};
-use triergon_font::{Font, GlyphId, Limits, Load, NameRecord, Outline, SizedFont, Synthesis};
+use triergon_font::compat::libass::{self, Synthesis};
+use triergon_font::{Font, GlyphId, Limits, Load, NameRecord, Outline, OutlineFormat, SizedFont};
+use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, measure};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -42,9 +44,9 @@ enum Mode {
     /// What libass obtains with hinting off: size metrics, kerning, and every
     /// glyph's unhinted outline and advance with its synthetic styles, each
     /// outline with its orientation.
-    Scaled,
+    Outlines,
     /// The default-load (hinted) advance of every glyph.
-    Hinted,
+    Advances,
     /// The vertical advances of every glyph, unhinted and of the default load.
     Vertical,
     /// The default-load metrics and outline of every glyph.
@@ -55,47 +57,23 @@ impl Operation {
     const fn name(&self) -> &'static str {
         match self {
             Self::Faces => "font-outlines",
-            Self::Sized(Mode::Scaled, _) => "font-sized-outlines",
-            Self::Sized(Mode::Hinted, _) => "font-sized-advances",
+            Self::Sized(Mode::Outlines, _) => "font-sized-outlines",
+            Self::Sized(Mode::Advances, _) => "font-sized-advances",
             Self::Sized(Mode::Vertical, _) => "font-sized-vertical",
             Self::Sized(Mode::Default, _) => "font-sized-default",
         }
     }
 }
 
-/// FreeType's ASCII form of a name: UTF-16 units, or bytes for Macintosh records,
-/// up to a NUL, with units outside 32..=127 shown as `?`.
+/// The ASCII form of a family or style name.
 fn ascii(record: NameRecord<'_>) -> String {
-    record
-        .code_units()
-        .take_while(|&u| u != 0)
-        .map(|u| {
-            u8::try_from(u)
-                .ok()
-                .filter(|b| (32..=127).contains(b))
-                .map_or('?', char::from)
-        })
-        .collect()
+    record.ascii().collect()
 }
 
-/// FreeType's PostScript form: printable ASCII other than `[](){}<>/%`, absent
-/// when nothing remains.
+/// The PostScript form of a name, absent when nothing of it remains.
 fn postscript(record: NameRecord<'_>) -> Option<String> {
-    let text: String = record
-        .code_units()
-        .filter_map(|u| u8::try_from(u).ok())
-        .filter(|&b| (33..=126).contains(&b) && !b"[](){}<>/%".contains(&b))
-        .map(char::from)
-        .collect();
+    let text: String = record.postscript().collect();
     (!text.is_empty()).then_some(text)
-}
-
-/// Every pair the `kern` subtables list, once, in glyph order.
-fn kerning_pairs(font: &Font) -> Vec<(GlyphId, GlyphId)> {
-    let mut pairs: Vec<(GlyphId, GlyphId)> = font.kerning_pairs().collect();
-    pairs.sort_unstable();
-    pairs.dedup();
-    pairs
 }
 
 /// One operation: parse every face of `file` and read what `operation` covers.
@@ -103,31 +81,32 @@ fn read(file: &Bytes, budget: &Budget, operation: &Operation, sink: &mut impl Si
     let faces = Font::face_count(file.as_ref())?;
     for index in 0..faces {
         let Ok(font) = Font::new(file.clone(), index, budget, Limits::default()) else {
-            sink.record(Record::FaceError(index))?;
+            sink.rejected(Kind::FACE_ERROR, &[index.into()])?;
             continue;
         };
         let Operation::Sized(mode, heights) = operation else {
             face(&font, &mut Outline::new(budget), sink)?;
             continue;
         };
-        sink.record(Record::SizedFace(index))?;
+        sink.line(Kind::SIZED_FACE, &[index.into()])?;
         for &height in heights {
             if heights.len() > 1 {
-                sink.record(Record::Request(height))?;
+                sink.line(Kind::REQUEST, &[height.into()])?;
             }
-            let Ok(sized) = font.at_size(height) else {
-                sink.record(Record::SizeError(height))?;
+            let Ok(sized) = libass::at_size(&font, height) else {
+                sink.rejected(Kind::SIZE_ERROR, &[height.into()])?;
                 continue;
             };
-            match mode {
-                Mode::Scaled => scaled(&font, &sized, height, budget, sink)?,
-                Mode::Hinted => hinted(&font, &sized, sink)
-                    .map_err(|e| format!("face {index} at {height}: {e}"))?,
-                Mode::Vertical => vertical(&font, &sized, &mut Outline::new(budget), sink)
-                    .map_err(|e| format!("face {index} at {height}: {e}"))?,
-                Mode::Default => default(&font, &sized, &mut Outline::new(budget), sink)
-                    .map_err(|e| format!("face {index} at {height}: {e}"))?,
-            }
+            let measured = match mode {
+                Mode::Outlines => {
+                    scaled(&font, &sized, height, budget, sink)?;
+                    continue;
+                }
+                Mode::Advances => hinted(&font, &sized, sink),
+                Mode::Vertical => vertical(&font, &sized, &mut Outline::new(budget), sink),
+                Mode::Default => default(&font, &sized, &mut Outline::new(budget), sink),
+            };
+            measured.map_err(|e| format!("face {index} at {height}: {e}"))?;
         }
     }
     Ok(())
@@ -136,66 +115,85 @@ fn read(file: &Bytes, budget: &Budget, operation: &Operation, sink: &mut impl Si
 fn face(font: &Font, outline: &mut Outline, sink: &mut impl Sink) -> io::Result<()> {
     let metrics = font.vertical_metrics();
     let style = font.style();
-    sink.record(Record::Face {
-        index: font.index(),
-        glyphs: font.glyph_count(),
-        units_per_em: font.units_per_em(),
-        ascender: metrics.ascender,
-        descender: metrics.descender,
-        height: metrics.height,
-        max_advance: font.horizontal_header().advance_max.cast_signed(),
-        bold: style.bold,
-        italic: style.italic,
-    })?;
-    sink.record(Record::Family(font.family_name().map(ascii).as_deref()))?;
-    sink.record(Record::StyleName(font.style_name().map(ascii).as_deref()))?;
-    sink.record(Record::PostScript(
-        font.postscript_name().and_then(postscript).as_deref(),
-    ))?;
-    sink.record(Record::Weight(font.os2().map_or(0, |o| o.weight_class)))?;
+    let face = [
+        font.index().into(),
+        font.glyph_count().into(),
+        font.units_per_em().into(),
+        metrics.ascender.into(),
+        metrics.descender.into(),
+        metrics.height.into(),
+        // Read as a signed 16-bit value, as the reference worker folds it.
+        font.horizontal_header().advance_max.cast_signed().into(),
+        style.bold.into(),
+        style.italic.into(),
+    ];
+    sink.line(Kind::FACE, &face)?;
+    for (kind, name) in [
+        (Kind::FAMILY, font.family_name().map(ascii)),
+        (Kind::STYLE_NAME, font.style_name().map(ascii)),
+        (
+            Kind::POSTSCRIPT,
+            font.postscript_name().and_then(postscript),
+        ),
+    ] {
+        sink.begin(kind, &[])?;
+        sink.text(name.as_deref())?;
+        sink.end()?;
+    }
+    let weight = font.os2().map_or(0, |o| o.weight_class);
+    sink.line(Kind::WEIGHT, &[weight.into()])?;
     for name in font.names() {
-        sink.record(Record::Name {
-            platform: name.platform.id(),
-            encoding: name.encoding_id,
-            language: name.language.0,
-            id: name.name_id.id(),
-            bytes: name.bytes,
-        })?;
+        let (platform, id) = (name.platform.id(), name.name_id.id());
+        let keys = [platform, name.encoding_id, name.language.0, id].map(i64::from);
+        sink.begin(Kind::NAME, &keys)?;
+        sink.bytes(name.bytes)?;
+        sink.end()?;
     }
     for charmap in font.charmaps() {
-        sink.record(Record::Charmap(charmap))?;
+        sink.begin(Kind::CHARMAP, &[])?;
+        sink.charmap(Some(charmap))?;
+        sink.end()?;
         for mapping in charmap.mappings() {
             let Ok((code, glyph)) = mapping else {
-                sink.record(Record::MapError)?;
+                sink.rejected(Kind::MAP_ERROR, &[])?;
                 break;
             };
-            sink.record(Record::Map {
-                code,
-                glyph: glyph.0,
-            })?;
+            sink.line(Kind::MAP, &[code.into(), glyph.0.into()])?;
         }
     }
-    sink.record(Record::TextCharmap(font.text_charmap()))?;
-    for (left, right) in kerning_pairs(font) {
-        let value = font.kerning(left, right);
-        if value != 0 {
-            sink.record(Record::Kern {
-                left: left.0,
-                right: right.0,
-                value,
-            })?;
-        }
-    }
+    sink.begin(Kind::TEXT_CHARMAP, &[])?;
+    sink.charmap(libass::text_charmap(font))?;
+    sink.end()?;
+    kerning(font, |left, right| font.kerning(left, right), sink)?;
     for glyph in font.glyphs() {
+        // The `hmtx` advance, -1 when it cannot be read.
         let advance = font.advance(glyph).map_or(-1, i64::from);
-        match font.outline_into(glyph, outline) {
-            Ok(loaded) => sink.record(Record::Glyph {
-                index: glyph.0,
-                advance,
-                loaded: loaded.advance,
-                outline,
-            })?,
-            Err(_) => sink.record(Record::GlyphError(glyph.0))?,
+        let index = glyph.0.into();
+        let Ok(loaded) = font.outline_into(glyph, outline) else {
+            sink.rejected(Kind::GLYPH_ERROR, &[index])?;
+            continue;
+        };
+        sink.begin(Kind::GLYPH, &[index, advance, loaded.advance.into()])?;
+        sink.outline(outline)?;
+        sink.end()?;
+    }
+    Ok(())
+}
+
+/// The nonzero kerning of every pair the `kern` subtables list, once, in glyph
+/// order.
+fn kerning(
+    font: &Font,
+    value: impl Fn(GlyphId, GlyphId) -> i32,
+    sink: &mut impl Sink,
+) -> io::Result<()> {
+    let mut pairs: Vec<(GlyphId, GlyphId)> = font.kerning_pairs().collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    for (left, right) in pairs {
+        let value = value(left, right);
+        if value != 0 {
+            sink.line(Kind::KERN, &[left.0.into(), right.0.into(), value.into()])?;
         }
     }
     Ok(())
@@ -208,75 +206,92 @@ fn scaled(
     budget: &Budget,
     sink: &mut impl Sink,
 ) -> io::Result<()> {
-    sink.record(Record::Size(&Size::new(
-        height,
-        sized,
-        font.is_postscript(),
-    )))?;
-    for (left, right) in kerning_pairs(font) {
-        let value = sized.kerning(left, right);
-        if value != 0 {
-            sink.record(Record::Kern {
-                left: left.0,
-                right: right.0,
-                value,
-            })?;
-        }
-    }
+    let metrics = sized.metrics();
+    let (ascent, descent) = libass::ascent_descent(sized);
+    let (x_scale, y_scale) = libass::harfbuzz_scale(sized);
+    let size = [
+        height.into(),
+        metrics.x_ppem.into(),
+        metrics.y_ppem.into(),
+        metrics.x_scale,
+        metrics.y_scale,
+        metrics.ascender,
+        metrics.descender,
+        metrics.height,
+        metrics.max_advance,
+        ascent.into(),
+        descent.into(),
+        x_scale.into(),
+        y_scale.into(),
+        libass::embolden_strength(sized).into(),
+        (font.outline_format() == OutlineFormat::Cff).into(),
+    ];
+    sink.begin(Kind::SIZE, &size)?;
+    sink.band("underline", libass::underline(sized))?;
+    sink.band("strikeout", libass::strikeout(sized))?;
+    sink.end()?;
+    kerning(font, |left, right| sized.kerning(left, right), sink)?;
     let (mut outline, mut styled) = (Outline::new(budget), Outline::new(budget));
     for glyph in font.glyphs() {
+        let index = glyph.0.into();
         let Ok(metrics) = sized.outline_into(glyph, &mut outline) else {
-            sink.record(Record::GlyphError(glyph.0))?;
+            sink.rejected(Kind::GLYPH_ERROR, &[index])?;
             continue;
         };
-        sink.record(Record::ScaledGlyph {
-            index: glyph.0,
-            advance: metrics.advance,
-            outline: &outline,
-        })?;
+        sink.begin(Kind::SCALED_GLYPH, &[index, metrics.advance.into()])?;
+        sink.oriented(&outline)?;
+        sink.end()?;
         for style in Style::ALL {
             let synthesis = Synthesis {
                 oblique: !matches!(style, Style::Bold),
                 embolden: !matches!(style, Style::Oblique),
             };
-            // `synthesize` answers `false` where it refuses to embolden, as
-            // FreeType refuses an outline without an orientation.
+            // `synthesize` answers `false` where it refuses to embolden: an
+            // outline without an orientation.
             let applied = styled.copy_from(&outline).is_ok()
-                && matches!(sized.synthesize(&mut styled, synthesis), Ok(true));
-            sink.record(Record::Styled {
-                style,
-                index: glyph.0,
-                outline: applied.then_some(&styled),
-            })?;
+                && matches!(libass::synthesize(sized, &mut styled, synthesis), Ok(true));
+            sink.begin(Kind::styled(style), &[index])?;
+            if applied {
+                sink.oriented(&styled)?;
+            } else {
+                sink.error(1)?;
+            }
+            sink.end()?;
         }
     }
     Ok(())
 }
 
-/// The default-load advances. An advance the crate cannot give (`Unsupported`)
-/// ends the operation with an error: it is not a value to compare.
+/// What the default load gives for `glyph`, absent where it fails. What the
+/// crate cannot give (`Unsupported`) ends the operation with an error naming
+/// `what`: it is not a value to compare.
+fn supported<T>(loaded: triergon_core::Result<T>, glyph: GlyphId, what: &str) -> Result<Option<T>> {
+    match loaded {
+        Ok(value) => Ok(Some(value)),
+        Err(triergon_core::Error::Unsupported(why)) => {
+            Err(format!("glyph {}: {what} unsupported: {why}", glyph.0).into())
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+/// The default-load advances.
 fn hinted(font: &Font, sized: &SizedFont<'_>, sink: &mut impl Sink) -> Result<()> {
     for glyph in font.glyphs() {
-        let advance = match sized.default_advance(glyph) {
-            Ok(advance) => Some(advance),
-            Err(triergon_core::Error::Unsupported(what)) => {
-                return Err(
-                    format!("glyph {}: hinted advance unsupported: {what}", glyph.0).into(),
-                );
-            }
-            Err(_) => None,
-        };
-        sink.record(Record::Hinted {
-            index: glyph.0,
-            advance,
-        })?;
+        let advance = supported(sized.default_advance(glyph), glyph, "hinted advance")?;
+        sink.begin(Kind::HINTED, &[glyph.0.into()])?;
+        match advance {
+            Some(advance) => sink.numbers(&[advance.into()])?,
+            None => sink.error(1)?,
+        }
+        sink.count();
+        sink.end()?;
     }
     Ok(())
 }
 
 /// The vertical advances: of the unhinted load where the glyph's outline
-/// loads, and of the default load. A default-load advance the crate cannot
-/// give (`Unsupported`) ends the operation with an error.
+/// loads, and of the default load.
 fn vertical(
     font: &Font,
     sized: &SizedFont<'_>,
@@ -285,28 +300,30 @@ fn vertical(
 ) -> Result<()> {
     for glyph in font.glyphs() {
         let unhinted = sized.outline_into(glyph, outline).ok();
-        let hinted = match sized.default_vertical_advance(glyph) {
-            Ok(advance) => Some(advance),
-            Err(triergon_core::Error::Unsupported(what)) => {
-                return Err(format!(
-                    "glyph {}: hinted vertical advance unsupported: {what}",
-                    glyph.0
-                )
-                .into());
+        let hinted = supported(
+            sized.default_vertical_advance(glyph),
+            glyph,
+            "hinted vertical advance",
+        )?;
+        sink.begin(Kind::VERTICAL, &[glyph.0.into()])?;
+        match unhinted {
+            Some(m) => {
+                let advances = [m.linear_vertical_advance, m.vertical_advance];
+                sink.numbers(&advances.map(i64::from))?;
             }
-            Err(_) => None,
-        };
-        sink.record(Record::Vertical {
-            index: glyph.0,
-            unhinted,
-            hinted,
-        })?;
+            None => sink.error(2)?,
+        }
+        match hinted {
+            Some(advance) => sink.numbers(&[advance.into()])?,
+            None => sink.error(1)?,
+        }
+        sink.count();
+        sink.end()?;
     }
     Ok(())
 }
 
-/// The default-load metrics and outlines. A glyph the crate cannot load this
-/// way (`Unsupported`) ends the operation with an error.
+/// The default-load metrics and outlines.
 fn default(
     font: &Font,
     sized: &SizedFont<'_>,
@@ -315,26 +332,21 @@ fn default(
 ) -> Result<()> {
     for glyph in font.glyphs() {
         let mut work = WorkBudget::new(Limits::default().work);
-        let loaded = match sized.load(glyph, Load::Default, outline, &mut work) {
-            Ok(metrics) => Some(metrics),
-            Err(triergon_core::Error::Unsupported(what)) => {
-                return Err(format!("glyph {}: default load unsupported: {what}", glyph.0).into());
-            }
-            Err(_) => None,
-        };
-        sink.record(Record::Default {
-            index: glyph.0,
-            loaded: loaded.map(|m| (m, &*outline)),
-        })?;
+        let load = sized.load(glyph, Load::Default, outline, &mut work);
+        let loaded = supported(load, glyph, "default load")?;
+        sink.begin(Kind::DEFAULT, &[glyph.0.into()])?;
+        if let Some(m) = loaded {
+            let box_metrics = [m.bearing_x, m.bearing_y, m.width, m.height];
+            sink.numbers(&[m.advance, m.vertical_advance].map(i64::from))?;
+            sink.numbers(&box_metrics.map(i64::from))?;
+            sink.outline(outline)?;
+        } else {
+            sink.error(1)?;
+            sink.count();
+        }
+        sink.end()?;
     }
     Ok(())
-}
-
-enum Action {
-    Fold,
-    Bench(u64),
-    Memory,
-    Dump,
 }
 
 /// A height, or several separated by commas.
@@ -349,23 +361,17 @@ fn heights(text: &str) -> Result<Vec<i32>> {
     Ok(heights)
 }
 
-fn parse(args: &[String]) -> Result<(Action, Operation, &str)> {
+fn parse(args: &[String]) -> Result<(Invocation<'_>, Operation)> {
     let (mode, rest) = args.split_first().ok_or(USAGE)?;
     let (operation, action) = mode.rsplit_once('-').ok_or(USAGE)?;
-    let (action, rest) = match (action, rest) {
-        ("bench", [path, count, rest @ ..]) => (Action::Bench(count.parse()?), (path, rest)),
-        ("fold", [path, rest @ ..]) => (Action::Fold, (path, rest)),
-        ("memory", [path, rest @ ..]) => (Action::Memory, (path, rest)),
-        ("dump", [path, rest @ ..]) => (Action::Dump, (path, rest)),
-        _ => return Err(USAGE.into()),
-    };
-    let (path, arguments) = rest;
+    let invocation = Invocation::parse_mode(action, rest, Some("dump"), || USAGE)?;
+    let arguments = invocation.arguments;
     let operation = match (operation, arguments) {
         ("font", []) => Operation::Faces,
         ("font-sized", [mode, height]) => {
             let mode = match mode.as_str() {
-                "outlines" => Mode::Scaled,
-                "advances" => Mode::Hinted,
+                "outlines" => Mode::Outlines,
+                "advances" => Mode::Advances,
                 "vertical" => Mode::Vertical,
                 "default" => Mode::Default,
                 _ => return Err(USAGE.into()),
@@ -374,72 +380,39 @@ fn parse(args: &[String]) -> Result<(Action, Operation, &str)> {
         }
         _ => return Err(USAGE.into()),
     };
-    Ok((action, operation, path))
+    Ok((invocation, operation))
 }
 
 fn run(args: &[String]) -> Result<()> {
-    let (action, operation, path) = parse(args)?;
-    let iterations = match action {
-        Action::Bench(count) => count,
-        _ => 1,
-    };
-    if !(1..=1_000_000).contains(&iterations) {
-        return Err(USAGE.into());
+    if args.first().is_some_and(|mode| mode.starts_with("store-")) {
+        return store::run(args);
     }
+    let (invocation, operation) = parse(args)?;
+    invocation.check_iterations(|| USAGE)?;
+    let Invocation {
+        mode: action, path, ..
+    } = invocation;
     let size = std::fs::metadata(path)?.len();
     if size > MAX_INPUT {
         return Err("input exceeds the font size bound".into());
     }
     let budget = Budget::new(1 << 30)?;
-    let file = Bytes::try_from_vec(&budget, std::fs::read(path)?).map_err(|e| e.error())?;
-    let retained = budget.used();
-    let mut out = io::stdout().lock();
-    if let Action::Dump = action {
-        let mut dump = Dump(BufWriter::new(out));
+    let file = Bytes::try_from_vec(&budget, std::fs::read(path)?).map_err(|e| e.error)?;
+    if action == RunMode::Trace {
+        let mut dump = Dump(BufWriter::new(io::stdout().lock()));
         read(&file, &budget, &operation, &mut dump)?;
         return Ok(dump.0.flush()?);
     }
-    let memory = matches!(action, Action::Memory);
-    if memory {
-        out.write_all(b"TRIERGON_BEGIN_V1\n")?;
-        out.flush()?;
-    }
-    let start = matches!(action, Action::Bench(_)).then(Instant::now);
-    let mut total = Work::default();
-    for _ in 0..iterations {
-        let mut work = Work::default();
+    measure(&invocation, operation.name(), Some(&budget), || {
+        let mut work = Totals::default();
         read(std::hint::black_box(&file), &budget, &operation, &mut work)?;
-        total.accumulate(&work);
-        if budget.used() != retained {
-            return Err("font operation retained charged storage".into());
-        }
-    }
-    let elapsed = start.map_or(0, |begin| begin.elapsed().as_nanos());
-    if memory {
-        out.write_all(b"TRIERGON_END_V1\n")?;
-        out.flush()?;
-    }
-    writeln!(
-        out,
-        "{{\"schema\":1,\"operation\":\"{}\",\"iterations\":{iterations},\"packets\":{},\"bytes\":{},\"digest\":{},\"elapsed_ns\":{elapsed},\"eof\":true}}",
-        operation.name(),
-        total.packets,
-        total.bytes,
-        total.digest,
-    )?;
-    Ok(out.flush()?)
+        Ok(work)
+    })
 }
 
 #[cfg_attr(test, allow(dead_code))]
 fn worker_main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("font-worker: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    triergon_harness_runner::command(Some("font-worker"), 1, run)
 }
 
 /// C's entry point, the one exception to the worker's `deny(unsafe_code)`

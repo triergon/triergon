@@ -140,11 +140,7 @@ pub fn work(trace: &Value) -> Result<(usize, usize), String> {
     let packets = items(trace, "packets")?;
     let bytes = packets
         .iter()
-        .map(|p| {
-            p.get("payload")
-                .and_then(Value::as_str)
-                .map(|s| s.len() / 2)
-        })
+        .map(|p| crate::json::string_field(p, "payload").map(|s| s.len() / 2))
         .sum::<Option<usize>>()
         .ok_or("packet without payload")?;
     Ok((packets.len(), bytes))
@@ -154,7 +150,7 @@ pub fn work(trace: &Value) -> Result<(usize, usize), String> {
 pub fn check_work(cx: &mut Context<'_>, measured: &Value, trace: &Value, what: &str) -> Outcome {
     let expected = scalar_trace_checksum(trace).map_err(|e| format!("{what}: {e}"))?;
     let (packets, bytes) = work(trace).map_err(|e| format!("{what}: {e}"))?;
-    let at = |key: &str| measured.get(key).cloned().unwrap_or(Value::Null);
+    let at = |key: &str| crate::json::or_null(measured, key);
     cx.equal(
         &at("digest"),
         &Value::int(expected),

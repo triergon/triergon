@@ -1,0 +1,1115 @@
+//! Sequential TS188 feed for AVC and ADTS AAC.
+
+use crate::compat::StartupSei;
+use crate::feed::{AdmittedCarriage, ProgramTrack};
+use crate::feed::{FeedEvent, ProgressiveFeed};
+use crate::transport::{Transport, TransportStep};
+use crate::{
+    aac::{HlsAac, HlsAacFrame, MAXIMUM_ADTS_BYTES},
+    avc::{AvcTsAccessUnit, AvcTsLimits, AvcTsReader},
+    packet::UnitPacket,
+    pes::PES_CLOCK_HZ,
+    pmt::select_pid,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::source::{Source, SourceOwner, SourceReply};
+use triergon_core::{Error, InputCursor, Result, Time, WorkBudget};
+use triergon_mpegts::compat::pes::{FeedPacket, PesInput, SpentLists};
+use triergon_mpegts::psi::{PatTable, ProgramMap, stream_type};
+use triergon_mpegts::stream::{FaultKind, TraceEvent};
+use triergon_mpegts::transport::{ContinuityOutcome, pid};
+use triergon_mpegts::{AssemblyStep, ParseLimits};
+
+/// Bounds of a [`TsProgressiveReader`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TsProgressiveLimits {
+    /// Transport stream parse bounds.
+    pub transport: ParseLimits,
+    /// AVC access unit bounds.
+    pub avc: AvcTsLimits,
+}
+
+/// One unit of a progressive stream.
+#[derive(Debug)]
+pub enum TsProgressiveUnit {
+    /// Annex B in decode order. The clock retains raw source timestamps and
+    /// their demux 90 kHz view, which supplies a decode tick for PTS-only PES.
+    Video(AvcTsAccessUnit),
+    /// One ADTS AAC frame.
+    Audio {
+        /// The frame, with the timestamps of its PES.
+        frame: HlsAacFrame,
+        /// Exact presentation time on this body's demux PES clock. Missing anchors
+        /// advance from the preceding frame by its ADTS sample duration.
+        /// The frame retains the original PTS/DTS presence independently.
+        presentation: Time,
+    },
+}
+
+/// One step of a [`TsProgressiveReader`], with each completed access unit.
+pub type TsProgressiveStep = crate::UnitStep<TsProgressiveUnit>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Transport,
+    Video,
+    Audio,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drain {
+    Video,
+    Audio,
+}
+
+/// The phase names a lane only after the program map bound it.
+const LANE_MISSING: Error = Error::Internal("TS lane missing in its phase");
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the live source and cursor stay inline"
+)]
+enum Phase<S: Source> {
+    Live {
+        transport: Transport<S, true>,
+        turn: Turn,
+    },
+    Drain(Drain),
+    End,
+    Failed,
+}
+
+impl<S: Source> Phase<S> {
+    fn position(&self) -> (Option<Turn>, Option<Drain>) {
+        match self {
+            Self::Live { turn, .. } => (Some(*turn), None),
+            Self::Drain(drain) => (None, Some(*drain)),
+            Self::End | Self::Failed => (None, None),
+        }
+    }
+
+    fn set_turn(&mut self, next: Turn) {
+        if let Self::Live { turn, .. } = self {
+            *turn = next;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PatBinding {
+    tsid: u16,
+    program: u16,
+    pmt_pid: u16,
+}
+
+/// The AVC and AAC tracks of the active PMT, on PIDs of `program`.
+#[derive(Debug)]
+struct Tracks {
+    program: u16,
+    video: u16,
+    audio: u16,
+    pcr_pid: u16,
+    epoch: u64,
+}
+
+impl Tracks {
+    /// Whether `track` is the AVC track.
+    fn is_video(&self, track: ProgramTrack) -> bool {
+        track == (ProgramTrack::new(self.program, self.video))
+    }
+
+    /// Whether `track` is the AAC track.
+    fn is_audio(&self, track: ProgramTrack) -> bool {
+        track == (ProgramTrack::new(self.program, self.audio))
+    }
+}
+
+#[derive(Debug)]
+struct ProgramLanes {
+    tracks: Tracks,
+    video: Option<AvcTsReader>,
+    audio: Option<HlsAac>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum NextAudioTime {
+    Ticks90(i64),
+    Exact(Time),
+}
+
+/// One sequential stream with a stable PAT/PMT and clock, one unambiguous
+/// AVC track and one unambiguous ADTS AAC track. AVC must start with a
+/// delimited IDR and pictures need PTS.
+/// The first AAC frame needs a PES time anchor.
+///
+/// Each completed unit is delivered in assembler output order, including
+/// before source EOF. The reader keeps no queue of completed units. The
+/// caller owns delivered units and any startup buffering. A later failure
+/// retires the reader. Transport must report an interrupted body as failure.
+/// Only a matching source End drains the assemblers and can produce End.
+///
+/// Open a fresh input and reader to start at another media offset.
+/// The input starts at byte zero and clocks stay on the source timeline.
+#[derive(Debug)]
+pub struct TsProgressiveReader<S: Source> {
+    limits: TsProgressiveLimits,
+    phase: Phase<S>,
+    pat: Option<PatBinding>,
+    lanes: Option<ProgramLanes>,
+    saw_video: bool,
+    startup_sei: StartupSei,
+    audio_times: Option<(Time, NextAudioTime)>,
+}
+
+impl<S: Source> TsProgressiveReader<S> {
+    // Preserve a chance to return control even when an input body is ready to read.
+    const POLLS_PER_ADVANCE: usize = 8;
+
+    /// A reader of `source` from byte zero. Fails with `Invalid` unless `input` is at
+    /// offset zero of a sequential source.
+    pub fn new(input: InputCursor, source: S, limits: TsProgressiveLimits) -> Result<Self> {
+        Self::with_startup(input, source, limits, StartupSei::RequireDelimiter)
+    }
+
+    pub(crate) fn with_startup(
+        input: InputCursor,
+        source: S,
+        limits: TsProgressiveLimits,
+        startup_sei: StartupSei,
+    ) -> Result<Self> {
+        let source = SourceOwner::new(source);
+        if input.position() != 0 || input.capabilities().random_access {
+            return Err(Error::Invalid("progressive TS requires a sequential body"));
+        }
+        Ok(Self {
+            phase: Phase::Live {
+                transport: Transport::new(
+                    ProgressiveFeed::new(input, limits.transport)?,
+                    source,
+                    0,
+                ),
+                turn: Turn::Transport,
+            },
+            limits,
+            pat: None,
+            lanes: None,
+            saw_video: false,
+            startup_sei,
+            audio_times: None,
+        })
+    }
+
+    /// Supply a reply for the outstanding request. Alternatively the injected
+    /// source can supply it when advanced. Stale replies leave the reader live.
+    pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
+        let Phase::Live { transport, .. } = &mut self.phase else {
+            return Err(Error::Closed);
+        };
+        let result = transport.provide(reply);
+        if matches!(
+            result,
+            Err(Error::Transport | Error::Truncated | Error::Cancelled)
+        ) {
+            self.fail();
+        }
+        result
+    }
+
+    /// Reads, demuxes and assembles within `work`. A failure other than backpressure, or
+    /// than an allocation failure after reading, retires the reader.
+    pub fn advance(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<TsProgressiveStep> {
+        for _ in 0..Self::POLLS_PER_ADVANCE {
+            if cancel.load(Ordering::Relaxed) {
+                self.fail();
+                return Err(Error::Cancelled);
+            }
+            let remaining = work.remaining();
+            let position = self.phase.position();
+            match self.step(work, cancel) {
+                Ok(TsProgressiveStep::Yield)
+                    if work.remaining() != 0
+                        && (work.remaining() < remaining || self.phase.position() != position) =>
+                {
+                    continue;
+                }
+                Err(error) => return self.step_failure(error),
+                result => return result,
+            }
+        }
+        Ok(TsProgressiveStep::Yield)
+    }
+
+    /// What a failed step gives the caller: backpressure is a step of its own,
+    /// and any other failure retires the reader, except that the frame assemblers
+    /// keep their state across a failed allocation after reading.
+    #[cold]
+    fn step_failure(&mut self, error: Error) -> Result<TsProgressiveStep> {
+        match error {
+            Error::Backpressure(pressure) => Ok(TsProgressiveStep::Backpressure(pressure)),
+            // A refused track while reading is terminal.
+            Error::Allocation
+                if !matches!(
+                    self.phase,
+                    Phase::Live {
+                        turn: Turn::Transport,
+                        ..
+                    }
+                ) =>
+            {
+                Err(Error::Allocation)
+            }
+            error => {
+                self.fail();
+                Err(error)
+            }
+        }
+    }
+
+    fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<TsProgressiveStep> {
+        match &mut self.phase {
+            Phase::Live {
+                transport,
+                turn: Turn::Transport,
+            } => match transport.poll(work, cancel, self.limits.transport.pes_bytes)? {
+                TransportStep::Event => {
+                    let event = transport.take_event()?;
+                    self.on_event(event)?;
+                }
+                TransportStep::NeedInput => {
+                    return Ok(TsProgressiveStep::NeedInput(transport.requested_input()?));
+                }
+                TransportStep::End => self.end_transport()?,
+                TransportStep::Yield => {}
+            },
+            Phase::Live {
+                turn: Turn::Video, ..
+            }
+            | Phase::Drain(Drain::Video) => {
+                let lanes = self.lanes.as_mut().ok_or(LANE_MISSING)?;
+                let video = lanes.video.as_mut().ok_or(LANE_MISSING)?;
+                match video.step(work, cancel)? {
+                    AssemblyStep::Output(unit) => {
+                        if unit.clock.and_then(|clock| clock.pts90).is_none() {
+                            return Err(Error::Unsupported("progressive AVC picture without PTS"));
+                        }
+                        self.saw_video = true;
+                        return Ok(TsProgressiveStep::Ready(TsProgressiveUnit::Video(unit)));
+                    }
+                    AssemblyStep::Yield => {}
+                    AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
+                        let lists = video.take_spent();
+                        let pid = lanes.tracks.video;
+                        self.reuse_pes_lists(pid, lists);
+                    }
+                    AssemblyStep::Finished if matches!(self.phase, Phase::Drain(_)) => {
+                        lanes.video = None;
+                        self.phase = Phase::Drain(Drain::Audio);
+                    }
+                    _ => return Err(Error::Invalid("unexpected progressive AVC state")),
+                }
+            }
+            Phase::Live {
+                turn: Turn::Audio, ..
+            }
+            | Phase::Drain(Drain::Audio) => {
+                let lanes = self.lanes.as_mut().ok_or(LANE_MISSING)?;
+                let audio = lanes.audio.as_mut().ok_or(LANE_MISSING)?;
+                match audio.poll(work, cancel)? {
+                    AssemblyStep::Output(frame) => {
+                        let presentation = audio_presentation(
+                            &mut self.audio_times,
+                            frame.pts.or(frame.dts),
+                            frame.duration,
+                        )?;
+                        return Ok(TsProgressiveStep::Ready(TsProgressiveUnit::Audio {
+                            frame,
+                            presentation,
+                        }));
+                    }
+                    AssemblyStep::Yield => {}
+                    AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
+                        let lists = audio.take_spent();
+                        let pid = lanes.tracks.audio;
+                        self.reuse_pes_lists(pid, lists);
+                    }
+                    AssemblyStep::Finished if matches!(self.phase, Phase::Drain(_)) => {
+                        lanes.audio = None;
+                        return self.end_audio();
+                    }
+                    _ => return Err(Error::Invalid("unexpected progressive AAC state")),
+                }
+            }
+            Phase::End => return Ok(TsProgressiveStep::End(())),
+            Phase::Failed => return Err(Error::Closed),
+        }
+        Ok(TsProgressiveStep::Yield)
+    }
+
+    fn on_event(&mut self, event: FeedEvent) -> Result<()> {
+        match event {
+            FeedEvent::Event(event) => self.on_transport(event.source)?,
+            FeedEvent::Configuration(config) => self.configure(config)?,
+            FeedEvent::Packet { packet, clock } => match packet {
+                FeedPacket::Owned(packet) => self.on_owned_packet(packet, &clock)?,
+                FeedPacket::Compact(packet) => self.on_packet(packet, &clock)?,
+            },
+            FeedEvent::Refusal { track, error, .. }
+                if self.lanes.as_ref().is_some_and(|lanes| {
+                    lanes.tracks.is_video(track) || lanes.tracks.is_audio(track)
+                }) =>
+            {
+                return Err(error);
+            }
+            FeedEvent::Refusal { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// Makes the reader of a configured track, once per track.
+    // Inlining the PMT and carriage handlers raises gated HLS counts by 0.13–0.21%.
+    #[cold]
+    fn configure(&mut self, config: AdmittedCarriage) -> Result<()> {
+        // The feed delivers the PMT before its track configuration.
+        let lanes = self
+            .lanes
+            .as_mut()
+            .ok_or(Error::Invalid("missing TS PMT"))?;
+        if config.configuration_epoch != lanes.tracks.epoch {
+            return Err(Error::Invalid("progressive TS configuration epoch"));
+        }
+        let Phase::Live { transport, .. } = &self.phase else {
+            return Err(Error::Closed);
+        };
+        let pool = transport.engine.input().budget();
+        if lanes.tracks.is_video(config.track) {
+            lanes.video = Some(AvcTsReader::with_startup(
+                pool,
+                config,
+                self.limits.avc,
+                self.startup_sei,
+            )?);
+        } else if lanes.tracks.is_audio(config.track) {
+            lanes.audio = Some(HlsAac::new(pool, config, MAXIMUM_ADTS_BYTES)?);
+        }
+        Ok(())
+    }
+
+    /// Owned payloads come from tracks of a carriage without compact payloads, such
+    /// as private audio.
+    #[cold]
+    fn on_owned_packet(
+        &mut self,
+        packet: triergon_mpegts::compat::pes::DemuxPacket,
+        clock: &triergon_mpegts::compat::pes::DemuxTimeView,
+    ) -> Result<()> {
+        self.on_packet(packet, clock)
+    }
+
+    fn on_packet<P: PesInput>(
+        &mut self,
+        packet: P,
+        clock: &triergon_mpegts::compat::pes::DemuxTimeView,
+    ) -> Result<()> {
+        let mut mailbox = Some(packet);
+        let result = self.hand_to_reader(&mut mailbox, clock);
+        // A reader takes the packets of its track; any other is dropped out of line.
+        if let Some(packet) = mailbox.take() {
+            discard(packet);
+        }
+        result
+    }
+
+    fn hand_to_reader<P: PesInput>(
+        &mut self,
+        mailbox: &mut Option<P>,
+        clock: &triergon_mpegts::compat::pes::DemuxTimeView,
+    ) -> Result<()> {
+        // The active PMT determines which assembler owns the packet.
+        let lanes = self
+            .lanes
+            .as_mut()
+            .ok_or(Error::Invalid("missing TS PMT"))?;
+        // Taking the track before making the mailbox adds 4,787,820 HLS comparison instructions.
+        let facts = mailbox
+            .as_ref()
+            .ok_or(Error::Invalid("missing TS packet"))?
+            .facts();
+        let track = ProgramTrack::new(facts.program, facts.pid);
+        if lanes.tracks.is_video(track) {
+            let video = lanes
+                .video
+                .as_mut()
+                .ok_or(Error::Invalid("missing AVC configuration"))?;
+            if !video.push(mailbox, clock)? {
+                return Err(Error::Invalid("progressive AVC mailbox is busy"));
+            }
+            self.phase.set_turn(Turn::Video);
+        } else if lanes.tracks.is_audio(track) {
+            let audio = lanes
+                .audio
+                .as_mut()
+                .ok_or(Error::Invalid("missing AAC configuration"))?;
+            if !audio.push(mailbox, clock)? {
+                return Err(Error::Invalid("progressive AAC mailbox is busy"));
+            }
+            self.phase.set_turn(Turn::Audio);
+        }
+        Ok(())
+    }
+
+    /// Tables, clock and fault events, which arrive rarely beside the payload.
+    // Inlining the PMT and carriage handlers raises gated HLS counts by 0.13–0.21%.
+    #[cold]
+    fn on_transport(&mut self, event: TraceEvent) -> Result<()> {
+        match event {
+            TraceEvent::Pat(table) => {
+                let binding = pat_binding(&table)?;
+                if self.pat.is_some_and(|previous| binding != previous) {
+                    return Err(Error::Unsupported("progressive TS changes PAT binding"));
+                }
+                self.pat = Some(binding);
+            }
+            TraceEvent::ProgramMap {
+                map,
+                active: true,
+                configuration_epoch,
+            } => {
+                if self.lanes.is_some() {
+                    return Err(Error::Unsupported("progressive TS changes active PMT"));
+                }
+                self.lanes = Some(ProgramLanes {
+                    tracks: Tracks {
+                        program: map.header.extension,
+                        video: select_track(&map, stream_type::H264)?,
+                        audio: select_track(&map, stream_type::AAC_ADTS)?,
+                        pcr_pid: map.pcr_pid,
+                        epoch: configuration_epoch,
+                    },
+                    video: None,
+                    audio: None,
+                });
+            }
+            TraceEvent::Diagnostic(fault)
+                if matches!(
+                    fault.kind,
+                    FaultKind::Transport | FaultKind::Psi | FaultKind::Program
+                ) || fault.pid.is_some_and(|pid| self.required_pid(pid)) =>
+            {
+                return Err(fault.error);
+            }
+            TraceEvent::Continuity {
+                pid,
+                outcome: ContinuityOutcome::SignalledDiscontinuity,
+            } if self.required_pid(pid) => {
+                return Err(Error::Unsupported("progressive TS continuity break"));
+            }
+            TraceEvent::Timeline { .. } => {
+                return Err(Error::Unsupported("progressive TS clock discontinuity"));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Borrows this reader's unit as a packet, using the active PMT's PID and the
+    /// presentation clock for audio. Fails with `Invalid` before tracks are known
+    /// or `Overflow` when a timestamp cannot fit its packet clock.
+    pub fn packet<'a>(&self, unit: &'a TsProgressiveUnit) -> Result<UnitPacket<'a>> {
+        let tracks = &self
+            .lanes
+            .as_ref()
+            .ok_or(Error::Invalid("missing TS PMT"))?
+            .tracks;
+        match unit {
+            TsProgressiveUnit::Video(unit) => UnitPacket::video(tracks.video, unit),
+            TsProgressiveUnit::Audio {
+                frame,
+                presentation,
+            } => UnitPacket::audio(tracks.audio, frame, *presentation, frame.dts),
+        }
+    }
+
+    /// Takes a finished video unit back when the next one arrives so its unshared
+    /// buffer can be reused. An audio unit releases its storage when dropped.
+    pub fn reuse_unit(&mut self, unit: TsProgressiveUnit) {
+        if let TsProgressiveUnit::Video(unit) = unit
+            && let Some(video) = self.lanes.as_mut().and_then(|lanes| lanes.video.as_mut())
+        {
+            video.reuse_unit(unit);
+        }
+    }
+
+    /// The observer of a track allocates nothing for its next PES when it gets
+    /// back the lists of the one a reader has just consumed.
+    fn reuse_pes_lists(&mut self, pid: u16, lists: SpentLists) {
+        if let Phase::Live { transport, turn } = &mut self.phase {
+            transport.engine.reuse_pes_lists(pid, lists);
+            *turn = Turn::Transport;
+        }
+    }
+
+    fn required_pid(&self, pid: u16) -> bool {
+        pid == pid::PAT
+            || self.pat.is_some_and(|pat| pat.pmt_pid == pid)
+            || self.lanes.as_ref().is_some_and(|lanes| {
+                let tracks = &lanes.tracks;
+                tracks.pcr_pid == pid || tracks.video == pid || tracks.audio == pid
+            })
+    }
+
+    /// Retires the transport at the source's end and starts draining both readers.
+    #[cold]
+    fn end_transport(&mut self) -> Result<()> {
+        self.phase = Phase::Drain(Drain::Video);
+        let lanes = self.lanes.as_mut().ok_or(Error::Truncated)?;
+        lanes.video.as_mut().ok_or(Error::Truncated)?.finish();
+        lanes.audio.as_mut().ok_or(Error::Truncated)?.finish();
+        Ok(())
+    }
+
+    /// Ends a complete feed.
+    #[cold]
+    fn end_audio(&mut self) -> Result<TsProgressiveStep> {
+        if !self.saw_video || self.audio_times.is_none() {
+            return Err(Error::Invalid("progressive TS lacks a complete A/V feed"));
+        }
+        self.phase = Phase::End;
+        Ok(TsProgressiveStep::End(()))
+    }
+
+    /// Retires the reader after a failure.
+    #[cold]
+    fn fail(&mut self) {
+        self.phase = Phase::Failed;
+        if let Some(lanes) = &mut self.lanes {
+            lanes.video = None;
+            lanes.audio = None;
+        }
+    }
+}
+
+/// Drops a packet no reader took.
+#[cold]
+fn discard<P>(packet: P) {
+    drop(packet);
+}
+
+fn audio_presentation(
+    times: &mut Option<(Time, NextAudioTime)>,
+    anchor: Option<Time>,
+    duration: Time,
+) -> Result<Time> {
+    let (presentation, ticks) = if let Some(anchor) = anchor {
+        if times.is_some_and(|(previous, _)| anchor < previous) {
+            return Err(Error::Invalid("progressive AAC timestamps move backwards"));
+        }
+        (anchor, exact_ticks90(anchor))
+    } else {
+        // The positive ADTS duration already makes the carried time monotone.
+        match times.map(|(_, next)| next) {
+            Some(NextAudioTime::Ticks90(ticks)) => (
+                Time::new(i128::from(ticks), u128::from(PES_CLOCK_HZ))?,
+                Some(ticks),
+            ),
+            Some(NextAudioTime::Exact(next)) => (next, None),
+            None => {
+                return Err(Error::Unsupported(
+                    "progressive AAC starts without PES time",
+                ));
+            }
+        }
+    };
+    let next = match ticks.and_then(|ticks| ticks.checked_add(exact_ticks90(duration)?)) {
+        Some(next) => NextAudioTime::Ticks90(next),
+        None => NextAudioTime::Exact(presentation.checked_add(duration)?),
+    };
+    *times = Some((presentation, next));
+    Ok(presentation)
+}
+
+fn exact_ticks90(time: Time) -> Option<i64> {
+    let denominator = u32::try_from(time.denominator()).ok()?;
+    if !PES_CLOCK_HZ.is_multiple_of(denominator) {
+        return None;
+    }
+    i64::try_from(time.numerator())
+        .ok()?
+        .checked_mul(i64::from(PES_CLOCK_HZ / denominator))
+}
+
+fn pat_binding(table: &PatTable) -> Result<PatBinding> {
+    // The transport engine has already enforced one media program.
+    let entry = table
+        .programs
+        .as_slice()
+        .iter()
+        .find(|entry| !entry.is_network_pid())
+        .ok_or(Error::Invalid("progressive TS PAT without program"))?;
+    Ok(PatBinding {
+        tsid: table.header.extension,
+        program: entry.program_number,
+        pmt_pid: entry.pid,
+    })
+}
+
+fn select_track(map: &ProgramMap, kind: u8) -> Result<u16> {
+    select_pid(
+        map,
+        None,
+        |stream| Ok(stream.stream_type == kind),
+        "ambiguous progressive TS track",
+    )?
+    .ok_or(Error::Unsupported(
+        "progressive TS requires AVC and ADTS AAC",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::carrier_aligned_request;
+    use std::collections::VecDeque;
+    use triergon_core::source::ByteSource;
+    use triergon_core::{Budget, Bytes, InputRequest, SourceCapabilities, SourceId};
+
+    fn sequential(pool: &Budget, id: SourceId, length: Option<u64>, window: usize) -> InputCursor {
+        InputCursor::new(
+            pool,
+            id,
+            SourceCapabilities {
+                length,
+                random_access: false,
+            },
+            window,
+        )
+        .unwrap()
+    }
+
+    fn body(
+        pool: &Budget,
+        id: SourceId,
+        wire: &[u8],
+        window: usize,
+    ) -> TsProgressiveReader<ByteSource> {
+        let source =
+            ByteSource::new(id, Bytes::copy_from_slice(pool, wire).unwrap(), window).unwrap();
+        let input = sequential(pool, id, Some(wire.len() as u64), window);
+        TsProgressiveReader::new(input, source, TsProgressiveLimits::default()).unwrap()
+    }
+
+    #[test]
+    fn refusal_delivery_waits_for_work_and_keeps_its_original_fields() {
+        let pool = Budget::new(256 * 1024).unwrap();
+        let id = SourceId(73);
+        let input = sequential(&pool, id, None, 4096);
+        let source = ByteSource::new(id, Bytes::copy_from_slice(&pool, &[]).unwrap(), 188).unwrap();
+        let track = ProgramTrack::new(7, 257);
+        let error = Error::Unsupported("test carriage");
+        let mut transport = Transport::new(
+            ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
+            SourceOwner::new(source),
+            0,
+        );
+        transport.pending = Some(FeedEvent::Refusal {
+            track,
+            error,
+            source_event_ordinal: 109,
+        });
+        let cancel = AtomicBool::new(false);
+        let mut work = WorkBudget::new(0);
+        assert!(matches!(
+            transport.poll(&mut work, &cancel, 0),
+            Ok(TransportStep::Yield)
+        ));
+        assert!(transport.pending.is_some());
+        assert_eq!(work.spent(), 0);
+
+        let mut work = WorkBudget::new(1);
+        assert!(matches!(
+            transport.poll(&mut work, &cancel, 0),
+            Ok(TransportStep::Event)
+        ));
+        assert!(matches!(transport.pending.take(), Some(FeedEvent::Refusal {
+                track: actual_track, error: actual_error, source_event_ordinal: 109,
+            }) if actual_track == track && actual_error == error));
+        assert_eq!(work.spent(), 1);
+        assert!(transport.pending.is_none());
+    }
+
+    #[test]
+    fn aligned_requests_keep_identity_and_never_round_positive_limits_to_zero() {
+        let pool = Budget::new(64 * 1024).unwrap();
+        let input = sequential(&pool, SourceId(71), None, 4096);
+        for offset in [0, 1, 187, 188, u64::MAX - 187, u64::MAX] {
+            for maximum in [0, 1, 17, 187, 188, 189, 4096, usize::MAX] {
+                let mut original = input.request();
+                original.offset = offset;
+                original.maximum = maximum;
+                let request = carrier_aligned_request(original.clone());
+                assert_eq!(request.source, original.source);
+                assert_eq!(request.token, original.token);
+                assert_eq!(request.offset, original.offset);
+                assert!(request.maximum <= maximum);
+                assert_eq!(request.maximum == 0, maximum == 0);
+                // Search all possible trims independently of the production formula.
+                let expected = (0..maximum.min(188))
+                    .find_map(|trim| {
+                        let count = maximum - trim;
+                        (offset % 188 + (count % 188) as u64)
+                            .is_multiple_of(188)
+                            .then_some(count)
+                    })
+                    .unwrap_or(maximum);
+                assert_eq!(
+                    request.maximum, expected,
+                    "offset {offset}, maximum {maximum}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn capped_requests_preserve_short_replies_and_stale_token_errors() {
+        use std::{cell::Cell, rc::Rc};
+        use triergon_core::InputWindow;
+
+        struct Waiting(Rc<Cell<usize>>);
+        impl Source for Waiting {
+            fn poll(
+                &mut self,
+                request: &InputRequest,
+                _: &mut WorkBudget,
+                _: &AtomicBool,
+            ) -> Result<SourceReply> {
+                self.0.set(request.maximum);
+                Ok(SourceReply::Pending)
+            }
+            fn invalidate(&mut self) {
+                panic!("no random access");
+            }
+            fn abort(&mut self) {}
+            fn close(&mut self) {}
+        }
+        fn request(transport: &mut Transport<Waiting, true>, cancel: &AtomicBool) -> InputRequest {
+            for _ in 0..128 {
+                match transport
+                    .poll(&mut WorkBudget::new(65536), cancel, 64 * 1024)
+                    .unwrap()
+                {
+                    TransportStep::NeedInput => return transport.request.clone().unwrap(),
+                    TransportStep::Yield => {}
+                    _ => panic!("expected an input request"),
+                }
+            }
+            panic!("request stalled");
+        }
+
+        let pool = Budget::new(256 * 1024).unwrap();
+        let seen = Rc::new(Cell::new(0));
+        let open = || {
+            let input = sequential(&pool, SourceId(72), None, 4096);
+            Transport::new(
+                ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
+                SourceOwner::new(Waiting(seen.clone())),
+                0,
+            )
+        };
+        let cancel = AtomicBool::new(false);
+        let mut old = open();
+        let stale = request(&mut old, &cancel);
+        let mut current = open();
+        let first = request(&mut current, &cancel);
+        assert_eq!(first.offset, 0);
+        assert_eq!(first.maximum, 3948);
+        assert_eq!(seen.get(), first.maximum);
+
+        let data = |source, token, offset, bytes| {
+            SourceReply::Data(InputWindow::new(source, token, offset, bytes).unwrap())
+        };
+        let beyond_hard = Bytes::copy_from_slice(&pool, &[0x47; 5000]).unwrap();
+        for token in [stale.token, first.token] {
+            assert_eq!(
+                current.provide(&data(first.source, token, 0, beyond_hard.clone())),
+                Err(Error::Limit {
+                    requested: 5000,
+                    maximum: 4096
+                })
+            );
+            assert_eq!(current.request.as_ref().unwrap().token, first.token);
+        }
+
+        let bytes = Bytes::copy_from_slice(&pool, &[0x47; 4096]).unwrap();
+        assert!(matches!(
+            current.provide(&data(stale.source, stale.token, 0, bytes.clone())),
+            Err(Error::StaleGeneration { .. })
+        ));
+        assert_eq!(current.request.as_ref().unwrap().token, first.token);
+        let foreign = Budget::new(16 * 1024).unwrap();
+        for (source, offset, payload, expected) in [
+            (
+                first.source,
+                first.offset,
+                Bytes::copy_from_slice(&foreign, &[0x47; 4096]).unwrap(),
+                Error::ForeignPool,
+            ),
+            (
+                SourceId(73),
+                first.offset,
+                bytes.clone(),
+                Error::SourceMismatch,
+            ),
+            (
+                first.source,
+                first.offset + 1,
+                bytes.clone(),
+                Error::Invalid("input window is not currently requested"),
+            ),
+            (
+                first.source,
+                first.offset,
+                bytes,
+                Error::Limit {
+                    requested: 4096,
+                    maximum: 3948,
+                },
+            ),
+        ] {
+            assert_eq!(
+                current.provide(&data(source, first.token, offset, payload)),
+                Err(expected)
+            );
+            assert_eq!(current.request.as_ref().unwrap().token, first.token);
+        }
+
+        let short = data(
+            first.source,
+            first.token,
+            first.offset,
+            Bytes::copy_from_slice(&pool, &[0x47]).unwrap(),
+        );
+        assert_eq!(current.provide(&short), Ok(true));
+        let next = request(&mut current, &cancel);
+        assert_eq!(next.source, first.source);
+        assert_eq!(next.token, first.token);
+        assert_eq!(next.offset, 1);
+        assert_eq!(next.maximum, 3947);
+        assert_eq!(seen.get(), next.maximum);
+        assert_eq!(
+            current.provide(&SourceReply::End {
+                source: next.source,
+                token: next.token
+            }),
+            Ok(true)
+        );
+        let mut truncated = false;
+        for _ in 0..128 {
+            match current
+                .poll(&mut WorkBudget::new(65536), &cancel, 64 * 1024)
+                .unwrap()
+            {
+                TransportStep::Yield => {}
+                TransportStep::Event => {
+                    let Some(FeedEvent::Event(event)) = current.pending.take() else {
+                        panic!("expected a source event");
+                    };
+                    assert!(matches!(event.source, TraceEvent::Diagnostic(fault)
+                        if fault.kind == FaultKind::Transport && fault.error == Error::Truncated));
+                    truncated = true;
+                    break;
+                }
+                _ => panic!("expected the truncated carrier diagnostic"),
+            }
+        }
+        assert!(truncated);
+    }
+
+    #[test]
+    fn every_retained_charge_returns_once_the_reader_and_its_units_drop() {
+        fn read(quantum: u64, window: usize, private_audio: bool) {
+            let pool = Budget::new(8 << 20).unwrap();
+            let mut wire =
+                include_bytes!("../../playback/tests/fixtures/hls/baseline-stereo.ts").to_vec();
+            if private_audio {
+                // Keep ordinary private-audio discovery and its eventual
+                // progressive track refusal on the original observer path.
+                let pmt = &mut wire[2 * 188 + 5..2 * 188 + 5 + 26];
+                pmt[17] = 0x81;
+                let crc = triergon_mpegts::psi::PsiCrc32::of(&pmt[..22]).to_be_bytes();
+                pmt[22..].copy_from_slice(&crc);
+            }
+            let mut reader = body(&pool, SourceId(31), &wire, window);
+            let cancel = AtomicBool::new(false);
+            let mut retained = Vec::new();
+            for _ in 0..2_000_000 {
+                let mut work = WorkBudget::new(quantum);
+                let ended = match reader.advance(&mut work, &cancel) {
+                    Ok(TsProgressiveStep::Ready(unit)) => {
+                        retained.push(unit);
+                        false
+                    }
+                    Ok(TsProgressiveStep::Yield) => false,
+                    Ok(TsProgressiveStep::End(())) => {
+                        assert!(!private_audio);
+                        true
+                    }
+                    Ok(other) => panic!("unexpected {other:?}"),
+                    Err(_) => {
+                        assert!(private_audio);
+                        true
+                    }
+                };
+                if ended {
+                    drop(reader);
+                    drop(retained);
+                    assert_eq!(pool.used(), Budget::control_storage_bytes());
+                    return;
+                }
+            }
+            panic!("progressive input did not complete");
+        }
+        for quantum in [1, 31, 4096] {
+            for window in [188, 4096] {
+                for private_audio in [false, true] {
+                    read(quantum, window, private_audio);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn returning_units_keeps_every_output_and_work_boundary() {
+        // Hold two units per track. When a third arrives, either return the oldest
+        // or let it drop. Returning a unit may raise the peak by at most its size.
+        fn read(
+            wire: &[u8],
+            reuse: bool,
+            quantum: u64,
+            window: usize,
+        ) -> (Vec<(String, u64)>, usize, usize) {
+            let pool = Budget::new(8 << 20).unwrap();
+            let mut reader = body(&pool, SourceId(37), wire, window);
+            let cancel = AtomicBool::new(false);
+            let mut trace = Vec::new();
+            let mut held: [VecDeque<TsProgressiveUnit>; 2] = Default::default();
+            let mut peak = 0;
+            let mut largest = 0;
+            for _ in 0..2_000_000 {
+                let mut work = WorkBudget::new(quantum);
+                let step = reader.advance(&mut work, &cancel).unwrap();
+                let tag = match &step {
+                    TsProgressiveStep::Ready(TsProgressiveUnit::Video(video)) => format!(
+                        "video {:?} {} {:?}",
+                        video.clock,
+                        video.idr,
+                        video.feed_spans().flatten().collect::<Vec<_>>()
+                    ),
+                    TsProgressiveStep::Ready(TsProgressiveUnit::Audio {
+                        frame,
+                        presentation,
+                    }) => format!("audio {presentation:?} {:?}", frame.bytes.as_ref()),
+                    other => format!("{other:?}"),
+                };
+                trace.push((tag, work.spent()));
+                peak = peak.max(pool.used());
+                match step {
+                    TsProgressiveStep::Ready(unit) => {
+                        if let TsProgressiveUnit::Video(video) = &unit {
+                            largest = largest.max(video.source_bytes().len());
+                        }
+                        let track =
+                            &mut held[usize::from(matches!(unit, TsProgressiveUnit::Audio { .. }))];
+                        track.push_back(unit);
+                        if track.len() > 2
+                            && let Some(oldest) = track.pop_front()
+                            && reuse
+                        {
+                            reader.reuse_unit(oldest);
+                        }
+                    }
+                    TsProgressiveStep::End(()) => {
+                        drop((reader, held));
+                        assert_eq!(pool.used(), Budget::control_storage_bytes());
+                        return (trace, peak, largest);
+                    }
+                    _ => {}
+                }
+            }
+            panic!("progressive input did not complete");
+        }
+        for wire in [
+            include_bytes!("../../playback/tests/fixtures/hls/baseline-stereo.ts").as_slice(),
+            include_bytes!("../../playback/tests/fixtures/hls/bframes-multislice.ts").as_slice(),
+        ] {
+            for quantum in [1, 31, 4096] {
+                for window in [188, 4096] {
+                    let (reused, reused_peak, largest) = read(wire, true, quantum, window);
+                    let (fresh, fresh_peak, _) = read(wire, false, quantum, window);
+                    assert_eq!(reused, fresh, "work {quantum}, window {window}");
+                    assert!(
+                        reused_peak <= fresh_peak + largest,
+                        "peak {reused_peak} above {fresh_peak} and a {largest}-byte unit: \
+                         work {quantum}, window {window}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn integral_audio_ticks_match_exact_time_and_accept_a_fresh_anchor() {
+        let start = Time::new(-7, 90_000).unwrap();
+        let duration = Time::new(1024, 48_000).unwrap();
+        let mut times = None;
+        let mut expected = start;
+        for frame in 0..128 {
+            let anchor = (frame == 0).then_some(start);
+            assert_eq!(
+                audio_presentation(&mut times, anchor, duration),
+                Ok(expected)
+            );
+            expected = expected.checked_add(duration).unwrap();
+            assert!(matches!(times, Some((_, NextAudioTime::Ticks90(_)))));
+        }
+
+        let previous = times.unwrap().0;
+        assert_eq!(
+            audio_presentation(&mut times, Some(previous), duration),
+            Ok(previous)
+        );
+        assert_eq!(
+            audio_presentation(&mut times, Some(start), duration),
+            Err(Error::Invalid("progressive AAC timestamps move backwards"))
+        );
+    }
+
+    #[test]
+    fn fractional_durations_and_tick_overflow_keep_exact_time() {
+        let start = Time::new(13, 90_000).unwrap();
+        let integral = Time::new(1024, 48_000).unwrap();
+        let fractional = Time::new(1024, 44_100).unwrap();
+        let mut times = None;
+        assert_eq!(
+            audio_presentation(&mut times, Some(start), integral),
+            Ok(start)
+        );
+        let next = start.checked_add(integral).unwrap();
+        assert_eq!(audio_presentation(&mut times, None, fractional), Ok(next));
+        let expected = next.checked_add(fractional).unwrap();
+        assert!(matches!(times, Some((_, NextAudioTime::Exact(next))) if next == expected));
+        assert_eq!(audio_presentation(&mut times, None, integral), Ok(expected));
+
+        let start = Time::new(i128::from(i64::MAX), 90_000).unwrap();
+        assert_eq!(
+            audio_presentation(&mut times, Some(start), integral),
+            Ok(start)
+        );
+        let expected = start.checked_add(integral).unwrap();
+        assert!(matches!(times, Some((_, NextAudioTime::Exact(next))) if next == expected));
+        assert_eq!(audio_presentation(&mut times, None, integral), Ok(expected));
+    }
+}

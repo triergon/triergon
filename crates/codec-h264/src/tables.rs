@@ -216,80 +216,111 @@ pub(crate) const CBP_400: [[u8; 2]; 16] = [
 
 /// Clause 6.4.3: luma4x4BlkIdx -> raster 4x4 index (y4 * 4 + x4) inside the macroblock.
 pub(crate) const BLK_TO_RASTER: [u8; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15];
-/// Inverse of BLK_TO_RASTER: raster index -> luma4x4BlkIdx.
-pub(crate) const RASTER_TO_BLK: [u8; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15];
+/// Raster index -> luma4x4BlkIdx: the permutation is its own inverse.
+pub(crate) const RASTER_TO_BLK: [u8; 16] = BLK_TO_RASTER;
 
-/// Sub-partition prediction kinds.
-pub(crate) const PRED_L0: u8 = 1;
-pub(crate) const PRED_L1: u8 = 2;
-pub(crate) const PRED_BI: u8 = 3;
+/// References used by a prediction partition (Tables 7-14 and 7-18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum PartPrediction {
+    Direct = 0,
+    List0 = 1,
+    List1 = 2,
+    Bi = 3,
+}
+
+impl PartPrediction {
+    #[inline(always)]
+    pub(crate) fn uses_list(self, list: usize) -> bool {
+        self as u8 & (1 << list) != 0
+    }
+}
+
+use PartPrediction::{Bi, Direct, List0, List1};
 
 /// Table 7-14: B mb_type 1..=21 -> (partition shape 0=16x16 1=16x8 2=8x16, pred part0, pred part1).
-pub(crate) const B_MB_TYPES: [(u8, u8, u8); 22] = [
-    (0, 0, 0), // 0 B_Direct_16x16 (handled separately)
-    (0, PRED_L0, 0),
-    (0, PRED_L1, 0),
-    (0, PRED_BI, 0),
-    (1, PRED_L0, PRED_L0),
-    (2, PRED_L0, PRED_L0),
-    (1, PRED_L1, PRED_L1),
-    (2, PRED_L1, PRED_L1),
-    (1, PRED_L0, PRED_L1),
-    (2, PRED_L0, PRED_L1),
-    (1, PRED_L1, PRED_L0),
-    (2, PRED_L1, PRED_L0),
-    (1, PRED_L0, PRED_BI),
-    (2, PRED_L0, PRED_BI),
-    (1, PRED_L1, PRED_BI),
-    (2, PRED_L1, PRED_BI),
-    (1, PRED_BI, PRED_L0),
-    (2, PRED_BI, PRED_L0),
-    (1, PRED_BI, PRED_L1),
-    (2, PRED_BI, PRED_L1),
-    (1, PRED_BI, PRED_BI),
-    (2, PRED_BI, PRED_BI),
+pub(crate) const B_MB_TYPES: [(u8, PartPrediction, PartPrediction); 22] = [
+    (0, Direct, Direct), // 0 B_Direct_16x16 (handled separately)
+    (0, List0, Direct),
+    (0, List1, Direct),
+    (0, Bi, Direct),
+    (1, List0, List0),
+    (2, List0, List0),
+    (1, List1, List1),
+    (2, List1, List1),
+    (1, List0, List1),
+    (2, List0, List1),
+    (1, List1, List0),
+    (2, List1, List0),
+    (1, List0, Bi),
+    (2, List0, Bi),
+    (1, List1, Bi),
+    (2, List1, Bi),
+    (1, Bi, List0),
+    (2, Bi, List0),
+    (1, Bi, List1),
+    (2, Bi, List1),
+    (1, Bi, Bi),
+    (2, Bi, Bi),
 ];
 
-/// Sub-macroblock partition shape: 0 = 8x8, 1 = 8x4, 2 = 4x8, 3 = 4x4.
-/// Table 7-18: B sub_mb_type 0..=12 -> (shape, pred). Shape for direct (0) is 4x4 / per-direct.
-pub(crate) const B_SUB_TYPES: [(u8, u8); 13] = [
-    (3, 0),
-    (0, PRED_L0),
-    (0, PRED_L1),
-    (0, PRED_BI),
-    (1, PRED_L0),
-    (2, PRED_L0),
-    (1, PRED_L1),
-    (2, PRED_L1),
-    (1, PRED_BI),
-    (2, PRED_BI),
-    (3, PRED_L0),
-    (3, PRED_L1),
-    (3, PRED_BI),
-];
+/// Geometry of the partitions inside one 8×8 luma block (6.4.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SubShape {
+    Full = 0,
+    Horizontal = 1,
+    Vertical = 2,
+    Quarter = 3,
+}
 
-/// Number of partitions for sub shape.
-pub(crate) const SUB_PARTS: [usize; 4] = [1, 2, 2, 4];
+impl SubShape {
+    pub(crate) const ALL: [Self; 4] = [Full, Horizontal, Vertical, Quarter];
 
-/// Table E-1: aspect_ratio_idc -> SAR.
-pub(crate) const SAR_TABLE: [(u32, u32); 17] = [
-    (0, 0),
-    (1, 1),
-    (12, 11),
-    (10, 11),
-    (16, 11),
-    (40, 33),
-    (24, 11),
-    (20, 11),
-    (32, 11),
-    (80, 33),
-    (18, 11),
-    (15, 11),
-    (64, 33),
-    (160, 99),
-    (4, 3),
-    (3, 2),
-    (2, 1),
+    #[inline(always)]
+    pub(crate) const fn count(self) -> usize {
+        [1, 2, 2, 4][self as usize]
+    }
+
+    #[inline(always)]
+    pub(crate) const fn dimensions(self) -> (i32, i32) {
+        match self {
+            Full => (8, 8),
+            Horizontal => (8, 4),
+            Vertical => (4, 8),
+            Quarter => (4, 4),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) const fn offset(self, part: usize) -> (i32, i32) {
+        let part = part as i32;
+        match self {
+            Full => (0, 0),
+            Horizontal => (0, part * 4),
+            Vertical => (part * 4, 0),
+            Quarter => ((part & 1) * 4, (part >> 1) * 4),
+        }
+    }
+}
+
+use SubShape::{Full, Horizontal, Quarter, Vertical};
+
+/// Table 7-18: B sub_mb_type -> (partition shape, prediction).
+pub(crate) const B_SUB_TYPES: [(SubShape, PartPrediction); 13] = [
+    (Quarter, Direct),
+    (Full, List0),
+    (Full, List1),
+    (Full, Bi),
+    (Horizontal, List0),
+    (Vertical, List0),
+    (Horizontal, List1),
+    (Vertical, List1),
+    (Horizontal, Bi),
+    (Vertical, Bi),
+    (Quarter, List0),
+    (Quarter, List1),
+    (Quarter, Bi),
 ];
 
 #[cfg(test)]
@@ -300,7 +331,7 @@ mod tests {
     fn scans_are_permutations() {
         for t in [&ZIGZAG4[..], &FIELD4[..], &ZIGZAG8[..], &FIELD8[..]] {
             let mut v: Vec<u8> = t.to_vec();
-            v.sort();
+            v.sort_unstable();
             assert!(v.iter().enumerate().all(|(i, &x)| i == x as usize));
         }
         let mut seen = [false; 48];

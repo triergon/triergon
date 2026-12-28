@@ -1,5 +1,6 @@
 //! Applying lookups: the context every subtable sees, glyph skipping and matching,
 //! and the sequence machinery shared by ligatures and contextual lookups.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use super::data::Data;
 use super::gdef::Gdef;
@@ -8,11 +9,35 @@ use super::layout::{LayoutTable, Lookup, LookupFlags, class, coverage};
 use crate::buffer::{Buffer, GlyphClass, GlyphProps, Info, LigProps, Substitution};
 use crate::metrics::Scaled;
 use crate::tag::Direction;
+use crate::work;
 use triergon_core::{Error, Result};
 
 /// Glyphs one rule may match, as HarfBuzz bounds them.
 pub(crate) const MAX_CONTEXT_LENGTH: usize = 64;
 const MAX_NESTING_LEVEL: u8 = 64;
+
+/// How the features that want a lookup have it match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LookupSettings {
+    /// Skip ZWNJ when matching context.
+    pub(crate) auto_zwnj: bool,
+    /// Skip ZWJ when matching input.
+    pub(crate) auto_zwj: bool,
+    /// Keep matches within a syllable.
+    pub(crate) per_syllable: bool,
+    /// Pick alternates at random.
+    pub(crate) random: bool,
+}
+
+impl LookupSettings {
+    /// HarfBuzz's defaults.
+    pub(crate) const DEFAULT: Self = Self {
+        auto_zwnj: true,
+        auto_zwj: true,
+        per_syllable: false,
+        random: false,
+    };
+}
 
 /// Everything a subtable reads or changes while it applies.
 pub(crate) struct Apply<'a, 'b> {
@@ -25,10 +50,7 @@ pub(crate) struct Apply<'a, 'b> {
     pub(crate) direction: Direction,
     pub(crate) lookup_mask: u32,
     pub(crate) lookup_flags: LookupFlags,
-    pub(crate) auto_zwnj: bool,
-    pub(crate) auto_zwj: bool,
-    pub(crate) per_syllable: bool,
-    pub(crate) random: bool,
+    pub(crate) settings: LookupSettings,
     nesting_left: u8,
     /// Where the glyphs of the last match are, input first.
     pub(crate) positions: [usize; MAX_CONTEXT_LENGTH],
@@ -137,10 +159,7 @@ impl<'a, 'b> Apply<'a, 'b> {
             direction,
             lookup_mask: 1,
             lookup_flags: LookupFlags::default(),
-            auto_zwnj: true,
-            auto_zwj: true,
-            per_syllable: false,
-            random: false,
+            settings: LookupSettings::DEFAULT,
             nesting_left: MAX_NESTING_LEVEL,
             positions: [0; MAX_CONTEXT_LENGTH],
             new_syllables: None,
@@ -202,10 +221,10 @@ impl<'a, 'b> Apply<'a, 'b> {
         Matcher {
             flags,
             mask: if context { u32::MAX } else { self.lookup_mask },
-            ignore_zwnj: gpos || (context && self.auto_zwnj),
-            ignore_zwj: context || self.auto_zwj,
+            ignore_zwnj: gpos || (context && self.settings.auto_zwnj),
+            ignore_zwj: context || self.settings.auto_zwj,
             ignore_hidden: gpos,
-            per_syllable: !gpos && self.per_syllable,
+            per_syllable: !gpos && self.settings.per_syllable,
             syllable,
             values,
         }
@@ -301,7 +320,7 @@ impl<'a, 'b> Apply<'a, 'b> {
         while i > 0 {
             i -= 1;
             self.buffer.charge(1)?;
-            let info = *self.buffer.backtrack_info(i);
+            let info = *self.buffer.out_info(i);
             match self.outcome(m, &info, value) {
                 Outcome::Match => return Ok(Some(i)),
                 Outcome::NotMatch => return Ok(None),
@@ -514,10 +533,12 @@ impl<'a, 'b> Apply<'a, 'b> {
         if !is_mark_ligature && last_lig_id != 0 {
             // Marks that followed the last component keep belonging to it.
             let idx = self.buffer.idx;
-            for info in &mut self.buffer.infos_mut()[idx..] {
+            let (infos, work) = self.buffer.infos_and_work();
+            for info in &mut infos[idx..] {
                 if info.lig.id() != last_lig_id || info.lig.component() == 0 {
                     break;
                 }
+                work::charge(work, 1)?;
                 let component =
                     component_of(info.lig.component(), components_so_far, last_components);
                 info.lig = LigProps::mark(lig_id, component);
@@ -527,7 +548,8 @@ impl<'a, 'b> Apply<'a, 'b> {
     }
 
     /// Applies nested lookups at positions of the last match (`count` glyphs ending
-    /// at `match_end`), then moves past the match.
+    /// at `match_end`), then moves past the match. Each record is charged, those
+    /// for positions the match does not have too.
     pub(crate) fn apply_records(
         &mut self,
         mut count: usize,
@@ -542,12 +564,13 @@ impl<'a, 'b> Apply<'a, 'b> {
             *p = (*p as isize + delta) as usize;
         }
         for r in 0..record_count {
+            self.buffer.charge(1)?;
             let index = usize::from(records.u16(4 * r));
             let lookup = records.u16(4 * r + 2);
             if index >= count {
                 continue;
             }
-            let orig_len = self.buffer.backtrack_len() + self.buffer.lookahead_len();
+            let orig_len = self.buffer.sequence_len();
             if self.positions[index] >= orig_len {
                 continue;
             }
@@ -555,7 +578,7 @@ impl<'a, 'b> Apply<'a, 'b> {
             if !self.recurse(lookup)? {
                 continue;
             }
-            let new_len = self.buffer.backtrack_len() + self.buffer.lookahead_len();
+            let new_len = self.buffer.sequence_len();
             let mut delta = new_len as isize - orig_len as isize;
             if delta == 0 {
                 continue;
@@ -595,7 +618,6 @@ impl<'a, 'b> Apply<'a, 'b> {
         if self.nesting_left == 0 {
             return Err(Error::Policy("nested lookups"));
         }
-        self.buffer.charge(1)?;
         self.nesting_left -= 1;
         let result = self.apply_nested(lookup);
         self.nesting_left += 1;
@@ -626,9 +648,13 @@ impl<'a, 'b> Apply<'a, 'b> {
     }
 
     /// Applies the first subtable of `lookup` that applies to the current glyph.
+    /// Each subtable tried or passed over is charged.
     pub(crate) fn apply_subtables(&mut self, lookup: &Lookup<'a>) -> Result<bool> {
-        for (kind, data) in lookup.subtables() {
+        for subtable in lookup.subtables() {
             self.buffer.charge(1)?;
+            let Some((kind, data)) = subtable else {
+                continue;
+            };
             let applied = match self.stage {
                 Stage::Substitute => super::gsub::apply(self, kind, data)?,
                 Stage::Position => super::gpos::apply(self, kind, data)?,
@@ -638,5 +664,58 @@ impl<'a, 'b> Apply<'a, 'b> {
             }
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shapers::testing::{charged, text_buffer};
+    use triergon_core::Budget;
+
+    #[test]
+    fn the_marks_a_ligature_renumbers_are_charged() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut buffer = text_buffer(&budget, &[0x41; 102]);
+        // The second letter is a ligature part with a hundred marks after it.
+        for info in &mut buffer.infos_mut()[1..] {
+            info.lig = LigProps::mark(3, 1);
+        }
+        let work = charged(&mut buffer, |ctx| {
+            ctx.positions[1] = 1;
+            ctx.ligate(2, 2, 9, 2)
+        });
+        // The two clusters merged and the marks.
+        assert_eq!(work, 2 + 100);
+        assert_eq!(buffer.infos()[101].lig.id(), 1);
+    }
+
+    #[test]
+    fn nested_lookup_records_for_other_positions_are_charged() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut buffer = text_buffer(&budget, &[0x41]);
+        // Position 1 of a match of one glyph, a hundred times over.
+        let records = [0, 1, 0, 0].repeat(100);
+        let work = charged(&mut buffer, |ctx| {
+            ctx.apply_records(1, Data(&records), 100, 1)
+        });
+        // The records, and the move past the match.
+        assert_eq!(work, 100 + 1);
+    }
+
+    #[test]
+    fn subtables_passed_over_are_charged() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut buffer = text_buffer(&budget, &[0x41]);
+        // An extension lookup of a hundred subtables: the first names type 1,
+        // the others, all one table, type 2.
+        let (first, other) = (6 + 200, 6 + 200 + 8);
+        let mut lookup = vec![0, 7, 0, 0, 0, 100, 0, first];
+        lookup.extend([0, other].repeat(99));
+        lookup.extend([0, 1, 0, 1, 0, 0, 0, 0]);
+        lookup.extend([0, 1, 0, 2, 0, 0, 0, 0]);
+        let lookup = Lookup::new(Stage::Substitute, Data(&lookup));
+        let work = charged(&mut buffer, |ctx| ctx.apply_subtables(&lookup).map(drop));
+        assert_eq!(work, 100);
     }
 }

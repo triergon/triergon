@@ -1,9 +1,6 @@
 //! Deblocking edge and boundary strength derivation for a coding unit (8.7.2).
 
-use super::{
-    Cu, PART_2NXN, PART_2NXND, PART_2NXNU, PART_NLX2N, PART_NRX2N, PART_NX2N, PART_NXN,
-    SliceDecoder,
-};
+use super::{Cu, Partition, SliceDecoder};
 use crate::picture::{Mv, Pixel, PuMotion};
 use crate::state::*;
 
@@ -21,7 +18,9 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             if cn == cur_ctb {
                 return true;
             }
-            if s.st.ctb_slice_addr[cn] != s.sh.slice_addr_rs && !s.sh.loop_filter_across_slices {
+            if s.st.ctb_slice_addr[cn] != core::num::NonZeroU32::new(!s.sh.slice_addr_rs)
+                && !s.sh.loop_filter_across_slices
+            {
                 return false;
             }
             if !pps.loop_filter_across_tiles
@@ -90,15 +89,15 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         }
         self.st.any_deblock = true;
         let pu_v: Option<u32> = match cu.part {
-            PART_NX2N | PART_NXN => Some(n / 2),
-            PART_NLX2N => Some(n / 4),
-            PART_NRX2N => Some(3 * n / 4),
+            Partition::Vertical | Partition::Quarters => Some(n / 2),
+            Partition::LeftQuarter => Some(n / 4),
+            Partition::RightQuarter => Some(3 * n / 4),
             _ => None,
         };
         let pu_h: Option<u32> = match cu.part {
-            PART_2NXN | PART_NXN => Some(n / 2),
-            PART_2NXNU => Some(n / 4),
-            PART_2NXND => Some(3 * n / 4),
+            Partition::Horizontal | Partition::Quarters => Some(n / 2),
+            Partition::TopQuarter => Some(n / 4),
+            Partition::BottomQuarter => Some(3 * n / 4),
             _ => None,
         };
         if !self.inner_edges && pu_v.is_none() && pu_h.is_none() {
@@ -180,7 +179,6 @@ impl<P: Pixel> SliceDecoder<'_, P> {
 /// Boundary filtering strength (8.7.2.4) between the 4x4 blocks with indices ip and iq
 /// (into blk / motion); sp / sq index the slices containing p and q.
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
 fn bs_at(
     blk: &[BlkInfo],
     motion: &[PuMotion],
@@ -191,12 +189,11 @@ fn bs_at(
     sp: usize,
     sq: usize,
 ) -> u8 {
-    let fp = blk[ip].flags;
-    let fq = blk[iq].flags;
-    if (fp | fq) & F_INTRA != 0 {
+    let flags = blk[ip].flags.union(blk[iq].flags);
+    if flags.has(BlockFlags::INTRA) {
         return 2;
     }
-    if tu_edge && (fp | fq) & F_NZ != 0 {
+    if tu_edge && flags.has(BlockFlags::NONZERO) {
         return 1;
     }
     let mp = &motion[ip];
@@ -241,9 +238,11 @@ fn bs_motion(mp: &PuMotion, mq: &PuMotion, sp: &SliceInfo, sq: &SliceInfo) -> u8
         }
         return diff(mp.mv[lp], mq.mv[lq]) as u8;
     }
-    // Two motion vectors each.
-    let (p0, p1) = (ref_p(0).unwrap(), ref_p(1).unwrap());
-    let (q0, q1) = (ref_q(0).unwrap(), ref_q(1).unwrap());
+    // Two motion vectors each (inter blocks have at least one).
+    let ([Some(p0), Some(p1)], [Some(q0), Some(q1)]) = ([ref_p(0), ref_p(1)], [ref_q(0), ref_q(1)])
+    else {
+        return 1;
+    };
     if !((p0 == q0 && p1 == q1) || (p0 == q1 && p1 == q0)) {
         return 1;
     }

@@ -42,12 +42,20 @@ struct Test {
 
 const TESTS: &[Test] = &[
     Test {
+        name: "dts::packed_and_canonical_pcm",
+        run: |cx| crate::framing_views::dts::verify_decode_pins(cx.root),
+    },
+    Test {
         name: "transport::ordered_reference_entities",
         run: |cx| crate::harness::build::test_transport_entities(cx.root),
     },
     Test {
         name: "capture_contract::encoder_rate_loop_matches_the_approved_contract",
         run: capture_contract::encoder_rate_loop_matches_the_approved_contract,
+    },
+    Test {
+        name: "subtitles::refuse_invalid_sup_after_large_canvas",
+        run: refuse_invalid_sup_after_large_canvas,
     },
     Test {
         name: "catalogue::native_catalogue_exact_source_and_all_checksum_work",
@@ -94,8 +102,8 @@ const TESTS: &[Test] = &[
         run: header::header_encoding_does_not_rewrite_source_timing,
     },
     Test {
-        name: "mp4_range::opus_recovery_refuses_invalid_roll_maps",
-        run: mp4_range::opus_recovery_refuses_invalid_roll_maps,
+        name: "mp4_range::opus_recovery_checks_roll_maps",
+        run: mp4_range::opus_recovery_checks_roll_maps,
     },
     Test {
         name: "reference_encodings::combined_private_scope_is_an_explicit_unsupported_reference_case",
@@ -134,6 +142,40 @@ const TESTS: &[Test] = &[
         run: zlib::stored_fixed_dynamic_windows_blocks_and_overlap,
     },
 ];
+
+fn refuse_invalid_sup_after_large_canvas(cx: &mut Context<'_>) -> Outcome {
+    // A 16,255 × 16,257 presentation segment, then two invalid sync bytes
+    // before the end segment.
+    let input = b"PG\x00\x01\x5f\x90\x00\x01\x5f\x90\x16\x00\x13\x3f\x7f\x3f\x81\
+                  \x10\x00\x00\x80\x00\x00\x01\x00\x01\x00\x00\x00\x0a\x00\x0a\
+                  00PG\x00\x00\x00\x00\x00\x00\x00\x00\x80\x00\x00";
+    let directory = crate::process::TempDir::new(None)?;
+    let path = directory.0.join("invalid-sync.sup");
+    crate::files::write(&path, input)?;
+    let candidate = cx
+        .root
+        .join(crate::harness::gate_build::release_dir()?)
+        .join("subtitle-worker");
+    let reference = cx.root.join("target/harness/ffmpeg-subtitles-worker");
+    for (worker, code, diagnostic) in [
+        (candidate, 2, "subtitle-worker: pgs: invalid sup unit\n"),
+        (
+            reference,
+            1,
+            "reference prepare: Invalid data found when processing input\n",
+        ),
+    ] {
+        let result = finish(&argv(&worker, "sub-input", &path, &[&"pgs"]), TIMEOUT)?;
+        cx.same(result.code, code, worker.display())?;
+        cx.same(result.stdout.as_slice(), &[][..], worker.display())?;
+        cx.same(
+            result.stderr.as_slice(),
+            diagnostic.as_bytes(),
+            worker.display(),
+        )?;
+    }
+    Ok(())
+}
 
 /// Run every test whose name contains `filter`; fails if any check failed.
 pub fn run(root: &Path, filter: Option<&str>) -> Result<(), String> {
@@ -372,20 +414,9 @@ pub fn expected(root: &Path, kind: Kind, file: &Path) -> Result<Value, String> {
     oracle::run(root, kind, file)?.map_err(|e| format!("oracle error on {}: {e}", file.display()))
 }
 
-/// The bytes of a hex string.
-pub fn unhex(text: &str) -> Result<Vec<u8>, String> {
-    if !text.len().is_multiple_of(2) || !text.is_ascii() {
-        return Err(format!("not hex: {}", shorten(text)));
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|e| format!("{e}: {i}")))
-        .collect()
-}
-
 /// The bytes of the hex string at `value`.
 pub fn hex_bytes(value: Option<&Value>) -> Result<Vec<u8>, String> {
-    unhex(
+    crate::files::unhex(
         value
             .and_then(Value::as_str)
             .ok_or("expected a hex string")?,
@@ -402,17 +433,14 @@ pub fn items<'v>(value: &'v Value, key: &str) -> Result<&'v [Value], String> {
 
 /// The `cases` of a feature corpus manifest.
 pub fn corpus_cases(root: &Path, feature: &str) -> Result<Vec<Value>, String> {
-    let manifest =
-        crate::checks::read_json(&root.join(format!("harness/features/{feature}/corpus.json")))?;
+    let path = root.join(format!("harness/features/{feature}/corpus.json"));
+    let (manifest, _) = crate::harness::manifest::read(root, &path)?;
     Ok(items(&manifest, "cases")?.to_vec())
 }
 
 /// A case's `file` under `.research/<directory>`.
 pub fn case_file(root: &Path, directory: &str, case: &Value) -> Result<PathBuf, String> {
-    let file = case
-        .get("file")
-        .and_then(Value::as_str)
-        .ok_or("corpus case without a file")?;
+    let file = case.text("file")?;
     Ok(root.join(".research").join(directory).join(file))
 }
 
@@ -433,7 +461,7 @@ impl Scratch {
     /// `name` in this directory, holding `data`.
     pub fn file(&self, name: &str, data: &[u8]) -> Result<PathBuf, String> {
         let path = self.0.join(name);
-        std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::write(&path, data)?;
         Ok(path)
     }
 

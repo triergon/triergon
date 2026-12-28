@@ -10,16 +10,31 @@
 //! samples) adds coarse candidates, followed by a full-sample diamond and a
 //! half-sample refinement, all on SAD plus a rate term.
 
-use triergon_pixel::Geometry;
+use crate::planes::samples;
+use triergon_pixel::MacroblockGeometry;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Mv {
-    pub x: i32,
-    pub y: i32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
 }
 
 impl Mv {
     pub(crate) const ZERO: Mv = Mv { x: 0, y: 0 };
+
+    fn full_sample(self) -> Self {
+        Self {
+            x: self.x & !1,
+            y: self.y & !1,
+        }
+    }
+
+    fn offset(self, dx: i32, dy: i32) -> Self {
+        Self {
+            x: self.x + dx,
+            y: self.y + dy,
+        }
+    }
 }
 
 /// MPEG-1 chroma vector: luma vector halved, truncating toward zero.
@@ -39,7 +54,7 @@ pub(crate) struct Bounds {
 
 impl Bounds {
     /// `range` caps |component| (half-samples) to what the f_code can code.
-    pub(crate) fn new(g: &Geometry, mb_x: usize, mb_y: usize, range: i32) -> Bounds {
+    pub(crate) fn new(g: &MacroblockGeometry, mb_x: usize, mb_y: usize, range: i32) -> Bounds {
         let (w, h) = (
             (g.macroblock_width() * 16) as i32,
             (g.macroblock_height() * 16) as i32,
@@ -83,7 +98,7 @@ pub(crate) fn decimate4(plane: &[u8], stride: usize, rows: usize, out: &mut [u8]
 
 #[inline]
 fn byte_pairs(bytes: &[u8]) -> u32 {
-    let word = u32::from_ne_bytes(bytes.try_into().expect("four luma samples"));
+    let word = u32::from_ne_bytes(*samples::<4>(bytes, 0));
     const LOW_BYTES: u32 = 0x00ff_00ff;
     (word & LOW_BYTES) + ((word >> 8) & LOW_BYTES)
 }
@@ -103,12 +118,6 @@ fn accumulate(acc: &mut [u16; 16], a: &[u8; 16], b: &[u8; 16]) {
     }
 }
 
-/// The 16 samples of `plane` at `at`.
-#[inline(always)]
-fn row16(plane: &[u8], at: usize) -> &[u8; 16] {
-    plane[at..][..16].try_into().expect("16 samples")
-}
-
 /// SAD of two 16×16 blocks.
 ///
 /// The SADs are kept out of line: inlined into the search, the sums of their
@@ -120,8 +129,8 @@ pub(crate) fn sad16(cur: &[u8], cur_stride: usize, reference: &[u8], ref_stride:
     for row in 0..16 {
         accumulate(
             &mut acc,
-            row16(cur, row * cur_stride),
-            row16(reference, row * ref_stride),
+            samples::<16>(cur, row * cur_stride),
+            samples::<16>(reference, row * ref_stride),
         );
     }
     lane_sum(&acc)
@@ -131,7 +140,7 @@ pub(crate) fn sad16(cur: &[u8], cur_stride: usize, reference: &[u8], ref_stride:
 /// the 16 columns, with at most 16,320 in the 16-bit total.
 #[inline(always)]
 fn sad4([a0, a1, a2, a3]: &[[u8; 16]; 4], reference: &[u8], stride: usize) -> u32 {
-    let [b0, b1, b2, b3] = std::array::from_fn(|r| row16(reference, r * stride));
+    let [b0, b1, b2, b3] = std::array::from_fn(|r| samples::<16>(reference, r * stride));
     let total = (0..16)
         .map(|i| {
             u16::from(a0[i].abs_diff(b0[i]))
@@ -196,21 +205,21 @@ fn sad16_half(
 /// operand a plain vector. Averages round half up (MPEG-1).
 #[inline(always)]
 fn half_row<const HX: bool, const HY: bool>(plane: &[u8], at: usize, stride: usize) -> [u8; 16] {
-    let p0 = row16(plane, at);
+    let p0 = samples::<16>(plane, at);
     match (HX, HY) {
         (false, false) => *p0,
         (true, false) => {
-            let p1 = row16(plane, at + 1);
+            let p1 = samples::<16>(plane, at + 1);
             std::array::from_fn(|i| ((u16::from(p0[i]) + u16::from(p1[i]) + 1) >> 1) as u8)
         }
         (false, true) => {
-            let q0 = row16(plane, at + stride);
+            let q0 = samples::<16>(plane, at + stride);
             std::array::from_fn(|i| ((u16::from(p0[i]) + u16::from(q0[i]) + 1) >> 1) as u8)
         }
         (true, true) => {
-            let p1 = row16(plane, at + 1);
-            let q0 = row16(plane, at + stride);
-            let q1 = row16(plane, at + stride + 1);
+            let p1 = samples::<16>(plane, at + 1);
+            let q0 = samples::<16>(plane, at + stride);
+            let q1 = samples::<16>(plane, at + stride + 1);
             std::array::from_fn(|i| {
                 let s = u16::from(p0[i]) + u16::from(p1[i]) + u16::from(q0[i]) + u16::from(q1[i]);
                 ((s + 2) >> 2) as u8
@@ -224,12 +233,8 @@ fn half_row<const HX: bool, const HY: bool>(plane: &[u8], at: usize, stride: usi
 pub(crate) fn sse16(cur: &[u8], cur_stride: usize, reference: &[u8], ref_stride: usize) -> u32 {
     let mut acc = [0u32; 16];
     for row in 0..16 {
-        let a: &[u8; 16] = cur[row * cur_stride..row * cur_stride + 16]
-            .try_into()
-            .unwrap();
-        let b: &[u8; 16] = reference[row * ref_stride..row * ref_stride + 16]
-            .try_into()
-            .unwrap();
+        let a = samples::<16>(cur, row * cur_stride);
+        let b = samples::<16>(reference, row * ref_stride);
         for i in 0..16 {
             let d = a[i].abs_diff(b[i]) as u32;
             acc[i] += d * d;
@@ -240,8 +245,8 @@ pub(crate) fn sse16(cur: &[u8], cur_stride: usize, reference: &[u8], ref_stride:
 
 /// Predict a `N`×`N` block at half-sample vector `(vx, vy)` relative to
 /// sample position `(x, y)` of `plane`. Averages round half up (MPEG-1).
+// Building these rows with the search's `half_row` kernel measured +1.72% instructions on 960-wide motion.
 #[inline]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn predict<const N: usize>(
     plane: &[u8],
     stride: usize,
@@ -340,27 +345,32 @@ pub(crate) fn component_bits(delta: i32, f_code: u32) -> u32 {
         return 1;
     }
     let code = (((delta.abs() - 1) >> r_size) + 1).min(16) as usize;
-    super::tables::MOTION_CODE[code].1 + 1 + r_size
+    crate::tables::MOTION_CODE[code].1 + 1 + r_size
 }
 
 /// Coarse-level inputs: decimated current and reference luma.
 pub(crate) struct Coarse<'a> {
-    pub cur: &'a [u8],
-    pub reference: &'a [u8],
-    pub width: usize,
+    pub(crate) cur: &'a [u8],
+    pub(crate) reference: &'a [u8],
+    pub(crate) width: usize,
 }
 
 /// Searches one 16×16 luma block of `cur` against `reference`.
 pub(crate) struct Search<'a> {
-    pub cur: &'a [u8],
-    pub reference: &'a [u8],
-    pub stride: usize,
-    pub x: usize,
-    pub y: usize,
-    pub bounds: Bounds,
-    pub pred: Mv,
-    pub lambda: u32,
-    pub f_code: u32,
+    pub(crate) cur: &'a [u8],
+    pub(crate) reference: &'a [u8],
+    /// Stride of both planes.
+    pub(crate) stride: usize,
+    /// Top-left sample of the block.
+    pub(crate) x: usize,
+    pub(crate) y: usize,
+    pub(crate) bounds: Bounds,
+    /// The vector predictor a candidate's bits are counted from.
+    pub(crate) pred: Mv,
+    /// Weight of one vector bit against one unit of SAD.
+    pub(crate) lambda: u32,
+    /// forward_f_code the vector bits are counted with.
+    pub(crate) f_code: u32,
 }
 
 /// A predictor this good (mean absolute error ≤ 1) ends the search.
@@ -372,6 +382,28 @@ const COARSE_KEEP: usize = 4;
 const DIAGONALS: [(i32, i32); 4] = [(-1, -1), (1, -1), (-1, 1), (1, 1)];
 const DIAMOND: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
+struct Best {
+    mv: Mv,
+    sad: u32,
+    cost: u32,
+}
+
+impl Best {
+    #[inline(always)]
+    fn consider(&mut self, mv: Mv, sad: u32, cost: u32) {
+        if cost < self.cost {
+            *self = Self { mv, sad, cost };
+        }
+    }
+}
+
+fn directed_diagonal([right, left, down, up]: [u32; 4]) -> (i32, i32) {
+    (
+        if right <= left { 1 } else { -1 },
+        if down <= up { 1 } else { -1 },
+    )
+}
+
 impl Search<'_> {
     #[inline]
     fn cost_bits(&self, mv: Mv) -> u32 {
@@ -382,15 +414,6 @@ impl Search<'_> {
         self.lambda
             * (component_bits(mv.x - self.pred.x, self.f_code)
                 + component_bits(mv.y - self.pred.y, self.f_code))
-    }
-
-    /// SAD of a full-sample vector (both components even).
-    #[inline]
-    fn full_sad(&self, mv: Mv) -> u32 {
-        let base =
-            (self.y as i32 + mv.y / 2) as usize * self.stride + (self.x as i32 + mv.x / 2) as usize;
-        let cur = &self.cur[self.y * self.stride + self.x..];
-        sad16(cur, self.stride, &self.reference[base..], self.stride)
     }
 
     #[inline]
@@ -406,10 +429,30 @@ impl Search<'_> {
         )
     }
 
-    /// Returns (vector, SAD at that vector). `neighbour_sad` is the final
-    /// SAD of an already searched neighbouring macroblock (u32::MAX if none):
-    /// predictors that do about as well as the neighbour make the coarse
-    /// search unnecessary.
+    /// Update the best full-sample match and return a lower bound on the candidate's cost.
+    #[inline(always)]
+    fn consider_full(&self, cur: &[[u8; 16]; 16], best: &mut Best, mv: Mv) -> u32 {
+        let mv = mv.full_sample();
+        if mv == best.mv {
+            return best.cost;
+        }
+        if !self.bounds.contains(mv) {
+            return u32::MAX;
+        }
+        let bits = self.cost_bits(mv);
+        if bits >= best.cost {
+            return bits;
+        }
+        // Only a SAD below best.cost − bits can win.
+        let base =
+            (self.y as i32 + mv.y / 2) as usize * self.stride + (self.x as i32 + mv.x / 2) as usize;
+        let sad = sad16_within(cur, &self.reference[base..], self.stride, best.cost - bits);
+        best.consider(mv, sad, sad + bits);
+        sad + bits
+    }
+
+    /// Returns (vector, SAD) for the winning candidate. A similar SAD in an already
+    /// searched neighbouring macroblock can make the coarse search unnecessary.
     pub(crate) fn run(
         &self,
         predictors: &[Mv],
@@ -418,173 +461,98 @@ impl Search<'_> {
         mb_y: usize,
         neighbour_sad: u32,
     ) -> (Mv, u32) {
-        let mut best = Mv::ZERO;
-        let mut best_sad = self.full_sad(best);
-        let mut best_cost = best_sad;
-        if best_sad == 0 {
-            return (best, 0);
-        }
-        // Every remaining candidate compares against these same source rows.
         let start = self.y * self.stride + self.x;
-        let cur = std::array::from_fn(|row| *row16(self.cur, start + row * self.stride));
-        // Evaluates a full-sample candidate and returns its cost (exact when
-        // it beats the best, otherwise only a lower bound; u32::MAX when not
-        // evaluated).
-        let consider = |c: Mv, best: &mut Mv, best_sad: &mut u32, best_cost: &mut u32| -> u32 {
-            let c = Mv {
-                x: c.x & !1,
-                y: c.y & !1,
-            };
-            if c == *best {
-                return *best_cost;
-            }
-            if !self.bounds.contains(c) {
-                return u32::MAX;
-            }
-            // Only a SAD below best_cost − bits can win, so the sum may stop
-            // as soon as it reaches that bound: decisions are unchanged.
-            let bits = self.cost_bits(c);
-            if bits >= *best_cost {
-                return bits;
-            }
-            let base = (self.y as i32 + c.y / 2) as usize * self.stride
-                + (self.x as i32 + c.x / 2) as usize;
-            let sad = sad16_within(
-                &cur,
-                &self.reference[base..],
-                self.stride,
-                *best_cost - bits,
-            );
-            if sad + bits < *best_cost {
-                (*best, *best_sad, *best_cost) = (c, sad, sad + bits);
-            }
-            sad + bits
+        let sad = sad16(
+            &self.cur[start..],
+            self.stride,
+            &self.reference[start..],
+            self.stride,
+        );
+        if sad == 0 {
+            return (Mv::ZERO, 0);
+        }
+        let mut best = Best {
+            mv: Mv::ZERO,
+            sad,
+            cost: sad,
         };
-        // Neighbouring predictors coincide often; evaluate each vector once.
-        for (k, &c) in predictors.iter().enumerate() {
-            let c = Mv {
-                x: c.x & !1,
-                y: c.y & !1,
-            };
-            if c != Mv::ZERO
-                && !predictors[..k].iter().any(|p| {
-                    Mv {
-                        x: p.x & !1,
-                        y: p.y & !1,
-                    } == c
-                })
-            {
-                consider(c, &mut best, &mut best_sad, &mut best_cost);
+        let cur = std::array::from_fn(|row| *samples::<16>(self.cur, start + row * self.stride));
+
+        for (k, &predictor) in predictors.iter().enumerate() {
+            let mv = predictor.full_sample();
+            if mv != Mv::ZERO && !predictors[..k].iter().any(|p| p.full_sample() == mv) {
+                self.consider_full(&cur, &mut best, mv);
             }
         }
-        if best_sad > GOOD_ENOUGH {
-            // Predictors clearly worse than the neighbour's final match mean
-            // prediction failed here: search wide.
-            let wide = neighbour_sad == u32::MAX || best_sad > neighbour_sad + neighbour_sad / 4;
+        if best.sad > GOOD_ENOUGH {
+            let wide = neighbour_sad == u32::MAX || best.sad > neighbour_sad + neighbour_sad / 4;
             if wide {
-                for c in self.coarse(coarse, mb_x, mb_y) {
-                    consider(c, &mut best, &mut best_sad, &mut best_cost);
+                for mv in self.coarse(coarse, mb_x, mb_y) {
+                    self.consider_full(&cur, &mut best, mv);
                 }
             }
-            // Two-sample then one-sample diamonds. Where the one-sample
-            // diamond settles, diagonals are tried too (error surfaces of real
-            // content are not separable): all four after a wide search, else
-            // only the one between the better horizontal and vertical
-            // neighbour. A win restarts the diamond.
+            self.search_diamonds(&cur, &mut best, wide);
+        }
+        if best.sad != 0 {
+            self.refine_half(&cur, &mut best);
+        }
+        (best.mv, best.sad)
+    }
+
+    /// Two-sample then one-sample diamonds. A diagonal win restarts the smaller diamond.
+    #[inline(always)]
+    fn search_diamonds(&self, cur: &[[u8; 16]; 16], best: &mut Best, wide: bool) {
+        for _ in 0..8 {
+            let center = best.mv;
+            for (dx, dy) in DIAMOND {
+                self.consider_full(cur, best, center.offset(4 * dx, 4 * dy));
+            }
+            if best.mv == center {
+                break;
+            }
+        }
+        for _ in 0..4 {
+            let mut axis = [u32::MAX; 4];
             for _ in 0..8 {
-                let center = best;
-                for (dx, dy) in DIAMOND {
-                    consider(
-                        Mv {
-                            x: center.x + 4 * dx,
-                            y: center.y + 4 * dy,
-                        },
-                        &mut best,
-                        &mut best_sad,
-                        &mut best_cost,
-                    );
+                let center = best.mv;
+                for (k, (dx, dy)) in DIAMOND.into_iter().enumerate() {
+                    axis[k] = self.consider_full(cur, best, center.offset(2 * dx, 2 * dy));
                 }
-                if best == center {
+                if best.mv == center {
                     break;
                 }
             }
-            for _ in 0..4 {
-                let mut axis = [u32::MAX; 4];
-                for _ in 0..8 {
-                    let center = best;
-                    for (k, (dx, dy)) in DIAMOND.into_iter().enumerate() {
-                        axis[k] = consider(
-                            Mv {
-                                x: center.x + 2 * dx,
-                                y: center.y + 2 * dy,
-                            },
-                            &mut best,
-                            &mut best_sad,
-                            &mut best_cost,
-                        );
-                    }
-                    if best == center {
-                        break;
-                    }
-                }
-                let center = best;
-                let directed = [(
-                    if axis[0] <= axis[1] { 1 } else { -1 },
-                    if axis[2] <= axis[3] { 1 } else { -1 },
-                )];
-                let diagonals: &[(i32, i32)] = if wide { &DIAGONALS } else { &directed };
-                for &(dx, dy) in diagonals {
-                    consider(
-                        Mv {
-                            x: center.x + 2 * dx,
-                            y: center.y + 2 * dy,
-                        },
-                        &mut best,
-                        &mut best_sad,
-                        &mut best_cost,
-                    );
-                }
-                if best == center {
-                    break;
-                }
+            let center = best.mv;
+            let directed = [directed_diagonal(axis)];
+            let diagonals: &[(i32, i32)] = if wide { &DIAGONALS } else { &directed };
+            for &(dx, dy) in diagonals {
+                self.consider_full(cur, best, center.offset(2 * dx, 2 * dy));
+            }
+            if best.mv == center {
+                break;
             }
         }
-        if best_sad == 0 {
-            // Exact match. Any residual left, even tiny, is worth a
-            // half-sample check: sharp text edges often land between samples.
-            return (best, 0);
-        }
-        // Half-sample refinement: the four axis neighbours, then the one
-        // diagonal between the better horizontal and vertical neighbour.
-        let center = best;
+    }
+
+    /// Check the four half-sample neighbours, then the diagonal between the best two axes.
+    #[inline(always)]
+    fn refine_half(&self, cur: &[[u8; 16]; 16], best: &mut Best) {
+        let center = best.mv;
         let mut axis = [u32::MAX; 4];
         for (k, (dx, dy)) in DIAMOND.into_iter().enumerate() {
-            let c = Mv {
-                x: center.x + dx,
-                y: center.y + dy,
-            };
-            if self.bounds.contains(c) {
-                let sad = self.half_sad(&cur, c);
-                let cost = sad + self.cost_bits(c);
-                axis[k] = cost;
-                if cost < best_cost {
-                    (best, best_sad, best_cost) = (c, sad, cost);
-                }
+            let mv = center.offset(dx, dy);
+            if self.bounds.contains(mv) {
+                let sad = self.half_sad(cur, mv);
+                axis[k] = sad + self.cost_bits(mv);
+                best.consider(mv, sad, axis[k]);
             }
         }
-        let dx = if axis[0] <= axis[1] { 1 } else { -1 };
-        let dy = if axis[2] <= axis[3] { 1 } else { -1 };
-        let c = Mv {
-            x: center.x + dx,
-            y: center.y + dy,
-        };
-        if self.bounds.contains(c) {
-            let sad = self.half_sad(&cur, c);
-            if sad + self.cost_bits(c) < best_cost {
-                (best, best_sad) = (c, sad);
-            }
+        let (dx, dy) = directed_diagonal(axis);
+        let mv = center.offset(dx, dy);
+        if self.bounds.contains(mv) {
+            let sad = self.half_sad(cur, mv);
+            best.consider(mv, sad, sad + self.cost_bits(mv));
         }
-        (best, best_sad)
     }
 
     /// The best `COARSE_KEEP` vectors of an exhaustive decimated search.
@@ -692,11 +660,11 @@ mod tests {
         let stride = 32;
         let plane: Vec<u8> = (0..17 * stride).map(|i| (i * 73 + i / 9) as u8).collect();
         let reference = &plane[3..];
-        let cur = std::array::from_fn(|r| *row16(&plane, r * stride + 11));
+        let cur = std::array::from_fn(|r| *samples::<16>(&plane, r * stride + 11));
         let mut prefixes = [0u32; 4];
         let mut total = 0;
         for (r, row) in cur.iter().enumerate() {
-            for (a, b) in row.iter().zip(row16(reference, r * stride)) {
+            for (a, b) in row.iter().zip(samples::<16>(reference, r * stride)) {
                 total += u32::from(a.abs_diff(*b));
             }
             if r % 4 == 3 {
@@ -714,7 +682,7 @@ mod tests {
 
     #[test]
     fn bounds_keep_blocks_inside() {
-        let g = Geometry::new(64, 48).unwrap();
+        let g = MacroblockGeometry::new(64, 48).unwrap();
         let b = Bounds::new(&g, 0, 0, 256);
         assert!(b.contains(Mv { x: 0, y: 0 }));
         assert!(!b.contains(Mv { x: -1, y: 0 }));
@@ -739,7 +707,7 @@ mod tests {
 
     #[test]
     fn search_finds_a_translation() {
-        let g = Geometry::new(128, 96).unwrap();
+        let g = MacroblockGeometry::new(128, 96).unwrap();
         let stride = g.luma_stride();
         let texture = |x: usize, y: usize| {
             let (x, y) = (x as f64, y as f64);

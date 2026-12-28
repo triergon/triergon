@@ -1,0 +1,1047 @@
+//! Resumable Matroska envelope reader, authored from RFC 8794 §§4–6 and
+//! RFC 9559 §§5, 10. It collects at most one policy-bounded leaf, never a file.
+//!
+//! Segment/Cluster structure and leaf storage are incremental. Typed metadata,
+//! track configuration, lacing, packet clocks and Cues seek policy are separate
+//! format operations; an envelope event does not assert those have been decoded.
+use crate::{
+    Error, Limits, Result, ebml,
+    step::ParseStep,
+    storage::{PayloadOwnership, SharedBytes},
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::{
+    Budget, BudgetVec, Bytes, InputCursor, InputRequest, InputToken, InputWindow,
+    SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
+};
+
+pub(crate) use crate::ids::{BLOCK_GROUP, CRC32, EBML, SIMPLE_BLOCK, TIMESTAMP, VOID};
+use crate::metadata::{
+    ATTACHMENTS, CHAPTERS, CLUSTER, CUES, INFO, SEEK_HEAD, SEGMENT, TAGS, TRACKS,
+    is_segment_metadata,
+};
+
+/// One decoded EBML element header (RFC 8794 §§4–6) and where it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElementHeader {
+    /// The EBML element ID, marker bits included (for example `0x1f43b675` for Cluster).
+    pub id: u64,
+    /// Payload size in bytes; `None` for an unknown size, accepted only on Segment
+    /// and Cluster.
+    pub size: Option<u64>,
+    /// Source byte offset of the element ID.
+    pub start: u64,
+    /// Source byte offset of the payload.
+    pub data: u64,
+    /// The reader input generation the header was read in.
+    pub generation: u64,
+}
+impl ElementHeader {
+    fn end(self) -> Result<Option<u64>> {
+        self.size
+            .map(|size| self.data.checked_add(size).ok_or(Error::Overflow))
+            .transpose()
+    }
+}
+
+/// One step through the Segment's element structure.
+#[derive(Clone, Debug)]
+pub enum ElementEvent {
+    /// A Segment or Cluster began; its children follow.
+    Start(ElementHeader),
+    /// An element the reader collects whole: the EBML header, a level-one metadata
+    /// element (Info, Tracks, Cues, SeekHead, Chapters, Tags, Attachments), or a
+    /// Cluster's Timestamp, SimpleBlock or BlockGroup.
+    Leaf {
+        /// The element's header.
+        header: ElementHeader,
+        /// The element's payload.
+        data: SharedBytes,
+    },
+    /// Any other element; its payload was passed over unread.
+    Skipped(ElementHeader),
+    /// A Segment or Cluster ended.
+    End {
+        /// The element ID of the Segment or Cluster.
+        id: u64,
+        /// Source byte offset where it ended: the end of its payload, or for an
+        /// unknown size the enclosing Segment's end, the start of the element that
+        /// closed it, or the end of the source.
+        offset: u64,
+        /// The reader input generation it ended in.
+        generation: u64,
+    },
+}
+
+#[derive(Debug)]
+struct HeaderState {
+    bytes: [u8; 12],
+    have: usize,
+    target: usize,
+    id_width: usize,
+    size_width: usize,
+    start: u64,
+}
+impl HeaderState {
+    fn new(start: u64) -> Self {
+        Self {
+            bytes: [0; 12],
+            have: 0,
+            target: 1,
+            id_width: 0,
+            size_width: 0,
+            start,
+        }
+    }
+
+    // Partial headers stay outside the buffered envelope loop.
+    #[inline(never)]
+    fn advance(
+        &mut self,
+        input: &mut InputCursor,
+        scan_left: &mut u64,
+        document: &Document,
+        pause_for_admission: bool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<ElementHeader>> {
+        if self.have == 0 && self.id_width == 0 {
+            // A complete, well-formed header already buffered needs
+            // no separate width discovery reads. The same bytes, work
+            // and scan bounds are consumed by the one read below;
+            // malformed or partial headers keep the byte-wise path.
+            if let Some((id_width, size_width)) =
+                ebml::header_widths(input.buffered()).filter(|(i, s)| *scan_left >= (i + s) as u64)
+            {
+                self.id_width = id_width;
+                self.size_width = size_width;
+                self.target = id_width + size_width;
+            }
+        }
+        loop {
+            if self.have < self.target {
+                let old = input.position();
+                // The known ID/size width bounds this read to a header;
+                // InputCursor also caps it to available bytes and work.
+                // Keep the typed scan's failure position exact:
+                // at most one byte can expose an exhausted scan budget.
+                let target = if pause_for_admission {
+                    let scan = usize::try_from(*scan_left).unwrap_or(usize::MAX);
+                    self.target
+                        .min(self.have.saturating_add(scan.saturating_add(1)))
+                } else {
+                    self.target
+                };
+                match input.read_into(&mut self.bytes[self.have..target], work, cancel)? {
+                    Step::Ready(count) => {
+                        self.have += count;
+                    }
+                    Step::NeedInput(mut request) => {
+                        request.maximum = request.maximum.min(self.target - self.have);
+                        return Ok(ParseStep::NeedInput(request));
+                    }
+                    Step::Yield => return Ok(ParseStep::Yield),
+                    Step::End(_) => {
+                        if self.have != 0
+                            || match document {
+                                Document::Start | Document::Header => true,
+                                Document::Segment { segment: m, .. } => {
+                                    m.end.is_some_and(|end| input.position() < end)
+                                }
+                                Document::Ended => false,
+                            }
+                            || document
+                                .cluster()
+                                .is_some_and(|m| m.end.is_some_and(|end| input.position() < end))
+                        {
+                            return Err(Error::Truncated);
+                        }
+                        return Ok(ParseStep::Finished);
+                    }
+                }
+                *scan_left = crate::step::scan_left(*scan_left, input.position() - old)?;
+                ElementReader::check_input_cancel(input, cancel)?;
+                continue;
+            }
+            if self.id_width == 0 {
+                self.id_width = ebml::id_width(self.bytes[0])?;
+                self.target = self.id_width + 1;
+                ElementReader::check_input_cancel(input, cancel)?;
+                continue;
+            }
+            if self.size_width == 0 {
+                self.size_width = ebml::size_width(self.bytes[self.id_width])?;
+                self.target = self.id_width + self.size_width;
+                ElementReader::check_input_cancel(input, cancel)?;
+                continue;
+            }
+            if !work.try_charge(1) {
+                return Ok(ParseStep::Yield);
+            }
+            let (id, _, _) = ebml::vint(&self.bytes[..self.id_width], true)?;
+            let (size, _, unknown) = ebml::vint(&self.bytes[self.id_width..self.target], false)?;
+            return Ok(ParseStep::Event(ElementHeader {
+                id,
+                size: (!unknown).then_some(size),
+                start: self.start,
+                data: input.position(),
+                generation: input.generation(),
+            }));
+        }
+    }
+}
+#[derive(Debug)]
+struct BodyState {
+    header: ElementHeader,
+    remaining: u64,
+    // Whether the payload is collected into a leaf or passed over unread.
+    collect: bool,
+    stage: BodyStage,
+    // The leaf as copied so far; absent until the first copy.
+    buffer: Option<BudgetVec<u8>>,
+    input: BodyInput,
+    target: usize,
+    scan: ScanBody,
+}
+/// How far a body is towards reading its payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyStage {
+    /// The header is read; a typed caller has not admitted the leaf.
+    Pending,
+    /// A typed caller admitted the leaf.
+    Admitted,
+    /// A collected leaf's `target` capacity is set and paid for.
+    Sized,
+}
+/// The payload bytes a body holds outside its builder.
+#[derive(Debug)]
+enum BodyInput {
+    None,
+    /// A span whose first `copied` bytes are in the builder.
+    Copy {
+        span: Bytes,
+        copied: usize,
+    },
+    /// The whole leaf inside a larger input allocation, shared once its bytes are
+    /// charged.
+    Share {
+        span: Bytes,
+        charged: usize,
+    },
+    /// The whole leaf.
+    Leaf(Bytes),
+    /// The whole leaf, announced and awaiting its consumer.
+    Ready(Bytes),
+}
+
+// One parser and one set of work/error/byte rules. Only the leaf delivery
+// representation is selected at compile time; the public event API is intact.
+trait EnvelopeDelivery {
+    type Event;
+    const RETAIN_LEAF: bool;
+    fn start(header: ElementHeader) -> Self::Event;
+    fn end(id: u64, offset: u64, generation: u64) -> Self::Event;
+    fn skipped(header: ElementHeader) -> Self::Event;
+    fn leaf(body: &mut BodyState, bytes: Bytes) -> Self::Event;
+}
+struct PublicDelivery;
+impl EnvelopeDelivery for PublicDelivery {
+    type Event = ElementEvent;
+    const RETAIN_LEAF: bool = false;
+    fn start(header: ElementHeader) -> Self::Event {
+        ElementEvent::Start(header)
+    }
+    fn end(id: u64, offset: u64, generation: u64) -> Self::Event {
+        ElementEvent::End {
+            id,
+            offset,
+            generation,
+        }
+    }
+    fn skipped(header: ElementHeader) -> Self::Event {
+        ElementEvent::Skipped(header)
+    }
+    fn leaf(body: &mut BodyState, bytes: Bytes) -> Self::Event {
+        ElementEvent::Leaf {
+            header: body.header,
+            data: SharedBytes::from_core(bytes),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanBody {
+    Off,
+    FirstSpan,
+    Prefix,
+    Drain,
+    Complete,
+}
+#[derive(Clone, Copy, Debug)]
+struct Master {
+    id: u64,
+    start: u64,
+    end: Option<u64>,
+}
+/// How far the reader is through the one EBML document it accepts.
+#[derive(Clone, Copy, Debug)]
+enum Document {
+    /// Before the EBML header.
+    Start,
+    /// After the EBML header, before the Segment.
+    Header,
+    /// Inside the Segment.
+    Segment {
+        segment: Master,
+        cluster: Option<Master>,
+    },
+    /// After the end of a finite Segment.
+    Ended,
+}
+impl Document {
+    fn segment_end(&self) -> Option<u64> {
+        match self {
+            Self::Segment { segment, .. } => segment.end,
+            _ => None,
+        }
+    }
+    #[inline(always)]
+    fn cluster(&self) -> Option<Master> {
+        match self {
+            Self::Segment { cluster, .. } => *cluster,
+            _ => None,
+        }
+    }
+    #[inline(always)]
+    fn take_cluster(&mut self) -> Option<Master> {
+        match self {
+            Self::Segment { cluster, .. } => cluster.take(),
+            _ => None,
+        }
+    }
+}
+
+/// A source location captured by this parser at a validated Cluster header.
+/// It supplies envelope context only; a packet consumer still owns track/Cues
+/// validation, previous-random-access selection and all-track preroll policy.
+#[derive(Clone, Debug)]
+pub(crate) struct ClusterCheckpoint {
+    pool: Budget,
+    parser: u64,
+    source: SourceId,
+    offset: u64,
+    segment: Master,
+}
+impl ClusterCheckpoint {
+    pub(crate) fn segment_end(&self) -> Option<u64> {
+        self.segment.end
+    }
+    pub(crate) fn offset(&self) -> u64 {
+        self.offset
+    }
+}
+#[derive(Debug)]
+enum Phase {
+    Header(HeaderState),
+    Body(BodyState),
+    Between,
+    Eof,
+    Done,
+}
+
+/// Each call resumes exactly where the previous call stopped. Storage rejection
+/// retains the header/body builder, including a complete leaf awaiting freeze.
+#[derive(Debug)]
+pub(crate) struct ElementReader {
+    input: InputCursor,
+    parser: u64,
+    limits: Limits,
+    phase: Phase,
+    document: Document,
+    pending_header: Option<ElementHeader>,
+    elements_left: u64,
+    scan_left: u64,
+    failed: bool,
+    expected_cluster: bool,
+    payload_ownership: PayloadOwnership,
+}
+/// The state-history job's leaf admission: every leaf is admitted for one work
+/// unit; a SimpleBlock is skipped unless it is the replay boundary or the
+/// referenced Block.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EpochAdmission {
+    pub(crate) keep: [Option<u64>; 2],
+}
+/// Select whether the typed caller admits leaves after a pause or the
+/// envelope applies a preselected admission rule in place.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Admit {
+    Never,
+    Pause,
+    OrdinaryBlocks,
+    ScanSimpleBlocks,
+    Epoch(EpochAdmission),
+}
+impl ElementReader {
+    pub(crate) fn input(&self) -> &InputCursor {
+        &self.input
+    }
+    pub(crate) fn new(
+        pool: &Budget,
+        source: SourceId,
+        capabilities: SourceCapabilities,
+        limits: Limits,
+        maximum_window: usize,
+    ) -> Result<Self> {
+        let input = InputCursor::new(pool, source, capabilities, maximum_window)?;
+        let parser = input.generation();
+        Ok(Self {
+            input,
+            parser,
+            limits,
+            phase: Phase::Between,
+            document: Document::Start,
+            pending_header: None,
+            elements_left: limits.elements,
+            scan_left: limits.scan_bytes,
+            failed: false,
+            expected_cluster: false,
+            payload_ownership: PayloadOwnership::OwnedExact,
+        })
+    }
+    pub(crate) fn set_payload_ownership(&mut self, policy: PayloadOwnership) {
+        self.payload_ownership = policy;
+    }
+    pub(crate) fn payload_ownership(&self) -> PayloadOwnership {
+        self.payload_ownership
+    }
+    pub(crate) fn budget(&self) -> &Budget {
+        self.input.budget()
+    }
+    pub(crate) fn position(&self) -> u64 {
+        self.input.position()
+    }
+    pub(crate) fn generation(&self) -> u64 {
+        self.input.generation()
+    }
+    pub(crate) fn request(&self) -> InputRequest {
+        self.input.request()
+    }
+    pub(crate) fn location(&self) -> SourceLocation {
+        SourceLocation {
+            source: self.input.source(),
+            offset: self.input.position(),
+        }
+    }
+    pub(crate) fn provide(&mut self, window: &InputWindow) -> Result<()> {
+        self.input.provide(window)
+    }
+    pub(crate) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
+        self.input.finish(source, token)
+    }
+    pub(crate) fn fail(
+        &mut self,
+        source: SourceId,
+        token: InputToken,
+        failure: SourceFailure,
+    ) -> Result<()> {
+        self.input.fail(source, token, failure)
+    }
+    /// Whether the reader is inside a Cluster.
+    pub(crate) fn in_cluster(&self) -> bool {
+        self.document.cluster().is_some()
+    }
+    pub(crate) fn cluster_checkpoint(&self) -> Option<ClusterCheckpoint> {
+        let Document::Segment {
+            segment,
+            cluster: Some(cluster),
+        } = self.document
+        else {
+            return None;
+        };
+        Some(ClusterCheckpoint {
+            pool: self.input.budget().clone(),
+            parser: self.parser,
+            source: self.input.source(),
+            offset: cluster.start,
+            segment,
+        })
+    }
+    /// Explicit logical range seek. Generation changes invalidate every earlier
+    /// supplied range; retained earlier-generation leaf payloads stay charged.
+    pub(crate) fn reset_to_cluster(
+        &mut self,
+        checkpoint: &ClusterCheckpoint,
+    ) -> Result<InputRequest> {
+        self.check_anchor(checkpoint, checkpoint.offset)?;
+        let request = self.input.reset(checkpoint.offset)?;
+        self.restart_at_cluster(checkpoint);
+        Ok(request)
+    }
+    /// Reset the logical document. Caller-retained earlier events remain valid
+    /// and charged; their old range tokens are rejected by the core cursor.
+    pub(crate) fn reset(&mut self) -> Result<InputRequest> {
+        let request = self.input.reset(0)?;
+        self.restart(Document::Start);
+        Ok(request)
+    }
+    /// Continues at an element header inside `document`, with fresh limits.
+    fn restart(&mut self, document: Document) {
+        self.phase = Phase::Between;
+        self.document = document;
+        self.pending_header = None;
+        self.elements_left = self.limits.elements;
+        self.scan_left = self.limits.scan_bytes;
+        self.failed = false;
+        self.expected_cluster = false;
+    }
+    /// Continues at the header of a Cluster in the Segment of `anchor`.
+    fn restart_at_cluster(&mut self, anchor: &ClusterCheckpoint) {
+        self.restart(Document::Segment {
+            segment: anchor.segment,
+            cluster: None,
+        });
+        self.expected_cluster = true;
+    }
+    fn ended<D: EnvelopeDelivery>(&self, master: Master) -> D::Event {
+        D::end(master.id, self.position(), self.generation())
+    }
+    fn check_parent(&self, header: ElementHeader, end: Option<u64>) -> Result<()> {
+        if end.is_some_and(|end| header.data > end) {
+            return Err(Error::Invalid("element exceeds parent"));
+        }
+        if let (Some(parent), Some(end)) = (end, header.end()?)
+            && end > parent
+        {
+            return Err(Error::Invalid("element exceeds parent"));
+        }
+        Ok(())
+    }
+    fn begin<D: EnvelopeDelivery>(
+        &mut self,
+        header: ElementHeader,
+        epoch_range: bool,
+    ) -> Result<Option<D::Event>> {
+        if self.expected_cluster {
+            if header.id != CLUSTER {
+                return Err(Error::Invalid("range no longer starts at Cluster"));
+            }
+            self.expected_cluster = false;
+        }
+        if matches!(self.document, Document::Ended) && header.id != VOID {
+            return Err(Error::Unsupported("element after finite Segment"));
+        }
+        self.check_parent(header, self.document.segment_end())?;
+        if (header.id == CLUSTER || is_segment_metadata(header.id))
+            && let Some(cluster) = self.document.cluster()
+        {
+            if cluster.end.is_some() {
+                return Err(Error::Invalid("level-one element in finite Cluster"));
+            }
+            let _ = self.document.take_cluster();
+            self.pending_header = Some(header);
+            return Ok(Some(D::end(cluster.id, header.start, self.generation())));
+        }
+        self.check_parent(header, self.document.cluster().and_then(|m| m.end))?;
+        match &mut self.document {
+            Document::Start if header.id != EBML => {
+                return Err(Error::Invalid("missing EBML header"));
+            }
+            Document::Start => self.document = Document::Header,
+            Document::Header if header.id == SEGMENT => {
+                self.document = Document::Segment {
+                    segment: Master {
+                        id: SEGMENT,
+                        start: header.start,
+                        end: header.end()?,
+                    },
+                    cluster: None,
+                };
+                return Ok(Some(D::start(header)));
+            }
+            Document::Header if !matches!(header.id, VOID | CRC32) => {
+                return Err(Error::Invalid("element before Segment"));
+            }
+            Document::Segment { cluster, .. } if header.id == CLUSTER => {
+                *cluster = Some(Master {
+                    id: CLUSTER,
+                    start: header.start,
+                    end: header.end()?,
+                });
+                return Ok(Some(D::start(header)));
+            }
+            _ if header.id == SEGMENT || header.id == EBML => {
+                return Err(Error::Unsupported("multiple EBML documents/Segments"));
+            }
+            _ => {}
+        }
+        let size = header
+            .size
+            .ok_or(Error::Invalid("unknown size for this element"))?;
+        let (collect, maximum) = match header.id {
+            EBML | INFO | TRACKS | CUES | SEEK_HEAD | CHAPTERS | TAGS => {
+                (true, self.limits.metadata_bytes)
+            }
+            ATTACHMENTS => (
+                true,
+                self.limits
+                    .metadata_bytes
+                    .checked_add(self.limits.attachment_bytes)
+                    .ok_or(Error::Overflow)?,
+            ),
+            SIMPLE_BLOCK | BLOCK_GROUP if self.in_cluster() => (true, self.limits.block_bytes),
+            TIMESTAMP if self.in_cluster() => (true, 8),
+            _ => (false, usize::MAX),
+        };
+        if collect && size > maximum as u64 {
+            return Err(crate::step::byte_limit_error(size, maximum));
+        }
+        if size > self.scan_left {
+            if epoch_range && header.id == VOID {
+                // Void's payload is opaque to state reconstruction.
+                let end = header.data.checked_add(size).ok_or(Error::Overflow)?;
+                self.input.request_range(end)?;
+                return Ok(Some(D::skipped(header)));
+            }
+            return Err(crate::step::scan_limit_error(size, self.scan_left));
+        }
+        self.phase = Phase::Body(BodyState {
+            header,
+            remaining: size,
+            collect,
+            stage: BodyStage::Pending,
+            buffer: None,
+            input: BodyInput::None,
+            target: 0,
+            scan: ScanBody::Off,
+        });
+        Ok(None)
+    }
+    pub(crate) fn step(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<ElementEvent>> {
+        self.step_mode::<PublicDelivery>(work, cancel, Admit::Never)
+    }
+    fn step_mode<D: EnvelopeDelivery>(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        admit: Admit,
+    ) -> Result<ParseStep<D::Event>> {
+        // Empty read checks sticky transport/cancellation without consuming bytes
+        // or depending on an OS read. Even a completed/pending event observes it.
+        self.input.read_into(&mut [], work, cancel)?;
+        self.step_after_input_health::<D>(work, cancel, admit)
+    }
+
+    // The typed controller checks source health once on entry and propagates
+    // every subsequent input error. The envelope still checks its own latch
+    // and cancellation at each bounded operation.
+    fn step_after_input_health<D: EnvelopeDelivery>(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        admit: Admit,
+    ) -> Result<ParseStep<D::Event>> {
+        crate::step::finish_job_step!(self, ParseStep, self.advance::<D>(work, cancel, admit))
+    }
+    /// Checks cancellation between bounded operations after this uninterrupted
+    /// call has checked sticky input health. No caller may suspend, supply input,
+    /// or recover from an input error between that check and this guard.
+    #[inline]
+    pub(crate) fn check_inner_cancel(
+        &mut self,
+        _work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        Self::check_input_cancel(&mut self.input, cancel)
+    }
+    #[inline]
+    fn check_input_cancel(input: &mut InputCursor, cancel: &AtomicBool) -> Result<()> {
+        if cancel.load(Ordering::Relaxed) {
+            // Preserve the core's sticky cancellation and window release. Using
+            // the current token preserves any earlier source failure's priority;
+            // do not re-load a flag which another thread could already clear.
+            input.fail(input.source(), input.token(), SourceFailure::Cancelled)?;
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+    #[inline]
+    fn accept_header<D: EnvelopeDelivery>(
+        &mut self,
+        header: ElementHeader,
+        epoch_range: bool,
+    ) -> Result<Option<D::Event>> {
+        self.elements_left = self
+            .elements_left
+            .checked_sub(1)
+            .ok_or(Error::Policy("element count"))?;
+        self.phase = Phase::Between;
+        self.begin::<D>(header, epoch_range)
+    }
+
+    #[inline]
+    fn take_buffered_header(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<ElementHeader>> {
+        let bytes = self.input.buffered();
+        let Some((id_width, size_width)) = ebml::header_widths(bytes) else {
+            return Ok(None);
+        };
+        let width = id_width + size_width;
+        if self.scan_left < width as u64 || work.remaining() <= width as u64 {
+            return Ok(None);
+        }
+
+        // The complete header and its final work unit fit. Parse in place and
+        // retain the same byte debit and cancellation boundary as the scratch path.
+        let (id, _, _) = ebml::vint(&bytes[..id_width], true)?;
+        let (size, _, unknown) = ebml::vint(&bytes[id_width..width], false)?;
+        let start = self.input.position();
+        if !matches!(self.input.read_discard(width, work, cancel)?, Step::Ready(n) if n == width) {
+            return Err(Error::Internal("buffered header length changed"));
+        }
+        self.scan_left -= width as u64;
+        Self::check_input_cancel(&mut self.input, cancel)?;
+        if !work.try_charge(1) {
+            return Err(Error::Internal("buffered header work changed"));
+        }
+        Ok(Some(ElementHeader {
+            id,
+            size: (!unknown).then_some(size),
+            start,
+            data: self.input.position(),
+            generation: self.input.generation(),
+        }))
+    }
+
+    fn advance<D: EnvelopeDelivery>(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        admit: Admit,
+    ) -> Result<ParseStep<D::Event>> {
+        let pause_for_admission = !matches!(admit, Admit::Never);
+        let epoch_range = matches!(admit, Admit::Epoch(_));
+        loop {
+            // Cancellation also runs between every bounded inner operation.
+            self.check_inner_cancel(work, cancel)?;
+            match &mut self.phase {
+                Phase::Done => return Ok(ParseStep::Finished),
+                Phase::Eof => {
+                    if let Some(master) = self.document.take_cluster() {
+                        if self.document.segment_end() == Some(self.position()) {
+                            self.phase = Phase::Between;
+                        }
+                        return Ok(ParseStep::Event(self.ended::<D>(master)));
+                    }
+                    if let Document::Segment {
+                        segment: master, ..
+                    } = self.document
+                    {
+                        self.document = Document::Ended;
+                        return Ok(ParseStep::Event(self.ended::<D>(master)));
+                    }
+                    self.phase = Phase::Done;
+                }
+                Phase::Between => {
+                    if let Some(header) = self.pending_header.take() {
+                        if let Some(event) = self.begin::<D>(header, epoch_range)? {
+                            return Ok(ParseStep::Event(event));
+                        }
+                        continue;
+                    }
+                    if let Some(master) = self.document.cluster()
+                        && master.end == Some(self.position())
+                    {
+                        let _ = self.document.take_cluster();
+                        return Ok(ParseStep::Event(self.ended::<D>(master)));
+                    }
+                    if let Document::Segment {
+                        segment: master,
+                        cluster,
+                    } = self.document
+                        && master.end == Some(self.position())
+                    {
+                        if cluster.is_some() {
+                            // A known parent boundary also ends an unknown-size child.
+                            self.phase = Phase::Eof;
+                            continue;
+                        }
+                        self.document = Document::Ended;
+                        return Ok(ParseStep::Event(self.ended::<D>(master)));
+                    }
+                    if let Some(header) = self.take_buffered_header(work, cancel)? {
+                        if let Some(event) = self.accept_header::<D>(header, epoch_range)? {
+                            return Ok(ParseStep::Event(event));
+                        }
+                    } else {
+                        self.phase = Phase::Header(HeaderState::new(self.position()));
+                    }
+                }
+                Phase::Header(state) => match state.advance(
+                    &mut self.input,
+                    &mut self.scan_left,
+                    &self.document,
+                    pause_for_admission,
+                    work,
+                    cancel,
+                )? {
+                    ParseStep::Event(header) => {
+                        if let Some(event) = self.accept_header::<D>(header, epoch_range)? {
+                            return Ok(ParseStep::Event(event));
+                        }
+                    }
+                    ParseStep::Finished => self.phase = Phase::Eof,
+                    other => return crate::step::pending(other),
+                },
+                Phase::Body(body) => {
+                    if let BodyInput::Ready(bytes) = &body.input {
+                        let bytes = bytes.clone();
+                        let event = D::leaf(body, bytes);
+                        if !D::RETAIN_LEAF {
+                            self.phase = Phase::Between;
+                        }
+                        return Ok(ParseStep::Event(event));
+                    }
+                    if pause_for_admission && body.stage == BodyStage::Pending {
+                        let ordinary_block = matches!(admit, Admit::OrdinaryBlocks)
+                            && body.collect
+                            && matches!(body.header.id, BLOCK_GROUP | SIMPLE_BLOCK);
+                        let scan_block = matches!(admit, Admit::ScanSimpleBlocks)
+                            && body.collect
+                            && body.header.id == SIMPLE_BLOCK;
+                        if !ordinary_block && !scan_block && !matches!(admit, Admit::Epoch(_)) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        if let Admit::Epoch(admission) = admit
+                            && body.header.id == SIMPLE_BLOCK
+                            && !admission.keep.contains(&Some(body.header.start))
+                        {
+                            body.collect = false;
+                        }
+                        body.stage = BodyStage::Admitted;
+                        if scan_block && body.remaining >= 4 {
+                            body.scan = ScanBody::FirstSpan;
+                        }
+                        continue;
+                    }
+                    // Private scan notifications go through the typed delivery.
+                    // The actual span stays in this body's ordinary owner slots.
+                    if matches!(body.scan, ScanBody::Prefix | ScanBody::Complete) {
+                        return Ok(ParseStep::Yield);
+                    }
+                    if body.collect && body.stage != BodyStage::Sized {
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        body.target =
+                            usize::try_from(body.remaining).map_err(|_| Error::Overflow)?;
+                        // Admit the exact output capacity before requesting data.
+                        // A complete input owner of that capacity may become the
+                        // leaf directly; partial/hidden owners use the builder.
+                        body.stage = BodyStage::Sized;
+                    }
+                    // Copying and sharing have the same byte work and publication boundary.
+                    match &mut body.input {
+                        BodyInput::Copy { span, copied } => {
+                            let span_work = span.len() as u64;
+                            if span.len() == body.target
+                                && body.buffer.is_none()
+                                && work.remaining() > span_work
+                                && let Ok(bytes) = Bytes::copy_from_slice(self.input.budget(), span)
+                            {
+                                // The whole leaf fits this quantum. Copy and charge
+                                // the backing storage and header together, before
+                                // the publication step.
+                                work.take(span_work);
+                                body.input = BodyInput::Leaf(bytes);
+                                continue;
+                            }
+                            let count = work.take(span_work - *copied as u64) as usize;
+                            if count == 0 {
+                                return Ok(ParseStep::Yield);
+                            }
+                            // Shared and discarded bodies need no empty pool
+                            // owner. Construct the exact builder only once the
+                            // bounded copy work is available.
+                            let buffer = body
+                                .buffer
+                                .get_or_insert_with(|| BudgetVec::new(self.input.budget()));
+                            // The span and old builder remain owned on rejection.
+                            // No allocation/copy occurs when no byte work is left.
+                            if buffer.capacity() < body.target {
+                                buffer.try_reserve_exact(body.target - buffer.len())?;
+                            }
+                            buffer.try_extend_from_slice(&span[*copied..*copied + count])?;
+                            *copied += count;
+                            if *copied == span.len() {
+                                body.input = BodyInput::None;
+                            }
+                            continue;
+                        }
+                        BodyInput::Share { span, charged } => {
+                            let count = work.take((span.len() - *charged) as u64) as usize;
+                            if count == 0 {
+                                return Ok(ParseStep::Yield);
+                            }
+                            *charged += count;
+                            if *charged == span.len()
+                                && let BodyInput::Share { span, .. } =
+                                    std::mem::replace(&mut body.input, BodyInput::None)
+                            {
+                                body.input = BodyInput::Leaf(span);
+                            }
+                            continue;
+                        }
+                        BodyInput::None | BodyInput::Leaf(_) | BodyInput::Ready(_) => {}
+                    }
+                    if body.remaining == 0 {
+                        if !work.try_charge(1) {
+                            return Ok(ParseStep::Yield);
+                        }
+                        let header = body.header;
+                        if body.scan == ScanBody::Drain {
+                            // Same boundary as the collected, validated block;
+                            // the controller still owns the whole-operation
+                            // position-derived scan allowance. Never emit Skipped.
+                            self.scan_left = self.limits.scan_bytes;
+                            body.scan = ScanBody::Complete;
+                            return Ok(ParseStep::Yield);
+                        }
+                        let event = if body.collect {
+                            let bytes = if let BodyInput::Leaf(bytes) =
+                                std::mem::replace(&mut body.input, BodyInput::None)
+                            {
+                                bytes
+                            } else {
+                                let buffer = match body.buffer.take() {
+                                    Some(buffer) => buffer,
+                                    // Empty collected leaves have no copy phase.
+                                    // Freeze still follows the one-unit
+                                    // publication check and recovers on pressure.
+                                    None if body.target == 0 => BudgetVec::new(self.input.budget()),
+                                    None => return Err(Error::Internal("missing body builder")),
+                                };
+                                match buffer.freeze() {
+                                    Ok(bytes) => bytes,
+                                    Err(error) => {
+                                        body.buffer = Some(error.value);
+                                        return Err(error.error);
+                                    }
+                                }
+                            };
+                            D::leaf(body, bytes)
+                        } else {
+                            D::skipped(header)
+                        };
+                        // Only a collected Cluster block ends this envelope
+                        // scan phase. A skipped Block ID cannot refill it.
+                        if body.collect && matches!(header.id, BLOCK_GROUP | SIMPLE_BLOCK) {
+                            self.scan_left = self.limits.scan_bytes;
+                        }
+                        if body.collect && D::RETAIN_LEAF {
+                            // Keep only the exhausted body's already-owned frozen
+                            // Bytes; discard the empty builder at that boundary.
+                            body.buffer = None;
+                        } else {
+                            self.phase = Phase::Between;
+                        }
+                        return Ok(ParseStep::Event(event));
+                    }
+                    let maximum = body.remaining.min(8192) as usize;
+                    let old = self.input.position();
+                    if !body.collect {
+                        match self.input.read_discard(maximum, work, cancel)? {
+                            Step::Ready(count) => body.remaining -= count as u64,
+                            Step::NeedInput(mut request) => {
+                                request.maximum = request.maximum.min(maximum);
+                                return Ok(ParseStep::NeedInput(request));
+                            }
+                            Step::Yield => return Ok(ParseStep::Yield),
+                            Step::End(_) => return Err(Error::Truncated),
+                        }
+                        self.scan_left =
+                            crate::step::scan_left(self.scan_left, self.input.position() - old)?;
+                        continue;
+                    }
+                    let share_block = self.payload_ownership == PayloadOwnership::SharedBounded
+                        && matches!(body.header.id, BLOCK_GROUP | SIMPLE_BLOCK);
+                    let byte_work = maximum as u64;
+                    if !share_block
+                        && body.scan == ScanBody::Off
+                        && maximum == body.target
+                        && work.remaining() > 2 * byte_work
+                        && self.scan_left >= byte_work
+                        && self
+                            .input
+                            .buffered_owner()
+                            .is_some_and(|window| window.retained_capacity() != maximum)
+                        && let Some(span) = self.input.buffered().get(..maximum)
+                        && let Ok(bytes) = Bytes::copy_from_slice(self.input.budget(), span)
+                    {
+                        // Charge the completed copy before discarding the window,
+                        // which can observe cancellation.
+                        work.take(byte_work);
+                        if !matches!(
+                            self.input.read_discard(maximum, work, cancel)?,
+                            Step::Ready(count) if count == maximum
+                        ) {
+                            return Err(Error::Internal("complete buffered leaf"));
+                        }
+                        self.scan_left -= byte_work;
+                        body.remaining = 0;
+                        body.input = BodyInput::Leaf(bytes);
+                        continue;
+                    }
+                    match self.input.read_span(maximum, work, cancel)? {
+                        Step::Ready(bytes) => {
+                            body.remaining -= bytes.len() as u64;
+                            let whole = body.remaining == 0 && bytes.len() == body.target;
+                            body.input = if whole && bytes.retained_capacity() == body.target {
+                                // Equal visible length and full capacity
+                                // exclude a hidden prefix or suffix.
+                                BodyInput::Leaf(bytes)
+                            } else if whole && share_block {
+                                BodyInput::Share {
+                                    span: bytes,
+                                    charged: 0,
+                                }
+                            } else {
+                                BodyInput::Copy {
+                                    span: bytes,
+                                    copied: 0,
+                                }
+                            };
+                        }
+                        Step::NeedInput(mut request) => {
+                            request.maximum = request.maximum.min(maximum);
+                            return Ok(ParseStep::NeedInput(request));
+                        }
+                        Step::Yield => return Ok(ParseStep::Yield),
+                        Step::End(_) => return Err(Error::Truncated),
+                    }
+                    self.scan_left =
+                        crate::step::scan_left(self.scan_left, self.input.position() - old)?;
+                    if body.scan == ScanBody::FirstSpan {
+                        body.scan = ScanBody::Prefix;
+                    }
+                }
+            }
+        }
+    }
+}
+pub(crate) mod control;
+pub(crate) mod refill;
+pub(crate) mod replay;
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "dts-core-header",
+  "gate": "required",
+  "operation": "dts-core-header",
+  "candidate": "framing-views-worker",
+  "worker_operation": "dts-header-",
+  "contract": [
+    "Read one header prefix or inspect the headers of a stream at successive declared core extents. Compare the results of both DtsHeaderInspector and inspect_header_bits independently with the ETSI TS 102 114 oracle.",
+    "Trace kind 3 rows for the physical header offset, inspector, every field in wire order with its presence, start bit, declared and observed widths and prefix integer, all eight derived views, issues, required header bits and source status."
+  ],
+  "required_profiles": [
+    "prefix",
+    "stream"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "oracle": "dts-header",
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "no public reference operation reports all core header fields"
+    },
+    {
+      "bound": "heap",
+      "cause": "no public reference operation reports all core header fields"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "no public reference operation reports all core header fields"
+    }
+  ]
+}

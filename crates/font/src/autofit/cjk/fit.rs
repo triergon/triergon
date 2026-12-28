@@ -1,16 +1,19 @@
 //! Grid-fitting a glyph with the CJK writing system, as FreeType's default
-//! load (`FT_LOAD_TARGET_NORMAL`) runs it: stems are adjusted to whole
-//! pixels, without snapping to standard widths and without the light,
-//! monochrome and LCD modes' variations.
+//! load runs it: stems are adjusted to whole pixels, without snapping to
+//! standard widths and without the light, monochrome and LCD modes'
+//! variations. Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, Edge, GlyphHints, edge, point};
+use super::super::hints::{
+    Dimension, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PixelPosition, balance_three_stems,
+    place_blue,
+};
 use super::{Axis, Metrics, analysis};
-use crate::long::{abs, mul_div, wrap};
-use crate::work::charge;
+use crate::fixed::wrap32::{abs, mul_div, wrap};
+use crate::work::{charge, charge_pairs};
 use triergon_core::{Result, WorkBudget};
 
-/// `af_cjk_hints_apply` after `af_cjk_hints_init`: hints the glyph loaded
-/// into `hints` (scaled by the metrics' scales) with `metrics`, scaled.
+/// Hints the glyph loaded into `hints` (scaled by the metrics' scales)
+/// with `metrics`, scaled.
 ///
 /// In both dimensions edges are found and given their blue zones; then
 /// each dimension's edges are fitted, the points of their segments moved
@@ -34,18 +37,18 @@ pub(in super::super) fn apply(
     Ok(())
 }
 
-/// `af_cjk_compute_stem_width` for the default load, with stem adjustment
-/// and without snapping: the width of a stem, lightly quantized. Where the
-/// axis has standard widths, a stem within 40/64 pixel of the first one's
-/// scaled width (which the CJK metrics leave at zero) becomes 3/4 pixel;
-/// others under 54/64 pixel grow halfway to that, and others under three
-/// pixels keep their whole pixels and a fraction under 10/64 or from 22/64
-/// to 42/64, but a fraction up to 22/64 becomes 10/64 and one up to 54/64
-/// becomes 54/64. A width of `FT_LONG_MIN` stays negative when made
-/// positive, as FreeType's does.
-fn stem_width(axis: &Axis, width: i64) -> i64 {
+/// The width of a stem, lightly quantized and never snapped to a standard
+/// width. Where the axis has standard widths, a stem within 40/64 pixel of
+/// the first one's scaled width (which the CJK metrics leave at zero)
+/// becomes 3/4 pixel; others under 54/64 pixel grow halfway to that, and
+/// others under three pixels keep their whole pixels and a fraction under
+/// 10/64 or from 22/64 to 42/64, but a fraction up to 22/64 becomes 10/64
+/// and one up to 54/64 becomes 54/64. A width of -2^31 stays negative when
+/// made positive, wrapping in 32 bits.
+fn stem_width(axis: &Axis, width: PixelDelta) -> PixelDelta {
+    let width = width.bits();
     let mut dist = abs(width);
-    if axis.stems.count > 0 && abs(dist) < 40 {
+    if !axis.stems.widths.is_empty() && abs(dist) < 40 {
         dist = 48;
     } else if dist < 54 {
         dist = wrap(dist + wrap(54 - dist) / 2);
@@ -60,43 +63,41 @@ fn stem_width(axis: &Axis, width: i64) -> i64 {
         };
         dist = (dist & !63) + kept;
     }
-    if width < 0 { wrap(-dist) } else { dist }
+    PixelDelta::from_bits(if width < 0 { -dist } else { dist })
 }
 
 /// The edges of one dimension and the axis metrics fitting them reads.
 struct Fitter<'a> {
-    edges: &'a mut [Edge],
+    edges: EdgeSlice<'a>,
     axis: &'a Axis,
 }
 
 impl Fitter<'_> {
-    /// `af_cjk_align_linked_edge`: places edge `stem` at its fitted stem
-    /// width from edge `base`.
-    fn align_linked(&mut self, base: usize, stem: usize) {
+    /// Places edge `stem` at its fitted stem width from edge `base`.
+    fn align_linked(&mut self, base: EdgeId, stem: EdgeId) {
         let (base_edge, stem_edge) = (self.edges[base], self.edges[stem]);
-        let fitted = stem_width(self.axis, wrap(stem_edge.opos - base_edge.opos));
-        self.edges[stem].pos = wrap(base_edge.pos + fitted);
+        let fitted = stem_width(self.axis, stem_edge.opos.distance_from(base_edge.opos));
+        self.edges[stem].pos = base_edge.pos.shifted(fitted);
     }
 
-    /// `af_cjk_align_serif_edge`: moves edge `serif` as edge `base` moved.
-    fn align_serif(&mut self, base: usize, serif: usize) {
+    /// Moves edge `serif` as edge `base` moved.
+    fn align_serif(&mut self, base: EdgeId, serif: EdgeId) {
         let base = self.edges[base];
         let serif = &mut self.edges[serif];
-        serif.pos = wrap(base.pos + (serif.opos - base.opos));
+        serif.pos = base.pos.shifted(serif.opos.distance_from(base.opos));
     }
 
-    /// `af_hint_normal_stem` for the default load: fits the stem between
-    /// edges `e` and `link` at its fitted width, centred on its original
-    /// centre moved by `anchor`, then shifts it as [`stem_shift`] says.
-    /// Returns the shift.
-    fn normal_stem(&mut self, e: usize, link: usize, anchor: i64) -> i64 {
+    /// Fits the stem between edges `e` and `link` at its fitted width,
+    /// centred on its original centre moved by `anchor`, then shifts it as
+    /// [`stem_shift`] says. Returns the shift.
+    fn normal_stem(&mut self, e: EdgeId, link: EdgeId, anchor: i64) -> i64 {
         let (edge1, edge2) = (self.edges[e], self.edges[link]);
-        let cur_len = stem_width(self.axis, wrap(edge2.opos - edge1.opos));
-        let org_center = wrap(wrap(edge1.opos + edge2.opos) / 2 + anchor);
+        let cur_len = stem_width(self.axis, edge2.opos.distance_from(edge1.opos)).bits();
+        let org_center = wrap(wrap(edge1.opos.bits() + edge2.opos.bits()) / 2 + anchor);
         let start = wrap(org_center - cur_len / 2);
         let delta = stem_shift(start, cur_len);
-        let start = wrap(start + delta);
-        let end = wrap(start + cur_len);
+        let start = PixelPosition::from_bits(start + delta);
+        let end = start.shifted(PixelDelta::from_bits(cur_len));
         if edge1.opos < edge2.opos {
             self.edges[e].pos = start;
             self.edges[link].pos = end;
@@ -108,16 +109,15 @@ impl Fitter<'_> {
     }
 }
 
-/// The shift `af_hint_normal_stem` gives a stem from `start` of length
-/// `len`, with the default load's threshold of a whole pixel (the light
-/// mode's smaller ones do not apply): none when an end is on the pixel
-/// grid. A stem of up to a pixel across a pixel boundary moves wholly to
-/// the side of it the stem covers more of (the upper one on a tie). A
+/// The shift [`Fitter::normal_stem`] gives a stem from `start` of length
+/// `len`, with a threshold of a whole pixel: none when an end is on the
+/// pixel grid. A stem of up to a pixel across a pixel boundary moves wholly
+/// to the side of it the stem covers more of (the upper one on a tie). A
 /// longer stem whose length's fraction is under half a pixel and reaches
 /// the start's distance up or the end's distance down stays; otherwise it
-/// takes the smaller of two moves, each the smaller of a move down and one
-/// up as FreeType pairs them, each putting one end on the grid, the first
-/// on a tie.
+/// takes the smaller of the moves measured from the start and from the end
+/// (the start's on a tie), each the smaller of a move down and one up (down
+/// on a tie) that puts one end on the grid.
 fn stem_shift(start: i64, len: i64) -> i64 {
     let threshold = 64;
     let end = wrap(start + len);
@@ -157,7 +157,117 @@ fn stem_shift(start: i64, len: i64) -> i64 {
     }
 }
 
-/// `af_cjk_hint_edges`: fits the edges of `dim`.
+impl Fitter<'_> {
+    #[inline]
+    fn align_blues(&mut self) -> bool {
+        let mut anchored = false;
+        for e in (0..self.edges.len()).map(EdgeId) {
+            let Some((blued, opposite)) = place_blue::<true>(&mut self.edges, e) else {
+                continue;
+            };
+            if let Some(other) = opposite {
+                self.align_linked(blued, other);
+                self.edges[other].finish();
+            }
+            anchored = true;
+        }
+        anchored
+    }
+
+    #[inline]
+    fn fit_stems(&mut self, dim: Dimension, mut anchored: bool) {
+        let mut last_stem: Option<PixelPosition> = None;
+        let mut delta = 0;
+        for e in (0..self.edges.len()).map(EdgeId) {
+            if self.edges[e].is_done() {
+                continue;
+            }
+            let Some(link) = self.edges[e].link else {
+                continue;
+            };
+            // An edge too close to the last stem would merge with it: it is
+            // interpolated below instead.
+            if let Some(last) = last_stem {
+                let limit = last.shifted(PixelDelta::from_bits(64));
+                if self.edges[e].pos < limit || self.edges[link].pos < limit {
+                    continue;
+                }
+            }
+            if self.edges[link].blue_edge.is_some() {
+                // The linked edge sits on a blue zone: this one follows it.
+                self.align_linked(link, e);
+                self.edges[e].finish();
+                continue;
+            }
+            if link < e {
+                self.align_linked(link, e);
+                self.edges[e].finish();
+                last_stem = Some(self.edges[e].pos);
+                continue;
+            }
+            if dim == Dimension::Horizontal && !anchored {
+                delta = self.normal_stem(e, link, 0);
+            } else {
+                self.normal_stem(e, link, delta);
+            }
+            anchored = true;
+            self.edges[e].finish();
+            self.edges[link].finish();
+            last_stem = Some(self.edges[link].pos);
+        }
+    }
+
+    #[inline]
+    fn align_serifs(&mut self) {
+        // Serifs follow their base.
+        for e in (0..self.edges.len()).map(EdgeId) {
+            if self.edges[e].is_done() {
+                continue;
+            }
+            if let Some(serif) = self.edges[e].serif {
+                self.align_serif(serif, e);
+                self.edges[e].finish();
+            }
+        }
+    }
+
+    /// Fills each gap between fitted edges, visiting the endpoints once.
+    #[inline]
+    fn interpolate_remaining(&mut self) {
+        let end = EdgeId(self.edges.len());
+        let fitted =
+            |edges: &EdgeSlice<'_>, from: EdgeId| from.until(end).find(|&i| edges[i].is_done());
+        let (mut before, mut after) = (None, fitted(&self.edges, EdgeId(0)));
+        for e in EdgeId(0).until(end) {
+            if Some(e) == after {
+                before = after;
+                after = fitted(&self.edges, e.next());
+                continue;
+            }
+            match (before, after) {
+                (None, None) => {}
+                (None, Some(a)) => self.align_serif(a, e),
+                (Some(b), None) => self.align_serif(b, e),
+                (Some(b), Some(a)) => {
+                    let (b, a) = (self.edges[b], self.edges[a]);
+                    let fpos = i64::from(self.edges[e].fpos);
+                    let (b_fpos, a_fpos) = (i64::from(b.fpos), i64::from(a.fpos));
+                    self.edges[e].pos = if a_fpos == b_fpos {
+                        b.pos
+                    } else {
+                        b.pos.shifted(PixelDelta::from_bits(mul_div(
+                            fpos - b_fpos,
+                            a.pos.distance_from(b.pos).bits(),
+                            a_fpos - b_fpos,
+                        )))
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// Fits the edges of `dim`.
 ///
 /// Edges in blue zones go to the zones' fitted positions first, with the
 /// other edge of their stem at the stem's width. Then every stem is fitted
@@ -175,186 +285,38 @@ fn hint_edges(
 ) -> Result<()> {
     let axis_hints = &mut hints.axis[dim.index()];
     let count = axis_hints.edges.len();
-    charge(work, count * count + 1)?;
+    charge_pairs(work, count, 1, 1)?;
     let mut fit = Fitter {
-        edges: axis_hints.edges.as_mut_slice(),
+        edges: axis_hints.edges.view_mut(),
         axis,
     };
-    let done = |fitted: &Edge| fitted.flags & edge::DONE != 0;
-    // FreeType's anchor only says whether an edge was fitted yet.
-    let mut anchored = false;
-    let mut delta = 0;
-    // Edges left to the serif and interpolation passes (FreeType's `FT_Int`).
-    let mut skipped = 0_i32;
-    let mut last_stem: Option<i64> = None;
-
-    for e in 0..count {
-        if done(&fit.edges[e]) {
-            continue;
-        }
-        let mut link = fit.edges[e].link;
-        let (blued, blue) = if let Some(blue) = fit.edges[e].blue_edge {
-            (e, blue)
-        } else if let Some((l, blue)) = link.and_then(|l| fit.edges[l].blue_edge.map(|b| (l, b))) {
-            // The other edge of the stem is in a zone.
-            link = Some(e);
-            (l, blue)
-        } else {
-            continue;
-        };
-        fit.edges[blued].pos = blue;
-        fit.edges[blued].flags |= edge::DONE;
-        if let Some(other) = link
-            && fit.edges[other].blue_edge.is_none()
-        {
-            fit.align_linked(blued, other);
-            fit.edges[other].flags |= edge::DONE;
-        }
-        anchored = true;
-    }
-
-    // The stems, in order.
-    for e in 0..count {
-        if done(&fit.edges[e]) {
-            continue;
-        }
-        let Some(link) = fit.edges[e].link else {
-            skipped += 1;
-            continue;
-        };
-        // An edge too close to the last stem would merge with it: it is
-        // interpolated below instead.
-        if let Some(last) = last_stem {
-            let limit = wrap(last + 64);
-            if fit.edges[e].pos < limit || fit.edges[link].pos < limit {
-                skipped += 1;
-                continue;
-            }
-        }
-        if fit.edges[link].blue_edge.is_some() {
-            // FreeType does not expect this.
-            fit.align_linked(link, e);
-            fit.edges[e].flags |= edge::DONE;
-            continue;
-        }
-        if link < e {
-            fit.align_linked(link, e);
-            fit.edges[e].flags |= edge::DONE;
-            last_stem = Some(fit.edges[e].pos);
-            continue;
-        }
-        if dim == Dimension::Horizontal && !anchored {
-            delta = fit.normal_stem(e, link, 0);
-        } else {
-            fit.normal_stem(e, link, delta);
-        }
-        anchored = true;
-        fit.edges[e].flags |= edge::DONE;
-        fit.edges[link].flags |= edge::DONE;
-        last_stem = Some(fit.edges[link].pos);
-    }
-
-    // A lowercase m: six vertical edges sans serif, twelve with. Its three
-    // stems keep their even spacing if they had it.
-    if dim == Dimension::Horizontal && (count == 6 || count == 12) {
-        let (e1, e2, e3) = if count == 6 { (0, 2, 4) } else { (1, 5, 9) };
-        let span = abs(wrap(
-            (fit.edges[e2].opos - fit.edges[e1].opos) - (fit.edges[e3].opos - fit.edges[e2].opos),
-        ));
-        let stem = |e: usize| fit.edges[e].link == Some(e + 1);
-        if stem(e1) && stem(e2) && stem(e3) && span < 8 {
-            let delta = wrap(fit.edges[e3].pos - wrap(2 * fit.edges[e2].pos - fit.edges[e1].pos));
-            let mut shift = |e: usize| fit.edges[e].pos = wrap(fit.edges[e].pos - delta);
-            shift(e3);
-            shift(e3 + 1);
-            // The serifs move with the stem.
-            if count == 12 {
-                shift(8);
-                shift(11);
-            }
-            fit.edges[e3].flags |= edge::DONE;
-            fit.edges[e3 + 1].flags |= edge::DONE;
-        }
-    }
-    if skipped == 0 {
-        return Ok(());
-    }
-
-    // Serifs follow their base.
-    for e in 0..count {
-        if done(&fit.edges[e]) {
-            continue;
-        }
-        if let Some(serif) = fit.edges[e].serif {
-            fit.align_serif(serif, e);
-            fit.edges[e].flags |= edge::DONE;
-            skipped -= 1;
-        }
-    }
-    if skipped == 0 {
-        return Ok(());
-    }
-
-    // The other edges, between the fitted ones around them; these are not
-    // marked fitted, so later ones look past them.
-    for e in 0..count {
-        if done(&fit.edges[e]) {
-            continue;
-        }
-        let before = (0..e).rev().find(|&b| done(&fit.edges[b]));
-        let after = (e + 1..count).find(|&a| done(&fit.edges[a]));
-        match (before, after) {
-            (None, None) => {}
-            (None, Some(a)) => fit.align_serif(a, e),
-            (Some(b), None) => fit.align_serif(b, e),
-            (Some(b), Some(a)) => {
-                let (b, a) = (fit.edges[b], fit.edges[a]);
-                let fpos = i64::from(fit.edges[e].fpos);
-                let (b_fpos, a_fpos) = (i64::from(b.fpos), i64::from(a.fpos));
-                fit.edges[e].pos = if a_fpos == b_fpos {
-                    b.pos
-                } else {
-                    wrap(b.pos + mul_div(fpos - b_fpos, a.pos - b.pos, a_fpos - b_fpos))
-                };
-            }
-        }
-    }
+    let anchored = fit.align_blues();
+    fit.fit_stems(dim, anchored);
+    balance_three_stems::<true>(&mut fit.edges, dim);
+    fit.align_serifs();
+    fit.interpolate_remaining();
     Ok(())
 }
 
-/// `af_cjk_align_edge_points` without snapping: moves the points of each
-/// segment of each edge by the edge's move and marks them touched. A point
-/// two segments share moves twice, as in FreeType.
+/// Moves the points of each segment of each edge by the edge's move and
+/// marks them touched. A point two segments share moves twice, as in
+/// FreeType.
 fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudget) -> Result<()> {
     let axis = &hints.axis[dim.index()];
     let points = hints.points.as_mut_slice();
     for edge in axis.edges.as_slice() {
-        let delta = wrap(edge.pos - edge.opos);
-        let mut s = edge.first;
-        loop {
-            let segment = axis.segments[s];
+        let delta = edge.pos.distance_from(edge.opos);
+        for segment in axis.segments.view().of_edge(edge.first) {
             let mut p = segment.first;
             loop {
                 charge(work, 1)?;
                 let target = &mut points[p];
-                match dim {
-                    Dimension::Horizontal => {
-                        target.x = wrap(target.x + delta);
-                        target.flags |= point::TOUCH_X;
-                    }
-                    Dimension::Vertical => {
-                        target.y = wrap(target.y + delta);
-                        target.flags |= point::TOUCH_Y;
-                    }
-                }
+                target.set_fitted(dim, target.fitted(dim).shifted(delta));
+                target.flags.insert(dim.touch());
                 if p == segment.last {
                     break;
                 }
                 p = target.next;
-            }
-            s = segment.edge_next.unwrap_or(edge.first);
-            if s == edge.first {
-                break;
             }
         }
     }
@@ -363,14 +325,20 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::hints::{Dimension, Edge, GlyphHints};
+    use super::super::super::hints::{Dimension, Edge, GlyphHints, PixelDelta, PixelPosition};
     use super::super::Axis;
-    use super::{hint_edges, stem_shift, stem_width};
+    use super::{hint_edges, stem_shift};
     use triergon_core::{Budget, WorkBudget};
+
+    fn stem_width(axis: &Axis, width: i64) -> i64 {
+        super::stem_width(axis, PixelDelta::from_bits(width)).bits()
+    }
 
     fn axis(with_widths: bool) -> Axis {
         let mut axis = Axis::EMPTY;
-        axis.stems.count = usize::from(with_widths);
+        if with_widths {
+            axis.stems.widths.push(0);
+        }
         axis
     }
 
@@ -393,12 +361,12 @@ mod tests {
     }
 
     #[test]
-    fn a_width_of_ft_long_min_wraps_as_on_32_bit_arm() {
+    fn the_smallest_32_bit_width_wraps_as_on_32_bit_arm() {
         let width = i64::from(i32::MIN);
-        // FT_ABS leaves FT_LONG_MIN negative: within 40 of zero.
+        // The absolute value of -2^31 wraps to -2^31: under 40.
         assert_eq!(stem_width(&axis(true), width), -48);
-        // Under 54: 54 - FT_LONG_MIN wraps to 54 - 2^31, half of which
-        // added to FT_LONG_MIN wraps to 2^30 + 27, then negated.
+        // Under 54: 54 + 2^31 wraps to 54 - 2^31, half of which added to
+        // -2^31 wraps to 2^30 + 27, then negated.
         assert_eq!(stem_width(&axis(false), width), -(1 << 30) - 27);
     }
 
@@ -425,6 +393,7 @@ mod tests {
     fn stems_too_close_to_the_last_one_are_interpolated() {
         let budget = Budget::new(1 << 20).unwrap();
         let mut hints = GlyphHints::new(&budget);
+        let dim = Dimension::Horizontal;
         // Stems at 100..160, 200..260 and 400..460, and a single edge at 300
         // between them, in font units at a scale of one; each with the
         // index of the edge it links to.
@@ -440,18 +409,22 @@ mod tests {
         for (index, (at, link)) in edges.into_iter().enumerate() {
             let edge = Edge {
                 fpos: at,
-                opos: i64::from(at),
-                pos: i64::from(at),
-                link,
-                first: index,
-                last: index,
+                opos: PixelPosition::from_bits(i64::from(at)),
+                pos: PixelPosition::from_bits(i64::from(at)),
+                link: link.map(crate::autofit::hints::EdgeId),
+                first: crate::autofit::hints::SegmentId(index),
+                last: crate::autofit::hints::SegmentId(index),
                 ..Edge::default()
             };
-            hints.axis[0].edges.try_push(edge).unwrap();
+            hints.axis[dim.index()].edges.try_push(edge).unwrap();
         }
         let mut work = WorkBudget::new(1 << 20);
-        hint_edges(&mut hints, Dimension::Horizontal, &axis(true), &mut work).unwrap();
-        let positions: Vec<i64> = hints.axis[0].edges.iter().map(|e| e.pos).collect();
+        hint_edges(&mut hints, dim, &axis(true), &mut work).unwrap();
+        let positions: Vec<i64> = hints.axis[dim.index()]
+            .edges
+            .iter()
+            .map(|e| e.pos.bits())
+            .collect();
         // The first stem keeps its 60/64 width and moves 28 up, across a
         // boundary, to end at 188. The second starts less than a pixel
         // after that and is left; the third, moved 28 as the first was,

@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "id": "tx3g-semantics",
+  "gate": "required",
+  "operation": "tx3g-semantics",
+  "candidate": "subtitle-views-worker",
+  "worker_operation": "tx3g-semantics-",
+  "oracle": "tx3g-semantics",
+  "contract": [
+    "Resolve typed tx3g modifier boxes with the ETSI TS 126 245 \u00a75.17 rules and the documented semantics policy. Compare each requested character's independently resolved effects and styles."
+  ],
+  "required_profiles": [
+    "authored",
+    "recorded",
+    "subtitle-text"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "no pinned reference resolves 3GPP timed text semantics"
+    },
+    {
+      "bound": "heap",
+      "cause": "no pinned reference resolves 3GPP timed text semantics"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "no pinned reference resolves 3GPP timed text semantics"
+    }
+  ]
+}

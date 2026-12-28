@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "tx3g-config-oracle",
+  "gate": "required",
+  "operation": "tx3g-config",
+  "candidate": "subtitle-views-worker",
+  "worker_operation": "tx3g-config-",
+  "oracle": "tx3g-config",
+  "contract": [
+    "Compare all fixed fields, font identifiers and raw font-name ranges and bytes, and the kinds, ranges and bytes of all child boxes, under ETSI TS 126 245 \u00a75.16. Test the defaults record, sample entry body, and Unicode font mode."
+  ],
+  "required_profiles": [
+    "authored",
+    "recorded"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "the reference does not publish the complete sample description"
+    },
+    {
+      "bound": "heap",
+      "cause": "the reference does not publish the complete sample description"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "the reference does not publish the complete sample description"
+    }
+  ]
+}

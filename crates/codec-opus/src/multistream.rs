@@ -2,9 +2,8 @@
 //! channel takes, the output layout, and the header's output gain.
 
 use crate::DecodeError;
-use triergon_codec::layout::{native_order, vorbis_order};
-use triergon_codec::{BudgetVec, ChannelLayout};
-use triergon_framing::OpusHead;
+use triergon_codec::{BudgetVec, ChannelLayout, native_order, vorbis_order};
+use triergon_framing::opus::OpusHead;
 
 /// No stream feeds this channel: it is silent.
 const SILENT: u8 = 255;
@@ -14,18 +13,11 @@ const SILENT: u8 = 255;
 pub(crate) struct Mapping {
     streams: usize,
     coupled: usize,
-    /// Per output plane, the stream channel it takes (`SILENT` for none), in plane order.
-    source: [u8; ChannelLayout::CAPACITY],
+    /// Per output plane, the stream and channel it takes. Unmapped planes are silent.
+    source: [Option<(u8, u8)>; ChannelLayout::CAPACITY],
     layout: ChannelLayout,
     /// Linear output gain, `None` at 0 dB.
     gain: Option<f32>,
-}
-
-/// Channels in coded order without speaker positions (FFmpeg's unspecified order),
-/// `channels <= ChannelLayout::CAPACITY`.
-fn unordered(channels: usize) -> (ChannelLayout, [u8; ChannelLayout::CAPACITY]) {
-    let layout = ChannelLayout::unspecified(channels).unwrap_or_default();
-    (layout, core::array::from_fn(|i| i as u8))
 }
 
 impl Mapping {
@@ -33,22 +25,32 @@ impl Mapping {
         let channels = usize::from(head.channels);
         // The most channels an output layout holds.
         if channels > ChannelLayout::CAPACITY {
-            return Err(DecodeError::Unsupported("more than 93 output channels"));
+            return Err(DecodeError::Policy("more than 93 output channels"));
         }
-        // Each coded channel's output plane. Families 0 and 1 use the Vorbis order (one
-        // and two channels are the same in both), which FFmpeg reports in native order.
+        // Convert Vorbis-order mappings for families 0 and 1 to the plane layout.
         let (layout, plane) = match head.mapping_family {
             0 | 1 => vorbis_order(channels)
                 .and_then(native_order)
                 .ok_or(DecodeError::Invalid(
                     "Vorbis channel mapping beyond 8 channels",
                 ))?,
-            255 => unordered(channels),
+            255 => (
+                ChannelLayout::unspecified(channels)
+                    .ok_or(DecodeError::Policy("more than 93 output channels"))?,
+                core::array::from_fn(|i| i as u8),
+            ),
             _ => return Err(DecodeError::Unsupported("Opus channel mapping family")),
         };
-        let mut source = [SILENT; ChannelLayout::CAPACITY];
-        for (coded, &stream_channel) in head.mapping().iter().enumerate() {
-            source[usize::from(plane[coded])] = stream_channel;
+        let mut source = [None; ChannelLayout::CAPACITY];
+        let coupled = head.coupled_streams;
+        for (coded, &index) in head.mapping().iter().enumerate() {
+            source[usize::from(plane[coded])] = if index == SILENT {
+                None
+            } else if index / 2 < coupled {
+                Some((index / 2, index % 2))
+            } else {
+                Some((index - coupled, 0))
+            };
         }
         let gain = (head.output_gain != 0)
             .then(|| 10f64.powf(f64::from(head.output_gain) / (20.0 * 256.0)) as f32);
@@ -78,18 +80,6 @@ impl Mapping {
         if stream < self.coupled { 2 } else { 1 }
     }
 
-    /// The stream and channel within it that stream channel index `index` names.
-    fn locate(&self, index: u8) -> Option<(usize, usize)> {
-        let index = usize::from(index);
-        if index == usize::from(SILENT) {
-            None
-        } else if index < 2 * self.coupled {
-            Some((index / 2, index % 2))
-        } else {
-            Some((index - self.coupled, 0))
-        }
-    }
-
     /// Copy the decoded channels of `stream` (`pcm[channel][..samples]`) to the planes
     /// that take them.
     pub(crate) fn distribute(
@@ -99,8 +89,10 @@ impl Mapping {
         samples: usize,
         planes: &mut [Vec<f32>],
     ) {
-        for (plane, &index) in planes.iter_mut().zip(&self.source) {
-            if let Some((_, channel)) = self.locate(index).filter(|&(s, _)| s == stream) {
+        for (plane, source) in planes.iter_mut().zip(self.sources()) {
+            if let Some((from, channel)) = source
+                && from == stream
+            {
                 plane[..samples].copy_from_slice(&pcm[channel][..samples]);
             }
         }
@@ -109,16 +101,16 @@ impl Mapping {
     /// The stream and channel within it that each output plane takes, `None` for a
     /// silent plane, in plane order.
     pub(crate) fn sources(&self) -> impl Iterator<Item = Option<(usize, usize)>> + '_ {
-        self.source[..self.channels()]
-            .iter()
-            .map(|&index| self.locate(index))
+        self.source[..self.channels()].iter().map(|source| {
+            source.map(|(stream, channel)| (usize::from(stream), usize::from(channel)))
+        })
     }
 
     /// Apply the output gain to the planes the streams fed, and silence the others.
     pub(crate) fn finish(&self, samples: usize, planes: &mut [Vec<f32>]) {
-        for (plane, &index) in planes.iter_mut().zip(&self.source) {
+        for (plane, source) in planes.iter_mut().zip(&self.source) {
             let plane = &mut plane[..samples];
-            match (self.locate(index), self.gain) {
+            match (source, self.gain) {
                 (None, _) => plane.fill(0.0),
                 (Some(_), Some(gain)) => {
                     for v in plane {

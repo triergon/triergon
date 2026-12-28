@@ -295,7 +295,7 @@ impl Loaded {
                     return Err(format!("{url}: hash mismatch"));
                 }
                 let parent = path.parent().ok_or("cache path without a parent")?;
-                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                crate::files::make_directory(parent)?;
                 fetch::publish(&path, &data)?;
                 data
             };
@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn downloads_are_verified_before_they_are_cached() {
-        let root = crate::walk::scratch("ucd");
+        let root = crate::files::scratch("ucd");
         let wrong = Fake {
             body: b"y".to_vec(),
             calls: RefCell::default(),

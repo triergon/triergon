@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "id": "pgs-segments",
+  "gate": "required",
+  "operation": "pgs-segments",
+  "candidate": "subtitle-views-worker",
+  "worker_operation": "pgs-segments-",
+  "oracle": "pgs-segments",
+  "contract": [
+    "Compare each packet or SUP envelope and every typed composition, palette, object fragment and window field. The independent oracle encodes the public HDMV presentation graphics description at https://www.blu-ray.org.uk/2025/11/presentation-graphics.html and uses the pinned formats ffprobe only for container packet extraction. Includes raw clocks, complete segment bytes, payload lengths, unknown kinds and truncations.",
+    "Matroska discovery consumes the segment kind, raw length and composition dimensions. The bridge-matroska-discovery comparison covers the discovered PGS dimensions and checks the discovery cutoff through replayed packets."
+  ],
+  "required_profiles": [
+    "capsule",
+    "mkv",
+    "sup",
+    "truncations",
+    "ts"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 1,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "parity_timeout_seconds": 120,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "the reference publishes decoded subtitles; subtitle-pgs compares its consumption of the segment fields"
+    },
+    {
+      "bound": "heap",
+      "cause": "the reference publishes decoded subtitles; subtitle-pgs compares its consumption of the segment fields"
+    },
+    {
+      "bound": "total_rss",
+      "cause": "the reference publishes decoded subtitles; subtitle-pgs compares its consumption of the segment fields"
+    }
+  ]
+}

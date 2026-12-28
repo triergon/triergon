@@ -1,21 +1,23 @@
 //! Override tags: libass's lexing of `{...}` blocks into typed tags.
 //!
-//! A block is read as libass's `ass_parse_tags` reads it: from each backslash,
-//! the name runs to the next `(` or backslash; parenthesised arguments are
-//! split at commas until a backslash, after which everything up to the next
-//! `)` is one argument (the tags of `\t`); a missing `)` ends at the block's
-//! end. The text after a plain tag's name is one more argument, after the
+//! A block is read as libass reads it: from each backslash, the name runs to
+//! the next `(` or backslash; parenthesised arguments are split at commas
+//! until a backslash, after which everything up to the next `)` is one
+//! argument (the tags of `\t`); a missing `)` ends at the block's end. The
+//! text after a plain tag's name is one more argument, after the
 //! parenthesised ones. Names match by prefix in libass's order, so `\fsize`
 //! is `\fs` with the argument `ize`. Numbers convert from the argument's
 //! start and, as in libass, may read on past its end.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::ops::Range;
 
 use crate::number::{dtoi32, hex_tag_value, strtod, strtoi32};
-use crate::scan::is_blank;
+use crate::scan::{is_blank, trim_end, trim_start};
 use crate::{Alignment, Bold, ColourSlot, Italic, Rgba, WrapStyle};
 
-/// libass's `MAX_VALID_NARGS` plus one, to detect excess arguments.
+/// The most arguments a tag takes (seven, for `\fade`) plus one, to detect
+/// excess arguments.
 const MAX_ARGS: usize = 8;
 
 /// The times of a `\t` in milliseconds from the event start, with the
@@ -57,8 +59,7 @@ pub enum Fade {
     },
     /// `\fade(a1,a2,a3,t1,t2,t3,t4)`: alpha `a1` until `t1`, to `a2` by `t2`,
     /// held until `t3` and to `a3` by `t4`, in milliseconds from the event
-    /// start. As in libass, `t1` and `t4` both -1 read `t2` and `t3` as
-    /// `\fad` does, with the given alphas.
+    /// start.
     Full {
         /// The alpha before `t1`.
         a1: i32,
@@ -75,17 +76,31 @@ pub enum Fade {
         /// Fading to `a3` ends.
         t4: i32,
     },
+    /// A seven-argument fade whose first and last times are both -1. The
+    /// inner times are durations measured from opposite ends of the event.
+    Relative {
+        /// The alpha at the start of the event.
+        a1: i32,
+        /// The alpha between the two ramps.
+        a2: i32,
+        /// The alpha at the end of the event.
+        a3: i32,
+        /// Milliseconds of fading in.
+        fade_in: i32,
+        /// Milliseconds of fading out.
+        fade_out: i32,
+    },
 }
 
-/// The karaoke tags.
+/// The karaoke tags, by libass's number; its 0 is no karaoke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Karaoke {
     /// `\k`: the syllable switches to the primary colour at its start.
-    Switch,
+    Switch = 1,
     /// `\kf`, `\K`: the primary colour sweeps across the syllable.
-    Fill,
+    Fill = 2,
     /// `\ko`: the outline appears at the syllable's start.
-    Outline,
+    Outline = 3,
 }
 
 /// A vector clip: `\clip` or `\iclip` with a drawing.
@@ -222,13 +237,12 @@ pub enum Tag<'a> {
     Encoding(Option<i32>),
 }
 
-/// What a tag does with its arguments, as libass interprets them (with
-/// whether one of them held a backslash), or `None` when libass ignores it.
-type Interpret = for<'a> fn(&Args<'a>, bool) -> Option<Tag<'a>>;
+/// What a tag does with its arguments, as libass interprets them, or `None`
+/// when libass ignores it.
+type Interpret = for<'a> fn(&Args<'a>) -> Option<Tag<'a>>;
 
 /// How a tag's name ends: a plain tag takes the rest of its name as one more
-/// argument (libass's `tag`), a complex one only parenthesised arguments
-/// (`complex_tag`).
+/// argument, a complex one only parenthesised arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Plain,
@@ -241,84 +255,80 @@ const NAMES: [(&[u8], Kind, Interpret); 54] = {
     use ColourSlot::{Back, Outline, Primary, Secondary};
     use Kind::{Complex, Plain};
     [
-        (b"xbord", Plain, |a, _| Some(Tag::XBorder(a.first_float()))),
-        (b"ybord", Plain, |a, _| Some(Tag::YBorder(a.first_float()))),
-        (b"xshad", Plain, |a, _| Some(Tag::XShadow(a.first_float()))),
-        (b"yshad", Plain, |a, _| Some(Tag::YShadow(a.first_float()))),
-        (b"fax", Plain, |a, _| Some(Tag::ShearX(a.first_float()))),
-        (b"fay", Plain, |a, _| Some(Tag::ShearY(a.first_float()))),
-        (b"iclip", Complex, |a, _| clip(a, true)),
-        (b"blur", Plain, |a, _| Some(Tag::Blur(a.first_float()))),
-        (b"fscx", Plain, |a, _| Some(Tag::ScaleX(a.first_float()))),
-        (b"fscy", Plain, |a, _| Some(Tag::ScaleY(a.first_float()))),
-        (b"fsc", Plain, |_, _| Some(Tag::ScaleReset)),
-        (b"fsp", Plain, |a, _| Some(Tag::Spacing(a.first_float()))),
-        (b"fs", Plain, |a, _| Some(font_size(a))),
-        (b"bord", Plain, |a, _| Some(Tag::Border(a.first_float()))),
-        (b"move", Complex, |a, _| movement(a)),
-        (b"frx", Plain, |a, _| Some(Tag::RotateX(a.first_float()))),
-        (b"fry", Plain, |a, _| Some(Tag::RotateY(a.first_float()))),
-        (b"frz", Plain, |a, _| Some(Tag::RotateZ(a.first_float()))),
-        (b"fr", Plain, |a, _| Some(Tag::RotateZ(a.first_float()))),
-        (b"fn", Plain, |a, _| Some(font_name(a))),
-        (b"alpha", Plain, |a, _| Some(Tag::AlphaAll(a.hex()))),
-        (b"an", Plain, |a, _| Some(align_numpad(a))),
-        (b"a", Plain, |a, _| Some(align_legacy(a))),
-        (b"pos", Complex, |a, _| {
-            point(a).map(|(x, y)| Tag::Pos(x, y))
-        }),
-        (b"fade", Complex, |a, _| fade(a)),
-        (b"fad", Complex, |a, _| fade(a)),
-        (b"org", Complex, |a, _| {
+        (b"xbord", Plain, |a| Some(Tag::XBorder(a.first_float()))),
+        (b"ybord", Plain, |a| Some(Tag::YBorder(a.first_float()))),
+        (b"xshad", Plain, |a| Some(Tag::XShadow(a.first_float()))),
+        (b"yshad", Plain, |a| Some(Tag::YShadow(a.first_float()))),
+        (b"fax", Plain, |a| Some(Tag::ShearX(a.first_float()))),
+        (b"fay", Plain, |a| Some(Tag::ShearY(a.first_float()))),
+        (b"iclip", Complex, |a| clip(a, true)),
+        (b"blur", Plain, |a| Some(Tag::Blur(a.first_float()))),
+        (b"fscx", Plain, |a| Some(Tag::ScaleX(a.first_float()))),
+        (b"fscy", Plain, |a| Some(Tag::ScaleY(a.first_float()))),
+        (b"fsc", Plain, |_| Some(Tag::ScaleReset)),
+        (b"fsp", Plain, |a| Some(Tag::Spacing(a.first_float()))),
+        (b"fs", Plain, |a| Some(font_size(a))),
+        (b"bord", Plain, |a| Some(Tag::Border(a.first_float()))),
+        (b"move", Complex, movement),
+        (b"frx", Plain, |a| Some(Tag::RotateX(a.first_float()))),
+        (b"fry", Plain, |a| Some(Tag::RotateY(a.first_float()))),
+        (b"frz", Plain, |a| Some(Tag::RotateZ(a.first_float()))),
+        (b"fr", Plain, |a| Some(Tag::RotateZ(a.first_float()))),
+        (b"fn", Plain, |a| Some(font_name(a))),
+        (b"alpha", Plain, |a| Some(Tag::AlphaAll(a.hex()))),
+        (b"an", Plain, |a| Some(align_numpad(a))),
+        (b"a", Plain, |a| Some(align_legacy(a))),
+        (b"pos", Complex, |a| point(a).map(|(x, y)| Tag::Pos(x, y))),
+        (b"fade", Complex, fade),
+        (b"fad", Complex, fade),
+        (b"org", Complex, |a| {
             point(a).map(|(x, y)| Tag::Origin(x, y))
         }),
         (b"t", Complex, transform),
-        (b"clip", Complex, |a, _| clip(a, false)),
-        (b"c", Plain, |a, _| Some(Tag::Colour(Primary, a.colour()))),
-        (b"1c", Plain, |a, _| Some(Tag::Colour(Primary, a.colour()))),
-        (b"2c", Plain, |a, _| {
-            Some(Tag::Colour(Secondary, a.colour()))
-        }),
-        (b"3c", Plain, |a, _| Some(Tag::Colour(Outline, a.colour()))),
-        (b"4c", Plain, |a, _| Some(Tag::Colour(Back, a.colour()))),
-        (b"1a", Plain, |a, _| Some(Tag::Alpha(Primary, a.hex()))),
-        (b"2a", Plain, |a, _| Some(Tag::Alpha(Secondary, a.hex()))),
-        (b"3a", Plain, |a, _| Some(Tag::Alpha(Outline, a.hex()))),
-        (b"4a", Plain, |a, _| Some(Tag::Alpha(Back, a.hex()))),
-        (b"r", Plain, |a, _| {
+        (b"clip", Complex, |a| clip(a, false)),
+        (b"c", Plain, |a| Some(Tag::Colour(Primary, a.colour()))),
+        (b"1c", Plain, |a| Some(Tag::Colour(Primary, a.colour()))),
+        (b"2c", Plain, |a| Some(Tag::Colour(Secondary, a.colour()))),
+        (b"3c", Plain, |a| Some(Tag::Colour(Outline, a.colour()))),
+        (b"4c", Plain, |a| Some(Tag::Colour(Back, a.colour()))),
+        (b"1a", Plain, |a| Some(Tag::Alpha(Primary, a.hex()))),
+        (b"2a", Plain, |a| Some(Tag::Alpha(Secondary, a.hex()))),
+        (b"3a", Plain, |a| Some(Tag::Alpha(Outline, a.hex()))),
+        (b"4a", Plain, |a| Some(Tag::Alpha(Back, a.hex()))),
+        (b"r", Plain, |a| {
             Some(Tag::Reset((a.len() > 0).then(|| a.bytes(0))))
         }),
-        (b"be", Plain, |a, _| Some(Tag::BlurEdges(a.first_float()))),
-        (b"b", Plain, |a, _| Some(bold(a))),
-        (b"i", Plain, |a, _| Some(Tag::Italic(a.flag().map(Italic)))),
-        (b"kt", Plain, |a, _| Some(Tag::KaraokeTime(a.first_float()))),
-        (b"kf", Plain, |a, _| {
+        (b"be", Plain, |a| Some(Tag::BlurEdges(a.first_float()))),
+        (b"b", Plain, |a| Some(bold(a))),
+        (b"i", Plain, |a| Some(Tag::Italic(a.flag().map(Italic)))),
+        (b"kt", Plain, |a| Some(Tag::KaraokeTime(a.first_float()))),
+        (b"kf", Plain, |a| {
             Some(Tag::Karaoke(Karaoke::Fill, a.first_float()))
         }),
-        (b"K", Plain, |a, _| {
+        (b"K", Plain, |a| {
             Some(Tag::Karaoke(Karaoke::Fill, a.first_float()))
         }),
-        (b"ko", Plain, |a, _| {
+        (b"ko", Plain, |a| {
             Some(Tag::Karaoke(Karaoke::Outline, a.first_float()))
         }),
-        (b"k", Plain, |a, _| {
+        (b"k", Plain, |a| {
             Some(Tag::Karaoke(Karaoke::Switch, a.first_float()))
         }),
-        (b"shad", Plain, |a, _| Some(Tag::Shadow(a.first_float()))),
-        (b"s", Plain, |a, _| {
+        (b"shad", Plain, |a| Some(Tag::Shadow(a.first_float()))),
+        (b"s", Plain, |a| {
             Some(Tag::StrikeOut(a.flag().map(|v| v != 0)))
         }),
-        (b"u", Plain, |a, _| {
+        (b"u", Plain, |a| {
             Some(Tag::Underline(a.flag().map(|v| v != 0)))
         }),
-        (b"pbo", Plain, |a, _| {
+        (b"pbo", Plain, |a| {
             Some(Tag::DrawingBaseline(a.first_float().unwrap_or(0.0)))
         }),
-        (b"p", Plain, |a, _| {
+        (b"p", Plain, |a| {
             Some(Tag::Drawing(a.first_int().unwrap_or(0).max(0)))
         }),
-        (b"q", Plain, |a, _| Some(wrap_style(a))),
-        (b"fe", Plain, |a, _| Some(Tag::Encoding(a.first_int()))),
+        (b"q", Plain, |a| Some(wrap_style(a))),
+        (b"fe", Plain, |a| Some(Tag::Encoding(a.first_int()))),
     ]
 };
 
@@ -345,6 +355,8 @@ struct Args<'a> {
     text: &'a [u8],
     ranges: [Range<usize>; MAX_ARGS],
     count: usize,
+    /// One of them held a backslash: the tags of a `\t`.
+    backslash: bool,
 }
 
 impl<'a> Args<'a> {
@@ -354,20 +366,17 @@ impl<'a> Args<'a> {
             text,
             ranges: [EMPTY; MAX_ARGS],
             count: 0,
+            backslash: false,
         }
     }
 
-    /// libass's `push_arg`: trailing blanks trimmed, empty arguments and
-    /// those beyond the eighth dropped.
-    fn push(&mut self, start: usize, mut end: usize) {
-        if self.count < MAX_ARGS {
-            while end > start && is_blank(self.text[end - 1]) {
-                end -= 1;
-            }
-            if end > start {
-                self.ranges[self.count] = start..end;
-                self.count += 1;
-            }
+    /// Adds an argument: trailing blanks trimmed, empty arguments and those
+    /// beyond the eighth dropped.
+    fn push(&mut self, start: usize, end: usize) {
+        let len = trim_end(&self.text[start..end]).len();
+        if len > 0 && self.count < MAX_ARGS {
+            self.ranges[self.count] = start..start + len;
+            self.count += 1;
         }
     }
 
@@ -385,12 +394,12 @@ impl<'a> Args<'a> {
         &self.text[self.ranges[i].start..]
     }
 
-    /// `argtod`; an absent argument converts as an empty string.
+    /// Argument `i` by `strtod`; an absent argument converts as an empty string.
     fn float(&self, i: usize) -> f64 {
         strtod(self.from(i)).0
     }
 
-    /// `argtoi32`.
+    /// Argument `i` by `strtoi32` in base 10.
     fn int(&self, i: usize) -> i32 {
         strtoi32(self.from(i), 10).0
     }
@@ -403,12 +412,12 @@ impl<'a> Args<'a> {
         (self.count > 0).then(|| self.int(0))
     }
 
-    /// The first argument as libass's `parse_alpha_tag` reads it.
+    /// The first argument read as an override alpha (`hex_tag_value`).
     fn hex(&self) -> Option<i32> {
         (self.count > 0).then(|| hex_tag_value(self.from(0)))
     }
 
-    /// The first argument as `parse_color_tag` reads it, byte-swapped.
+    /// The first argument read as an override colour, byte-swapped.
     fn colour(&self) -> Option<Rgba> {
         self.hex().map(|c| Rgba((c as u32).swap_bytes()))
     }
@@ -460,8 +469,8 @@ impl<'a> Tags<'a> {
     }
 
     /// Splits parenthesised arguments starting after `(` at `q`; returns the
-    /// position after them and whether a backslash argument was seen.
-    fn parenthesised(&mut self, mut q: usize, args: &mut Args<'a>) -> (usize, bool) {
+    /// position after them.
+    fn parenthesised(&mut self, mut q: usize, args: &mut Args<'a>) -> usize {
         let (text, end) = (self.text, self.end);
         loop {
             q = self.skip_blanks(q);
@@ -474,8 +483,8 @@ impl<'a> Tags<'a> {
                 q = r + 1;
                 continue;
             }
-            let backslash = r < end && text[r] == b'\\';
-            if backslash {
+            if r < end && text[r] == b'\\' {
+                args.backslash = true;
                 let found = if self.paren_free {
                     None
                 } else {
@@ -486,12 +495,16 @@ impl<'a> Tags<'a> {
                 r = found.map_or(end, |i| r + i);
             }
             args.push(q, r);
-            return (if r < end { r + 1 } else { r }, backslash);
+            return if r < end { r + 1 } else { r };
         }
     }
+}
+
+impl<'a> Iterator for Tags<'a> {
+    type Item = Tag<'a>;
 
     /// The next tag libass would act on.
-    fn lex(&mut self) -> Option<Tag<'a>> {
+    fn next(&mut self) -> Option<Tag<'a>> {
         let (text, end) = (self.text, self.end);
         while self.at < end {
             let Some(backslash) = text[self.at..end].iter().position(|&c| c == b'\\') else {
@@ -508,9 +521,8 @@ impl<'a> Tags<'a> {
                 continue;
             }
             let mut args = Args::new(text);
-            let mut backslash_arg = false;
             if name_end < end && text[name_end] == b'(' {
-                (self.at, backslash_arg) = self.parenthesised(name_end + 1, &mut args);
+                self.at = self.parenthesised(name_end + 1, &mut args);
             }
             let name = &text[p..name_end];
             let Some(&(prefix, kind, interpret)) =
@@ -521,7 +533,7 @@ impl<'a> Tags<'a> {
             if kind == Kind::Plain {
                 args.push(p + prefix.len(), name_end);
             }
-            if let Some(tag) = interpret(&args, backslash_arg) {
+            if let Some(tag) = interpret(&args) {
                 return Some(tag);
             }
         }
@@ -560,14 +572,7 @@ fn movement<'a>(args: &Args<'a>) -> Option<Tag<'a>> {
 
 /// `\fn`, leading blanks dropped; `0` is no name.
 fn font_name<'a>(args: &Args<'a>) -> Tag<'a> {
-    Tag::FontName((args.len() > 0 && args.bytes(0) != b"0").then(|| {
-        let family = args.bytes(0);
-        let start = family
-            .iter()
-            .position(|&c| !is_blank(c))
-            .unwrap_or(family.len());
-        &family[start..]
-    }))
+    Tag::FontName((args.len() > 0 && args.bytes(0) != b"0").then(|| trim_start(args.bytes(0))))
 }
 
 /// `\an` with 1 to 9.
@@ -600,22 +605,35 @@ fn fade<'a>(args: &Args<'a>) -> Option<Tag<'a>> {
             fade_in: args.int(0),
             fade_out: args.int(1),
         },
-        7 => Fade::Full {
-            a1: args.int(0),
-            a2: args.int(1),
-            a3: args.int(2),
-            t1: args.int(3),
-            t2: args.int(4),
-            t3: args.int(5),
-            t4: args.int(6),
-        },
+        7 => {
+            let [a1, a2, a3, t1, t2, t3, t4] = std::array::from_fn(|i| args.int(i));
+            if t1 == -1 && t4 == -1 {
+                Fade::Relative {
+                    a1,
+                    a2,
+                    a3,
+                    fade_in: t2,
+                    fade_out: t3,
+                }
+            } else {
+                Fade::Full {
+                    a1,
+                    a2,
+                    a3,
+                    t1,
+                    t2,
+                    t3,
+                    t4,
+                }
+            }
+        }
         _ => return None,
     }))
 }
 
 /// `\t`: its times by argument count, and its tags when one argument held a
 /// backslash and there are at most four.
-fn transform<'a>(args: &Args<'a>, backslash_arg: bool) -> Option<Tag<'a>> {
+fn transform<'a>(args: &Args<'a>) -> Option<Tag<'a>> {
     let count = args.len().checked_sub(1);
     let times = match count {
         Some(3) => TransformTimes {
@@ -640,7 +658,7 @@ fn transform<'a>(args: &Args<'a>, backslash_arg: bool) -> Option<Tag<'a>> {
         },
     };
     let tags = count
-        .filter(|&c| c <= 3 && backslash_arg)
+        .filter(|&c| c <= 3 && args.backslash)
         .map(|c| Tags::transform_body(args.text, args.ranges[c].clone()));
     Some(Tag::Transform { times, tags })
 }
@@ -680,14 +698,6 @@ fn clip<'a>(args: &Args<'a>, inverse: bool) -> Option<Tag<'a>> {
             inverse,
         })),
         _ => None,
-    }
-}
-
-impl<'a> Iterator for Tags<'a> {
-    type Item = Tag<'a>;
-
-    fn next(&mut self) -> Option<Tag<'a>> {
-        self.lex()
     }
 }
 

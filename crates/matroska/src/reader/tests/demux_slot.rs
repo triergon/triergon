@@ -1,0 +1,362 @@
+//! Demux slots: progress, source, work and owner lifetimes through seeks and
+//! recovery, pending failures, and full-pool rejection.
+use crate::ebml_kit::{element, mkv, uint};
+use crate::reader::*;
+use crate::test_kit;
+use triergon_core::Bytes;
+
+fn track(number: u64, kind: u64, codec: &[u8], extra: &[u8]) -> Vec<u8> {
+    element(
+        0xae,
+        &[
+            uint(0xd7, number),
+            uint(0x73c5, number),
+            uint(0x83, kind),
+            element(0x86, codec),
+            element(0x63a2, b"raw-config"),
+            extra.to_vec(),
+        ]
+        .concat(),
+    )
+}
+fn fixture(kind: u8) -> Vec<u8> {
+    let tracks = element(
+        TRACKS,
+        &if kind == 3 {
+            [
+                track(1, 1, b"V_AUTHORED/OPAQUE", &[]),
+                track(
+                    2,
+                    2,
+                    b"A_AUTHORED/OPAQUE",
+                    &[
+                        uint(0x56aa, 40_000_000),
+                        uint(0x56bb, 40_000_000),
+                        element(0xe1, &element(0xb5, &48000_f64.to_be_bytes())),
+                    ]
+                    .concat(),
+                ),
+                track(3, 17, b"S_TEXT/UTF8", &[]),
+            ]
+            .concat()
+        } else {
+            track(1, 1, b"V_AUTHORED/OPAQUE", &[])
+        },
+    );
+    let simple = |ticks: u8, data: u8| element(0xa3, &[0x81, 0, ticks, 0x80, data]);
+    let cluster = |ticks, blocks: &[Vec<u8>]| {
+        let mut children = element(0xe7, &[ticks]);
+        children.extend(blocks.iter().flatten().copied());
+        element(CLUSTER, &children)
+    };
+    let clusters = match kind {
+        2 => cluster(
+            0,
+            &[
+                element(0xa3, &[0x81, 0, 0, 0x82, 1, 1, b'a', b'b']),
+                element(
+                    0xa0,
+                    &[element(0xa1, &[0x81, 0, 40, 0, b'c']), uint(0x9b, 40)].concat(),
+                ),
+            ],
+        ),
+        3 => [
+            cluster(
+                0,
+                &[simple(0, b'a'), element(0xa3, &[0x83, 0, 0, 0x80, b's'])],
+            ),
+            cluster(40, &[simple(0, b'b')]),
+            cluster(80, &[simple(0, b'c')]),
+        ]
+        .concat(),
+        _ => cluster(0, &[simple(0, b'a'), simple(40, b'b')]),
+    };
+    let tags = element(
+        crate::metadata::TAGS,
+        &element(
+            0x7373,
+            &element(
+                0x67c8,
+                &[element(0x45a3, b"TITLE"), element(0x4487, b"kept-owned")].concat(),
+            ),
+        ),
+    );
+    let prefix = if kind == 1 { vec![] } else { tracks.clone() };
+    let id = if kind == 1 {
+        TRACKS
+    } else {
+        crate::metadata::TAGS
+    };
+    let head = |at| {
+        element(
+            SEEK_HEAD,
+            &element(
+                0x4dbb,
+                &[element(0x53ab, &id.to_be_bytes()[4..]), uint(0x53ac, at)].concat(),
+            ),
+        )
+    };
+    let placeholder = head(0);
+    let head = head((prefix.len() + placeholder.len() + clusters.len()) as u64);
+    assert_eq!(head.len(), placeholder.len());
+    let tail = if kind == 1 {
+        [tracks, tags].concat()
+    } else {
+        tags
+    };
+    mkv(&[prefix, head, clusters, tail].concat())
+}
+fn make(kind: u8) -> (Budget, usize, Bytes, Reader) {
+    let pool = Budget::new(256 * 1024).unwrap();
+    let baseline = pool.used();
+    let raw = fixture(kind);
+    let root = Bytes::copy_from_slice(&pool, &[&[0xaa][..], raw.as_slice(), &[0xbb][..]].concat())
+        .unwrap();
+    let bytes = root.slice(1..1 + raw.len()).unwrap();
+    drop(root);
+    let reader = test_kit::reader(&pool, SourceId(9193), Some(bytes.len() as u64), true, 8192);
+    (pool, baseline, bytes, reader)
+}
+fn supply(reader: &mut Reader, request: InputRequest, bytes: &Bytes) {
+    let at = usize::try_from(request.offset).unwrap();
+    if at == bytes.len() {
+        reader.finish(request.source, request.token).unwrap();
+    } else {
+        let end = at + request.maximum.min(17).min(bytes.len() - at);
+        reader
+            .provide(&test_kit::window(request, bytes.slice(at..end).unwrap()))
+            .unwrap();
+    }
+}
+fn expected_packets(kind: u8) -> &'static [u8] {
+    match kind {
+        2 => b"abc",
+        3 => b"asbc",
+        _ => b"ab",
+    }
+}
+
+fn payload_byte(payload: &[u8]) -> u8 {
+    let [byte] = payload else {
+        panic!("one-byte authored packet: {payload:?}");
+    };
+    *byte
+}
+
+fn read_and_seek(kind: u8, quantum: u64, seek: bool) {
+    let (pool, baseline, bytes, mut reader) = make(kind);
+    let input_charge = pool.used();
+    let mut recovering = false;
+    let mut receipts = 0;
+    let mut sought = false;
+    let mut restarted = false;
+    let mut held = None;
+    let mut configurations = Vec::new();
+    let mut packets = Vec::new();
+    let mut finished = false;
+    for turn in 0..100_000 {
+        if seek && !sought && reader.is_ready() {
+            reader
+                .seek_for_playback(0, if kind == 3 { 80_000_000 } else { 40_000_000 })
+                .unwrap();
+            sought = true;
+        }
+        let q = if turn % 2 == 0 { 0 } else { quantum };
+        let mut work = WorkBudget::new(q);
+        let result = reader.step(&mut work, &AtomicBool::new(false));
+        assert!(work.spent() <= q);
+        recovering |= reader.seek().is_some_and(Seek::recovering);
+        match result.unwrap() {
+            Step::NeedInput(request) => {
+                if sought && !restarted && kind != 3 {
+                    let stale = request.clone();
+                    let new = reader.seek_for_playback(0, 0).unwrap();
+                    assert_ne!(new.token, stale.token);
+                    assert!(reader.finish(stale.source, stale.token).is_err());
+                    restarted = true;
+                } else {
+                    supply(&mut reader, request, &bytes);
+                }
+            }
+            Step::Ready(Event::Configuration(config)) => configurations.push(config),
+            Step::Ready(Event::Seek(_)) => receipts += 1,
+            Step::Ready(Event::Packet(packet)) => {
+                packets.push(payload_byte(&packet.packet.data));
+                if held.is_none() {
+                    held = Some(packet);
+                }
+            }
+            Step::End(_) => {
+                finished = true;
+                break;
+            }
+            _ => (),
+        }
+    }
+    assert!(finished);
+    assert_eq!(packets, expected_packets(kind));
+    assert_eq!(receipts, usize::from(seek));
+    if kind == 3 && seek {
+        assert!(recovering);
+    }
+    reader.reset().unwrap();
+    assert!(pool.used() > input_charge);
+    if let Some(packet) = &held {
+        assert!(!packet.packet.data.is_empty());
+        assert_eq!(
+            packet.configuration.tracks()[0].codec_private.as_ref(),
+            b"raw-config"
+        );
+    }
+    drop((held, configurations));
+    assert_eq!(pool.used(), input_charge);
+    drop((reader, bytes));
+    assert_eq!(pool.used(), baseline);
+}
+#[test]
+fn demux_work_and_retained_packets_survive_fragmented_input() {
+    for kind in [0, 1, 2, 3] {
+        for quantum in [1, 7, 8192] {
+            read_and_seek(kind, quantum, false);
+        }
+    }
+}
+#[test]
+fn replacing_a_seek_preserves_one_receipt_and_complete_packets() {
+    for kind in [0, 1, 3] {
+        for quantum in [1, 7, 8192] {
+            read_and_seek(kind, quantum, true);
+        }
+    }
+}
+fn step_slot(
+    reader: &mut Reader,
+    source_order: bool,
+    work: &mut WorkBudget,
+    cancel: &AtomicBool,
+    ready: &mut Option<Event>,
+) -> ReaderStep<()> {
+    let step = if source_order {
+        reader
+            .stream
+            .step_demux_projected::<TypedProjection>(work, cancel, None, false)?
+    } else {
+        reader.step(work, cancel)?
+    };
+    match step {
+        Step::Ready(event) => {
+            *ready = Some(event);
+            Ok(Step::Ready(()))
+        }
+        Step::NeedInput(request) => Ok(Step::NeedInput(request)),
+        Step::Yield => Ok(Step::Yield),
+        Step::Backpressure(pressure) => Ok(Step::Backpressure(pressure)),
+        Step::End(location) => Ok(Step::End(location)),
+    }
+}
+#[test]
+fn demux_slot_pending_transport_cancel_and_eof_owners_are_empty() {
+    for source_order in [true, false] {
+        let (pool, base, bytes, mut reader) = make(0);
+        let call = |reader: &mut Reader, work: &mut WorkBudget, cancel: &AtomicBool| {
+            let mut ready = None;
+            let progress = step_slot(reader, source_order, work, cancel, &mut ready);
+            assert!(ready.is_none(), "pending/error may not publish an owner");
+            progress
+        };
+        let mut zero = WorkBudget::new(0);
+        let first = call(&mut reader, &mut zero, &AtomicBool::new(false)).unwrap();
+        let maximum = if source_order { 1 } else { bytes.len() };
+        assert!(
+            matches!(first, Step::NeedInput(request) if request.offset == 0 && request.maximum == maximum)
+        );
+        assert_eq!(zero.spent(), 0);
+        let stale = reader.request();
+        reader
+            .fail(stale.source, stale.token, SourceFailure::Transport)
+            .unwrap();
+        assert!(matches!(
+            call(&mut reader, &mut zero, &AtomicBool::new(true)),
+            Err(Error::Transport)
+        ));
+        reader.reset().unwrap();
+        assert!(matches!(
+            call(&mut reader, &mut zero, &AtomicBool::new(true)),
+            Err(Error::Cancelled)
+        ));
+        reader.reset().unwrap();
+        let current = reader.request();
+        assert!(matches!(
+            reader.finish(current.source, current.token),
+            Err(Error::Truncated)
+        ));
+        let mut work = WorkBudget::new(8192);
+        assert!(matches!(
+            call(&mut reader, &mut work, &AtomicBool::new(false)),
+            Err(Error::Truncated)
+        ));
+        assert!(reader.finish(stale.source, stale.token).is_err());
+        drop((reader, bytes));
+        assert_eq!(pool.used(), base);
+    }
+}
+#[test]
+fn demux_slot_blocking_packet_and_receipt_boundaries_remain_complete() {
+    for kind in [0, 1, 2, 3] {
+        let raw = fixture(kind);
+        let mut reader =
+            BlockingReader::open(std::io::Cursor::new(raw).into(), Limits::default()).unwrap();
+        if kind == 3 {
+            let receipt = reader
+                .seek_for_playback(0, 80_000_000, &AtomicBool::new(false))
+                .unwrap();
+            assert_eq!(receipt.actual_ns, 40_000_000);
+        }
+        let mut packets = Vec::new();
+        while let Some(packet) = reader.next_typed_packet(&AtomicBool::new(false)).unwrap() {
+            packets.push(payload_byte(&packet.packet.data));
+        }
+        assert_eq!(packets, expected_packets(kind));
+    }
+}
+
+#[test]
+fn demux_slot_real_full_pool_rejection_publishes_no_owner() {
+    for source_order in [true, false] {
+        let (pool, base, bytes, mut reader) = make(0);
+        let blocker = pool.reserve(pool.available()).unwrap();
+        let mut blocked = false;
+        for _ in 0..10000 {
+            let mut ready = None;
+            let mut work = WorkBudget::new(1);
+            let status = step_slot(
+                &mut reader,
+                source_order,
+                &mut work,
+                &AtomicBool::new(false),
+                &mut ready,
+            );
+            match status {
+                Ok(Step::Ready(())) => {
+                    assert!(ready.take().is_some());
+                }
+                Ok(Step::NeedInput(request)) => {
+                    assert!(ready.is_none());
+                    supply(&mut reader, request, &bytes);
+                }
+                Ok(Step::Backpressure(_)) | Err(Error::Backpressure { .. }) => {
+                    assert!(ready.is_none());
+                    blocked = true;
+                    break;
+                }
+                Ok(Step::Yield) => assert!(ready.is_none()),
+                other => panic!("unexpected full-pool result {other:?}"),
+            }
+        }
+        assert!(blocked);
+        drop(blocker);
+        reader.reset().unwrap();
+        drop((reader, bytes));
+        assert_eq!(pool.used(), base);
+    }
+}

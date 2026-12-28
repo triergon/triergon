@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/bitstream", "crates/triergon", "crates/media", "crates/worker", "crates/isobmff", "crates/mpegts", "crates/subtitles", "crates/font", "crates/font-worker", "crates/shape", "crates/shape-worker", "crates/raster", "crates/raster-worker", "crates/ass", "crates/ass-worker", "crates/framing", "crates/playback", "crates/capture", "crates/capture-worker", "crates/pixel", "crates/codec-mpeg1", "crates/codec-aac", "crates/codec-ac3", "crates/codec-dca", "crates/codec-h264", "crates/codec-hevc", "crates/codec-flac", "crates/codec-mp3", "crates/codec-opus", "crates/codec-vorbis", "crates/ogg", "crates/elementary", "crates/codec", "crates/session", "crates/codec-worker", "crates/playback-worker", "crates/transport-worker", "crates/harness-protocol", "crates/subtitle-worker", "crates/harness-runner", "crates/worker-entry", "xtask"]
+members = ["crates/core", "crates/bitstream", "crates/triergon", "crates/matroska", "crates/matroska/worker", "crates/media-worker", "crates/isobmff", "crates/mpegts", "crates/subtitles", "crates/font", "crates/font-worker", "crates/shape", "crates/shape-worker", "crates/raster", "crates/raster-worker", "crates/ass", "crates/ass-worker", "crates/framing", "crates/framing/worker", "crates/playback", "crates/raw-video", "crates/hls", "crates/bridge", "crates/capture", "crates/capture-worker", "crates/pixel", "crates/codec-mpeg1", "crates/codec-aac", "crates/codec-ac3", "crates/codec-dca", "crates/codec-h264", "crates/codec-hevc", "crates/codec-flac", "crates/codec-mp3", "crates/codec-opus", "crates/codec-vorbis", "crates/ogg", "crates/elementary", "crates/codec", "crates/session", "crates/codec-worker", "crates/views-worker", "crates/playback-worker", "crates/transport-worker", "crates/harness-protocol", "crates/harness-protocol/test-support", "crates/subtitle-worker", "crates/harness-runner", "crates/worker-entry", "xtask"]
 resolver = "3"
 
 [workspace.package]
@@ -10,13 +10,15 @@ repository = "https://github.com/triergon/triergon"
 license = "MIT OR Apache-2.0"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Denied, not forbidden, so that each worker binary's C entry point can allow it
+# (docs/quality.md); every library's `lib.rs` forbids it, and `cargo xtask check-safety`
+# admits no other unsafe syntax.
+unsafe_code = "deny"
 rust_2018_idioms = { level = "warn", priority = -1 }
 unused_qualifications = "warn"
 # Library crates also enable `missing_docs`, `missing_debug_implementations`,
 # `unreachable_pub`, `clippy::print_stdout`, `clippy::print_stderr`, `clippy::unwrap_used`
-# and `clippy::expect_used` at the top of their `lib.rs`, each listing the ones still
-# pending. Tests, examples, workers and xtask may print and unwrap.
+# and `clippy::expect_used` at crate scope. Tests, examples, workers and xtask may print and unwrap.
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -72,13 +74,15 @@ unused_self = "allow"
 struct_field_names = "allow"
 # `#[must_use]` marks results that are likely bugs to ignore, not every pure function.
 must_use_candidate = "allow"
-# Pending: numeric conversions are reviewed per crate where 32-bit targets matter.
+# Numeric conversions express wire widths and fixed-point arithmetic, with checked
+# conversions at input and resource boundaries.
 cast_possible_truncation = "allow"
 cast_sign_loss = "allow"
 cast_possible_wrap = "allow"
 cast_lossless = "allow"
 cast_precision_loss = "allow"
-# Pending: enabled with the crate documentation pass.
+# Public fallible APIs describe when they fail in prose. Separate sections are
+# reserved for contracts that need them.
 doc_markdown = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"

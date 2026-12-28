@@ -3,8 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::checks::read_json;
-use crate::json::Value;
+use crate::json::{self, Value};
 
 /// When a feature runs: its contract's `gate`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +51,7 @@ pub(crate) struct Contract {
 
 impl Contract {
     pub fn candidate(&self) -> Option<&str> {
-        self.document.get("candidate").and_then(Value::as_str)
+        json::string_field(&self.document, "candidate")
     }
 
     pub fn manifest(&self) -> PathBuf {
@@ -85,8 +84,8 @@ pub(crate) fn discover(root: &Path) -> Result<Vec<Contract>, String> {
             .into_string()
             .map_err(|_| format!("{}: invalid feature directory name", entry.path().display()))?;
         let path = entry.path().join("contract.json");
-        let document = read_json(&path)?;
-        if document.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+        let document = json::read(&path)?;
+        if json::string_field(&document, "id") != Some(id.as_str()) {
             return Err(format!("{}: expected feature id {id}", path.display()));
         }
         let compare_order = document
@@ -122,13 +121,32 @@ pub(crate) fn required(root: &Path) -> Result<Vec<Contract>, String> {
     Ok(required)
 }
 
+/// The input pins of required report and trace-oracle cases.
+pub(crate) fn required_inputs(root: &Path) -> Result<Vec<super::preflight::Input>, String> {
+    let mut args = Vec::new();
+    for contract in required(root)? {
+        if super::manifest::configured_aac_runner(&contract.document)
+            || json::string_field(&contract.document, "runner") == Some("cargo xtask codecs dsp")
+        {
+            continue;
+        }
+        if let Some(directory) = json::string_field(&contract.document, "corpus_directory") {
+            args.extend(["--corpus".into(), format!("{}={directory}", contract.id)]);
+        }
+        args.extend(["--feature".into(), contract.id]);
+    }
+    super::preflight::inputs(root, &args, &|path| {
+        super::manifest::read(root, path).map(|(document, _)| document)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn check_discovers_a_required_contract_with_a_committed_manifest() {
-        let root = crate::walk::scratch("required-contracts");
+        let root = crate::files::scratch("required-contracts");
         let create = |id: &str, gate: &str| {
             let directory = root.join("harness/features").join(id);
             fs::create_dir_all(&directory).unwrap();

@@ -5,9 +5,9 @@
 //! Arithmetic is identical to the scalar path: 8-bit filter sums fit i16 (coefficient sign
 //! sums of Tables 8-12 / 8-13), 2-D vertical sums and bi-prediction sums use i32.
 
-use std::simd::Simd;
 use std::simd::cmp::SimdOrd;
 use std::simd::num::{SimdInt, SimdUint};
+use std::simd::{Simd, simd_swizzle};
 
 use crate::inter::PRED_OFFSET;
 
@@ -185,18 +185,16 @@ pub(super) fn vpass4_row(
 // from one 16-sample load with lane swizzles; vertical taps use a sliding window of rows so
 // each source row is loaded once per 8-column strip.
 
-use std::simd::simd_swizzle;
-
 /// Output destination for a block: (pred buffer, stride 64), (dst, offset, stride), other.
 pub(super) struct BlockOut<'a> {
-    pub pred: &'a mut [i16],
-    pub dst: &'a mut [u8],
-    pub dst_off: usize,
-    pub dst_stride: usize,
-    pub other: &'a [i16],
+    pub(crate) pred: &'a mut [i16],
+    pub(crate) dst: &'a mut [u8],
+    pub(crate) dst_off: usize,
+    pub(crate) dst_stride: usize,
+    pub(crate) other: &'a [i16],
     /// Samples stored to `dst` per 8-lane strip: 8, or 4 for the last strip of a block
     /// whose width is 4 mod 8 (prediction-buffer stores always write 8 lanes).
-    pub n: usize,
+    pub(crate) n: usize,
 }
 
 #[inline(always)]
@@ -296,7 +294,6 @@ fn ldb(r: &[u8], x: usize) -> U8x8 {
 /// `off` indexes the integer sample position of output (0, 0); `ss` is the source stride.
 /// Requires w % 8 == 0 and 16-sample loads to stay inside `src` (callers guarantee the
 /// 7 / 3 extra columns of filter support plus slack exist, see `inter::source`).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn luma_block(
     src: &[u8],
     off: usize,
@@ -309,7 +306,6 @@ pub(super) fn luma_block(
     cy: &[i8; 8],
     mode: u8,
     o: &mut BlockOut<'_>,
-    tmp: &mut [i16],
 ) {
     let csx = mag8(cx);
     let msy = mag8(cy);
@@ -358,10 +354,8 @@ pub(super) fn luma_block(
         }
         x += 8;
     }
-    let _ = tmp;
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn chroma_block(
     src: &[u8],
     off: usize,
@@ -511,12 +505,11 @@ fn int_block16<const MODE: u8, const W: usize>(
 // u16 sample kernels (bit depth 9..10). Sums use u32 wrapping arithmetic with |c| and the
 // fixed tap signs; the exact sum fits i32, so the wrapped result reinterpreted as i32 is exact.
 
-type U16x8b = Simd<u16, 8>;
 type U32x8 = Simd<u32, 8>;
 
 #[inline(always)]
 fn lw(r: &[u16], x: usize) -> U32x8 {
-    U16x8b::from_slice(&r[x..x + 8]).cast()
+    U16x8::from_slice(&r[x..x + 8]).cast()
 }
 
 #[inline(always)]
@@ -542,11 +535,11 @@ fn sum4w(w: &[U32x8; 4], m: &[U32x8; 4]) -> I32x8 {
 }
 
 pub(super) struct BlockOut16<'a> {
-    pub pred: &'a mut [i16],
-    pub dst: &'a mut [u16],
-    pub dst_off: usize,
-    pub dst_stride: usize,
-    pub other: &'a [i16],
+    pub(crate) pred: &'a mut [i16],
+    pub(crate) dst: &'a mut [u16],
+    pub(crate) dst_off: usize,
+    pub(crate) dst_stride: usize,
+    pub(crate) other: &'a [i16],
 }
 
 #[derive(Clone, Copy)]
@@ -584,7 +577,7 @@ fn put_hi(v: I32x8, x: usize, y: usize, mode: u8, o: &mut BlockOut16<'_>, k: &Hi
             let p = ((v + k.rnd1) >> k.shu)
                 .simd_max(I32x8::splat(0))
                 .simd_min(k.max);
-            let b: U16x8b = p.cast();
+            let b: U16x8 = p.cast();
             let d = o.dst_off + y * o.dst_stride + x;
             b.copy_to_slice(&mut o.dst[d..d + 8]);
         }
@@ -593,7 +586,7 @@ fn put_hi(v: I32x8, x: usize, y: usize, mode: u8, o: &mut BlockOut16<'_>, k: &Hi
             let p = ((v + ot + k.rnd2) >> k.shb)
                 .simd_max(I32x8::splat(0))
                 .simd_min(k.max);
-            let b: U16x8b = p.cast();
+            let b: U16x8 = p.cast();
             let d = o.dst_off + y * o.dst_stride + x;
             b.copy_to_slice(&mut o.dst[d..d + 8]);
         }
@@ -601,7 +594,6 @@ fn put_hi(v: I32x8, x: usize, y: usize, mode: u8, o: &mut BlockOut16<'_>, k: &Hi
 }
 
 /// Fractional or integer MC for u16 samples (w % 8 == 0). `ntap` is 8 (luma) or 4 (chroma).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn block_hi(
     src: &[u16],
     off: usize,
@@ -733,7 +725,6 @@ pub(super) fn block_hi(
 
 /// Explicit weighted uni-prediction (8-275) on i16 prediction rows (stride 64, offset by
 /// -PRED_OFFSET). Generic over the output sample type via `store`. w % 8 == 0.
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(super) fn wuni<T>(
     dst: &mut [T],
@@ -770,7 +761,6 @@ pub(super) fn wuni<T>(
 }
 
 /// Explicit weighted bi-prediction (8-277).
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(super) fn wbi<T>(
     dst: &mut [T],
@@ -822,7 +812,6 @@ pub(super) fn store_u16(p: I32x8, d: &mut [u16]) {
 }
 
 /// Fused integer-position explicit weighted uni-prediction: v = p << shift3, then 8-275.
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(super) fn wcopy<T: Copy>(
     dst: &mut [T],

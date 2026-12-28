@@ -1,15 +1,39 @@
 //! Styles and the values styles, override tags and glyphs share.
+//! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
+use std::num::NonZeroI32;
 use std::ops::{Index, IndexMut};
 
+use triergon_core::ordered_max;
 use triergon_core::{Budget, Result};
 
-use crate::number::{ffmax, header_int, strtod};
+use crate::number::{header_int, strtod};
 use crate::strings::Strings;
 
-/// A colour as libass holds it: red in the top byte, then green and blue, and
-/// alpha in the low byte, where 0 is opaque. Scripts write `&HAABBGGRR`; the
-/// byte order is swapped on reading.
+/// The charset named by a style's `Encoding` field or a `\fe` tag.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Encoding(Option<NonZeroI32>);
+
+impl Encoding {
+    /// Reads a script encoding. The value -1 selects paragraph bidi direction.
+    pub(crate) const fn from_raw(value: i32) -> Self {
+        // Complement the script value so -1 uses the zero niche.
+        Self(NonZeroI32::new(!value))
+    }
+
+    /// The script's charset number, or `None` for paragraph bidi direction.
+    pub const fn charset(self) -> Option<i32> {
+        match self.0 {
+            Some(value) => Some(!value.get()),
+            None => None,
+        }
+    }
+}
+
+/// A colour: red in the top byte, then green and blue, and alpha in the low
+/// byte, where 0 is opaque. Scripts write `&HAABBGGRR`; the byte order is
+/// swapped on reading.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rgba(pub u32);
 
@@ -34,9 +58,14 @@ impl Rgba {
         self.0 as u8
     }
 
+    /// Opacity: 0 is invisible, 255 opaque.
+    pub const fn opacity(self) -> u8 {
+        255 - self.a()
+    }
+
     /// The colour with its alpha replaced.
     #[must_use]
-    pub const fn with_alpha(self, alpha: u8) -> Self {
+    pub(crate) const fn with_alpha(self, alpha: u8) -> Self {
         Self(self.0 & 0xffff_ff00 | alpha as u32)
     }
 }
@@ -102,31 +131,31 @@ impl IndexMut<ColourSlot> for Colours {
 pub enum HAlign {
     /// Neither left, centre nor right, as a v4+ style alignment of 0 or a style
     /// override can leave it.
-    None,
+    None = 0,
     /// Left.
-    Left,
+    Left = 1,
     /// Centred.
-    Center,
+    Center = 2,
     /// Right.
-    Right,
+    Right = 3,
 }
 
 /// The vertical part of an [`Alignment`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VAlign {
     /// The subtitle position, at the bottom.
-    Bottom,
+    Bottom = 0,
     /// Top.
-    Top,
+    Top = 1,
     /// Centred.
-    Middle,
-    /// Both of libass's vertical bits, which only a style override sets and
-    /// libass places as neither.
-    TopAndMiddle,
+    Middle = 2,
+    /// Both vertical bits, which only a style override sets; libass places it
+    /// as neither.
+    TopAndMiddle = 3,
 }
 
-/// Where an event is anchored: libass keeps it as two bits of horizontal and
-/// two of vertical alignment, which is all it reads of the value.
+/// Where an event is anchored: two bits of horizontal and two of vertical
+/// alignment, which is all libass reads of the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Alignment {
     /// Left, centre or right.
@@ -136,9 +165,9 @@ pub struct Alignment {
 }
 
 impl Alignment {
-    /// The alignment in libass's bits, which is also VSFilter's legacy `\a`
+    /// The alignment from its bits, which are also VSFilter's legacy `\a`
     /// numbering: 1 to 3 at the bottom, 5 to 7 at the top and 9 to 11 in the
-    /// middle. Bits above the lowest four are ignored, as libass ignores them.
+    /// middle. Bits above the lowest four are ignored.
     pub const fn from_bits(bits: i32) -> Self {
         let horizontal = match bits & 0b11 {
             0 => HAlign::None,
@@ -159,9 +188,9 @@ impl Alignment {
     }
 
     /// The alignment from numeric-keypad numbering, as `\an` and v4+ styles
-    /// write it (libass's `numpad2align`): 1 to 9, negative values by their
-    /// magnitude, larger values wrapping horizontally and staying at the top.
-    pub const fn from_numpad(value: i32) -> Self {
+    /// write it: 1 to 9, negative values by their magnitude, larger values
+    /// wrapping horizontally and staying at the top.
+    pub(crate) const fn from_numpad(value: i32) -> Self {
         let value = if value < -i32::MAX {
             2
         } else {
@@ -179,43 +208,31 @@ impl Alignment {
         Self::from_bits(horizontal | vertical)
     }
 
-    /// The alignment in libass's bits.
+    /// The alignment's bits, as [`Alignment::from_bits`] reads them.
     pub const fn bits(self) -> i32 {
-        let horizontal = match self.horizontal {
-            HAlign::None => 0,
-            HAlign::Left => 1,
-            HAlign::Center => 2,
-            HAlign::Right => 3,
-        };
-        let vertical = match self.vertical {
-            VAlign::Bottom => 0,
-            VAlign::Top => 4,
-            VAlign::Middle => 8,
-            VAlign::TopAndMiddle => 12,
-        };
-        horizontal | vertical
+        (self.horizontal as i32) | ((self.vertical as i32) << 2)
     }
 }
 
 /// Text justification independent of alignment, which only a style override
-/// sets (`Justify`, libass's `ASS_JUSTIFY_*`). Values libass does not name act
-/// as [`Justify::Auto`].
+/// sets (`Justify`, libass's `ASS_JUSTIFY_*`). Values other than 1 to 3 act as
+/// [`Justify::Auto`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Justify {
     /// Lines are justified as the event is aligned.
     #[default]
-    Auto,
+    Auto = 0,
     /// Lines start at the left of the event's box.
-    Left,
+    Left = 1,
     /// Lines are centred in the event's box.
-    Center,
+    Center = 2,
     /// Lines end at the right of the event's box.
-    Right,
+    Right = 3,
 }
 
 impl Justify {
-    /// The justification of libass's value.
-    pub const fn from_value(value: i32) -> Self {
+    /// The justification of a `Justify` value.
+    pub(crate) const fn from_value(value: i32) -> Self {
         match value {
             1 => Self::Left,
             2 => Self::Center,
@@ -225,15 +242,15 @@ impl Justify {
     }
 }
 
-/// A `Bold` field or `\b` value as libass keeps it: 0 regular, 1 bold, or a
-/// weight such as 100 or 900. Glyph runs split where it changes, so 1 and 700
-/// are different values even though both ask for weight 700.
+/// A `Bold` field or `\b` value: 0 regular, 1 bold, or a weight such as 100
+/// or 900. Glyph runs split where it changes, so 1 and 700 are different
+/// values even though both ask for weight 700.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Bold(pub i32);
 
 impl Bold {
-    /// The font weight libass requests (`ass_update_font`): 700 for 1 and -1,
-    /// 400 for 0, else the value read as unsigned.
+    /// The font weight libass requests: 700 for 1 and -1, 400 for 0, else the
+    /// value read as unsigned.
     pub const fn weight(self) -> u32 {
         match self.0 {
             1 | -1 => 700,
@@ -243,14 +260,14 @@ impl Bold {
     }
 }
 
-/// An `Italic` field or `\i` value as libass keeps it: 0 upright, 1 italic, or
-/// any other value a style override sets.
+/// An `Italic` field or `\i` value: 0 upright, 1 italic, or any other value a
+/// style override sets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Italic(pub i32);
 
 impl Italic {
-    /// The slant libass requests (`ass_update_font`): 100 for 1, 0 for 0, else
-    /// the value read as unsigned.
+    /// The slant libass requests: 100 for 1, 0 for 0, else the value read as
+    /// unsigned.
     pub const fn slant(self) -> u32 {
         match self.0 {
             1 => 100,
@@ -259,9 +276,9 @@ impl Italic {
     }
 }
 
-/// A `BorderStyle` value as libass keeps it. 3 draws an opaque box for each
-/// glyph and 4 a background box behind the event; every other value draws an
-/// outline. Glyph runs split where the value changes.
+/// A `BorderStyle` value. 3 draws an opaque box for each glyph and 4 a
+/// background box behind the event; every other value draws an outline. Glyph
+/// runs split where the value changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BorderStyle(pub i32);
 
@@ -332,9 +349,9 @@ pub struct Style {
     pub alignment: Alignment,
     /// The margins events use where theirs are 0.
     pub margins: Margins,
-    /// The font charset, as Windows numbers it; libass's value -1 asks for the
+    /// The font charset, as Windows numbers it; the value -1 asks for the
     /// base direction to be found from the text.
-    pub encoding: i32,
+    pub encoding: Encoding,
     /// The default `\blur`; only a style override sets it.
     pub blur: f64,
     /// Justification within the event; only a style override sets it.
@@ -407,11 +424,6 @@ impl Field {
     }
 }
 
-/// libass's `parse_color_header`: a header integer with its bytes swapped.
-pub(crate) fn header_colour(s: &[u8]) -> Rgba {
-    Rgba((header_int(s) as u32).swap_bytes())
-}
-
 impl Style {
     /// The style libass gives every track before its own styles, from
     /// VSFilter's defaults.
@@ -439,7 +451,7 @@ impl Style {
         Ok(style)
     }
 
-    /// A zeroed style, as libass allocates one.
+    /// A zeroed style.
     pub(crate) fn empty(budget: &Budget, name: &[u8], font_name: &[u8]) -> Result<Self> {
         Ok(Self {
             strings: Strings::new(budget, [Some(name), Some(font_name)])?,
@@ -458,7 +470,7 @@ impl Style {
             shadow: 0.0,
             alignment: Alignment::from_bits(0),
             margins: Margins::default(),
-            encoding: 0,
+            encoding: Encoding::from_raw(0),
             blur: 0.0,
             justify: Justify::Auto,
         })
@@ -474,30 +486,25 @@ impl Style {
         self.strings.get(1).unwrap_or_default()
     }
 
-    pub(crate) fn set_names(&mut self, budget: &Budget, name: &[u8], font: &[u8]) -> Result<()> {
-        self.strings = Strings::new(budget, [Some(name), Some(font)])?;
-        Ok(())
+    /// The style's name with another font family, for [`Style::set_names`].
+    pub(super) fn names_with_font(&self, budget: &Budget, font: &[u8]) -> Result<Strings<2>> {
+        Strings::new(budget, [Some(self.name()), Some(font)])
     }
 
-    pub(crate) fn set_font_name(&mut self, budget: &Budget, value: &[u8]) -> Result<()> {
-        self.strings = self.strings.with(budget, 1, value)?;
-        Ok(())
+    pub(super) fn set_names(&mut self, names: Strings<2>) {
+        self.strings = names;
     }
 
-    /// libass's `set_style_alpha`: clamped alphas for the primary, secondary
-    /// and outline colours and for the back colour.
+    /// Sets clamped alphas for the primary, secondary and outline colours and
+    /// for the back colour.
     pub(crate) fn set_alpha(&mut self, front: i32, back: i32) {
         let front = front.clamp(0, 255) as u8;
         let back = back.clamp(0, 255) as u8;
-        let colours = &mut self.colours;
-        for slot in [
-            ColourSlot::Primary,
-            ColourSlot::Secondary,
-            ColourSlot::Outline,
-        ] {
-            colours[slot] = colours[slot].with_alpha(front);
+        let c = &mut self.colours;
+        for colour in [&mut c.primary, &mut c.secondary, &mut c.outline] {
+            *colour = colour.with_alpha(front);
         }
-        colours.back = colours.back.with_alpha(back);
+        c.back = c.back.with_alpha(back);
     }
 
     /// Assigns a numeric field from its text, as a style line or override does
@@ -507,7 +514,7 @@ impl Style {
         let float = || strtod(token).0;
         let int = || header_int(token);
         match field {
-            Field::Colour(slot) => self.colours[slot] = header_colour(token),
+            Field::Colour(slot) => self.colours[slot] = Rgba((int() as u32).swap_bytes()),
             Field::FontSize => self.font_size = float(),
             Field::Bold => self.bold = Bold(int()),
             Field::Italic => self.italic = Italic(int()),
@@ -520,7 +527,7 @@ impl Style {
             Field::MarginL => self.margins.left = int(),
             Field::MarginR => self.margins.right = int(),
             Field::MarginV => self.margins.vertical = int(),
-            Field::Encoding => self.encoding = int(),
+            Field::Encoding => self.encoding = Encoding::from_raw(int()),
             Field::ScaleX => self.scale_x = float(),
             Field::ScaleY => self.scale_y = float(),
             Field::Outline => self.outline = float(),
@@ -533,11 +540,11 @@ impl Style {
 
     /// The normalisation libass applies after reading a style line.
     pub(crate) fn finish_line(&mut self) {
-        self.scale_x = ffmax(self.scale_x, 0.0) / 100.0;
-        self.scale_y = ffmax(self.scale_y, 0.0) / 100.0;
-        self.spacing = ffmax(self.spacing, 0.0);
-        self.outline = ffmax(self.outline, 0.0);
-        self.shadow = ffmax(self.shadow, 0.0);
+        self.scale_x = ordered_max(self.scale_x, 0.0) / 100.0;
+        self.scale_y = ordered_max(self.scale_y, 0.0) / 100.0;
+        self.spacing = ordered_max(self.spacing, 0.0);
+        self.outline = ordered_max(self.outline, 0.0);
+        self.shadow = ordered_max(self.shadow, 0.0);
         self.bold = Bold(i32::from(self.bold.0 != 0));
         self.italic = Italic(i32::from(self.italic.0 != 0));
     }
@@ -566,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn weights_and_slants_follow_ass_update_font() {
+    fn bold_and_italic_request_weights_and_slants() {
         assert_eq!(Bold(1).weight(), 700);
         assert_eq!(Bold(-1).weight(), 700);
         assert_eq!(Bold(0).weight(), 400);

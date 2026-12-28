@@ -61,10 +61,9 @@ fn packet_and_configuration_alone_survive_every_original_root_and_snapshot_drop(
     let pool = Budget::new(1 << 20).unwrap();
     let baseline = pool.used();
     let original = input(&pool);
-    let mut offered = Some(Source::Sample(original.clone()));
     let mut session = Session::new(&pool, Limits::default());
     session
-        .provide(&mut offered, Operation::Sample(clock()))
+        .provide(Source::Sample(original.clone()), Operation::Sample(clock()))
         .unwrap();
     let result = output(&mut session);
     let packet = result.packets.as_slice()[0].data.clone();
@@ -72,7 +71,6 @@ fn packet_and_configuration_alone_survive_every_original_root_and_snapshot_drop(
     drop(result);
     drop(session);
     drop(original);
-    drop(offered);
     assert_eq!(packet.as_ref(), b"0,0,Style,,0,0,0,,author\\Ntext");
     assert_eq!(config.as_ref(), b"[Script Info]\r\n;verbatim\r\n");
     assert_eq!(
@@ -103,10 +101,9 @@ fn raw_unreduced_clock_and_known_sentinel_are_not_normalized() {
         dts: None,
         duration: Some(0),
     };
-    let mut offered = Some(Source::Sample(source));
     let mut session = Session::new(&pool, Limits::default());
     session
-        .provide(&mut offered, Operation::Sample(caller))
+        .provide(Source::Sample(source), Operation::Sample(caller))
         .unwrap();
     let result = output(&mut session);
     assert_eq!(result.packets.as_slice()[0].packet_time_base, [2, 180000]);
@@ -126,17 +123,16 @@ fn exact_source_time_is_not_rounded_into_the_callers_clock() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut source = input(&pool);
     source.timing = Timing::exact(Some(Time::new(1, 3).unwrap()), None);
-    let mut offered = Some(Source::Sample(source));
     let mut session = Session::new(&pool, Limits::default());
     let wrong = CallerClock {
         pts: Some(333),
         ..clock()
     };
-    assert!(matches!(
-        session.provide(&mut offered, Operation::Sample(wrong)),
-        Err(Error::Invalid(_))
-    ));
-    let Some(Source::Sample(kept)) = offered.as_ref() else {
+    let refused = session
+        .provide(Source::Sample(source), Operation::Sample(wrong))
+        .unwrap_err();
+    assert!(matches!(refused.error, Error::Invalid(_)));
+    let Source::Sample(kept) = refused.value else {
         panic!("the offered sample is kept")
     };
     assert_eq!(kept.timing.start(), Some(Time::new(1, 3).unwrap()));
@@ -145,10 +141,9 @@ fn exact_source_time_is_not_rounded_into_the_callers_clock() {
 fn output_pressure_retains_immutable_owners_and_never_overwrites_the_slot() {
     let pool = Budget::new(1 << 20).unwrap();
     let original = input(&pool);
-    let mut offered = Some(Source::Sample(original.clone()));
     let mut session = Session::new(&pool, Limits::default());
     session
-        .provide(&mut offered, Operation::Sample(clock()))
+        .provide(Source::Sample(original.clone()), Operation::Sample(clock()))
         .unwrap();
     assert_eq!(
         session
@@ -160,38 +155,34 @@ fn output_pressure_retains_immutable_owners_and_never_overwrites_the_slot() {
         let mut work = WorkBudget::new(4096);
         assert_eq!(
             session.poll(&mut work, &AtomicBool::new(false)).unwrap(),
-            Status::NeedOutput
+            Status::Ready
         );
         assert_eq!(work.spent(), 0);
     }
-    let mut next = Some(Source::Sample(original));
-    assert!(
-        session
-            .provide(&mut next, Operation::Sample(clock()))
-            .is_err()
-    );
-    assert!(next.is_some());
+    let refused = session
+        .provide(Source::Sample(original), Operation::Sample(clock()))
+        .unwrap_err();
     let first = session.take_output().unwrap();
     assert_eq!(sample(&first).sequence, 21);
     session
-        .provide(&mut next, Operation::Sample(clock()))
+        .provide(refused.value, Operation::Sample(clock()))
         .unwrap();
-    assert!(next.is_none());
 }
 #[test]
 fn capacity_pressure_can_be_released_and_retried_without_losing_pending_data() {
     let pool = Budget::new(1 << 20).unwrap();
     let original = input(&pool);
-    let mut offered = Some(Source::Sample(original.clone()));
     let mut session = Session::new(&pool, Limits::default());
     session
-        .provide(&mut offered, Operation::Sample(clock()))
+        .provide(Source::Sample(original.clone()), Operation::Sample(clock()))
         .unwrap();
     let pressure = pool.reserve(pool.available()).unwrap();
+    let mut work = WorkBudget::new(7);
     assert!(matches!(
-        session.poll(&mut WorkBudget::new(7), &AtomicBool::new(false)),
+        session.poll(&mut work, &AtomicBool::new(false)),
         Err(Error::Backpressure { .. })
     ));
+    assert_eq!(work.spent(), 0);
     drop(pressure);
     let result = output(&mut session);
     assert_eq!(

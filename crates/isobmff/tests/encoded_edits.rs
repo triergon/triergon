@@ -1,33 +1,36 @@
-mod common;
-use common::{child, children, roots, table};
+use crate::common;
+use common::{atom, child, children, roots, table};
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{
     Budget, Error, InputCursor, SourceCapabilities, SourceFailure, SourceId, Time, TimeBase,
     WorkBudget,
 };
 use triergon_isobmff::{
-    BuildStatus, ConfigurationLimits, EditList, Limits, MovieHeader, SampleTable, TrackHeader,
-    check_dts_core_description,
+    BuildStatus, CursorStatus, Limits,
     compat::mov::{
         edits::{
             EditCursor, EditLimits, EncodedEditContext, EncodedEditJob, EncodedEditLimits,
-            EncodedEditPlan, EncodedEditProfile,
+            EncodedEditPlan, EncodedEditView,
         },
         encoded::{
-            EncodedConfigProfile, EncodedConfigSequence, EncodedContextProfile, EncodedEntryKind,
-            EncodedMetadataProfile, EncodedRecoveryProfile, EncodedSelection, EncodedStream,
-            EncodedStreamJob, EncodedStreamProfile,
+            EncodedConfigSequence, EncodedEntryKind, EncodedEntryView, EncodedSelection,
+            EncodedStream, EncodedStreamJob,
         },
-        packets::{CursorStatus, DemuxTrack, PacketCursor, PacketLimits},
+        packets::{
+            CompleteSource, DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, PacketSource,
+        },
         seek::{GlobalSeekJob, IndexCursor, IndexLimits, SeekLimits},
     },
+    config::{ConfigurationLimits, check_dts_core_description},
+    movie::{EditList, MovieHeader, TrackHeader},
+    table::SampleTable,
 };
-const ORIGINAL: &[u8] = include_bytes!("fixtures/encoded-edit-v2/original.mp4");
-const AUDIO0: &[u8] = include_bytes!("fixtures/encoded-edit-v2/audio0.mp4");
-const AUDIO1024: &[u8] = include_bytes!("fixtures/encoded-edit-v2/audio1024.mp4");
-const AUDIO2048: &[u8] = include_bytes!("fixtures/encoded-edit-v2/audio2048.mp4");
-const VIDEO0: &[u8] = include_bytes!("fixtures/encoded-edit-v2/video0.mp4");
-const VIDEO2673: &[u8] = include_bytes!("fixtures/encoded-edit-v2/video2673.mp4");
+const ORIGINAL: &[u8] = include_bytes!("fixtures/encoded-edit/original.mp4");
+const AUDIO0: &[u8] = include_bytes!("fixtures/encoded-edit/audio0.mp4");
+const AUDIO1024: &[u8] = include_bytes!("fixtures/encoded-edit/audio1024.mp4");
+const AUDIO2048: &[u8] = include_bytes!("fixtures/encoded-edit/audio2048.mp4");
+const VIDEO0: &[u8] = include_bytes!("fixtures/encoded-edit/video0.mp4");
+const VIDEO2673: &[u8] = include_bytes!("fixtures/encoded-edit/video2673.mp4");
 const LEADING_AC3: &[u8] = include_bytes!("fixtures/range-encoded-edits/leading-ac3.mp4");
 const LEADING_EAC3: &[u8] = include_bytes!("fixtures/range-encoded-edits/leading-eac3.mp4");
 struct Source {
@@ -107,13 +110,16 @@ impl Source {
         .unwrap()
     }
     fn stream(&self, i: &mut InputCursor) -> EncodedStream {
-        let mut j = EncodedStreamJob::new(
+        let mut j = EncodedStreamJob::with_view(
             &self.header,
             &self.table,
             i,
-            Some(*b"isom"),
-            ConfigurationLimits::default(),
-            EncodedStreamProfile,
+            EncodedSelection {
+                major_brand: Some(*b"isom"),
+                description: 1,
+                limits: ConfigurationLimits::default(),
+            },
+            EncodedEntryView::Regular,
         )
         .unwrap();
         for _ in 0..100000 {
@@ -144,7 +150,6 @@ impl Source {
             EncodedEditLimits {
                 max_samples: maximum,
             },
-            EncodedEditProfile,
         )
     }
     fn plan(&self, q: u64) -> Result<EncodedEditPlan, Error> {
@@ -177,21 +182,14 @@ fn complete(
     }
     panic!("edit scan must progress with real work1")
 }
-fn rows(
-    p: &Source,
-    plan: EncodedEditPlan,
-) -> Vec<(
-    triergon_isobmff::compat::mov::packets::PacketOccurrence,
-    Option<[u8; 10]>,
-)> {
+fn rows(p: &Source, plan: EncodedEditPlan) -> Vec<(PacketOccurrence, Option<[u8; 10]>)> {
     let plans = [Some(plan)];
-    let mut c = PacketCursor::new_encoded_regular(
+    let mut c = PacketCursor::with_source(
         &p.pool,
         &[p.track()],
         &p.media,
         PacketLimits::default(),
-        &plans,
-        EncodedEditProfile,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     let mut out = Vec::new();
@@ -210,6 +208,17 @@ fn rows(
     panic!("occurrence progress")
 }
 
+/// The source tick at packet time zero.
+fn anchor(rows: &[(PacketOccurrence, Option<[u8; 10]>)]) -> i128 {
+    let first = &rows[0].0;
+    first.source.dts_ticks.unwrap() - i128::from(first.demux.dts.unwrap())
+}
+/// The media time of the edit list entry the packets come from.
+fn edit_media_time(p: &Source, rows: &[(PacketOccurrence, Option<[u8; 10]>)]) -> i64 {
+    let edit = rows[0].0.edit.unwrap();
+    p.edits.entry(edit.edit_ordinal).unwrap().media_time
+}
+
 fn range_config(
     p: &Source,
     major: [u8; 4],
@@ -217,7 +226,7 @@ fn range_config(
     limits: ConfigurationLimits,
 ) -> Result<EncodedStream, Error> {
     let cancel = AtomicBool::new(false);
-    let mut stream = EncodedStreamJob::new_range_playback(
+    let mut stream = EncodedStreamJob::with_view(
         &p.header,
         &p.table,
         input,
@@ -226,6 +235,7 @@ fn range_config(
             description: 1,
             limits,
         },
+        EncodedEntryView::RangePlayback,
     )?;
     for _ in 0..10000 {
         if stream.poll(input, &mut WorkBudget::new(1), &cancel)? == CursorStatus::Ready {
@@ -243,7 +253,7 @@ fn range_plan(p: &Source, major: [u8; 4]) -> Result<EncodedEditPlan, Error> {
         &mut input,
         ConfigurationLimits::default(),
     )?];
-    let mut edit = EncodedEditJob::new_range_playback(
+    let mut edit = EncodedEditJob::with_view(
         EncodedEditContext {
             table: &p.table,
             edits: &p.edits,
@@ -254,6 +264,7 @@ fn range_plan(p: &Source, major: [u8; 4]) -> Result<EncodedEditPlan, Error> {
         &configs,
         &input,
         EncodedEditLimits::default(),
+        EncodedEditView::RangePlayback,
     )?;
     complete(&mut edit, &mut input, 1)
 }
@@ -331,13 +342,12 @@ fn range_playback_keeps_the_leading_video_gap_and_uses_the_edited_seek_clock() {
 
     let tracks = [source.track()];
     let plans = [Some(plan)];
-    let mut cursor = PacketCursor::new_encoded_regular(
+    let mut cursor = PacketCursor::with_source(
         &source.pool,
         &tracks,
         &source.media,
         PacketLimits::default(),
-        &plans,
-        EncodedEditProfile,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     cursor.enable_range_seek_checkpoints();
@@ -356,13 +366,16 @@ fn range_playback_keeps_the_leading_video_gap_and_uses_the_edited_seek_clock() {
     // The second sync frame decodes at 1741 and is displayed at 2765.
     for (timestamp, ordinal) in [(2764, 1), (2765, 4)] {
         let request = (tracks[0].track_id, timestamp);
-        let mut indexed = GlobalSeekJob::new_encoded_regular_rescaled(
+        let mut indexed = GlobalSeekJob::with_source(
             &source.pool,
             &tracks,
             &source.media,
             request,
             SeekLimits::default(),
-            &plans,
+            CompleteSource {
+                edits: Some(&plans),
+                ..CompleteSource::default()
+            },
         )
         .unwrap();
         let mut checked = cursor
@@ -411,20 +424,23 @@ fn range_playback_keeps_non_sync_video_but_seeks_to_sync() {
     let tracks = [source.track()];
     let plans = [Some(plan)];
     let seek = |timestamp| {
-        GlobalSeekJob::new_encoded_regular_rescaled(
+        GlobalSeekJob::with_source(
             &source.pool,
             &tracks,
             &source.media,
             (tracks[0].track_id, timestamp),
             SeekLimits::default(),
-            &plans,
+            CompleteSource {
+                edits: Some(&plans),
+                ..CompleteSource::default()
+            },
         )
         .unwrap()
     };
     let cancel = AtomicBool::new(false);
     assert!(matches!(
         seek(-513).poll(&mut WorkBudget::new(4096), &cancel),
-        Err(Error::Unsupported("native seek no observed key fallback"))
+        Err(Error::Unsupported("seek fallback is not a key packet"))
     ));
     let mut at_sync = seek(-512);
     assert_eq!(
@@ -436,13 +452,12 @@ fn range_playback_keeps_non_sync_video_but_seeks_to_sync() {
     assert_eq!(landing.source.ordinal, 2);
     assert_eq!(landing.demux.flags, 1);
 
-    let mut cursor = PacketCursor::new_encoded_regular(
+    let mut cursor = PacketCursor::with_source(
         &source.pool,
         &tracks,
         &source.media,
         PacketLimits::default(),
-        &plans,
-        EncodedEditProfile,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     cursor.enable_range_seek_checkpoints();
@@ -463,7 +478,7 @@ fn range_playback_keeps_non_sync_video_but_seeks_to_sync() {
         .unwrap();
     assert!(matches!(
         before_sync.poll(&mut work, &cancel),
-        Err(Error::Unsupported("native seek no observed key fallback"))
+        Err(Error::Unsupported("seek fallback is not a key packet"))
     ));
     let mut at_sync = cursor
         .prepare_checked_range_seek(tracks[0].track_id, -512, SeekLimits::default())
@@ -488,13 +503,16 @@ fn range_playback_keeps_non_sync_video_but_seeks_to_sync() {
         Some(range_plan(&primary, *b"qt  ").unwrap()),
         plans[0].clone(),
     ];
-    let mut seek = GlobalSeekJob::new_encoded_regular_rescaled(
+    let mut seek = GlobalSeekJob::with_source(
         &source.pool,
         &tracks,
         &source.media,
         (tracks[0].track_id, -1024),
         SeekLimits::default(),
-        &plans,
+        CompleteSource {
+            edits: Some(&plans),
+            ..CompleteSource::default()
+        },
     )
     .unwrap();
     assert_eq!(
@@ -575,20 +593,22 @@ fn range_playback_uses_the_coded_frame_clock_for_aac_programs() {
     };
     let pressure = source.pool.reserve(source.pool.available()).unwrap();
     assert!(matches!(
-        EncodedEditJob::new_range_playback(
+        EncodedEditJob::with_view(
             context(),
             &configs,
             &input,
-            EncodedEditLimits::default()
+            EncodedEditLimits::default(),
+            EncodedEditView::RangePlayback
         ),
         Err(Error::Backpressure { .. })
     ));
     drop(pressure);
-    let mut job = EncodedEditJob::new_range_playback(
+    let mut job = EncodedEditJob::with_view(
         context(),
         &configs,
         &input,
         EncodedEditLimits::default(),
+        EncodedEditView::RangePlayback,
     )
     .unwrap();
     let plan = complete(&mut job, &mut input, 1).unwrap();
@@ -644,9 +664,7 @@ fn range_playback_keeps_dolby_packets_and_reports_the_leading_sample_skip() {
         let source = Source::new(raw, b"soun");
         assert!(matches!(
             source.plan(1),
-            Err(Error::Unsupported(
-                "encoded edited audio codec frame clock not established"
-            ))
+            Err(Error::Unsupported("encoded codec requires range playback"))
         ));
         let plan = range_plan(&source, *b"isom").unwrap();
         let packets = rows(&source, plan);
@@ -664,13 +682,6 @@ fn range_playback_keeps_dolby_packets_and_reports_the_leading_sample_skip() {
 
 fn fixture_payload(raw: &[u8], kind: &[u8; 4]) -> usize {
     raw.windows(4).position(|bytes| bytes == kind).unwrap() + 4
-}
-
-fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-    let mut raw = ((body.len() + 8) as u32).to_be_bytes().to_vec();
-    raw.extend_from_slice(kind);
-    raw.extend_from_slice(body);
-    raw
 }
 
 fn ddts(construction: u8, frequency: u32, frame_code: u8) -> Vec<u8> {
@@ -811,9 +822,9 @@ fn range_playback_uses_the_opus_edit_and_keeps_variable_packet_durations() {
         b"OpusHead\x01\x02\x38\x01\x80\xbb\x00\x00\x00\x00\x00"
     );
     let plan = range_plan(&source, *b"isom").unwrap();
-    assert_eq!(plan.anchor_ticks(), 720);
-    assert_eq!(plan.selected_end_ticks(), 5040);
+    assert_eq!(plan.end_ticks(), 5040);
     let packets = rows(&source, plan);
+    assert_eq!(anchor(&packets), 720);
     assert_eq!(packets.len(), OPUS_DURATIONS.len());
     for (i, ((packet, skip), (duration, pts))) in packets
         .iter()
@@ -900,18 +911,21 @@ fn opus_global_seek_aligns_audio_without_the_range_checkpoints() {
         .unwrap()
         .source_result()
         .unwrap()
-        .source_scope(triergon_isobmff::RecoveryKind::Roll);
+        .source_scope(triergon_isobmff::sample_groups::RecoveryKind::Roll);
     assert!(recovery.track_descriptions.is_some());
     assert!(recovery.mappings.is_some());
     let tracks = [video.track(), audio.track()];
     let cancel = AtomicBool::new(false);
-    let mut seek = GlobalSeekJob::new_encoded_regular_rescaled(
+    let mut seek = GlobalSeekJob::with_source(
         &video.pool,
         &tracks,
         &video.media,
         (video.header.track_id, 32000),
         SeekLimits::default(),
-        &plans,
+        CompleteSource {
+            edits: Some(&plans),
+            ..CompleteSource::default()
+        },
     )
     .unwrap();
     while seek.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Yield {}
@@ -936,13 +950,12 @@ fn opus_decoder_recovery_agrees_with_and_without_range_checkpoints() {
     ];
     let tracks = [video.track(), audio.track()];
     let cancel = AtomicBool::new(false);
-    let mut cursor = PacketCursor::new_encoded_regular(
+    let mut cursor = PacketCursor::with_source(
         &video.pool,
         &tracks,
         &video.media,
         PacketLimits::default(),
-        &plans,
-        EncodedEditProfile,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     cursor.enable_range_seek_checkpoints();
@@ -975,13 +988,16 @@ fn opus_decoder_recovery_agrees_with_and_without_range_checkpoints() {
         while checked.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Yield {}
         let (sparse, landing) = checked.finish().unwrap();
 
-        let mut global = GlobalSeekJob::new_encoded_regular_rescaled(
+        let mut global = GlobalSeekJob::with_source(
             &video.pool,
             &tracks,
             &video.media,
             (video_id, timestamp),
             SeekLimits::default(),
-            &plans,
+            CompleteSource {
+                edits: Some(&plans),
+                ..CompleteSource::default()
+            },
         )
         .unwrap()
         .with_opus_recovery(audio_id)
@@ -1027,13 +1043,16 @@ fn opus_recovery_refuses_a_roll_that_does_not_cover_decoder_warmup() {
         Some(range_plan(&video, *b"isom").unwrap()),
         Some(range_plan(&audio, *b"isom").unwrap()),
     ];
-    let mut global = GlobalSeekJob::new_encoded_regular_rescaled(
+    let mut global = GlobalSeekJob::with_source(
         &video.pool,
         &[video.track(), audio.track()],
         &video.media,
         (video.header.track_id, 32000),
         SeekLimits::default(),
-        &plans,
+        CompleteSource {
+            edits: Some(&plans),
+            ..CompleteSource::default()
+        },
     )
     .unwrap()
     .with_opus_recovery(audio.header.track_id)
@@ -1171,13 +1190,17 @@ fn dts_core_description_refusals_and_limits_precede_publication() {
             .is_err()
         );
     }
-    for (tag, config, limits) in [
+    for (tag, config, limits, expected) in [
         (
             b"dtsc",
             ddts,
             ConfigurationLimits {
                 max_config_bytes: 19,
                 ..Default::default()
+            },
+            Error::Limit {
+                requested: 20,
+                maximum: 19,
             },
         ),
         (
@@ -1187,6 +1210,7 @@ fn dts_core_description_refusals_and_limits_precede_publication() {
                 max_descriptors: 2,
                 ..Default::default()
             },
+            Error::Policy("configuration descriptor count"),
         ),
         (
             b"mp4a",
@@ -1195,20 +1219,21 @@ fn dts_core_description_refusals_and_limits_precede_publication() {
                 max_child_boxes: 0,
                 ..Default::default()
             },
+            Error::Policy("child boxes"),
         ),
     ] {
         let source = Source::new(
             &dts_fixture(tag, 0, &config, 48_000, 512, 384, &[(2944, 0)]),
             b"soun",
         );
-        assert!(matches!(
-            check_dts_core_description(&source.table.descriptions()[0], limits),
-            Err(Error::Limit { .. })
-        ));
-        assert!(matches!(
-            range_config(&source, *b"isom", &mut source.input(), limits),
-            Err(Error::Limit { .. })
-        ));
+        assert_eq!(
+            check_dts_core_description(&source.table.descriptions()[0], limits).unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            range_config(&source, *b"isom", &mut source.input(), limits).unwrap_err(),
+            expected
+        );
     }
 }
 
@@ -1220,13 +1245,16 @@ fn encoded_views_refuse_caller_supplied_dts_range_configurations() {
     );
     let mut input = source.input();
     let limits = ConfigurationLimits::default();
-    let mut reference = EncodedStreamJob::new(
+    let mut reference = EncodedStreamJob::with_view(
         &source.header,
         &source.table,
         &input,
-        Some(*b"isom"),
-        limits,
-        EncodedStreamProfile,
+        EncodedSelection {
+            major_brand: Some(*b"isom"),
+            description: 1,
+            limits,
+        },
+        EncodedEntryView::Regular,
     )
     .unwrap();
     let cancel = AtomicBool::new(false);
@@ -1248,28 +1276,34 @@ fn encoded_views_refuse_caller_supplied_dts_range_configurations() {
     let limits = EncodedEditLimits::default();
     #[allow(clippy::large_stack_arrays)] // A handful of jobs in a test.
     for admission in [
-        EncodedEditJob::new(context(), &input, limits, EncodedEditProfile),
-        EncodedEditJob::new_with_configs(context(), &configs, &input, limits, EncodedConfigProfile),
-        EncodedEditJob::new_with_dependency_table(
+        EncodedEditJob::new(context(), &input, limits),
+        EncodedEditJob::with_view(
             context(),
             &configs,
             &input,
             limits,
-            EncodedMetadataProfile,
+            EncodedEditView::Regular,
         ),
-        EncodedEditJob::new_with_recovery_groups(
+        EncodedEditJob::with_view(
             context(),
             &configs,
             &input,
             limits,
-            EncodedRecoveryProfile,
+            EncodedEditView::DependencyTable,
         ),
-        EncodedEditJob::new_with_recovery_contexts(
+        EncodedEditJob::with_view(
             context(),
             &configs,
             &input,
             limits,
-            EncodedContextProfile,
+            EncodedEditView::RecoveryGroups,
+        ),
+        EncodedEditJob::with_view(
+            context(),
+            &configs,
+            &input,
+            limits,
+            EncodedEditView::RecoveryContexts,
         ),
     ] {
         assert!(matches!(
@@ -1278,7 +1312,7 @@ fn encoded_views_refuse_caller_supplied_dts_range_configurations() {
         ));
     }
     assert!(matches!(
-        EncodedConfigSequence::new(&source.table, &configs, &input, EncodedConfigProfile),
+        EncodedConfigSequence::new(&source.table, &configs, &input),
         Err(Error::Unsupported("encoded codec requires range playback"))
     ));
 }
@@ -1296,9 +1330,9 @@ fn range_dts_edit_and_seek_use_media_ticks_and_sample_entry_trim_units() {
     );
     let source = Source::new(&raw, b"soun");
     let plan = range_plan(&source, *b"isom").unwrap();
-    assert_eq!(plan.anchor_ticks(), -204);
-    assert_eq!(plan.selected_end_ticks(), 8736);
+    assert_eq!(plan.end_ticks(), 8736);
     let packets = rows(&source, plan.clone());
+    assert_eq!(anchor(&packets), -204);
     assert_eq!(packets.len(), 6);
     for (i, (packet, skip)) in packets.iter().enumerate() {
         assert_eq!(packet.demux.pts, Some(204 + i as i64 * 1536));
@@ -1321,13 +1355,12 @@ fn range_dts_edit_and_seek_use_media_ticks_and_sample_entry_trim_units() {
     let plans = [Some(plan)];
     let tracks = [source.track()];
     let cancel = AtomicBool::new(false);
-    let mut cursor = PacketCursor::new_encoded_regular(
+    let mut cursor = PacketCursor::with_source(
         &source.pool,
         &tracks,
         &source.media,
         PacketLimits::default(),
-        &plans,
-        EncodedEditProfile,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     cursor.enable_range_seek_checkpoints();
@@ -1359,13 +1392,16 @@ fn range_dts_edit_and_seek_use_media_ticks_and_sample_entry_trim_units() {
     );
     assert_eq!(landed.take_occurrence().unwrap().demux.dts, Some(1740));
 
-    let mut fallback = GlobalSeekJob::new_encoded_regular_rescaled(
+    let mut fallback = GlobalSeekJob::with_source(
         &source.pool,
         &tracks,
         &source.media,
         request,
         SeekLimits::default(),
-        &plans,
+        CompleteSource {
+            edits: Some(&plans),
+            ..CompleteSource::default()
+        },
     )
     .unwrap();
     while fallback.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Yield {}
@@ -1444,7 +1480,7 @@ fn range_playback_requires_an_exact_dolby_edit_end() {
             let source = Source::new(&raw, b"soun");
             let plan = range_plan(&source, *b"isom");
             if duration == 17_920 {
-                assert_eq!(plan.unwrap().selected_end_ticks(), 9216);
+                assert_eq!(plan.unwrap().end_ticks(), 9216);
             } else {
                 assert!(plan.is_err(), "range playback admitted duration {duration}");
             }
@@ -1456,8 +1492,8 @@ fn range_playback_requires_an_exact_dolby_edit_end() {
 fn original_video_all48_source_ranges_raw_cto_and_shift_are_separate() {
     let p = Source::new(ORIGINAL, b"vide");
     let plan = p.plan(1).unwrap();
-    assert_eq!(plan.anchor_ticks(), 2672);
     let r = rows(&p, plan);
+    assert_eq!(anchor(&r), 2672);
     assert_eq!(r.len(), 48);
     assert_eq!(r[0].0.source.dts_ticks, Some(0));
     assert_eq!(r[0].0.source.cts_ticks, Some(2672));
@@ -1470,8 +1506,8 @@ fn original_video_all48_source_ranges_raw_cto_and_shift_are_separate() {
 fn video_boundary2673_chooses_next_real_presentation_point_not_a_constant() {
     let p = Source::new(VIDEO2673, b"vide");
     let plan = p.plan(1).unwrap();
-    assert_eq!(plan.anchor_ticks(), 4000);
     let r = rows(&p, plan);
+    assert_eq!(anchor(&r), 4000);
     assert_eq!(r.len(), 48);
     assert_eq!(r[0].0.demux.pts, Some(-1328));
     assert_eq!(r[0].0.demux.flags, 5);
@@ -1481,9 +1517,10 @@ fn video_boundary2673_chooses_next_real_presentation_point_not_a_constant() {
 fn video_zero_edit_still_uses_first_real_composition_anchor() {
     let p = Source::new(VIDEO0, b"vide");
     let plan = p.plan(1).unwrap();
-    assert_eq!(plan.source_entry().media_time, 0);
-    assert_eq!(plan.anchor_ticks(), 2672);
-    assert_eq!(rows(&p, plan)[0].0.demux.dts, Some(-2672));
+    let r = rows(&p, plan);
+    assert_eq!(edit_media_time(&p, &r), 0);
+    assert_eq!(anchor(&r), 2672);
+    assert_eq!(r[0].0.demux.dts, Some(-2672));
 }
 #[test]
 fn original_audio189_keeps_source_delta_and_both_skip_recommendations() {
@@ -1513,17 +1550,15 @@ fn encoded_cursor_rejects_plan_with_wrong_movie_timebase() {
         },
         &input,
         EncodedEditLimits::default(),
-        EncodedEditProfile,
     )
     .unwrap();
     let plans = [Some(complete(&mut job, &mut input, 1).unwrap())];
-    let result = PacketCursor::new_encoded_regular(
+    let result = PacketCursor::with_source(
         &p.pool,
         &[p.track()],
         &p.media,
         PacketLimits::default(),
-        &plans,
-        EncodedEditProfile,
+        PacketSource::edited(&plans),
     )
     .map(|_| ());
     assert_eq!(
@@ -1568,8 +1603,8 @@ fn plan_work1_and_bulk_are_identical_and_keep_literal_elst() {
     let p = Source::new(ORIGINAL, b"vide");
     let a = p.plan(1).unwrap();
     let b = p.plan(4096).unwrap();
-    assert_eq!(a.anchor_ticks(), b.anchor_ticks());
-    assert_eq!(a.selected_end_ticks(), b.selected_end_ticks());
+    assert_eq!(anchor(&rows(&p, a.clone())), anchor(&rows(&p, b.clone())));
+    assert_eq!(a.end_ticks(), b.end_ticks());
     assert_eq!(
         a.source_edit().bytes().as_ref(),
         p.edits.raw().bytes().as_ref()
@@ -1666,7 +1701,7 @@ fn range_request_change_preserves_logical_source_plan() {
     let plan = complete(&mut j, &mut i, 1).unwrap();
     assert_eq!(i.generation(), generation);
     assert_eq!(i.position(), 32);
-    assert_eq!(plan.source_entry().media_time, 1008);
+    assert_eq!(edit_media_time(&p, &rows(&p, plan)), 1008);
 }
 #[test]
 fn foreign_pool_is_not_a_codec_epoch() {
@@ -1705,13 +1740,12 @@ fn source_association_cannot_rebind_equal_bytes_from_different_backing() {
     let other = Source::in_pool(ORIGINAL, b"soun", p.pool.clone());
     let plans = [Some(plan)];
     assert!(matches!(
-        PacketCursor::new_encoded_regular(
+        PacketCursor::with_source(
             &p.pool,
             &[other.track()],
             &other.media,
             PacketLimits::default(),
-            &plans,
-            EncodedEditProfile
+            PacketSource::edited(&plans)
         ),
         Err(Error::Invalid(_))
     ));
@@ -1724,10 +1758,7 @@ fn source_sample_limit_counts_actual_scan_and_keeps_source_intact() {
     let mut j = p.job(&s, &i, 1).unwrap();
     assert_eq!(
         complete(&mut j, &mut i, 1).unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("encoded edit sample count")
     );
     assert_eq!(p.table.sample_count(), 189);
 }
@@ -1756,13 +1787,12 @@ fn old_strict_reordered_edit_cursor_stays_refused_after_new_admission() {
 fn new_index_uses_same_real_source_positions_and_decode_ticks() {
     let p = Source::new(ORIGINAL, b"vide");
     let plans = [Some(p.plan(1).unwrap())];
-    let mut c = IndexCursor::new_encoded_regular(
+    let mut c = IndexCursor::new(
         &p.pool,
         p.track(),
         &p.media,
         IndexLimits::default(),
-        &plans,
-        EncodedEditProfile,
+        Some(&plans),
     )
     .unwrap();
     let mut count = 0;
@@ -1797,24 +1827,22 @@ fn charged_cursor_pressure_preserves_plan_for_bounded_retry() {
     let plans = [Some(p.plan(1).unwrap())];
     let hold = p.pool.reserve(p.pool.limit() - p.pool.used()).unwrap();
     assert!(matches!(
-        PacketCursor::new_encoded_regular(
+        PacketCursor::with_source(
             &p.pool,
             &[p.track()],
             &p.media,
             PacketLimits::default(),
-            &plans,
-            EncodedEditProfile
+            PacketSource::edited(&plans)
         ),
         Err(Error::Backpressure { .. })
     ));
     drop(hold);
-    let mut cursor = PacketCursor::new_encoded_regular(
+    let mut cursor = PacketCursor::with_source(
         &p.pool,
         &[p.track()],
         &p.media,
         PacketLimits::default(),
-        &plans,
-        EncodedEditProfile,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     for _ in 0..100000 {
@@ -1888,13 +1916,13 @@ fn without_sdtp_keeps_existing_aac_roll_observation() {
     let p = Source::new(ORIGINAL, b"soun");
     let mut source = p.table.cursor();
     match source.poll(&mut WorkBudget::new(1)).unwrap() {
-        triergon_isobmff::SampleStep::Sample(s) => assert_eq!(s.dependency, None),
+        triergon_isobmff::Next::Item(s) => assert_eq!(s.dependency, None),
         _ => panic!("original source first sample absent"),
     }
     let expected = rows(&p, p.plan(1).unwrap());
     let mut input = p.input();
     let configs = [p.stream(&mut input)];
-    let mut job = EncodedEditJob::new_with_dependency_table(
+    let mut job = EncodedEditJob::with_view(
         EncodedEditContext {
             table: &p.table,
             edits: &p.edits,
@@ -1905,7 +1933,7 @@ fn without_sdtp_keeps_existing_aac_roll_observation() {
         &configs,
         &input,
         EncodedEditLimits::default(),
-        EncodedMetadataProfile,
+        EncodedEditView::DependencyTable,
     )
     .unwrap();
     let actual = rows(&p, complete(&mut job, &mut input, 1).unwrap());

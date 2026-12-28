@@ -1,0 +1,324 @@
+{
+  "schema": 1,
+  "id": "dts-packed-frames",
+  "gate": "required",
+  "operation": "dts-packed-frames",
+  "candidate": "framing-views-worker",
+  "worker_operation": "dts-packed-",
+  "contract": [
+    "Feed identical contiguous windows to the dca parser with default flags and to DtsPackedFrameReader or Dts14CarrierReader as named by argument one. Argument two gives the input packing and argument three the byte window.",
+    "Fold kind 1 with physical packet offset, byte count, sample rate, coded duration in samples per channel, and all source bytes. Candidate rate and duration are those the header codes for a complete frame (a span that holds FSIZE + 1 bytes) whose header has no field the specification rules out, zero otherwise. The reference reports its parser clock.",
+    "Fold kind 7 for clean EOF or kind 8 for a refusal. The sync reader's canonical output is compared to the packing oracle on the byte-exact geometry cases.",
+    "Preload input and parse arguments before the operation. Setup, framing, byte folding, and teardown are inside it."
+  ],
+  "required_profiles": [
+    "be14",
+    "le14",
+    "le16",
+    "be16"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "reference": "ffmpeg-framing-views-native",
+  "runner": "cargo xtask report",
+  "open_deviations": [
+    {
+      "reading": "Coded clock of arrangements the parser has no layout for",
+      "clause": "ETSI TS 102 114 V1.6.1 clause 5.4.2: SFREQ gives the core sampling frequency (Table 5-5) and NBLKS a window of 32 x (NBLKS + 1) samples, 256 to 4096 in a normal frame, whatever AMODE says; AMODE 10 to 15 are defined arrangements and 16 to 63 user defined (Table 5-4)",
+      "candidate": "reports the rate and duration SFREQ and NBLKS code: 48000 Hz with 512 samples, or 256 samples for NBLKS 7",
+      "reference": "the dca parser returns the same bytes with a zero rate and duration",
+      "cases": [
+        "matrix-channel-10-be14",
+        "matrix-channel-10-le14",
+        "matrix-channel-10-le16",
+        "matrix-channel-11-be14",
+        "matrix-channel-11-le14",
+        "matrix-channel-11-le16",
+        "matrix-channel-12-be14",
+        "matrix-channel-12-le14",
+        "matrix-channel-12-le16",
+        "matrix-channel-13-be14",
+        "matrix-channel-13-le14",
+        "matrix-channel-13-le16",
+        "matrix-channel-14-be14",
+        "matrix-channel-14-le14",
+        "matrix-channel-14-le16",
+        "matrix-channel-15-be14",
+        "matrix-channel-15-le14",
+        "matrix-channel-15-le16",
+        "matrix-channel-16-be14",
+        "matrix-channel-16-le14",
+        "matrix-channel-16-le16",
+        "matrix-channel-63-be14",
+        "matrix-channel-63-le14",
+        "matrix-channel-63-le16",
+        "user-defined-amode-be14",
+        "user-defined-amode-le14",
+        "user-defined-amode-le16"
+      ]
+    },
+    {
+      "reading": "SFREQ codes 14 and 15 code no sampling frequency",
+      "clause": "ETSI TS 102 114 V1.6.1 clause 5.4.2, Table 5-5: SFREQ 14 and 15 are invalid",
+      "candidate": "reports no clock for the frame, whose header codes an SFREQ the specification rules out",
+      "reference": "the dca parser reports 96000 Hz for code 14 and 192000 Hz for code 15",
+      "cases": [
+        "matrix-sampling-code-14-be14",
+        "matrix-sampling-code-14-le14",
+        "matrix-sampling-code-14-le16",
+        "matrix-sampling-code-15-be14",
+        "matrix-sampling-code-15-le14",
+        "matrix-sampling-code-15-le16"
+      ]
+    },
+    {
+      "reading": "A RATE code the specification rules out",
+      "clause": "ETSI TS 102 114 V1.6.1 clause 5.4.2, Table 5-7: RATE codes a nominal bit rate from 0 to 24 or the open rate as 29; every other code is invalid, so the header is not a valid core frame header",
+      "candidate": "returns each frame with no clock, as for every other header code the specification rules out; the core reader refuses the same headers with Invalid",
+      "reference": "the dca parser returns the frame with the 48000 Hz and 512 samples SFREQ and NBLKS code, as it does in the core reader comparison",
+      "cases": [
+        "matrix-bitrate-25-be14",
+        "matrix-bitrate-25-le14",
+        "matrix-bitrate-25-le16",
+        "matrix-bitrate-26-be14",
+        "matrix-bitrate-26-le14",
+        "matrix-bitrate-26-le16",
+        "matrix-bitrate-27-be14",
+        "matrix-bitrate-27-le14",
+        "matrix-bitrate-27-le16",
+        "matrix-bitrate-28-be14",
+        "matrix-bitrate-28-le14",
+        "matrix-bitrate-28-le16",
+        "matrix-bitrate-30-be14",
+        "matrix-bitrate-30-le14",
+        "matrix-bitrate-30-le16",
+        "matrix-bitrate-31-be14",
+        "matrix-bitrate-31-le14",
+        "matrix-bitrate-31-le16"
+      ]
+    },
+    {
+      "reading": "Each frame's own sampling frequency",
+      "clause": "ETSI TS 102 114 V1.6.1 clause 5.4.2: every frame header codes SFREQ, the core sampling frequency of that frame (Table 5-5), and NBLKS, its window of 32 x (NBLKS + 1) samples",
+      "candidate": "reports each frame's own rate and 32 x (NBLKS + 1) samples",
+      "reference": "the dca parser keeps the first frame's rate and rescales later durations (557, 470, 1115 and 768 samples)",
+      "cases": [
+        "two-frames-be14",
+        "two-frames-le14",
+        "two-frames-le16",
+        "rate-change-be14",
+        "rate-change-le14",
+        "rate-change-le16",
+        "latch441-round48-carrier",
+        "latch441-round48-sync",
+        "latch441-round48-normal",
+        "latch48-round441-carrier",
+        "latch48-round441-sync",
+        "latch48-round441-normal",
+        "return-to-initial-carrier",
+        "return-to-initial-sync",
+        "return-to-initial-normal"
+      ]
+    },
+    {
+      "reading": "14-bit words whose two unused high bits are set",
+      "clause": "TS 102 114 V1.2.1 clause 5.3: a 14-bit stream carries 14 payload bits in the low bits of each 16-bit word",
+      "candidate": "reads each header in the low 14 bits of its words and returns one frame per sync with its coded clock: 44100 Hz and 1024 samples, or 48000 Hz and 256 samples",
+      "reference": "the dca parser does not recognise a sync word whose unused bits are set: it reports no clock, and returns everything up to the next sync it recognises as one packet (256, 272 or 400 bytes for two or three frames)",
+      "cases": [
+        "unused-high-0-sync",
+        "unused-high-0-normal",
+        "unused-high-1-sync",
+        "unused-high-1-normal",
+        "unused-high-2-sync",
+        "unused-high-2-normal",
+        "unused-high-3-sync",
+        "unused-high-3-normal",
+        "unused-high-cycle-sync",
+        "unused-high-cycle-normal",
+        "minimum-big-sync",
+        "minimum-big-normal",
+        "minimum-little-sync",
+        "minimum-little-normal",
+        "fixed-big-sync",
+        "fixed-big-normal",
+        "fixed-little-sync",
+        "fixed-little-normal",
+        "shifted-big-sync",
+        "shifted-big-normal",
+        "shifted-little-sync",
+        "shifted-little-normal",
+        "variable-big-sync",
+        "variable-big-normal",
+        "variable-little-sync",
+        "variable-little-normal"
+      ]
+    },
+    {
+      "reading": "The coded core clock of a termination frame",
+      "clause": "ETSI TS 102 114 V1.6.1 clause 5.4.2, Tables 5-2 and 5-3 and NBLKS: FTYPE 0 with SHORT 0 to 30 keeps a 32 × (NBLKS + 1) coding window independently of its padding",
+      "candidate": "returns the complete frame with its 48000 Hz clock and a coded window of 192 samples per channel",
+      "reference": "returns the bytes but reports 0 for both rate and duration",
+      "cases": [
+        "matrix-termination-raw-be14",
+        "matrix-termination-raw-le14",
+        "matrix-termination-raw-le16"
+      ]
+    }
+  ],
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "The normal-sync reader searches for no sync and reads no extension substream, so it refuses a stream that begins with neither",
+      "undecided": "ETSI TS 102 114 V1.6.1 clause 5.3 begins decoding with a search for SYNC and clause 7.2 allows a stream of extension substreams alone: no clause makes such a start an error, and the refusal is the scope the reader documents, not a departure of the reference",
+      "rule": "refuses with Invalid for zero bytes, and with Unsupported for the extension substream sync 0x64582025, as the core reader does",
+      "documented": "crates/framing/README.md#behaviour-and-limits",
+      "reference_rule": "the dca parser returns the bytes as a packet with no clock",
+      "compat": "none: the aligned core reader has an explicit input boundary; searching would change its framing and resource contract",
+      "cases": [
+        "matrix-bad-sync-be14",
+        "matrix-bad-sync-le14",
+        "matrix-reserved-extension-sync-be14",
+        "matrix-reserved-extension-sync-le14"
+      ],
+      "states": "The packed DTS readers require complete headers and source words"
+    },
+    {
+      "policy": "A source that ends inside a header or a word",
+      "undecided": "ETSI TS 102 114 V1.6.1 clause 5.4.2: the header is 104 bits, 120 with HCRC; a word packing stores whole 16-bit words, and a 14-bit word carries its payload in the low 14 bits (TS 102 114 V1.2.1 clause 5.3)",
+      "rule": "refuses with Truncated where the source ends inside a header or a 16-bit source word, after every complete frame",
+      "documented": "crates/framing/README.md#behaviour-and-limits",
+      "reference_rule": "the dca parser flushes the remaining bytes as a packet, odd bytes included, with no clock, with the header's clock, or after a complete frame with that frame's rate and no duration; one byte after a complete frame it joins to that frame's packet, with the frame's clock",
+      "compat": "none: packing conversion needs full source words and a complete validated header",
+      "cases": [
+        "good-then-short-be14",
+        "good-then-short-le14",
+        "good-then-short-le16",
+        "odd-final-physical-byte-sync",
+        "odd-final-physical-byte-normal"
+      ],
+      "states": "The packed DTS readers require complete headers and source words"
+    },
+    {
+      "policy": "The sync reader refuses a 14-bit frame whose canonical length it cannot fix",
+      "undecided": "ETSI TS 102 114 V1.6.1 clause 5.4.2 makes FSIZE + 1 the frame's size and TS 102 114 V1.2.1 clause 5.3 carries it in the low 14 bits of each word: neither says how a reader treats a nonzero tail or two FSIZE readings, so the refusal is this reader's limit, not a departure of the reference",
+      "rule": "refuses with Unsupported: the canonical frame cannot be fixed exactly from a nonzero tail or a competing FSIZE reading, as the sync reader documents",
+      "documented": "crates/framing/README.md#behaviour-and-limits",
+      "reference_rule": "the dca parser returns the physical bytes as a packet with the header's clock; it has no canonical step, and the carrier and normal readers return the same packets",
+      "compat": "none: competing canonical lengths prevent an exact source-to-canonical byte map",
+      "cases": [
+        "unresolved-tail-n96-sync",
+        "unresolved-tail-n97-sync",
+        "unresolved-tail-n99-sync",
+        "unresolved-tail-n100-sync",
+        "unresolved-tail-n101-sync",
+        "unresolved-tail-n102-sync",
+        "competing-physical-FSIZE-domain-sync",
+        "extra-complete-word-sync"
+      ],
+      "states": "refuses a frame whose canonical extent is ambiguous"
+    }
+  ],
+  "open_refusals": [
+    {
+      "reason": "A frame type and SHORT code the specification rules out",
+      "clause": "ETSI TS 102 114 V1.6.1 clause 5.4.2, Table 5-3: a normal frame (FTYPE 1) has SHORT 31 and a termination frame (FTYPE 0) SHORT 0 to 30, so FTYPE 1 with SHORT 0 is no valid header",
+      "class": "invalid",
+      "detail": "Invalid(\"DTS frame type and SHORT disagree\")",
+      "evidence": "trace",
+      "cases": [
+        "matrix-normal-short-zero-be14",
+        "matrix-normal-short-zero-le14",
+        "matrix-normal-short-zero-le16"
+      ]
+    },
+    {
+      "reason": "A source that ends inside a header or a word",
+      "clause": "ETSI TS 102 114 V1.6.1 clause 5.4.2: the header is 104 bits, 120 with HCRC; a word packing stores whole 16-bit words, and a 14-bit word carries its payload in the low 14 bits (TS 102 114 V1.2.1 clause 5.3)",
+      "class": "truncated",
+      "detail": "Truncated",
+      "evidence": "trace",
+      "cases": [
+        "matrix-short-header-cpf-0-bytes-4-be14",
+        "matrix-short-header-cpf-0-bytes-4-le14",
+        "matrix-short-header-cpf-0-bytes-4-le16",
+        "matrix-bad-sync-le16",
+        "matrix-reserved-extension-sync-le16",
+        "matrix-short-header-cpf-0-bytes-1-be14",
+        "matrix-short-header-cpf-0-bytes-1-le14",
+        "matrix-short-header-cpf-0-bytes-1-le16",
+        "matrix-short-header-cpf-0-bytes-10-be14",
+        "matrix-short-header-cpf-0-bytes-10-le14",
+        "matrix-short-header-cpf-0-bytes-10-le16",
+        "matrix-short-header-cpf-0-bytes-11-be14",
+        "matrix-short-header-cpf-0-bytes-11-le14",
+        "matrix-short-header-cpf-0-bytes-11-le16",
+        "matrix-short-header-cpf-0-bytes-12-be14",
+        "matrix-short-header-cpf-0-bytes-12-le14",
+        "matrix-short-header-cpf-0-bytes-12-le16",
+        "matrix-short-header-cpf-0-bytes-2-be14",
+        "matrix-short-header-cpf-0-bytes-2-le14",
+        "matrix-short-header-cpf-0-bytes-2-le16",
+        "matrix-short-header-cpf-0-bytes-3-be14",
+        "matrix-short-header-cpf-0-bytes-3-le14",
+        "matrix-short-header-cpf-0-bytes-3-le16",
+        "matrix-short-header-cpf-0-bytes-5-be14",
+        "matrix-short-header-cpf-0-bytes-5-le14",
+        "matrix-short-header-cpf-0-bytes-5-le16",
+        "matrix-short-header-cpf-0-bytes-6-be14",
+        "matrix-short-header-cpf-0-bytes-6-le14",
+        "matrix-short-header-cpf-0-bytes-6-le16",
+        "matrix-short-header-cpf-0-bytes-7-be14",
+        "matrix-short-header-cpf-0-bytes-7-le14",
+        "matrix-short-header-cpf-0-bytes-7-le16",
+        "matrix-short-header-cpf-0-bytes-8-be14",
+        "matrix-short-header-cpf-0-bytes-8-le14",
+        "matrix-short-header-cpf-0-bytes-8-le16",
+        "matrix-short-header-cpf-0-bytes-9-be14",
+        "matrix-short-header-cpf-0-bytes-9-le14",
+        "matrix-short-header-cpf-0-bytes-9-le16",
+        "matrix-short-header-cpf-1-bytes-10-be14",
+        "matrix-short-header-cpf-1-bytes-10-le14",
+        "matrix-short-header-cpf-1-bytes-10-le16",
+        "matrix-short-header-cpf-1-bytes-11-be14",
+        "matrix-short-header-cpf-1-bytes-11-le14",
+        "matrix-short-header-cpf-1-bytes-11-le16",
+        "matrix-short-header-cpf-1-bytes-12-be14",
+        "matrix-short-header-cpf-1-bytes-12-le14",
+        "matrix-short-header-cpf-1-bytes-12-le16",
+        "matrix-short-header-cpf-1-bytes-13-be14",
+        "matrix-short-header-cpf-1-bytes-13-le14",
+        "matrix-short-header-cpf-1-bytes-13-le16",
+        "matrix-short-header-cpf-1-bytes-14-be14",
+        "matrix-short-header-cpf-1-bytes-14-le14",
+        "matrix-short-header-cpf-1-bytes-14-le16",
+        "matrix-size-0-le16",
+        "matrix-size-94-le16",
+        "matrix-size-96-le16",
+        "truncated-13-le16",
+        "truncated-95-le16",
+        "below-minimum-fsize-le16",
+        "partial-fixed-header-sync",
+        "partial-fixed-header-normal"
+      ]
+    }
+  ]
+}

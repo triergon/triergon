@@ -1,4 +1,5 @@
 //! Glyph substitution subtables.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use super::apply::{Apply, Values};
 use super::context;
@@ -29,9 +30,11 @@ fn covered(ctx: &Apply<'_, '_>, data: Data<'_>) -> Option<usize> {
     coverage(data.offset16(2), ctx.buffer.cur().glyph).map(|i| i as usize)
 }
 
-/// The `index`th of the counted array of 16-bit offsets at `at`.
-fn nth_offset(data: Data<'_>, at: usize, index: usize) -> Option<Data<'_>> {
-    (index < data.count(at, at + 2, 2)).then(|| data.offset16(at + 2 + 2 * index))
+/// The set of alternates or ligatures a format 1 subtable has for the current
+/// glyph.
+fn covered_set<'a>(ctx: &Apply<'_, '_>, data: Data<'a>) -> Option<Data<'a>> {
+    let index = covered(ctx, data)?;
+    data.indexed_offset16(4, index).filter(|_| data.u16(0) == 1)
 }
 
 fn single(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
@@ -55,7 +58,7 @@ fn multiple(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
         return Ok(false);
     }
     // As in HarfBuzz, a missing sequence is an empty one, which deletes the glyph.
-    let sequence = nth_offset(data, 4, index).unwrap_or(Data::EMPTY);
+    let sequence = data.indexed_offset16(4, index).unwrap_or(Data::EMPTY);
     let count = sequence.count(0, 2, 2);
     match count {
         0 => ctx.buffer.delete_glyph()?,
@@ -67,7 +70,7 @@ fn multiple(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
             let attached = ctx.buffer.cur().lig.id() != 0;
             for i in 0..count {
                 if !attached {
-                    ctx.buffer.cur_mut().lig = LigProps::mark(0, i as u8);
+                    ctx.buffer.cur_mut().lig = LigProps::mark(0, (i & 0x0f) as u8);
                 }
                 ctx.output_glyph_for_component(u32::from(sequence.u16(2 + 2 * i)), class_guess)?;
             }
@@ -78,10 +81,7 @@ fn multiple(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
 }
 
 fn alternate(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
-    let Some(index) = covered(ctx, data) else {
-        return Ok(false);
-    };
-    let Some(set) = nth_offset(data, 4, index).filter(|_| data.u16(0) == 1) else {
+    let Some(set) = covered_set(ctx, data) else {
         return Ok(false);
     };
     let count = set.count(0, 2, 2);
@@ -90,7 +90,7 @@ fn alternate(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
     }
     let mask = ctx.lookup_mask;
     let mut choice = (mask & ctx.buffer.cur().mask) >> mask.trailing_zeros();
-    if choice == MAX_VALUE && ctx.random {
+    if choice == MAX_VALUE && ctx.settings.random {
         choice = ctx.buffer.random_number() % count as u32 + 1;
     }
     if choice == 0 || choice as usize > count {
@@ -101,10 +101,7 @@ fn alternate(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
 }
 
 fn ligature<'a>(ctx: &mut Apply<'a, '_>, data: Data<'a>) -> Result<bool> {
-    let Some(index) = covered(ctx, data) else {
-        return Ok(false);
-    };
-    let Some(set) = nth_offset(data, 4, index).filter(|_| data.u16(0) == 1) else {
+    let Some(set) = covered_set(ctx, data) else {
         return Ok(false);
     };
     for l in 0..set.count(0, 2, 2) {

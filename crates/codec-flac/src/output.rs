@@ -2,7 +2,7 @@
 //! lossless integer samples.
 use crate::{DecodeError, FrameInfo};
 use triergon_codec::{
-    AudioFrame, Budget, BudgetVec, ChannelLayout, Reservation, SampleFormat, StorageError,
+    AudioFrame, Budget, BudgetVec, ChannelLayout, Error, Reservation, SampleFormat,
 };
 
 /// A destination for one frame, plane by plane.
@@ -108,11 +108,10 @@ fn fill(plane: &mut [f32], samples: impl Iterator<Item = i32>, convert: impl Fn(
 /// [`Decoder::integer_frame`]: crate::Decoder::integer_frame
 #[derive(Debug)]
 pub struct IntegerFrame {
-    pub sample_rate: u32,
-    pub layout: ChannelLayout,
-    /// The value range of every sample: `-2^(bits - 1)` to `2^(bits - 1) - 1`.
-    pub bits_per_sample: u8,
-    pub samples_per_channel: usize,
+    sample_rate: u32,
+    layout: ChannelLayout,
+    bits_per_sample: u8,
+    samples_per_channel: usize,
     /// Plane after plane, `samples_per_channel` each.
     samples: BudgetVec<i32>,
 }
@@ -129,12 +128,32 @@ impl IntegerFrame {
         }
     }
 
+    /// Sample rate in hertz, or 0 before decoding the first frame.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Speaker position of each plane, in plane order.
+    pub fn layout(&self) -> &ChannelLayout {
+        &self.layout
+    }
+
+    /// Signed sample width in bits. Samples are right-justified.
+    pub fn bits_per_sample(&self) -> u8 {
+        self.bits_per_sample
+    }
+
+    /// Samples in each plane, or 0 after a failed decode.
+    pub fn samples_per_channel(&self) -> usize {
+        self.samples_per_channel
+    }
+
     /// The samples of plane `plane` (empty beyond the layout).
     pub fn plane(&self, plane: usize) -> &[i32] {
         let len = self.samples_per_channel;
         plane
             .checked_mul(len)
-            .and_then(|start| self.samples.get(start..start + len))
+            .and_then(|start| self.samples.get(start..)?.get(..len))
             .unwrap_or_default()
     }
 
@@ -146,47 +165,35 @@ impl IntegerFrame {
     fn plane_mut(&mut self, plane: usize) -> Option<&mut [i32]> {
         let len = self.samples_per_channel;
         let start = plane.checked_mul(len)?;
-        self.samples.get_mut(start..start + len)
+        self.samples.get_mut(start..)?.get_mut(..len)
     }
 }
 
-/// Lossless integer samples.
-#[derive(Debug)]
-pub(crate) struct IntegerOutput<'a> {
-    frame: &'a mut IntegerFrame,
-}
-
-impl<'a> IntegerOutput<'a> {
-    pub(crate) fn new(frame: &'a mut IntegerFrame) -> Self {
-        IntegerOutput { frame }
-    }
-}
-
-impl Output for IntegerOutput<'_> {
+impl Output for IntegerFrame {
     fn begin(&mut self, frame: &FrameInfo) -> Result<(), DecodeError> {
         let len = frame.samples_per_channel;
         let total = frame
             .layout
             .channels()
             .checked_mul(len)
-            .ok_or(StorageError::Overflow)?;
-        self.frame.samples.try_resize(total, 0)?;
-        self.frame.sample_rate = frame.sample_rate;
-        self.frame.layout = frame.layout;
-        self.frame.bits_per_sample = frame.bits_per_sample;
-        self.frame.samples_per_channel = len;
+            .ok_or(Error::Overflow)?;
+        self.samples.try_resize(total, 0)?;
+        self.sample_rate = frame.sample_rate;
+        self.layout = frame.layout;
+        self.bits_per_sample = frame.bits_per_sample;
+        self.samples_per_channel = len;
         Ok(())
     }
 
     #[inline]
     fn put(&mut self, plane: usize, samples: impl Iterator<Item = i32>) {
-        if let Some(plane) = self.frame.plane_mut(plane) {
+        if let Some(plane) = self.plane_mut(plane) {
             plane.iter_mut().zip(samples).for_each(|(out, x)| *out = x);
         }
     }
 
     fn abandon(&mut self) {
-        self.frame.samples_per_channel = 0;
-        self.frame.samples.clear();
+        self.samples_per_channel = 0;
+        self.samples.clear();
     }
 }

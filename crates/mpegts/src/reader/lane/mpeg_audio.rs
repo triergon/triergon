@@ -1,12 +1,12 @@
 //! MPEG audio frames, including bounded free-format spacing discovery.
-use super::aligned_audio;
+use super::{aligned_audio, map_frame_step};
 use crate::reader::MpegAudioFrame;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputWindow, Result,
     SourceCapabilities, SourceId, Step, WorkBudget,
 };
-use triergon_framing::{MpegAudioHeader, MpegLayer, MpegVersion};
+use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegLayer, MpegVersion};
 
 const HEADER: usize = 4;
 
@@ -56,25 +56,27 @@ impl Reader {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<MpegAudioFrame>> {
-        if let Some(free) = &mut self.free {
+        let free = if let Some(free) = &mut self.free {
             if let Some(base) = free.base
                 && free.buffer.is_empty()
             {
                 let first = free.first;
-                return Ok(map_frame(self.aligned.step(work, cancel, |prefix| {
+                let step = self.aligned.step(work, cancel, |prefix| {
                     let header = matching_header(prefix, first)
                         .ok_or(Error::Invalid("free-format MPEG audio header changed"))?;
                     Ok((header, free_size(header, base)?))
-                })?));
+                })?;
+                return Ok(map_frame_step(step, MpegAudioFrame::from));
             }
+            free
         } else {
             match self.aligned.step(work, cancel, read_length)? {
                 Step::Ready(frame) => {
                     if frame.header.bitrate_kbps != 0 {
-                        return Ok(map_frame(Step::Ready(frame)));
+                        return Ok(Step::Ready(frame.into()));
                     }
                     let buffer = BudgetVec::new(self.aligned.input().budget());
-                    self.free = Some(FreeFormat {
+                    self.free.insert(FreeFormat {
                         buffer,
                         prefix: Some(frame.bytes),
                         first: frame.header,
@@ -83,33 +85,26 @@ impl Reader {
                         candidate: None,
                         base: None,
                         paid: 0,
-                    });
+                    })
                 }
                 Step::Yield => return Ok(Step::Yield),
                 Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                 Step::End(location) => return Ok(Step::End(location)),
                 Step::Backpressure(never) => match never {},
             }
-        }
+        };
         let maximum = self.aligned.maximum();
-        self.free
-            .as_mut()
-            .expect("free-format reader initialized")
-            .step(self.aligned.input(), maximum, work, cancel)
+        free.step(self.aligned.input(), maximum, work, cancel)
     }
 }
 
-fn map_frame(step: Step<aligned_audio::Frame<MpegAudioHeader>>) -> Step<MpegAudioFrame> {
-    match step {
-        Step::Ready(frame) => Step::Ready(MpegAudioFrame {
+impl From<aligned_audio::Frame<MpegAudioHeader>> for MpegAudioFrame {
+    fn from(frame: aligned_audio::Frame<MpegAudioHeader>) -> Self {
+        Self {
             bytes: frame.bytes,
             offset: frame.offset,
             header: frame.header,
-        }),
-        Step::Yield => Step::Yield,
-        Step::NeedInput(request) => Step::NeedInput(request),
-        Step::End(location) => Step::End(location),
-        Step::Backpressure(never) => match never {},
+        }
     }
 }
 
@@ -213,7 +208,7 @@ impl FreeFormat {
         maximum: usize,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Step<()>> {
+    ) -> Result<Step<usize>> {
         // ISO/IEC 11172-3 and 13818-3 audio headers supply one padding slot
         // per frame. Two matching gaps establish the unpadded length.
         while self.scan <= maximum {
@@ -227,12 +222,13 @@ impl FreeFormat {
                         if self.header(third_header).is_some_and(|header| {
                             free_size(header, base).is_ok_and(|size| size <= maximum)
                         }) {
-                            self.base = Some(base);
-                            return Ok(Step::Ready(()));
+                            return Ok(Step::Ready(base));
                         }
                     }
                     Step::End(_) => (),
-                    wait => return Ok(wait),
+                    Step::Yield => return Ok(Step::Yield),
+                    Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
+                    Step::Backpressure(never) => match never {},
                 }
                 self.candidate = None;
                 self.scan = self.scan.checked_add(1).ok_or(Error::Overflow)?;
@@ -242,7 +238,9 @@ impl FreeFormat {
             match self.fill(end, input, work, cancel)? {
                 Step::Ready(()) => (),
                 Step::End(_) => return Err(Error::Truncated),
-                wait => return Ok(wait),
+                Step::Yield => return Ok(Step::Yield),
+                Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
+                Step::Backpressure(never) => match never {},
             }
             // Search spans for sync bytes before testing complete headers.
             // Take lookahead only from a window already held by the cursor;
@@ -259,10 +257,8 @@ impl FreeFormat {
                 0
             };
             if extra != 0 {
-                match input.read_append(&mut self.buffer, extra, work, cancel)? {
-                    Step::Ready(_) => (),
-                    _ => unreachable!("buffered lookahead within the work grant"),
-                }
+                // Whatever this reads, the search below covers the bytes buffered.
+                input.read_append(&mut self.buffer, extra, work, cancel)?;
             }
             let last = (self.buffer.len() - HEADER).min(maximum);
             let search =
@@ -305,15 +301,20 @@ impl FreeFormat {
             self.buffer.try_extend_from_slice(prefix.as_ref())?;
             self.prefix = None;
         }
-        if self.base.is_none() {
+        let base = if let Some(base) = self.base {
+            base
+        } else {
             match self.discover(input, maximum, work, cancel)? {
-                Step::Ready(()) => (),
+                Step::Ready(base) => {
+                    self.base = Some(base);
+                    base
+                }
                 Step::Yield => return Ok(Step::Yield),
                 Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                 Step::Backpressure(never) => match never {},
                 Step::End(_) => return Err(Error::Truncated),
             }
-        }
+        };
         match self.fill(HEADER, input, work, cancel)? {
             Step::Ready(()) => (),
             Step::Yield => return Ok(Step::Yield),
@@ -325,7 +326,7 @@ impl FreeFormat {
         let header = self
             .header(0)
             .ok_or(Error::Invalid("free-format MPEG audio header changed"))?;
-        let size = free_size(header, self.base.expect("confirmed free-format spacing"))?;
+        let size = free_size(header, base)?;
         if size > maximum {
             return Err(crate::limit(size, maximum));
         }

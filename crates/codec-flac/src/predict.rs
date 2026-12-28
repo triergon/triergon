@@ -46,7 +46,7 @@ impl Accumulator {
 }
 
 /// A prediction sum over one sample type.
-trait Sum<S>: Copy {
+pub(crate) trait Sum<S>: Copy {
     const ZERO: Self;
     /// The sum a sample's prediction starts from, given its residual. A 64-bit sum
     /// starts from the residual scaled by the shift (`r + (p >> s)` is
@@ -78,79 +78,35 @@ impl Sum<i32> for i32 {
     }
 }
 
-impl Sum<i32> for i64 {
+impl<S: Sample> Sum<S> for i64 {
     const ZERO: Self = 0;
     #[inline(always)]
-    fn seed(residual: i32, shift: u32) -> Self {
-        i64::from(residual) << shift
+    fn seed(residual: S, shift: u32) -> Self {
+        residual.into().wrapping_shl(shift)
     }
     #[inline(always)]
-    fn add_product(self, sample: i32, coefficient: i32) -> Self {
-        // A 47-bit seed and at most 32 products of 32 and 16 bits: no overflow.
-        self + i64::from(sample) * i64::from(coefficient)
-    }
-    #[inline(always)]
-    fn plus(self, other: Self) -> Self {
-        self + other
-    }
-    #[inline(always)]
-    fn restored(self, _: i32, shift: u32) -> i32 {
-        (self >> shift) as i32
-    }
-}
-
-impl Sum<i64> for i64 {
-    const ZERO: Self = 0;
-    #[inline(always)]
-    fn seed(residual: i64, shift: u32) -> Self {
-        residual.wrapping_shl(shift)
-    }
-    #[inline(always)]
-    fn add_product(self, sample: i64, coefficient: i32) -> Self {
-        self.wrapping_add(sample.wrapping_mul(i64::from(coefficient)))
+    fn add_product(self, sample: S, coefficient: i32) -> Self {
+        self.wrapping_add(sample.into().wrapping_mul(i64::from(coefficient)))
     }
     #[inline(always)]
     fn plus(self, other: Self) -> Self {
         self.wrapping_add(other)
     }
     #[inline(always)]
-    fn restored(self, _: i64, shift: u32) -> i64 {
-        self >> shift
-    }
-}
-
-/// Sample types the kernels restore.
-pub(crate) trait Restore: Sample {
-    /// Adds the prediction to every sample after the first `coefficients.len()` (the
-    /// warm-up), in order. `coefficients[j]` weighs the sample `j + 1` before.
-    fn restore(samples: &mut [Self], coefficients: &[i32], shift: u32, accumulator: Accumulator);
-}
-
-impl Restore for i32 {
-    fn restore(samples: &mut [i32], coefficients: &[i32], shift: u32, accumulator: Accumulator) {
-        match accumulator {
-            Accumulator::Narrow => dispatch::<i32, i32>(samples, coefficients, shift),
-            Accumulator::Wide => dispatch::<i32, i64>(samples, coefficients, shift),
-        }
-    }
-}
-
-impl Restore for i64 {
-    /// 33-bit samples always accumulate in 64 bits.
-    fn restore(samples: &mut [i64], coefficients: &[i32], shift: u32, _: Accumulator) {
-        dispatch::<i64, i64>(samples, coefficients, shift);
+    fn restored(self, _: S, shift: u32) -> S {
+        S::from_sum(self >> shift)
     }
 }
 
 /// Fixed predictor of `order` (1 to 4) over `samples`.
-pub(crate) fn restore_fixed<S: Restore>(samples: &mut [S], order: usize) {
+pub(crate) fn restore_fixed<S: Sample>(samples: &mut [S], order: usize) {
     if let Some(coefficients) = order.checked_sub(1).and_then(|i| FIXED.get(i)) {
         S::restore(samples, coefficients, 0, Accumulator::Narrow);
     }
 }
 
 /// Selects the kernel of the coefficient count.
-fn dispatch<S: Sample, A: Sum<S>>(samples: &mut [S], coefficients: &[i32], shift: u32) {
+pub(crate) fn restore<S: Sample, A: Sum<S>>(samples: &mut [S], coefficients: &[i32], shift: u32) {
     macro_rules! orders {
         ($($n:literal)*) => {
             match coefficients.len() {

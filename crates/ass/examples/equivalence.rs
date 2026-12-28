@@ -17,7 +17,7 @@
 //! its change, its images' digest (kind, place, size, colour and pixels),
 //! and the work it spent with the `work-probe` feature, or its error; then
 //! the peak of the case's budget. CACHE, `OUTLINES,MEGABYTES`, gives every
-//! case those cache limits (`CacheLimits::new`) instead of its own, so that
+//! case those cache limits (`compat::libass::cache_limits`) instead of its own, so that
 //! small limits make the caches cut on every frame.
 
 #[path = "../../ass-worker/src/fixture.rs"]
@@ -32,11 +32,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fixture::{Command, Fixture};
 use triergon_ass::{
-    CacheLimits, Change, FrameMargins, Image, Options, Renderer, Script, Settings, Size,
+    CacheLimits, FrameMargins, Image, Options, Renderer, Script, Settings, Size, Timestamp,
+    compat::libass::cache_limits,
 };
 use triergon_core::{Budget, Bytes};
 
 const USAGE: &str = "usage: equivalence FONTS FIXTURES SEED RANDOM MUTATIONS JOBS OUTPUT [CACHE]";
+
+fn byte_lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    data.split_inclusive(|&byte| byte == b'\n')
+        .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
+}
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -207,7 +213,7 @@ impl Setup {
         settings.font_scale = self.font_scale;
         settings.line_spacing = self.line_spacing;
         settings.line_position = self.line_position;
-        settings.cache = CacheLimits::new(self.cache.0, self.cache.1);
+        settings.cache = cache_limits(self.cache.0, self.cache.1);
         settings.cache.fonts = self.cache.2;
         settings.work = self.work;
         settings
@@ -221,7 +227,7 @@ struct Case {
     data: Vec<u8>,
     stream: bool,
     attach: Vec<PathBuf>,
-    default_family: Option<Vec<u8>>,
+    default_family: Option<String>,
     default_font: Option<PathBuf>,
     setup: Setup,
     /// A whole script's frame times; a stream names its own.
@@ -280,46 +286,21 @@ impl Case {
             ..Options::default()
         };
         if !self.stream {
-            let mut script =
+            let script =
                 Script::parse(budget, &self.data, &options).map_err(|e| format!("{e:?}"))?;
             for &now in &self.times {
-                frame(&mut renderer, &mut script, now, out);
+                frame(&mut renderer, &script, now, out);
             }
             return Ok(());
         }
         let fixture = Fixture::read(&self.data, true);
         let mut script = Script::new(budget, &options).map_err(|e| format!("{e:?}"))?;
         for command in &fixture.commands {
-            let done = match command {
-                Command::Private(text) => script.process_codec_private(text),
-                Command::Data(text) => script.process_data(text),
-                Command::Styles(text) => script.process_styles(text),
-                Command::Chunk {
-                    start,
-                    duration,
-                    packet,
-                } => script.process_chunk(packet, *start, *duration),
-                Command::Flush => {
-                    script.flush_events();
-                    Ok(())
+            if let Command::Frames(frames) = command {
+                for now in frames.times().take(200) {
+                    frame(&mut renderer, &script, now, out);
                 }
-                Command::Prune(deadline) => {
-                    script.prune_events(*deadline);
-                    Ok(())
-                }
-                Command::CheckReadOrder(check) => {
-                    script.set_check_read_order(*check);
-                    Ok(())
-                }
-                Command::Frames(frames) => {
-                    for now in frames.times().take(200) {
-                        frame(&mut renderer, &mut script, now, out);
-                    }
-                    Ok(())
-                }
-                Command::Dump => Ok(()),
-            };
-            if let Err(error) = done {
+            } else if let Err(error) = command.apply(&mut script) {
                 let _ = writeln!(out, "command {error:?}");
             }
         }
@@ -328,14 +309,10 @@ impl Case {
 }
 
 /// Renders one frame and records it.
-fn frame(renderer: &mut Renderer, script: &mut Script, now: i64, out: &mut String) {
-    let outcome = match renderer.render(script, now) {
+fn frame(renderer: &mut Renderer, script: &Script, now: i64, out: &mut String) {
+    let outcome = match renderer.render(script, Timestamp::from_milliseconds(now)) {
         Ok(frame) => {
-            let change = match frame.change {
-                Change::None => 0,
-                Change::Positions => 1,
-                Change::Content => 2,
-            };
+            let change = frame.change as i32;
             let (count, digest) = (frame.images.len(), digest(frame.images));
             format!("change {change} images {count} digest {digest:016x}")
         }
@@ -413,7 +390,9 @@ fn fixture_cases(
                 data: data.clone(),
                 stream,
                 attach: fixture.attach.iter().map(|p| font(p)).collect(),
-                default_family: fixture.default_family.map(<[u8]>::to_vec),
+                default_family: fixture
+                    .default_family
+                    .and_then(|name| String::from_utf8(name.to_vec()).ok()),
                 default_font: fixture.default_font.map(font),
                 setup: Setup::player(size),
                 times: listed.clone(),
@@ -479,7 +458,7 @@ fn random_cases(fonts: &Path, count: u64, rng: &mut Rng) -> Vec<Case> {
                 } else {
                     attach[..2].to_vec()
                 },
-                default_family: rng.chance(80).then(|| b"Arimo".to_vec()),
+                default_family: rng.chance(80).then(|| "Arimo".into()),
                 default_font: rng
                     .chance(80)
                     .then(|| fonts.join("dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf")),

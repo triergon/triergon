@@ -1,10 +1,19 @@
 //! The legacy `kern` table, applied the way HarfBuzz applies it when GPOS has no
 //! kerning: format 0 pair subtables over adjacent non-mark glyphs in visual
 //! order, each kerning value split between the two glyphs.
+//!
+//! `triergon-font`'s `kern` reader gives FreeType's pair values instead: it
+//! reads at most 32 subtables, skips minimum ones and those of other formats,
+//! ignores the cross-stream bit, honours the override bit, searches unordered
+//! pairs linearly and reads Apple's version 1 table as empty. This one applies
+//! every horizontal subtable, refuses other formats, cross-stream subtables
+//! and Apple's table, and bisects the pairs whatever their order.
+//! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 use super::apply::{Apply, Next, Values};
-use super::data::{Data, bsearch};
+use super::data::Data;
 use super::layout::LookupFlags;
+use triergon_core::checked::bsearch;
 use triergon_core::{Error, Result};
 
 /// The OpenType (Microsoft) `kern` table.
@@ -67,6 +76,7 @@ impl<'a> Kern<'a> {
         let backward = ctx.direction.is_backward();
         let mut reversed = false;
         for (coverage, format, subtable) in self.subtables() {
+            ctx.buffer.charge(1)?;
             if coverage & HORIZONTAL == 0 {
                 continue;
             }
@@ -135,7 +145,7 @@ pub(crate) fn kern_machine(
         let kern = value(infos[idx].glyph, infos[j].glyph);
         if kern != 0 {
             let kern = if scale {
-                ctx.font.em_scale_x(kern)
+                ctx.font.em.scale_x(kern)
             } else {
                 kern
             };
@@ -148,4 +158,22 @@ pub(crate) fn kern_machine(
         idx = j;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Kern;
+    use crate::shapers::testing::{charged, text_buffer};
+    use triergon_core::Budget;
+
+    #[test]
+    fn subtables_passed_over_are_charged() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut buffer = text_buffer(&budget, &[0x41]);
+        // A hundred vertical subtables of a header each.
+        let mut table = vec![0, 0, 0, 100];
+        table.extend([0, 0, 0, 6, 0, 0].repeat(100));
+        let kern = Kern::new(Some(&table));
+        assert_eq!(charged(&mut buffer, |ctx| kern.apply(ctx, 1)), 100);
+    }
 }

@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "id": "mov-run-recovery",
+  "gate": "required",
+  "operation": "mov-recover",
+  "candidate": "isobmff-views-worker",
+  "worker_operation": "mov-recover-",
+  "runner": "cargo xtask report",
+  "reference": "ffmpeg-isobmff-views-native",
+  "contract": [
+    "Compare the run and direct recovery cursors with the MOV demuxer after opening malformed sample tables. The physical profile walks description recovery events and reads the available prefix of a packet at EOF with PhysicalReader.",
+    "Each packet folds stream index, PTS and DTS with their presence bits and raw values, duration, physical position, flags, size and every payload byte in delivery order.",
+    "Fold the terminal read status where the compatibility profile defines it. An open refusal folds without an error number.",
+    "Input loading and schedule parsing precede the operation. Both sides open, consume and release their readers inside it."
+  ],
+  "required_profiles": [
+    "run-ordinary",
+    "run-tiny",
+    "direct-ordinary",
+    "direct-tiny",
+    "physical-ordinary",
+    "physical-tiny"
+  ],
+  "required_targets": [
+    "aarch64-unknown-linux-gnu",
+    "thumbv7neon-unknown-linux-gnueabihf"
+  ],
+  "iterations": 50,
+  "minimum_pairs": 30,
+  "confidence": 0.95,
+  "open_unmeasured": [
+    {
+      "bound": "runtime",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "heap",
+      "cause": "Not collected on the gate hosts."
+    },
+    {
+      "bound": "total_rss",
+      "cause": "Not collected on the gate hosts."
+    }
+  ],
+  "open_policies": [
+    {
+      "policy": "Recovery policy the standard leaves open: an invalid description index on the last chunk",
+      "undecided": "ISO/IEC 14496-12:2015 8.7.4.3 makes index 0 invalid and says nothing of what a reader then does; the run profile refuses invalid stsc rows",
+      "rule": "refuses the stsc rows of desc-1,1,0 (Invalid: stsc order/count/description)",
+      "documented": "triergon_isobmff::compat::mov::recovery::RunRecoveryBuilder",
+      "reference_rule": "reads all six samples at their positions 675 to 735 with the decode times stts gives",
+      "compat": "none: an invalid description index cannot identify the codec configuration for that chunk",
+      "cases": [
+        "desc-1,1,0-ordinary",
+        "desc-1,1,0-tiny"
+      ]
+    }
+  ],
+  "open_refusals": [
+    {
+      "reason": "A sample description index outside 1 to entry_count",
+      "clause": "ISO/IEC 14496-12:2015 8.7.4.3: sample_description_index ranges from 1 to the number of sample entries in stsd",
+      "class": "invalid",
+      "detail": "Invalid(\"stsc order/count/description\")",
+      "evidence": "trace",
+      "cases": [
+        "desc-0,0,0-ordinary",
+        "desc-0,0,0-tiny",
+        "desc-0,0,1-ordinary",
+        "desc-0,0,1-tiny",
+        "desc-0,1,0-ordinary",
+        "desc-0,1,0-tiny",
+        "desc-1,0,0-ordinary",
+        "desc-1,0,0-tiny",
+        "desc-1,0,1-ordinary",
+        "desc-1,0,1-tiny",
+        "desc-2,1,1-ordinary",
+        "desc-2,1,1-tiny",
+        "desc-4294967295,1,1-ordinary",
+        "desc-4294967295,1,1-tiny"
+      ]
+    },
+    {
+      "reason": "A sync sample number of zero",
+      "clause": "ISO/IEC 14496-12:2015 8.6.2.1 and 8.6.2.3: sample_number lists sync samples in strictly increasing order and samples are numbered from 1",
+      "class": "invalid",
+      "detail": "Invalid(\"sync sample order/range\")",
+      "evidence": "trace",
+      "cases": [
+        "stss-0-4-ordinary",
+        "stss-0-4-tiny"
+      ]
+    },
+    {
+      "reason": "Decode timing with no sample in it",
+      "clause": "ISO/IEC 14496-12:2015 8.6.1.2.1 and 8.6.1.1: decode times are the sums of the deltas the stts runs give, and no two samples of a stream share a decode time",
+      "class": "invalid",
+      "detail": "Invalid(\"zero sample count in time run\")",
+      "evidence": "trace",
+      "cases": [
+        "run57-05-r-front-stco-lastcount0-ordinary",
+        "run57-05-r-front-stco-lastcount0-tiny"
+      ]
+    }
+  ]
+}

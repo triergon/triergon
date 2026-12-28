@@ -1,0 +1,68 @@
+//! The demuxer's PES packets and clock.
+//!
+//! [`DemuxObserver`] cuts the transport packets of one selected PID
+//! ([`DemuxScope`]) into the packets FFmpeg's `mpegts` demuxer emits, beside the
+//! strict source view: finite PES at their declared length, unbounded PES at the
+//! next start, and damaged or headerless ones as the demuxer does. A
+//! [`DemuxPacket`] may therefore be partial, and it says why it ended
+//! ([`DemuxBoundary`]) and what it holds ([`DemuxPayloadKind`]). Its constructors
+//! select the carriage: [`RegisteredCarriage`] for AVC, HEVC and AAC,
+//! [`PrivateAudioCarriage`] for AC-3 and E-AC-3, and
+//! [`DvbSubtitlesDescriptors`] for DVB subtitles.
+//! [`TransportFaultRecovery`] adds opt-in extraction from finite TS188 AVC
+//! carriers with TEI or scrambling. Its [`RecoveredPes::Faulted`]
+//! result retains the actual source diagnostic and opaque bytes separately
+//! from validated source PES.
+//! [`PesFaultPolicy`] separately opts into isolated timing-header faults and
+//! fully checked rejected clock fields. [`PesFaultPacket`] retains the source
+//! refusal; [`DiagnosticTimeView`] reports optional encoded compatibility time.
+//! A source-signalled PCR/DI transition needs [`TransportFaultRecovery::confirm_source_timeline`].
+//! Opt-in terminal transport handling needs real core/framer EOF and source
+//! Finished; [`TransportTailConfirmation`] retains the excluded source fault.
+//!
+//! [`PesCutter`] cuts one PID of any stream type into the packets the demuxer
+//! hands a decoder ([`CutPes`]): each starts at a unit start and ends at its
+//! declared length, the next unit start or the end of the input, keeps its raw
+//! timestamps and the program clock it started under, and is never empty.
+//! [`pcr_bounded_pts`] is the demuxer's teletext PTS, bounded by that clock
+//! ([`CutPes::pcr_bounded_pts`] for a cut packet).
+//!
+//! [`DemuxClock`] places a packet's timestamps in the demuxer's 33-bit interval,
+//! fixed by the first timestamp it sees, and returns a [`DemuxTimeView`] beside
+//! the raw source values ([`DemuxClock::place`] for raw values alone).
+//!
+//! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
+
+pub(crate) mod clock;
+pub(crate) mod completion;
+pub(crate) mod cutter;
+pub(crate) mod fault;
+mod feed;
+pub(crate) mod observer;
+mod program_map;
+mod selected;
+
+pub use clock::{ClockOrigin, DemuxClock, DemuxTimeView, DiagnosticTimeView, TimestampOrigin};
+pub use completion::{NoMediaConfirmation, PacketCompletion};
+pub use cutter::{CutPes, PesCutter, pcr_bounded_pts};
+pub use fault::{
+    MalformedInputCompletion, MalformedInputFact, MalformedInputKind, MalformedSourceDisposition,
+    MalformedSourceEvent, NoPacketsConfirmation,
+};
+pub use fault::{
+    PROGRAM_LEVEL_READER_REQUIRED, PesFaultCarrier, PesFaultHeader, PesFaultKind, PesFaultPacket,
+    PesFaultPolicy, RecoveredPes, TransportFaultRecovery, TransportTailConfirmation,
+};
+pub use feed::{Carriage, FeedPacket, PesFacts, PesInput, SpentLists, TransportFeed};
+pub use observer::{
+    CompactDemuxObserver, CompactDemuxPacket, CompactPayload, DemuxBoundary, DemuxObserver,
+    DemuxPacket, DemuxPayloadKind, DemuxScope, DemuxSpan, DemuxSpanView, DemuxSpanViews,
+    DvbSubtitlesDescriptors, FeedObserver, PayloadCursor, PrivateAudioCarriage,
+    PrivateAudioDescriptors, ReadyContinuation, RegisteredCarriage, SourceContext,
+    selected_track_kind,
+};
+
+pub use crate::transport::PcrPolicy;
+
+pub use program_map::ProgramAudio;
+pub use selected::SelectedProgramRecovery;

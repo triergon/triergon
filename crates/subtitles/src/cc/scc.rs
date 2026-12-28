@@ -14,15 +14,18 @@
 //! packets are ordered by time, packets of the same time in file order, and a
 //! packet equal to the one before it in time, duration and data is dropped.
 
-use super::charge;
-use super::text::Text;
+use crate::c_text::signed_start;
+use crate::text_buffer::TextBuffer as Text;
 use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 
-/// One packet: times in milliseconds and its `cc_data`.
+/// One packet: its times and its `cc_data`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SccPacket<'a> {
-    pub pts: i64,
-    pub duration: i64,
+    /// Presentation time in milliseconds.
+    pub pts_ms: i64,
+    /// Duration in milliseconds.
+    pub duration_ms: i64,
+    /// The packet's `cc_data` constructs, three bytes each.
     pub data: &'a [u8],
 }
 
@@ -42,13 +45,17 @@ pub struct SccPackets {
 }
 
 impl SccPackets {
-    /// Reads `text`. Charges one work unit per byte.
+    /// Reads `text`, charging one work unit per byte, which also covers
+    /// sorting its packets: a packet takes at least 14 bytes. Returns `None`
+    /// without consuming work if the whole input cannot be paid for.
     ///
     /// # Errors
     ///
-    /// When the budget cannot hold the packets or `work` cannot cover `text`.
-    pub fn read(text: &[u8], pool: &Budget, work: &mut WorkBudget) -> Result<Self> {
-        charge(work, text.len())?;
+    /// When the pool cannot hold the packets.
+    pub fn read(pool: &Budget, text: &[u8], work: &mut WorkBudget) -> Result<Option<Self>> {
+        if !work.try_charge(text.len() as u64) {
+            return Ok(None);
+        }
         let mut packets = Self {
             data: Text::new(pool),
             entries: BudgetVec::new(pool),
@@ -75,9 +82,11 @@ impl SccPackets {
         for i in 1..entries.len() {
             entries[i - 1].duration = entries[i].pts.wrapping_sub(entries[i - 1].pts);
         }
-        entries.sort_by_key(|entry| entry.pts);
+        // In place: a stable sort would allocate outside the pool. The data
+        // ranges follow file order, also where an empty one shares its start.
+        entries.sort_unstable_by_key(|entry| (entry.pts, entry.start, entry.end));
         packets.drop_repeats();
-        Ok(packets)
+        Ok(Some(packets))
     }
 
     /// Drops each packet equal to the one before it in time, duration and data.
@@ -98,9 +107,7 @@ impl SccPackets {
                 kept += 1;
             }
         }
-        while self.entries.len() > kept {
-            self.entries.pop();
-        }
+        self.entries.truncate(kept);
     }
 
     /// Starts a packet at `pts`; returns where its data starts.
@@ -109,14 +116,12 @@ impl SccPackets {
             self.entries.try_reserve_exact(self.entries.len().max(16))?;
         }
         let start = self.data.len();
-        self.entries
-            .try_push(Entry {
-                pts,
-                duration: 0,
-                start,
-                end: start,
-            })
-            .map_err(|rejected| rejected.error)?;
+        self.entries.try_push(Entry {
+            pts,
+            duration: 0,
+            start,
+            end: start,
+        })?;
         Ok(start)
     }
 
@@ -128,20 +133,23 @@ impl SccPackets {
         }
     }
 
+    /// The number of packets.
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Whether the file produced no packet.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    /// The packets, in the order the demuxer returns them.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = SccPacket<'_>> {
         self.entries.as_slice().iter().map(|entry| SccPacket {
-            pts: entry.pts,
-            duration: entry.duration,
+            pts_ms: entry.pts,
+            duration_ms: entry.duration,
             data: &self.data.as_bytes()[entry.start..entry.end],
         })
     }
@@ -167,14 +175,8 @@ fn time_code(line: &[u8]) -> Option<i64> {
 
 /// A C `%d`: optional white space and sign, then at least one digit.
 fn decimal(rest: &mut &[u8]) -> Option<i64> {
-    let mut s = *rest;
-    while let [b' ' | b'\t' | b'\x0b' | b'\x0c' | b'\r', tail @ ..] = s {
-        s = tail;
-    }
-    let negative = s.first() == Some(&b'-');
-    if matches!(s.first(), Some(b'+' | b'-')) {
-        s = &s[1..];
-    }
+    let (negative, start) = signed_start(rest, 0);
+    let s = &rest[start..];
     let digits = s.iter().take_while(|b| b.is_ascii_digit()).count();
     if digits == 0 {
         return None;
