@@ -45,7 +45,7 @@ impl<'a> Descriptor<'a> {
     }
     /// Check DVB tags 0x6A and 0x7A for the fields their flags require. Missing fields
     /// return `Invalid`. This check is for DVB loops. All other tags succeed.
-    pub fn validate_dvb_audio_syntax(self) -> Result<()> {
+    pub(crate) fn validate_dvb_audio_syntax(self) -> Result<()> {
         match self.tag {
             descriptor_tag::DVB_AC3 => self.dvb_ac3().map(|_| ()),
             descriptor_tag::DVB_EAC3 => self.dvb_eac3().map(|_| ()),

@@ -204,7 +204,7 @@ impl PesSource {
 
     /// Whether the header's zero length was rejected by the source syntax and retained
     /// by the explicit unbounded ADTS policy.
-    pub fn is_unbounded_adts(&self) -> bool {
+    pub(crate) fn is_unbounded_adts(&self) -> bool {
         self.0.is_unbounded_adts()
     }
 
