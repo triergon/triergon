@@ -484,10 +484,11 @@ fn the_active_pat_answers_repeats_and_drops_a_section_number_it_does_not_have() 
         submit(pat_section(0, 0, 0, 1, &budget)),
         Ok(TableStep::Done)
     ));
-    assert!(matches!(
-        submit(pat_section(0, 1, 0, 2, &budget)),
-        Ok(TableStep::Done)
-    ));
+    // The reader refuses a section number above `last_section_number` (H.222.0 2.4.4.5), so
+    // only a section whose public header was changed after reading can carry one.
+    let mut beyond = pat_section(0, 0, 0, 2, &budget);
+    beyond.header.section_number = 1;
+    assert!(matches!(submit(beyond), Ok(TableStep::Done)));
     assert_eq!(
         submit(pat_section(0, 0, 0, 9, &budget)).unwrap_err(),
         Error::Invalid("PAT conflicting repeat")
