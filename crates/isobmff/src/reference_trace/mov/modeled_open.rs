@@ -203,7 +203,7 @@ impl<'a> OpenReplay<'a> {
                 if extents.next().is_some() {
                     return Err(refusal!(kind, "multiple media extents"));
                 }
-                let fits = length <= i64::MAX as u64
+                let fits = i64::try_from(length).is_ok()
                     && media.end <= length
                     && movie.header().end()?.is_some_and(|end| end <= CAPACITY);
                 (media, fits)

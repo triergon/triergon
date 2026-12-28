@@ -199,7 +199,8 @@ A value outside the range RFC 9559 gives it is reported, not judged; a number wi
 type allows fails the track.
 
 **Block addition mappings.** `TrackExtensions` reports MaxBlockAdditionID and each
-BlockAdditionMapping as written, a BlockAddIDValue below 2 or short extra data included.
+BlockAdditionMapping as written: a BlockAddIDValue below 2 is reported, and
+BlockAddIDExtraData is the type's private data (§5.1.4.1.17.4), however short for that type.
 What reading blocks depends on still fails the input: a BlockAddID above the track's
 MaxBlockAdditionID and malformed EBML.
 

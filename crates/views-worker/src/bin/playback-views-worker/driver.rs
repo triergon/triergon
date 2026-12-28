@@ -44,17 +44,6 @@ fn worker_main() -> ExitCode {
     runner::main("playback-views-worker", RUNNERS)
 }
 
-/// C's entry point, the worker's one exception to `deny(unsafe_code)`.
-#[cfg(not(test))]
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-extern "C" fn main(
-    _argc: std::ffi::c_int,
-    _argv: *const *const std::ffi::c_char,
-) -> std::ffi::c_int {
-    triergon_worker_entry::enter(worker_main)
-}
-
 /// The input as bytes charged to `pool`.
 fn load(pool: &triergon_core::Budget, bytes: Vec<u8>) -> triergon_core::Result<triergon_core::Bytes> {
     triergon_core::Bytes::try_from_vec(pool, bytes).map_err(|refused| refused.error)

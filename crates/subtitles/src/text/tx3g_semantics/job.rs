@@ -113,7 +113,7 @@ pub(super) struct Boxes {
 impl SemanticJob {
     /// Starts on `input`, a tx3g sample whose `codec_private` holds the sample
     /// description in `layout`, if one is given. `track_timescale`, in ticks
-    /// per second, converts modifier times to [`Time`]; `generation` must be
+    /// per second, converts modifier times to [`Time`](triergon_core::Time); `generation` must be
     /// the input's.
     ///
     /// Fails with `Error::Unsupported` for a format other than `Format::Tx3g`,

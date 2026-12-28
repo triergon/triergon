@@ -140,8 +140,8 @@ impl DtsCoreField {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldObservation {
     /// No bit of the field was read: the source ends before it, or a
-    /// [`DtsHeaderInspector`] stopped at a sync word that is not the core sync
-    /// word.
+    /// [`DtsHeaderInspector`](super::DtsHeaderInspector) stopped at a sync word
+    /// that is not the core sync word.
     NotReached,
     /// The field is not in this header: `HCRC` when `CPF` is 0, also when the
     /// source ends before the place `HCRC` would have. While `CPF` is unknown

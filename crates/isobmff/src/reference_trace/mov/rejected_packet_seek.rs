@@ -125,10 +125,6 @@ impl<'a> InitialOperationJob<'a> {
     /// track's boxes are not in `input`'s pool, and with `Error::Unsupported` unless `input`
     /// is random-access with the model's physical length and `table` and `media` are those
     /// the model was built from.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Each argument is one independent part of the operation"
-    )]
     pub fn new(
         table: &'a DescriptionRecoveryTable,
         header: &RecoveryTrackHeader,

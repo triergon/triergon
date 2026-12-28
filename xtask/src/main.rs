@@ -1806,6 +1806,29 @@ const CHECK: &[(Part, Step)] = &[
         }
         Ok(())
     }),
+    // The views workers build only with features the workspace lint leaves off.
+    (Part::Lint, |root| {
+        cargo(
+            root,
+            None,
+            &[
+                "clippy",
+                "-p",
+                "subtitle-worker",
+                "-p",
+                "transport-worker",
+                "-p",
+                "views-worker",
+                "--features",
+                "triergon-subtitles/reference-trace,transport-worker/views,views-worker/views,views-worker/play,views-worker/playback-views",
+                "--all-targets",
+                "--locked",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        )
+    }),
     (Part::Lint, simd_lints),
     (Part::Variants, simd_tests),
     // The Unicode and glyph-name tables are what their generators write.

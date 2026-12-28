@@ -90,8 +90,8 @@ Further independent programs are skipped.
 `Decoder::new()` follows A/52. It refuses AC-3 bitstream IDs 9 and 10 and enhanced
 coupling, and accepts Annex E reduced rates. A/52 prints no hearing threshold for those
 rates; the column used is this crate's choice. The default reports the independent
-substream's downmix levels, including any levels and preferred stereo downmix from
-Annex D.
+substream's downmix levels, including any levels from Annex D, and publishes an Annex D
+preferred stereo downmix when signalled.
 
 `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` selects these conventions
 for compatible playback and comparisons.

@@ -74,9 +74,9 @@ that are missing or skipped.
 The default uses the Annex D.8 prototype for 32-band perfect reconstruction (FILTS = 1)
 and the Table 6-11 interpolation filter for X96 LFE. It carries the predictor history
 across frame-size growth and retains decimated LFE samples across frames.
-Zero-bit X96 bands receive uniform noise scaled by their transmitted scale factor
-(Table 6-10), from a fixed-seed generator of this crate's choice: the sequence repeats
-after `reset` and differs from other decoders'.
+Zero-bit X96 bands receive deterministic uniform noise scaled by their transmitted scale
+factor (Table 6-10), from a fixed-seed generator of this crate's choice: the sequence
+repeats after `reset` and differs from other decoders'.
 
 Use `Decoder::new().with_policy(compat::ffmpeg::Policy::Reference)` for reference PCM.
 The policy selects the reference decoder's effective prototype (a difference of up to

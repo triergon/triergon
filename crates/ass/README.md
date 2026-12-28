@@ -228,8 +228,8 @@ convention asks:
   effect's delay, a drawing coordinate in 26.6, and the renderer's `lrint`s,
   `lround`s and `(int)` casts saturate at `int`'s range with NaN as 0, as
   libass on 32-bit ARM with GCC converts. An out-of-range drawing coordinate
-  therefore discards the drawing. So does one landing exactly on `INT_MIN`, which
-  libass built with GCC accepts through `abs(INT_MIN)` overflow.
+  therefore discards the drawing. A coordinate landing exactly on `INT_MIN` does
+  too, which libass built with GCC accepts through `abs(INT_MIN)` overflow.
 - Collision handling sorts the placed boxes as libass does on glibc (`qsort`,
   a stable merge sort), including the order its overflowing comparison of the
   tops gives for tops 2³¹ or more apart; another C library may order such
