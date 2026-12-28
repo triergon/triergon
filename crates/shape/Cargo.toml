@@ -14,3 +14,6 @@ workspace = true
 [dependencies]
 triergon-core = { path = "../core" }
 triergon-font = { path = "../font" }
+
+[dev-dependencies]
+triergon-harness-test-support = { path = "../harness-protocol/test-support" }

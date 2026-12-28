@@ -570,54 +570,19 @@ pub fn exercise_bidi(text: &[char]) {
     }
 }
 
-/// A xorshift generator, so runs repeat exactly.
-pub struct Rng(pub u64);
-
-impl Rng {
-    pub fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    pub fn below(&mut self, n: usize) -> usize {
-        (self.next() % n.max(1) as u64) as usize
-    }
-}
+pub use triergon_harness_test_support::mutation::Rng;
+use triergon_harness_test_support::mutation::{self, Edits};
 
 /// One of four edits of `data[range]`: bit flips, a truncation of the file, an
 /// overwritten burst, a removed range.
 pub fn mutate(data: &mut Vec<u8>, range: std::ops::Range<usize>, rng: &mut Rng, round: usize) {
-    if range.is_empty() {
-        return;
-    }
-    let pick = |rng: &mut Rng| range.start + rng.below(range.len());
-    match round % 4 {
-        0 => {
-            for _ in 0..1 + rng.below(8) {
-                let at = pick(rng);
-                data[at] ^= 1 << rng.below(8);
-            }
-        }
-        1 => {
-            let len = pick(rng);
-            data.truncate(len);
-        }
-        2 => {
-            let at = pick(rng);
-            for k in 0..rng.below(16) {
-                if let Some(byte) = data.get_mut(at + k) {
-                    *byte = rng.next() as u8;
-                }
-            }
-        }
-        _ => {
-            let at = pick(rng);
-            let end = (at + 1 + rng.below(32)).min(data.len());
-            data.drain(at..end);
-        }
-    }
+    let edits = Edits {
+        flips: 8,
+        burst: 16,
+        cut: 32,
+        least_cut: 1,
+    };
+    mutation::mutate(data, range, rng, round, edits);
 }
 
 /// The byte range of table `tag` in a font file.
