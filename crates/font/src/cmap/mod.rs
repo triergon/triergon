@@ -809,15 +809,14 @@ fn next_step(
     resume: &mut Resume,
     work: &mut WorkBudget,
 ) -> Option<Result<(u32, GlyphId)>> {
-    let mut code = match *last {
-        Some(code) => code,
-        None => {
-            *last = Some(0);
-            if let Some(glyph) = charmap.glyph(0) {
-                return Some(Ok((0, glyph)));
-            }
-            0
+    let mut code = if let Some(code) = *last {
+        code
+    } else {
+        *last = Some(0);
+        if let Some(glyph) = charmap.glyph(0) {
+            return Some(Ok((0, glyph)));
         }
+        0
     };
     loop {
         let mut steps = Visits::new(work);

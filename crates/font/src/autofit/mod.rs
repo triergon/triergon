@@ -68,19 +68,18 @@ fn kept<'c, T>(
     make: impl FnOnce(&mut WorkBudget) -> Result<T>,
 ) -> Result<&'c T> {
     let mut paid = Ok(());
-    let value = match cell.get() {
-        Some(value) => value,
-        None => {
-            let mut own = WorkBudget::new(limit);
-            let made = make(&mut own);
-            if let Err(error) = made
-                && may_clear(error)
-            {
-                return Err(error);
-            }
-            paid = work.charge(own.spent(), WORK_LIMIT);
-            cell.get_or_init(|| made)
+    let value = if let Some(value) = cell.get() {
+        value
+    } else {
+        let mut own = WorkBudget::new(limit);
+        let made = make(&mut own);
+        if let Err(error) = made
+            && may_clear(error)
+        {
+            return Err(error);
         }
+        paid = work.charge(own.spent(), WORK_LIMIT);
+        cell.get_or_init(|| made)
     };
     let value = value.as_ref().map_err(|&error| error)?;
     paid.map(|()| value)
@@ -277,9 +276,9 @@ impl Autofit {
             WritingSystem::Cjk => Some(StyleMetrics::Cjk(cjk::Metrics::new(&face, style, work)?)),
             _ => latin::Metrics::new(&face, style, work)?.map(StyleMetrics::Latin),
         };
-        Ok(measured
+        measured
             .map(|metrics| Charged::boxed(&self.budget, metrics))
-            .transpose()?)
+            .transpose()
     }
 
     /// The writing system that hints `glyph` at `scaler` for `scope`, with a

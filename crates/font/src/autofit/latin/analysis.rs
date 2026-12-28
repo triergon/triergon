@@ -951,8 +951,8 @@ mod tests {
             axis.major_dir = major;
             let edge = Edge {
                 fpos,
-                dir,
                 flags,
+                dir,
                 ..Edge::default()
             };
             axis.edges.try_push(edge).unwrap();
