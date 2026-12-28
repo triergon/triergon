@@ -25,6 +25,7 @@ pub mod mov {
     mod named_constructors;
     pub(crate) mod pcm_packets;
     pub(crate) mod physical_read;
+    mod range_read;
     pub(crate) mod view;
 
     pub mod clock {
