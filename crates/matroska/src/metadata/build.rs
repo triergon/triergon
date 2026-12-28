@@ -19,7 +19,7 @@ use crate::step::check;
 use crate::{
     Error, Result, ebml,
     step::ParseStep,
-    storage::{SharedBytes, text::TextCheck},
+    storage::{SharedBytes, copy_vec::finish_growth, heap::Heap, text::TextCheck},
 };
 use std::{
     mem::size_of,
@@ -282,7 +282,7 @@ impl DuplicateLeaf {
             }
             let following = usize::from(sibling.next);
             if following <= self.next {
-                return Err(Error::Invalid("incomplete metadata sibling"));
+                return Err(Error::Internal("incomplete metadata sibling"));
             }
             self.next = following;
         }
@@ -300,9 +300,9 @@ pub(crate) struct DocumentJob {
     source_offset: Option<u64>,
     nodes: BudgetVec<Node>,
     owner: Reservation,
-    /// The larger node arena and how many nodes it holds so far; the copy finishes
+    /// The larger node arena, holding the nodes copied so far; the copy finishes
     /// before the phase goes on.
-    growth: Option<(BudgetVec<Node>, usize)>,
+    growth: Option<BudgetVec<Node>>,
     // The node being admitted, its payload and its index once appended.
     pending: Node,
     pending_range: Range<usize>,
@@ -351,7 +351,7 @@ impl DocumentJob {
             attachment_limit,
         } = limits;
         if !matches!(kind, INFO | ATTACHMENTS | CHAPTERS | TAGS) {
-            return Err(Error::Invalid("metadata document type"));
+            return Err(Error::Internal("metadata document type"));
         }
         if !raw.belongs_to(pool) {
             return Err(Error::ForeignPool);
@@ -415,14 +415,11 @@ impl DocumentJob {
         let Some(size) = head.size else {
             return Err(Error::Invalid("unknown metadata child size"));
         };
-        let start = at.checked_add(head.len).ok_or(Error::Overflow)?;
-        let end = start
-            .checked_add(usize::try_from(size).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        if end > raw.len() {
+        let start = at + head.len;
+        if size > (raw.len() - start) as u64 {
             return Err(Error::Truncated);
         }
-        Ok(start..end)
+        Ok(start..start + size as usize)
     }
     fn uint(&self, raw: &[u8], index: usize) -> Result<u64> {
         let value = &raw[self.range(raw, index)?];
@@ -459,7 +456,7 @@ impl DocumentJob {
         match self.stack[..self.stack_len].last() {
             None => Ok(NO_CONTEXT),
             Some(Some(Frame::Validate { context, .. })) => Ok(*context),
-            _ => Err(Error::Invalid("missing metadata validation context")),
+            _ => Err(Error::Internal("missing metadata validation context")),
         }
     }
     pub(crate) fn step(
@@ -467,11 +464,6 @@ impl DocumentJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SharedDocument>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "metadata job requires replacement after error",
-            ));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     /// Runs the phases from a local copy of the phase, so that one node's
@@ -534,21 +526,8 @@ impl DocumentJob {
     ) -> Result<ParseStep<SharedDocument>> {
         let raw: &[u8] = &self.raw;
         'document: loop {
-            if let Some((replacement, copied)) = &mut self.growth {
-                check(cancel)?;
-                if *copied < self.nodes.len() {
-                    let count = work.take((self.nodes.len() - *copied).min(64) as u64) as usize;
-                    if count == 0 {
-                        return Ok(ParseStep::Yield);
-                    }
-                    replacement
-                        .try_extend_from_slice(&self.nodes.as_slice()[*copied..*copied + count])?;
-                    *copied += count;
-                    continue;
-                }
-                if let Some((replacement, _)) = self.growth.take() {
-                    self.nodes = replacement;
-                }
+            if !finish_growth(&mut self.nodes, &mut self.growth, work, cancel)? {
+                return Ok(ParseStep::Yield);
             }
             loop {
                 check(cancel)?;
@@ -593,7 +572,7 @@ impl DocumentJob {
                             self.retained_with_capacity(replacement.capacity())?,
                             self.storage_limit,
                         )?;
-                        self.growth = Some((replacement, 0));
+                        self.growth = Some(replacement);
                         *phase = Phase::NodeAppend;
                         continue 'document;
                     }
@@ -748,12 +727,9 @@ impl DocumentJob {
                             seen_uid,
                         })) = self.stack[..self.stack_len].last_mut()
                         else {
-                            return Err(Error::Invalid("missing metadata parse frame"));
+                            return Err(Error::Internal("missing metadata parse frame"));
                         };
                         match cursor.step(raw, work, cancel) {
-                            Err(Error::Invalid("unknown size inside metadata")) => {
-                                return Err(Error::Invalid("unknown metadata child size"));
-                            }
                             Err(error) => return Err(error),
                             Ok(ChildStep::Yield) => return Ok(ParseStep::Yield),
                             Ok(ChildStep::End) => {
@@ -798,7 +774,7 @@ impl DocumentJob {
                         }
                         if let Some(frame) = self.stack[..self.stack_len].last() {
                             let Some(Frame::Validate { end, .. }) = frame else {
-                                return Err(Error::Invalid("missing metadata validation context"));
+                                return Err(Error::Internal("missing metadata validation context"));
                             };
                             if usize::from(*end) <= self.validate {
                                 if !work.try_charge(1) {
@@ -1045,132 +1021,6 @@ impl DocumentJob {
     }
 }
 
-/// Resumable heapsort for duplicate UID detection. Each work unit covers at
-/// most one heap move and two comparisons.
-#[derive(Debug, Clone, Copy)]
-enum HeapPhase {
-    Build,
-    Sift {
-        root: usize,
-        end: usize,
-        building: bool,
-    },
-    Extract,
-    Done,
-}
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Heap {
-    build: usize,
-    end: usize,
-    phase: HeapPhase,
-}
-impl Heap {
-    pub(crate) fn new(len: usize) -> Self {
-        Self {
-            build: len / 2,
-            end: len,
-            phase: HeapPhase::Build,
-        }
-    }
-    pub(crate) fn step(
-        &mut self,
-        values: &mut [u64],
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
-        // The phase stays local while the sort runs and is stored on every return.
-        let mut phase = self.phase;
-        let result = self.run(&mut phase, values, work, cancel);
-        self.phase = phase;
-        result
-    }
-    fn run(
-        &mut self,
-        phase: &mut HeapPhase,
-        values: &mut [u64],
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
-        loop {
-            check(cancel)?;
-            match *phase {
-                HeapPhase::Build => {
-                    if self.build == 0 {
-                        *phase = HeapPhase::Extract;
-                        continue;
-                    }
-                    if !work.try_charge(1) {
-                        return Ok(false);
-                    }
-                    self.build -= 1;
-                    *phase = HeapPhase::Sift {
-                        root: self.build,
-                        end: values.len(),
-                        building: true,
-                    };
-                }
-                HeapPhase::Sift {
-                    root,
-                    end,
-                    building,
-                } => {
-                    let left = root
-                        .checked_mul(2)
-                        .and_then(|n| n.checked_add(1))
-                        .ok_or(Error::Overflow)?;
-                    if left >= end {
-                        *phase = if building {
-                            HeapPhase::Build
-                        } else {
-                            HeapPhase::Extract
-                        };
-                        continue;
-                    }
-                    if !work.try_charge(1) {
-                        return Ok(false);
-                    }
-                    let child = if left + 1 < end && values[left + 1] > values[left] {
-                        left + 1
-                    } else {
-                        left
-                    };
-                    if values[child] > values[root] {
-                        values.swap(root, child);
-                        *phase = HeapPhase::Sift {
-                            root: child,
-                            end,
-                            building,
-                        };
-                    } else {
-                        *phase = if building {
-                            HeapPhase::Build
-                        } else {
-                            HeapPhase::Extract
-                        };
-                    }
-                }
-                HeapPhase::Extract => {
-                    if self.end <= 1 {
-                        *phase = HeapPhase::Done;
-                        continue;
-                    }
-                    if !work.try_charge(1) {
-                        return Ok(false);
-                    }
-                    self.end -= 1;
-                    values.swap(0, self.end);
-                    *phase = HeapPhase::Sift {
-                        root: 0,
-                        end: self.end,
-                        building: false,
-                    };
-                }
-                HeapPhase::Done => return Ok(true),
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct CatalogueCommit {
     pub document: SharedDocument,
@@ -1178,7 +1028,8 @@ pub(crate) struct CatalogueCommit {
     pub timestamp_scale: Option<NonZeroU64>,
 }
 
-/// The next catalogue capacity, if inserting requires an allocation.
+/// The next catalogue capacity, if inserting requires an allocation. One document at
+/// a time: the storage limit counts the capacity, and there are few documents.
 #[inline(always)]
 fn catalogue_growth(catalogue: &Catalogue, storage_limit: usize) -> Result<Option<usize>> {
     const MAX_DOCUMENTS: usize = 256;
@@ -1205,15 +1056,14 @@ fn catalogue_growth(catalogue: &Catalogue, storage_limit: usize) -> Result<Optio
 
 #[derive(Debug)]
 pub(crate) struct CataloguePrepareJob {
+    // The larger list, holding the documents copied so far.
     replacement: Option<BudgetVec<SharedDocument>>,
-    at: usize,
     ready: bool,
 }
 impl CataloguePrepareJob {
     pub(crate) fn new() -> Self {
         Self {
             replacement: None,
-            at: 0,
             ready: false,
         }
     }
@@ -1232,20 +1082,19 @@ impl CataloguePrepareJob {
                     catalogue.retained_bytes(),
                 )?));
             }
-            let copied = self.at == catalogue.documents.len();
-            if let Some(replacement) = self.replacement.take_if(|_| copied) {
-                catalogue.documents = replacement;
-                self.ready = true;
-                continue;
-            }
             if let Some(replacement) = &mut self.replacement {
+                let Some(document) = catalogue.documents.get(replacement.len()) else {
+                    std::mem::swap(&mut catalogue.documents, replacement);
+                    self.replacement = None;
+                    self.ready = true;
+                    continue;
+                };
                 if !work.try_charge(1) {
                     return Ok(ParseStep::Yield);
                 }
                 replacement
-                    .try_push(catalogue.documents[self.at].clone())
+                    .try_push(document.clone())
                     .map_err(|e| e.error)?;
-                self.at += 1;
                 continue;
             }
             if !work.try_charge(1) {
@@ -1261,16 +1110,23 @@ impl CataloguePrepareJob {
         }
     }
 }
-/// Where the commit of a document to the catalogue stands. The document job
-/// runs in `CatalogueJob::job` before Commit.
+/// Where the commit of a document to the catalogue stands.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the job holds its document workspace inline; a box would allocate per document"
+)]
 enum CommitPhase {
-    /// Refusing a second Attachments document.
-    Duplicate,
+    /// Refusing a second Attachments document: compared so far with `at` documents.
+    Duplicate {
+        at: usize,
+    },
     /// Making room in the catalogue for one more document.
-    Prepare,
+    Prepare(CataloguePrepareJob),
+    /// Parsing and validating the document.
+    Document(DocumentJob),
     /// Adding the validated document to the catalogue.
-    Commit(SharedDocument),
+    Commit(SharedDocument, Option<NonZeroU64>),
     Done,
 }
 #[derive(Debug)]
@@ -1282,11 +1138,6 @@ pub(crate) struct CatalogueJob {
     limits: crate::Limits,
     pool: Budget,
     phase: CommitPhase,
-    at: usize,
-    prepare: CataloguePrepareJob,
-    /// The document job; it finishes before the phase goes on.
-    job: Option<DocumentJob>,
-    timestamp_scale: Option<NonZeroU64>,
     failed: bool,
 }
 impl CatalogueJob {
@@ -1308,11 +1159,7 @@ impl CatalogueJob {
             source_offset,
             limits,
             pool: pool.clone(),
-            phase: CommitPhase::Duplicate,
-            at: 0,
-            prepare: CataloguePrepareJob::new(),
-            job: None,
-            timestamp_scale: None,
+            phase: CommitPhase::Duplicate { at: 0 },
             failed: false,
         })
     }
@@ -1323,9 +1170,7 @@ impl CatalogueJob {
         cancel: &AtomicBool,
     ) -> Result<ParseStep<CatalogueCommit>> {
         if self.failed {
-            return Err(Error::Invalid(
-                "catalogue job requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if !catalogue.pool.same_pool(&self.pool) {
             return Err(Error::ForeignPool);
@@ -1340,40 +1185,33 @@ impl CatalogueJob {
     ) -> Result<ParseStep<CatalogueCommit>> {
         loop {
             check(cancel)?;
-            if let Some(job) = &mut self.job {
-                match job.step(work, cancel)? {
-                    ParseStep::Event(document) => {
-                        self.timestamp_scale = job.timestamp_scale;
-                        self.job = None;
-                        self.phase = CommitPhase::Commit(document);
-                        continue;
-                    }
-                    other => return crate::step::pending(other),
-                }
-            }
             match &mut self.phase {
-                CommitPhase::Duplicate => {
-                    if self.at == catalogue.documents.len() {
-                        self.phase = CommitPhase::Prepare;
+                CommitPhase::Duplicate { at } => {
+                    let Some(document) = catalogue.documents.get(*at) else {
+                        self.phase = CommitPhase::Prepare(CataloguePrepareJob::new());
                         continue;
-                    }
+                    };
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    if self.kind == ATTACHMENTS
-                        && catalogue.documents[self.at].kind() == ATTACHMENTS
-                    {
+                    if self.kind == ATTACHMENTS && document.kind() == ATTACHMENTS {
                         return Err(Error::Invalid("duplicate Attachments"));
                     }
-                    self.at += 1;
+                    *at += 1;
                 }
-                CommitPhase::Prepare => {
-                    match self.prepare.step(catalogue, self.limits, work, cancel)? {
+                CommitPhase::Prepare(job) => {
+                    match job.step(catalogue, self.limits, work, cancel)? {
                         ParseStep::Event(storage) => self.start_document(catalogue, storage)?,
                         other => return crate::step::pending(other),
                     }
                 }
-                CommitPhase::Commit(document) => {
+                CommitPhase::Document(job) => match job.step(work, cancel)? {
+                    ParseStep::Event(document) => {
+                        self.phase = CommitPhase::Commit(document, job.timestamp_scale);
+                    }
+                    other => return crate::step::pending(other),
+                },
+                CommitPhase::Commit(document, timestamp_scale) => {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
@@ -1405,7 +1243,7 @@ impl CatalogueJob {
                     let result = CatalogueCommit {
                         document: document.clone(),
                         structural_bytes,
-                        timestamp_scale: self.timestamp_scale,
+                        timestamp_scale: *timestamp_scale,
                     };
                     self.phase = CommitPhase::Done;
                     return Ok(ParseStep::Event(result));
@@ -1424,7 +1262,7 @@ impl CatalogueJob {
             .ok_or(Error::Policy("metadata nodes"))?;
         let attachments =
             crate::step::byte_allowance(self.limits.attachment_bytes, catalogue.attachments)?;
-        self.job = Some(DocumentJob::new(
+        self.phase = CommitPhase::Document(DocumentJob::new(
             self.kind,
             self.raw.clone(),
             DocumentLimits {
@@ -1468,31 +1306,16 @@ crate::storage::usage::storage!(Catalogue, |s| [
     s.documents,
     crate::storage::usage::Documents(&s.documents)
 ]);
-crate::storage::usage::storage!(DocumentJob, |s| [
-    s.raw,
-    s.nodes,
-    s.owner,
-    s.growth.as_ref().map(|(buffer, _)| buffer),
-    s.uids
-]);
+crate::storage::usage::storage!(DocumentJob, |s| [s.raw, s.nodes, s.owner, s.growth, s.uids]);
 crate::storage::usage::storage!(CataloguePrepareJob, |s| [
     s.replacement,
     crate::storage::usage::Documents(s.replacement.as_ref().map_or(&[][..], BudgetVec::as_slice))
 ]);
 crate::storage::usage::storage!(CatalogueCommit, |s| [s.document]);
-crate::storage::usage::storage!(CatalogueJob, |s| [s.raw, s.prepare, s.job, s.phase]);
-/// The validated document waiting for its commit.
-impl crate::storage::usage::Storage for CommitPhase {
-    fn storage_slots(&self) -> Result<usize> {
-        match self {
-            Self::Commit(document) => document.storage_slots(),
-            _ => Ok(0),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        match self {
-            Self::Commit(document) => document.storage_owner(index),
-            _ => Ok(None),
-        }
-    }
-}
+crate::storage::usage::storage!(CatalogueJob, |s| [s.raw, s.phase]);
+crate::storage::usage::storage_union!(CommitPhase {
+    Self::Prepare(job) => [job],
+    Self::Document(job) => [job],
+    Self::Commit(document, _) => [document],
+    Self::Duplicate { .. } | Self::Done => [],
+});

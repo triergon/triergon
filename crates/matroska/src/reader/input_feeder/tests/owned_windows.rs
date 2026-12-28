@@ -213,7 +213,7 @@ fn stale_request_cannot_reposition_or_publish_an_old_owner() {
             &AtomicBool::new(false),
             Some(seek)
         ),
-        Err(Error::Invalid("blocking input request identity changed"))
+        Err(Error::Internal("blocking input request identity changed"))
     ));
     assert_eq!(feeder.reader_mut().position(), 0);
     assert!(input.buffered_owner().is_none());
@@ -286,7 +286,7 @@ fn trace(raw: &[u8], owned: bool, quantum: u64, policy: PayloadOwnership) -> Vec
             ParseStep::NeedInput(request) => format!("need {} {}", request.offset, request.maximum),
             ParseStep::Yield => "yield".into(),
             ParseStep::Finished => "finished".into(),
-            ParseStep::Backpressure { .. } => panic!("unexpected ample-pool pressure"),
+            ParseStep::Backpressure(_) => panic!("unexpected ample-pool pressure"),
         };
         rows.push(format!(
             "{tag}|pos{}|left{}",

@@ -19,13 +19,11 @@ pub(crate) const fn vint_width(first: u8) -> usize {
 /// and the width is at most four, as an Element ID is read (§5).
 pub(crate) fn vint(data: &[u8], keep_marker: bool) -> Result<(u64, usize, bool)> {
     let first = *data.first().ok_or(Error::Truncated)?;
-    if first == 0 {
-        return Err(Error::Invalid("zero VINT marker"));
-    }
-    let width = vint_width(first);
-    if keep_marker && width > 4 {
-        return Err(Error::Invalid("element ID width"));
-    }
+    let width = if keep_marker {
+        id_width(first)?
+    } else {
+        size_width(first)?
+    };
     let bytes = data.get(..width).ok_or(Error::Truncated)?;
     let mask = (0xff_u64 >> width) as u8;
     let mut value = u64::from(if keep_marker { first } else { first & mask });
@@ -42,17 +40,14 @@ pub(crate) fn vint(data: &[u8], keep_marker: bool) -> Result<(u64, usize, bool)>
 /// Width of the Element ID that starts with `first`, at most four bytes.
 #[inline(always)]
 pub(crate) fn id_width(first: u8) -> Result<usize> {
-    if first == 0 {
-        return Err(Error::Invalid("zero VINT marker"));
-    }
-    let width = vint_width(first);
+    let width = size_width(first)?;
     if width > 4 {
         return Err(Error::Invalid("element ID width"));
     }
     Ok(width)
 }
 
-/// Width of the element data size that starts with `first`.
+/// Width of the variable-size integer, such as a data size, that starts with `first`.
 #[inline(always)]
 pub(crate) fn size_width(first: u8) -> Result<usize> {
     if first == 0 {
@@ -68,7 +63,7 @@ pub(crate) const fn id_len(id: u32) -> usize {
 }
 
 /// The data size held by the `width` bytes at `at` in `raw`: the size field of
-/// a header that was decoded and bounds-checked before.
+/// a header that was decoded before and whose payload was found to lie in `raw`.
 #[inline(always)]
 pub(crate) fn size_at(raw: &[u8], at: usize, width: usize) -> usize {
     let mut size = usize::from(raw[at] & (0xff_u64 >> width) as u8);
@@ -82,19 +77,8 @@ pub(crate) fn size_at(raw: &[u8], at: usize, width: usize) -> usize {
 /// wholly at the start of `bytes`; `None` when it is malformed or incomplete.
 #[inline]
 pub(crate) fn header_widths(bytes: &[u8]) -> Option<(usize, usize)> {
-    let first = *bytes.first()?;
-    if first == 0 {
-        return None;
-    }
-    let id_width = vint_width(first);
-    if id_width > 4 {
-        return None;
-    }
-    let size = *bytes.get(id_width)?;
-    if size == 0 {
-        return None;
-    }
-    let size_width = vint_width(size);
+    let id_width = id_width(*bytes.first()?).ok()?;
+    let size_width = size_width(*bytes.get(id_width)?).ok()?;
     (bytes.len() >= id_width + size_width).then_some((id_width, size_width))
 }
 
@@ -219,22 +203,20 @@ impl ChildCursor {
         if self.at == self.end {
             return Ok(ChildStep::End);
         }
+        // For the header, at most twelve bytes; the payload is left to the caller.
         if !work.try_charge(1) {
             return Ok(ChildStep::Yield);
         }
-        // At most twelve VINT bytes.
         let header = self.at;
         let head = self::header(&raw[header..self.end])?;
         let Some(size) = head.size else {
             return Err(Error::Invalid("unknown size inside metadata"));
         };
-        let start = header.checked_add(head.len).ok_or(Error::Overflow)?;
-        let end = start
-            .checked_add(usize::try_from(size).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        if end > self.end {
+        let start = header + head.len;
+        if size > (self.end - start) as u64 {
             return Err(Error::Invalid("element exceeds parent"));
         }
+        let end = start + size as usize;
         self.at = end;
         Ok(ChildStep::Child(Child {
             id: head.id,
@@ -268,6 +250,19 @@ mod tests {
         assert!(matches!(
             cursor.step(b"abc", &mut WorkBudget::new(1), &AtomicBool::new(false)),
             Err(Error::Truncated)
+        ));
+    }
+
+    #[test]
+    fn a_child_of_four_gib_exceeds_its_parent_at_any_pointer_width() {
+        let child = [0xec, 0x01, 0, 0, 1, 0, 0, 0, 0];
+        assert!(matches!(
+            ChildCursor::new(0..child.len()).step(
+                &child,
+                &mut WorkBudget::new(1),
+                &AtomicBool::new(false)
+            ),
+            Err(Error::Invalid("element exceeds parent"))
         ));
     }
 

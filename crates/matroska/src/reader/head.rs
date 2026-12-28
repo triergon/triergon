@@ -4,7 +4,7 @@ use crate::ids::{
     DOC_TYPE, DOC_TYPE_READ_VERSION, EBML_MAX_ID_LENGTH, EBML_MAX_SIZE_LENGTH, EBML_READ_VERSION,
     SEEK, SEEK_ID, SEEK_POSITION,
 };
-use crate::step::{ParseStep, Required, check};
+use crate::step::{ParseStep, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec};
 use crate::{Error, Result};
 use std::sync::atomic::AtomicBool;
@@ -18,9 +18,12 @@ const EBML_READ_VERSION_SEEN: u16 = 1 << 2;
 const ID_LENGTH_SEEN: u16 = 1 << 3;
 const SIZE_LENGTH_SEEN: u16 = 1 << 4;
 
+/// The document type an EBML header declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DocType {
+pub enum DocType {
+    /// `matroska`.
     Matroska,
+    /// `webm`, the subset of Matroska for the Web.
     WebM,
 }
 
@@ -202,7 +205,7 @@ impl SeekHeadJob {
                     ChildStep::End => {
                         let (id, relative) = identifier
                             .zip(*position)
-                            .required("incomplete Seek entry")?;
+                            .ok_or(Error::Invalid("incomplete Seek entry"))?;
                         if crate::metadata::is_segment_metadata(id) {
                             if self
                                 .old_count

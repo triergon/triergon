@@ -130,9 +130,8 @@ fn laces_share_complete_addition_sources_and_mapping_fields_survive_reader_drop(
         extensions.unknown_mapping_fields().next().unwrap().data(),
         b"unknown-map"
     );
-    use triergon_matroska::compat::block_additions::{
-        BlockAdditionContainer::Matroska, PacketSideData, packet_side_data,
-    };
+    use triergon_matroska::DocType::Matroska;
+    use triergon_matroska::compat::block_additions::{PacketSideData, packet_side_data};
     let before_projection = pool.used();
     for packet in [&a, &b] {
         assert!(matches!(
@@ -192,9 +191,8 @@ fn laces_share_complete_addition_sources_and_mapping_fields_survive_reader_drop(
 
 #[test]
 fn side_data_projection_keeps_lcevc_and_rejects_foreign_mapping_context() {
-    use triergon_matroska::compat::block_additions::{
-        BlockAdditionContainer::Matroska, PacketSideData, packet_side_data,
-    };
+    use triergon_matroska::DocType::Matroska;
+    use triergon_matroska::compat::block_additions::{PacketSideData, packet_side_data};
 
     let mapped = e(0x41e4, &[u(0x41f0, 4), u(0x41e7, 4)].concat());
     let config = [u(0x55ee, 4), mapped].concat();
@@ -267,9 +265,8 @@ fn side_data_projection_keeps_lcevc_and_rejects_foreign_mapping_context() {
 
 #[test]
 fn side_data_projection_keeps_opaque_additions_beside_hdr10_plus() {
-    use triergon_matroska::compat::block_additions::{
-        BlockAdditionContainer::Matroska, PacketSideData, packet_side_data,
-    };
+    use triergon_matroska::DocType::Matroska;
+    use triergon_matroska::compat::block_additions::{PacketSideData, packet_side_data};
 
     let mapped = e(0x41e4, &[u(0x41f0, 4), u(0x41e7, 4)].concat());
     let config = [u(0x55ee, 4), mapped].concat();
@@ -766,23 +763,26 @@ fn plain_and_preroll_seek_reconstruct_track_states_at_the_actual_replay_boundary
 }
 
 #[test]
-fn cue_state_payload_wrong_track_and_false_initial_pointers_are_rejected_before_receipt() {
+fn cue_state_payload_wrong_track_and_false_initial_pointers_fall_back_to_a_scan() {
+    let cancel = AtomicBool::new(false);
     for forged in [1, 2, 3] {
         let mut reader = BlockingReader::open(
             Cursor::new(epoch_fixture(true, forged)).into(),
             Limits::default(),
         )
         .unwrap();
-        let result = reader.seek_previous(0, 25_000_000, &AtomicBool::new(false));
-        assert!(
-            matches!(
-                result,
-                Err(Error::Invalid(
-                    "cue CodecState does not match referenced block"
-                ))
-            ),
-            "forged pointer kind {forged}: {result:?}"
-        );
+        let receipt = reader.seek_previous(0, 25_000_000, &cancel).unwrap();
+        assert!(!receipt.used_index, "forged pointer kind {forged}");
+        assert_eq!(receipt.actual_ns, 20_000_000);
+        let packet = reader.next_typed_packet(&cancel).unwrap().unwrap();
+        assert_eq!(packet.packet.data.as_ref(), b"2");
+        for (track, state) in [(0, b"video-A"), (1, b"audio-A")] {
+            assert_eq!(
+                packet.configuration.initialization(track).unwrap().data,
+                state,
+                "the states come from the source, not from the Cue"
+            );
+        }
     }
 }
 
@@ -1066,15 +1066,12 @@ fn whole_first_cluster_replay_restores_all_tracks_without_a_second_input_pass() 
     }
     let (raw, _, _) = initial_epoch_fixture(true, true);
     let mut reader = BlockingReader::open(Cursor::new(raw).into(), Limits::default()).unwrap();
+    let receipt = reader.seek_for_playback(0, 5_000_000, &cancel).unwrap();
     assert!(
-        matches!(
-            reader.seek_for_playback(0, 5_000_000, &cancel),
-            Err(Error::Invalid(
-                "cue CodecState does not match referenced block"
-            ))
-        ),
-        "a false initial-state Cue is still invalid in the first Cluster"
+        !receipt.used_index && receipt.replays_from_start,
+        "a false initial-state Cue is refuted in the first Cluster"
     );
+    assert_eq!(receipt.actual_ns, 5_000_000);
 }
 
 // Independently packed App 4 control with one window and a 2 × 3 peak grid.
@@ -1138,10 +1135,7 @@ fn hdr10_plus_preserves_wire_values_and_borrowed_grid() {
 #[test]
 fn implicit_vp9_hdr10_plus_admission_is_bound_to_the_webm_track() {
     use triergon_core::OwnedInputBytes;
-    use triergon_matroska::{
-        PayloadOwnership,
-        compat::{block_additions, block_additions::BlockAdditionContainer::WebM},
-    };
+    use triergon_matroska::{DocType::WebM, PayloadOwnership, compat::block_additions};
     let cancel = AtomicBool::new(false);
     for (doctype, codec, maximum, profile, admitted) in [
         (b"webm".as_slice(), b"V_VP9".as_slice(), None, true, true),

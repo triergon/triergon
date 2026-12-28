@@ -5,8 +5,7 @@
 use super::control::EnvelopeProgress;
 use super::{
     BLOCK_GROUP, CLUSTER, CRC32, ClusterCheckpoint, Document, EBML, ElementEvent, ElementHeader,
-    ElementReader, Master, ParseStep, Phase, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, VOID,
-    is_segment_metadata,
+    ElementReader, Master, ParseStep, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, VOID, is_segment_metadata,
 };
 use crate::step::Required;
 use crate::{Error, Result};
@@ -42,7 +41,7 @@ impl ElementReader {
     ) -> Result<()> {
         self.input.read_into(&mut [], work, cancel)?;
         if self.failed {
-            return Err(Error::Invalid("reader requires explicit reset after error"));
+            return Err(Error::Closed);
         }
         Ok(())
     }
@@ -51,7 +50,7 @@ impl ElementReader {
     pub(crate) fn range_input(&mut self) -> &mut InputCursor {
         &mut self.input
     }
-    fn check_anchor(&self, anchor: &ClusterCheckpoint, offset: u64) -> Result<()> {
+    pub(super) fn check_anchor(&self, anchor: &ClusterCheckpoint, offset: u64) -> Result<()> {
         if !anchor.pool.same_pool(self.input.budget()) {
             return Err(Error::ForeignPool);
         }
@@ -66,18 +65,6 @@ impl ElementReader {
         }
         Ok(())
     }
-    fn install_cluster_range(&mut self, anchor: &ClusterCheckpoint) {
-        self.phase = Phase::Between;
-        self.document = Document::Segment {
-            segment: anchor.segment,
-            cluster: None,
-        };
-        self.pending_header = None;
-        self.elements_left = self.limits.elements;
-        self.scan_left = self.limits.scan_bytes;
-        self.failed = false;
-        self.expected_cluster = true;
-    }
     pub(crate) fn begin_internal_cluster_range(
         &mut self,
         anchor: &ClusterCheckpoint,
@@ -85,24 +72,24 @@ impl ElementReader {
     ) -> Result<InputRequest> {
         self.check_anchor(anchor, offset)?;
         let request = self.input.request_range(offset)?;
-        self.install_cluster_range(anchor);
+        self.restart_at_cluster(anchor);
         Ok(request)
     }
     fn replay_block_context(&self, header: ElementHeader) -> Result<(Master, Master)> {
         if !matches!(header.id, BLOCK_GROUP | SIMPLE_BLOCK)
             || header.generation != self.generation()
         {
-            return Err(Error::Invalid("invalid replay block identity"));
+            return Err(Error::Internal("invalid replay block identity"));
         }
         let Document::Segment {
             segment,
             cluster: Some(cluster),
         } = self.document
         else {
-            return Err(Error::Invalid("replay block outside Cluster"));
+            return Err(Error::Internal("replay block outside Cluster"));
         };
         if header.start < cluster.start {
-            return Err(Error::Invalid("replay block outside Cluster"));
+            return Err(Error::Internal("replay block outside Cluster"));
         }
         self.check_parent(header, cluster.end)?;
         Ok((cluster, segment))
@@ -175,16 +162,10 @@ impl ElementReader {
             });
         }
         let request = self.input.request_range(location.position)?;
-        self.phase = Phase::Between;
-        self.document = Document::Segment {
+        self.restart(Document::Segment {
             segment: location.checkpoint.segment,
             cluster: Some(location.cluster),
-        };
-        self.pending_header = None;
-        self.elements_left = self.limits.elements;
-        self.scan_left = self.limits.scan_bytes;
-        self.failed = false;
-        self.expected_cluster = false;
+        });
         Ok(request)
     }
     /// Keep one scan limit for the whole seek operation. The normal

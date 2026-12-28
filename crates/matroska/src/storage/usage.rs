@@ -139,16 +139,43 @@ macro_rules! storage {
     };
 }
 pub(crate) use storage;
+// The same for a union, which holds the fields of its active variant only.
+macro_rules! storage_union {
+    ($ty:ty { $($variant:pat => [$($part:expr),* $(,)?]),* $(,)? }) => {
+        impl $crate::storage::usage::Storage for $ty {
+            fn storage_slots(&self) -> $crate::Result<usize> {
+                match self {
+                    $($variant => $crate::storage::usage::slots(
+                        &[$(&$part as &dyn $crate::storage::usage::Storage),*],
+                    ),)*
+                }
+            }
+            fn storage_owner(&self, index: usize) -> $crate::Result<Option<$crate::storage::usage::Owner>> {
+                match self {
+                    $($variant => $crate::storage::usage::owner(
+                        &[$(&$part as &dyn $crate::storage::usage::Storage),*],
+                        index,
+                    ),)*
+                }
+            }
+        }
+    };
+}
+pub(crate) use storage_union;
+
+/// The byte spans a track holds itself, and those with its packet decoder's steps.
+const TRACK_FIELDS: usize = 7;
+const TRACK_SLOTS: usize = TRACK_FIELDS + crate::content_encoding::MAX_CONTENT_ENCODINGS;
 
 pub(crate) struct Tracks<'a>(pub &'a [crate::track::Track]);
 impl Storage for Tracks<'_> {
     fn storage_slots(&self) -> Result<usize> {
-        self.0.len().checked_mul(15).ok_or(Error::Overflow)
+        self.0.len().checked_mul(TRACK_SLOTS).ok_or(Error::Overflow)
     }
     fn storage_owner(&self, index: usize) -> Result<Option<Owner>> {
         self.0
-            .get(index / 15)
-            .map_or(Ok(None), |track| track.storage_owner(index % 15))
+            .get(index / TRACK_SLOTS)
+            .map_or(Ok(None), |track| track.storage_owner(index % TRACK_SLOTS))
     }
 }
 pub(crate) struct Documents<'a>(pub &'a [SharedDocument]);
@@ -220,10 +247,10 @@ impl Pressure {
                 return Ok(if available >= self.requested {
                     ParseStep::Event(())
                 } else {
-                    ParseStep::Backpressure {
+                    ParseStep::Backpressure(triergon_core::Backpressure {
                         requested: self.requested,
                         available,
-                    }
+                    })
                 });
             }
             if !work.try_charge(1) {
@@ -278,7 +305,7 @@ impl Storage for triergon_core::InputCursor {
 }
 impl Storage for crate::track::Track {
     fn storage_slots(&self) -> Result<usize> {
-        Ok(15)
+        Ok(TRACK_SLOTS)
     }
     fn storage_owner(&self, index: usize) -> Result<Option<Owner>> {
         match index {
@@ -289,10 +316,9 @@ impl Storage for crate::track::Track {
             4 => self.name.storage_owner(0),
             5 => self.language.storage_owner(0),
             6 => self.language_bcp47.storage_owner(0),
-            7..=14 => self
-                .packet_decoder
-                .as_ref()
-                .map_or(Ok(None), |decoder| decoder.storage_owner(index - 7)),
+            TRACK_FIELDS..TRACK_SLOTS => self.packet_decoder.as_ref().map_or(Ok(None), |decoder| {
+                decoder.storage_owner(index - TRACK_FIELDS)
+            }),
             _ => Ok(None),
         }
     }

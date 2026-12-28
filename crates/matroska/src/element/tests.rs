@@ -51,7 +51,7 @@ fn one_byte_windows_and_one_unit_work_preserve_incremental_envelopes() {
                 blocks.push(data);
             }
             ParseStep::Event(_) | ParseStep::Yield => (),
-            ParseStep::Backpressure { .. } => panic!("ample pool"),
+            ParseStep::Backpressure(_) => panic!("ample pool"),
             ParseStep::Finished => break,
         }
         assert!(work.spent() <= 1);
@@ -235,7 +235,7 @@ fn skipped_block_outside_cluster_does_not_reset_scan_policy() {
             }
             Ok(ParseStep::Event(_) | ParseStep::Yield) => (),
             Ok(ParseStep::Finished) => break,
-            Ok(ParseStep::Backpressure { .. }) => panic!("ample pool"),
+            Ok(ParseStep::Backpressure(_)) => panic!("ample pool"),
             Err(error) => {
                 outcome = Some(error);
                 break;
@@ -295,7 +295,7 @@ fn completed_leaf_survives_freeze_backpressure_without_consuming_more_input() {
             .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap()
         {
-            ParseStep::Backpressure { .. } => {
+            ParseStep::Backpressure(_) => {
                 blocked = true;
                 break;
             }

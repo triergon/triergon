@@ -1,10 +1,53 @@
 //! Format-local growth work state; all storage/reservations remain core BudgetVec.
 //! Copy records only: committing drops the old allocation without element destructors.
-use crate::step::Required;
 use crate::step::check;
 use crate::{Error, Result, step::ParseStep};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, WorkBudget};
+
+/// Reserves `target` elements, or only the `needed` ones when `target` does not fit.
+pub(crate) fn reserve_up_to<T>(
+    buffer: &mut BudgetVec<T>,
+    target: usize,
+    needed: usize,
+) -> Result<()> {
+    buffer
+        .try_reserve_exact(target)
+        .or_else(|error| match error {
+            Error::Backpressure { .. } | Error::Limit { .. } | Error::Overflow
+                if target > needed =>
+            {
+                buffer.try_reserve_exact(needed)
+            }
+            error => Err(error),
+        })
+}
+
+/// Copies `data` to its larger replacement in bounded units and puts that in its
+/// place. `false` when the work ran out first.
+pub(crate) fn finish_growth<T: Copy>(
+    data: &mut BudgetVec<T>,
+    growth: &mut Option<BudgetVec<T>>,
+    work: &mut WorkBudget,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    while let Some(replacement) = growth {
+        check(cancel)?;
+        let at = replacement.len();
+        if at == data.len() {
+            std::mem::swap(data, replacement);
+            *growth = None;
+            break;
+        }
+        let count = work.take((data.len() - at).min(64) as u64) as usize;
+        if count == 0 {
+            return Ok(false);
+        }
+        replacement.try_extend_from_slice(&data.as_slice()[at..at + count])?;
+    }
+    Ok(true)
+}
+
 #[derive(Debug)]
 enum Operation<T> {
     Reserve(usize),
@@ -14,7 +57,8 @@ enum Operation<T> {
 pub(crate) struct CopyVec<T: Copy> {
     data: BudgetVec<T>,
     operation: Option<Operation<T>>,
-    growth: Option<(BudgetVec<T>, usize)>,
+    // The larger allocation, holding the elements copied so far.
+    growth: Option<BudgetVec<T>>,
 }
 impl<T: Copy> CopyVec<T> {
     pub(crate) fn new(pool: &Budget) -> Self {
@@ -44,7 +88,7 @@ impl<T: Copy> CopyVec<T> {
     }
     pub(crate) fn truncate(&mut self, len: usize) -> Result<()> {
         if len > self.data.len() {
-            return Err(Error::Invalid("copy arena truncate grows"));
+            return Err(Error::Internal("copy arena truncate grows"));
         }
         if let Some(value) = self.data.as_slice().first().copied() {
             self.data.try_resize(len, value)?;
@@ -56,13 +100,13 @@ impl<T: Copy> CopyVec<T> {
             || self.growth.is_some()
             || self.data.len() == self.data.capacity()
         {
-            return Err(Error::Invalid("copy arena admission missing"));
+            return Err(Error::Internal("copy arena admission missing"));
         }
         self.data.try_push(value).map_err(|e| e.error)
     }
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<()> {
         if self.operation.is_some() {
-            return Err(Error::Invalid("copy arena operation already pending"));
+            return Err(Error::Internal("copy arena operation already pending"));
         }
         self.operation = Some(Operation::Reserve(
             self.len().checked_add(additional).ok_or(Error::Overflow)?,
@@ -71,7 +115,7 @@ impl<T: Copy> CopyVec<T> {
     }
     pub(crate) fn push(&mut self, value: T) -> Result<()> {
         if self.operation.is_some() {
-            return Err(Error::Invalid("copy arena operation already pending"));
+            return Err(Error::Internal("copy arena operation already pending"));
         }
         self.operation = Some(Operation::Push(value));
         Ok(())
@@ -79,7 +123,7 @@ impl<T: Copy> CopyVec<T> {
     /// The completed elements; the arena is left empty, on the same pool.
     pub(crate) fn take(&mut self) -> Result<BudgetVec<T>> {
         if self.operation.is_some() || self.growth.is_some() {
-            return Err(Error::Invalid("copy arena is incomplete"));
+            return Err(Error::Internal("copy arena is incomplete"));
         }
         let empty = BudgetVec::new(self.data.budget());
         Ok(std::mem::replace(&mut self.data, empty))
@@ -91,19 +135,8 @@ impl<T: Copy> CopyVec<T> {
     ) -> Result<ParseStep<()>> {
         loop {
             check(cancel)?;
-            if let Some((replacement, at)) = &mut self.growth {
-                if *at == self.data.len() {
-                    let (replacement, _) = self.growth.take().required("missing arena growth")?;
-                    self.data = replacement;
-                    continue;
-                }
-                let count = work.take((self.data.len() - *at).min(64) as u64) as usize;
-                if count == 0 {
-                    return Ok(ParseStep::Yield);
-                }
-                replacement.try_extend_from_slice(&self.data.as_slice()[*at..*at + count])?;
-                *at += count;
-                continue;
+            if !finish_growth(&mut self.data, &mut self.growth, work, cancel)? {
+                return Ok(ParseStep::Yield);
             }
             let Some(operation) = &self.operation else {
                 return Ok(ParseStep::Finished);
@@ -118,19 +151,8 @@ impl<T: Copy> CopyVec<T> {
             if needed > self.data.capacity() {
                 let target = needed.max(self.data.capacity().saturating_mul(2)).max(4);
                 let mut replacement = BudgetVec::new(self.data.budget());
-                replacement.try_reserve_exact(target).or_else(|error| {
-                    if target > needed
-                        && matches!(
-                            error,
-                            Error::Backpressure { .. } | Error::Limit { .. } | Error::Overflow
-                        )
-                    {
-                        replacement.try_reserve_exact(needed)
-                    } else {
-                        Err(error)
-                    }
-                })?;
-                self.growth = Some((replacement, 0));
+                reserve_up_to(&mut replacement, target, needed)?;
+                self.growth = Some(replacement);
                 continue;
             }
             if let Some(Operation::Push(value)) = self.operation.take()
@@ -146,12 +168,9 @@ impl<T: Copy> CopyVec<T> {
 
 impl<T: Copy> crate::storage::usage::Storage for CopyVec<T> {
     fn storage_slots(&self) -> Result<usize> {
-        crate::storage::usage::slots(&[&self.data, &self.growth.as_ref().map(|(buffer, _)| buffer)])
+        crate::storage::usage::slots(&[&self.data, &self.growth])
     }
     fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        crate::storage::usage::owner(
-            &[&self.data, &self.growth.as_ref().map(|(buffer, _)| buffer)],
-            index,
-        )
+        crate::storage::usage::owner(&[&self.data, &self.growth], index)
     }
 }

@@ -120,9 +120,7 @@ fn identity_publication_waits_for_its_work_unit_and_cancel_keeps_the_pending_own
     assert_eq!(pool.used(), before);
     assert!(matches!(
         job.step(&mut WorkBudget::new(1), &AtomicBool::new(false)),
-        Err(Error::Invalid(
-            "packet batch requires replacement after error"
-        ))
+        Err(Error::Closed)
     ));
     drop(job);
     assert_eq!(pool.used(), baseline);
@@ -176,7 +174,7 @@ fn restored_laces_retry_real_pressure_and_keep_independent_decoded_capacity() {
                 .unwrap()
             {
                 ParseStep::Yield => (),
-                ParseStep::Backpressure { .. } => {
+                ParseStep::Backpressure(_) => {
                     blocked = true;
                     break;
                 }

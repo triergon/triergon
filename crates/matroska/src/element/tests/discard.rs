@@ -243,7 +243,7 @@ fn explicit_short_body_is_truncated_after_exact_bytes_and_scan_work() {
     assert_eq!(work.spent(), 2);
     assert!(matches!(
         reader.step(&mut work, &AtomicBool::new(false)),
-        Err(Error::Invalid("reader requires explicit reset after error"))
+        Err(Error::Closed)
     ));
 }
 

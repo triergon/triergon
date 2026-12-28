@@ -27,7 +27,7 @@ fn cues_job_waits_for_late_time_keeps_every_source_position_and_does_not_sort_si
     let pool = Budget::new(64 * 1024).unwrap();
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
     let alias = source.clone();
-    let mut job = CuesJob::new(source, 100, Some(1000), 4, &pool).unwrap();
+    let mut job = CuesJob::new(source, 100, 4, &pool).unwrap();
     let mut result = None;
     for _ in 0..10_000 {
         let mut work = WorkBudget::new(1);
@@ -74,7 +74,7 @@ fn run(points: &[(u8, usize)], live: usize, chunk: u64) -> String {
     }
     let source = SharedBytes::from_core(Bytes::copy_from_slice(&pool, &raw).unwrap());
     let base = (pool.used(), pool.peak());
-    let mut job = CuesJob::new(source, 0, None, 100_000, &pool).unwrap();
+    let mut job = CuesJob::new(source, 0, 100_000, &pool).unwrap();
     let cancel = AtomicBool::new(false);
     let (mut spent, mut yields, mut most) = (0, 0, 0);
     loop {
@@ -188,7 +188,7 @@ fn a_repeated_cue_time_or_position_field_keeps_the_first() {
     );
     let pool = Budget::new(64 * 1024).unwrap();
     let source = SharedBytes::copy_from_slice(&pool, &raw).unwrap();
-    let mut job = CuesJob::new(source, 100, Some(1000), 4, &pool).unwrap();
+    let mut job = CuesJob::new(source, 100, 4, &pool).unwrap();
     let result = loop {
         match job
             .step(&mut WorkBudget::new(1 << 20), &AtomicBool::new(false))

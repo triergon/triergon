@@ -167,9 +167,9 @@ fn group_retry_keeps_owned_source_and_needs_work_before_parse() {
         assert!(work.spent() <= 1);
         match step {
             ParseStep::Yield => (),
-            ParseStep::Backpressure {
+            ParseStep::Backpressure(triergon_core::Backpressure {
                 requested: bytes, ..
-            } => {
+            }) => {
                 requested = Some(bytes);
                 break;
             }

@@ -2,7 +2,7 @@
 use crate::ebml::{ChildCursor, ChildStep, Occurrences};
 use crate::step::check;
 use crate::{
-    Error, Result,
+    Result,
     colour::{Colour, MasteringMetadata},
     ebml,
     step::ParseStep,
@@ -11,10 +11,17 @@ use crate::{
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::WorkBudget;
 
+/// The other children take one bit each, in ID order from MatrixCoefficients.
+const MASTERING_SEEN: u16 = 1 << (MAX_FALL - MATRIX_COEFFICIENTS + 1);
+
 pub(crate) use crate::ids::{
     BITS_PER_CHANNEL, CB_SUBSAMPLING_HORZ, CB_SUBSAMPLING_VERT, CHROMA_SITING_HORZ,
     CHROMA_SITING_VERT, CHROMA_SUBSAMPLING_HORZ, CHROMA_SUBSAMPLING_VERT, MATRIX_COEFFICIENTS,
     MAX_CLL, MAX_FALL, PRIMARIES, RANGE, TRANSFER_CHARACTERISTICS,
+};
+use crate::ids::{
+    LUMINANCE_MAX, LUMINANCE_MIN, MASTERING_METADATA, PRIMARY_R_CHROMATICITY_X,
+    WHITE_POINT_CHROMATICITY_Y,
 };
 
 #[derive(Debug)]
@@ -46,16 +53,7 @@ impl ColourJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<Colour>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "Colour job requires replacement after error",
-            ));
-        }
-        let result = self.advance(work, cancel);
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ParseStep<Colour>> {
         loop {
@@ -72,18 +70,20 @@ impl ColourJob {
                         continue;
                     }
                     ChildStep::Child(child) => {
-                        if !(0x55d1..=0x55da).contains(&child.id) {
+                        if !(PRIMARY_R_CHROMATICITY_X..=LUMINANCE_MIN).contains(&child.id) {
                             continue;
                         }
-                        let index = (child.id - 0x55d1) as u16;
+                        let index = (child.id - PRIMARY_R_CHROMATICITY_X) as usize;
                         if !self.master_seen.first(1 << index) {
                             continue;
                         }
                         let bytes = &self.source[child.payload];
                         let value = ebml::float(bytes, 0., "HDR float width")?;
-                        match index {
-                            0..=7 => out.chromaticity[index as usize] = Some(value),
-                            8 => out.luminance_max = Some(value),
+                        match child.id {
+                            PRIMARY_R_CHROMATICITY_X..=WHITE_POINT_CHROMATICITY_Y => {
+                                out.chromaticity[index] = Some(value);
+                            }
+                            LUMINANCE_MAX => out.luminance_max = Some(value),
                             _ => out.luminance_min = Some(value),
                         }
                     }
@@ -94,8 +94,8 @@ impl ColourJob {
                 ChildStep::Yield => return Ok(ParseStep::Yield),
                 ChildStep::End => self.done = true,
                 ChildStep::Child(child) => {
-                    if child.id == 0x55d0 {
-                        if !self.seen.first(1 << 13) {
+                    if child.id == MASTERING_METADATA {
+                        if !self.seen.first(MASTERING_SEEN) {
                             continue;
                         }
                         self.mastering = Some((

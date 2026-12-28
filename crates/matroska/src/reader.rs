@@ -65,6 +65,7 @@ mod seek_index;
 mod seeking;
 pub use blocking::{BlockingReader, BlockingSource};
 use checksum::{Copies, MetadataChecksum};
+pub use head::DocType;
 pub use options::ReaderOptions;
 use resolving::{Opened, Opening, Resolver, begin_blocks};
 use seeking::{ReadAhead, ReplayPrefix, ScanContext, ScanSimple, Seek};
@@ -90,7 +91,7 @@ fn packet_replay_prefix(
 ) -> Result<Option<RecoveryCutoff>> {
     if let Some(value) = *prefix {
         if value.source != envelope.request().source || value.generation != envelope.generation() {
-            return Err(Error::Invalid("recovery replay source identity changed"));
+            return Err(Error::Internal("recovery replay source identity changed"));
         }
         let location = location.required("missing recovery block location")?;
         if location.block_offset() >= value.until_block {
@@ -200,9 +201,7 @@ enum State {
     Cue {
         job: CueValidationJob,
         plan: crate::seek::plan::SeekPlan,
-        cue: crate::seek::Cue,
         scan_after_validation: Option<crate::seek::plan::ScanPlan>,
-        whole_cluster: bool,
     },
     Epoch {
         job: EpochRestoreJob,
@@ -301,6 +300,7 @@ struct Stream {
     cluster_time: Option<u64>,
     codec_state_coverage_contiguous: bool,
     codec_state_seen: bool,
+    doc_type: Option<DocType>,
     additions: Additions,
     envelope: ElementReader,
     segment_end: Option<u64>,
@@ -426,7 +426,8 @@ impl Reader {
                 cluster_time: None,
                 codec_state_coverage_contiguous: true,
                 codec_state_seen: false,
-                additions: Additions::Declared,
+                doc_type: None,
+                additions: Additions::DECLARED,
                 envelope: ElementReader::new(pool, source, capabilities, limits, maximum_window)?,
                 segment_end: None,
                 last_location: None,
@@ -548,6 +549,10 @@ impl Reader {
             },
         })
     }
+    /// The DocType of the EBML header; `None` until it has been read.
+    pub fn doc_type(&self) -> Option<DocType> {
+        self.stream.doc_type
+    }
     /// The tracks of the current configuration; empty until Tracks has been read.
     pub fn tracks(&self) -> &[crate::track::Track] {
         self.stream.tracks()
@@ -613,6 +618,7 @@ impl Reader {
     /// Restarts at offset 0 in a new input generation, dropping the configuration,
     /// metadata and seek state, and returns the first request. Packets and documents
     /// the caller holds stay valid and charged.
+    // The options and the adapter's own storage stay as they are.
     pub fn reset(&mut self) -> Result<InputRequest> {
         let stream = &mut self.stream;
         let request = stream.envelope.reset()?;
@@ -635,6 +641,7 @@ impl Reader {
         }
         stream.codec_state_coverage_contiguous = true;
         stream.codec_state_seen = false;
+        stream.doc_type = None;
         stream.metadata_used = 0;
         stream.loaded = CopyVec::new(&stream.pool);
         stream.seek_targets = CopyVec::new(&stream.pool);
@@ -854,7 +861,7 @@ impl Reader {
             return Ok(());
         };
         if !plan.matches_exact(request) {
-            return Err(Error::Invalid("canonical refill request identity changed"));
+            return Err(Error::Internal("canonical refill request identity changed"));
         }
         request.clone_from(plan.expanded());
         Ok(())
@@ -870,7 +877,7 @@ impl Reader {
             return Ok(None);
         };
         if !plan.matches_expanded(request) {
-            return Err(Error::Invalid("canonical header supply identity changed"));
+            return Err(Error::Internal("canonical header supply identity changed"));
         }
         Ok(Some(plan))
     }
@@ -958,6 +965,13 @@ impl Stream {
     fn generation(&self) -> u64 {
         self.envelope.generation()
     }
+    /// Puts every track of the configuration back into its initial CodecState.
+    fn initialize_codec_states(&mut self) {
+        let generation = self.generation();
+        if let Some(configuration) = &mut self.configuration {
+            configuration.initialize(generation);
+        }
+    }
     fn position(&self) -> u64 {
         self.envelope.position()
     }
@@ -968,7 +982,9 @@ impl Stream {
     }
     /// The track configuration; the input's error until Tracks is read.
     fn configuration(&self) -> Result<&Configuration> {
-        self.configuration.as_ref().required("missing Tracks")
+        self.configuration
+            .as_ref()
+            .ok_or(Error::Invalid("missing Tracks"))
     }
     /// Where the block of the packet just returned lies.
     fn block_location(&self) -> Result<&ReplayLocation> {
@@ -1000,15 +1016,9 @@ impl Stream {
         Ok(match step {
             ParseStep::Yield => Step::Yield,
             ParseStep::NeedInput(request) => Step::NeedInput(request),
-            ParseStep::Backpressure {
-                requested,
-                available,
-            } => Step::Backpressure(Backpressure {
-                requested,
-                available,
-            }),
+            ParseStep::Backpressure(pressure) => Step::Backpressure(pressure),
             ParseStep::Finished => Step::End(self.envelope.location()),
-            ParseStep::Event(_) => return Err(Error::Invalid("unexpected job event")),
+            ParseStep::Event(_) => return Err(Error::Internal("unexpected job event")),
         })
     }
     fn scanned_bytes(&self) -> u64 {
@@ -1071,7 +1081,9 @@ impl Stream {
         data: SharedBytes,
     ) -> Result<()> {
         let mut used = self.metadata_used;
-        if header.id > u64::from(u8::MAX) {
+        // Of the collected leaves, only a Cluster's children have one-byte IDs.
+        let segment_metadata = header.id > u64::from(u8::MAX);
+        if segment_metadata {
             if self.copies.needs_checksum(header.id, &data)
                 && !self
                     .copies
@@ -1087,14 +1099,20 @@ impl Stream {
         let left = crate::step::byte_allowance(self.limits.metadata_bytes, used)?;
         match header.id {
             TIMESTAMP => {
-                self.cluster_time = Some(ebml::uint(&data)?);
+                // A repeated Timestamp is passed over (RFC 8794 §12).
+                if self.cluster_time.is_none() {
+                    self.cluster_time = Some(ebml::uint(&data)?);
+                }
                 self.state = State::Envelope;
             }
             BLOCK_GROUP | SIMPLE_BLOCK => {
-                let configuration = self.configuration.as_ref().required("missing Tracks")?;
+                let configuration = self
+                    .configuration
+                    .as_ref()
+                    .ok_or(Error::Invalid("missing Tracks"))?;
                 let time = self
                     .cluster_time
-                    .required("Block before Cluster Timestamp")?;
+                    .ok_or(Error::Invalid("Block before Cluster Timestamp"))?;
                 self.envelope.refresh_block_replay_location(
                     &mut self.last_location,
                     header,
@@ -1173,7 +1191,6 @@ impl Stream {
                     job: CuesJob::new(
                         data,
                         self.segment_data,
-                        self.segment_end,
                         self.limits.index_entries,
                         &self.pool,
                     )?,
@@ -1190,7 +1207,7 @@ impl Stream {
                     ),
                 };
             }
-            _ => return Err(Error::Invalid("unexpected collected leaf")),
+            _ => return Err(Error::Internal("unexpected collected leaf")),
         }
         Ok(())
     }
@@ -1225,10 +1242,10 @@ impl Stream {
     #[inline(never)]
     fn promote_simple_packet(&mut self) -> Result<()> {
         let State::Simple(job) = &mut self.state else {
-            return Err(Error::Invalid("missing SimpleBlock promotion"));
+            return Err(Error::Internal("missing SimpleBlock promotion"));
         };
         if !job.needs_batch() {
-            return Err(Error::Invalid("missing SimpleBlock promotion"));
+            return Err(Error::Internal("missing SimpleBlock promotion"));
         }
         let configuration = self
             .configuration
@@ -1320,7 +1337,7 @@ impl Stream {
                 // Dispatching the probe from the seek loop costs up to 0.664% more instructions.
                 State::ScanSimple(job) => {
                     if !scan_prefix {
-                        return Err(Error::Invalid("scan probe outside seek scan"));
+                        return Err(Error::Internal("scan probe outside seek scan"));
                     }
                     let context = ScanContext {
                         configuration: self.configuration.as_ref(),
@@ -1337,7 +1354,7 @@ impl Stream {
                     }
                     if job.draining() {
                         if !job.context_matches(&context) {
-                            return Err(Error::Invalid("scan drain source context changed"));
+                            return Err(Error::Internal("scan drain source context changed"));
                         }
                         if let Some(allowance) = self.scan {
                             self.envelope.set_scan_remaining(allowance.left);
@@ -1366,7 +1383,7 @@ impl Stream {
                                 return self.stalled(step);
                             }
                             EnvelopeProgress::Header(_) => {
-                                return Err(Error::Invalid(
+                                return Err(Error::Internal(
                                     "new header before scan drain completed",
                                 ));
                             }
@@ -1395,7 +1412,7 @@ impl Stream {
                     }
                 }
                 State::Cue { .. } | State::Epoch { .. } => {
-                    return Err(Error::Invalid("range validation outside seek controller"));
+                    return Err(Error::Internal("range validation outside seek controller"));
                 }
                 State::Simple(job) => {
                     let prefix = packet_replay_prefix(
@@ -1418,14 +1435,8 @@ impl Stream {
                         }
                         SimpleProgress::Finished => self.state = State::Envelope,
                         SimpleProgress::Yield => return Ok(Step::Yield),
-                        SimpleProgress::Backpressure {
-                            requested,
-                            available,
-                        } => {
-                            return Ok(Step::Backpressure(Backpressure {
-                                requested,
-                                available,
-                            }));
+                        SimpleProgress::Backpressure(pressure) => {
+                            return Ok(Step::Backpressure(pressure));
                         }
                     }
                 }
@@ -1597,7 +1608,7 @@ impl Stream {
             catalogue,
         }) = &mut self.state
         else {
-            return Err(Error::Invalid("admission outside its state"));
+            return Err(Error::Internal("admission outside its state"));
         };
         match phase {
             // Checking singleton IDs here and during SeekHead lookup costs up to 0.266% more instructions.
@@ -1679,8 +1690,9 @@ impl Stream {
         match &mut self.state {
             State::Ebml { header, job } => match job.step(work, cancel)? {
                 ParseStep::Event(doctype) => {
-                    if doctype != head::DocType::WebM {
-                        self.additions = Additions::Declared;
+                    self.doc_type = Some(doctype);
+                    if doctype != DocType::WebM {
+                        self.additions = Additions::DECLARED;
                     }
                     self.metadata_used = job.source().len();
                     let event = ElementEvent::Leaf {
@@ -1697,6 +1709,10 @@ impl Stream {
                     let h = *header;
                     let structural = job.metadata_bytes()?;
                     self.commit_metadata(h, structural)?;
+                    let Some(configuration) = configuration else {
+                        self.state = State::Envelope;
+                        return Ok(Step::Ready(D::envelope(ElementEvent::Skipped(h))?));
+                    };
                     self.revision = configuration.revision();
                     self.configuration = Some(configuration.clone());
                     self.state = State::Envelope;
@@ -1732,7 +1748,7 @@ impl Stream {
                 }
                 other => other.waiting(),
             },
-            _ => Err(Error::Invalid("metadata step outside a metadata job")),
+            _ => Err(Error::Internal("metadata step outside a metadata job")),
         }
     }
 
@@ -1787,55 +1803,28 @@ impl Stream {
                 self.seek_targets.push_precharged(entries.as_slice()[*at])?;
                 *at += 1;
             }
-            _ => return Err(Error::Invalid("SeekHead step outside a SeekHead job")),
+            _ => return Err(Error::Internal("SeekHead step outside a SeekHead job")),
         }
         Ok(None)
     }
 }
 
 crate::storage::usage::storage!(Admission, |s| [s.catalogue]);
-impl Storage for State {
-    fn storage_slots(&self) -> Result<usize> {
-        use crate::storage::usage::{Storage, slots};
-        match self {
-            Self::Envelope | Self::ScanSimple(_) => Ok(0),
-            Self::Admission(job) => Storage::storage_slots(job),
-            Self::Ebml { job, .. } => Storage::storage_slots(job),
-            Self::Tracks { job, .. } => Storage::storage_slots(job),
-            Self::Document { job, .. } => Storage::storage_slots(job),
-            Self::Cues { job, .. } => Storage::storage_slots(job),
-            Self::Head { job, .. } => Storage::storage_slots(job),
-            Self::MergeHead {
-                source, entries, ..
-            } => slots(&[source, entries]),
-            Self::Simple(job) => Storage::storage_slots(job),
-            Self::Packet(job) => Storage::storage_slots(job),
-            Self::Cue { job, .. } => Storage::storage_slots(job),
-            Self::Epoch { job, .. } => Storage::storage_slots(job),
-            Self::VerifyMetadata(job) => Storage::storage_slots(job.source()),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        use crate::storage::usage::{Storage, owner};
-        match self {
-            Self::Envelope | Self::ScanSimple(_) => Ok(None),
-            Self::Admission(job) => Storage::storage_owner(job, index),
-            Self::Ebml { job, .. } => Storage::storage_owner(job, index),
-            Self::Tracks { job, .. } => Storage::storage_owner(job, index),
-            Self::Document { job, .. } => Storage::storage_owner(job, index),
-            Self::Cues { job, .. } => Storage::storage_owner(job, index),
-            Self::Head { job, .. } => Storage::storage_owner(job, index),
-            Self::MergeHead {
-                source, entries, ..
-            } => owner(&[source, entries], index),
-            Self::Simple(job) => Storage::storage_owner(job, index),
-            Self::Packet(job) => Storage::storage_owner(job, index),
-            Self::Cue { job, .. } => Storage::storage_owner(job, index),
-            Self::Epoch { job, .. } => Storage::storage_owner(job, index),
-            Self::VerifyMetadata(job) => Storage::storage_owner(job.source(), index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(State {
+    Self::Envelope | Self::ScanSimple(_) => [],
+    Self::Admission(job) => [job],
+    Self::Ebml { job, .. } => [job],
+    Self::Tracks { job, .. } => [job],
+    Self::Document { job, .. } => [job],
+    Self::Cues { job, .. } => [job],
+    Self::Head { job, .. } => [job],
+    Self::MergeHead { source, entries, .. } => [source, entries],
+    Self::Simple(job) => [job],
+    Self::Packet(job) => [job],
+    Self::Cue { job, .. } => [job],
+    Self::Epoch { job, .. } => [job],
+    Self::VerifyMetadata(job) => [job.source()],
+});
 /// The storage the reader holds, in the order the assessment adds it up.
 struct Graph<'a> {
     stream: &'a Stream,

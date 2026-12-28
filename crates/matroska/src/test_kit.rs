@@ -3,10 +3,12 @@ use crate::BlockingSource;
 use crate::configuration::{Configuration, ConfigurationJob};
 use crate::ebml_kit::{element, mkv, track};
 use crate::element::{ClusterCheckpoint, ElementEvent, ElementReader};
+use crate::storage::usage::Pressure;
 use crate::{BlockingReader, Limits, Reader, Result, step::ParseStep};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
-    Budget, BudgetVec, Bytes, InputRequest, InputWindow, SourceCapabilities, SourceId, WorkBudget,
+    Budget, BudgetVec, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceId,
+    WorkBudget,
 };
 
 /// The configuration of one TrackEntry with `extra` fields, read by the blocking
@@ -123,4 +125,44 @@ pub(crate) fn cluster_anchor(
         }
     }
     panic!("Cluster anchor missing");
+}
+
+/// Checks that the owners `reader` lists add up to what its pool has charged, no
+/// one else holding anything; `adapter` names the adapter's capacity in failures.
+pub(crate) fn exact_floor(reader: &Reader, adapter: usize) {
+    let available = reader.budget().available();
+    // No caller retains any pool allocation here. One byte beyond the observed
+    // exact remaining capacity must be permanent; the exact boundary must fit.
+    for (requested, permanent) in [(available, false), (available + 1, true)] {
+        let mut proof = Pressure::new(requested);
+        let mut done = false;
+        for _ in 0..100_000 {
+            let mut work = WorkBudget::new(7);
+            let result = proof.step(reader, reader.budget(), &mut work, &AtomicBool::new(false));
+            assert!(work.spent() <= 7);
+            match result {
+                Ok(ParseStep::Yield) => (),
+                Ok(ParseStep::Event(())) => {
+                    assert!(
+                        !permanent,
+                        "missing operation owner (adapter capacity {adapter})"
+                    );
+                    done = true;
+                    break;
+                }
+                Err(Error::Limit { requested, maximum })
+                    if maximum == reader.budget().limit() && requested > maximum =>
+                {
+                    assert!(
+                        permanent,
+                        "owner counted more than once (adapter capacity {adapter})"
+                    );
+                    done = true;
+                    break;
+                }
+                other => panic!("unexpected exact-floor outcome: {other:?}"),
+            }
+        }
+        assert!(done, "bounded owner comparison did not finish");
+    }
 }

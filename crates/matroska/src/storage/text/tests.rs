@@ -172,7 +172,7 @@ fn text_cancel_after_prefix_preserves_no_partial_event_or_owner_escape() {
     assert_eq!(work.spent(), 0);
     assert!(matches!(
         job.step(&mut WorkBudget::new(8192), &AtomicBool::new(false)),
-        Err(Error::Invalid("text requires replacement after error"))
+        Err(Error::Closed)
     ));
     drop(job);
     assert_eq!(pool.used(), baseline);

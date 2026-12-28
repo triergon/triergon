@@ -29,7 +29,7 @@ impl ReaderOptions {
             maximum_window,
             payload_ownership: PayloadOwnership::OwnedExact,
             immutable_source: None,
-            additions: Additions::Declared,
+            additions: Additions::DECLARED,
         }
     }
 
@@ -54,11 +54,12 @@ impl ReaderOptions {
             maximum_window,
             payload_ownership: PayloadOwnership::SharedBounded,
             immutable_source: Some(bytes),
-            additions: Additions::Declared,
+            additions: Additions::DECLARED,
         }
     }
 
-    pub(crate) const fn enable_implicit_webm_additions(&mut self) {
-        self.additions = Additions::ImplicitWebmVp9;
+    pub(crate) const fn with_additions(mut self, additions: Additions) -> Self {
+        self.additions = additions;
+        self
     }
 }

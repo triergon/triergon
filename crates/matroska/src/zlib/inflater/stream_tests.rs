@@ -275,7 +275,7 @@ fn literal_backpressure_keeps_exact_work_and_cancel_state() {
             assert!(work.spent() <= units);
             match event {
                 ParseStep::Yield => (),
-                ParseStep::Backpressure { .. } => {
+                ParseStep::Backpressure(_) => {
                     blocked = true;
                     break;
                 }
@@ -370,7 +370,7 @@ fn history_copy_retry_keeps_the_middle_of_an_overlapping_match() {
         decoder
             .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap(),
-        ParseStep::Backpressure { .. }
+        ParseStep::Backpressure(_)
     ));
     assert_eq!(decoder.output_len(), 256);
     drop(occupied);
@@ -591,7 +591,7 @@ fn cancelling_an_incomplete_growth_releases_both_capacities_without_a_partial_ev
     assert_eq!(work.spent(), 0);
     assert!(matches!(
         decoder.step(&mut WorkBudget::new(1), &cancel),
-        Err(Error::Invalid(_))
+        Err(Error::Closed)
     ));
     drop(decoder);
     assert_eq!(pool.used(), baseline);

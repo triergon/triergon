@@ -8,6 +8,7 @@ mod catalogue;
 #[path = "../../matroska/tests/support/ebml.rs"]
 mod ebml_kit;
 use std::{
+    ffi::OsStr,
     fmt::{self, Display, Write as _},
     io::{self, Cursor, Read},
     process::ExitCode,
@@ -17,7 +18,7 @@ use triergon_harness_protocol::{
     digest::{fold, fold_bytes},
     hex, quoted,
 };
-use triergon_harness_runner::{BenchLine, Boundary, Timer, command};
+use triergon_harness_runner::{BenchLine, Boundary, Timer, command, read_input};
 use triergon_matroska::BlockingSource;
 use triergon_matroska::compat::seek::at_block_start;
 use triergon_matroska::reference_trace::seek_initial_trim;
@@ -495,17 +496,16 @@ enum Source {
     ShortTrace,
 }
 
+const USAGE: &str = "usage: media-worker [codec-|metadata-|catalogue-]trace|trace-short|bench|memory \
+    | trace-source|trace-source-short|metadata-source|catalogue-source \
+    | seek|seek-trace|playback-seek-trace|seek-bench|seek-memory \
+    | inflate|baseline|memory-baseline FILE [CHUNK|ITERATIONS|NS|LIMITS]";
+
 fn entry(args: &[String]) -> Outcome {
-    let (mode, args) = args.split_first().ok_or(
-        "usage: media-worker trace|trace-short|seek|bench|baseline FILE [iterations/chunk/ns]",
-    )?;
-    let (path, words) = args.split_first().ok_or("missing input")?;
-    let file = std::fs::File::open(path)?;
-    let mut data = Vec::new();
-    file.take(64 * 1024 * 1024 + 1).read_to_end(&mut data)?;
-    if data.len() > 64 * 1024 * 1024 {
-        return Err("input limit: 64 MiB".into());
-    }
+    let [mode, path, words @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    let data = read_input(OsStr::new(path))?;
     match mode.as_str() {
         "catalogue-source" => source(Source::Catalogue, data, words),
         "metadata-source" => source(Source::Metadata, data, words),
@@ -528,7 +528,7 @@ fn entry(args: &[String]) -> Outcome {
             (view, "trace-short") => traced(data, Some(words), view),
             (view, "bench") => bench(data, words, false, view),
             (view, "memory") => memory(data, words, Some(false), view),
-            _ => Err("unknown operation".into()),
+            _ => Err(USAGE.into()),
         },
     }
 }
@@ -578,8 +578,8 @@ fn bench(mut data: Vec<u8>, words: &[String], seek: bool, view: View) -> Outcome
     if n == 0 || n > 1_000_000 {
         return Err("invalid iteration count".into());
     }
-    let start = Timer::start(true);
     let seek = seek.then(|| seek_target(words, 1)).transpose()?;
+    let start = Timer::start(true);
     let (packets, bytes, digest) = run(&mut data, n, seek, view)?;
     let ns = start.elapsed().as_nanos();
     let line = BenchLine::with_schema(u64::from(n), ns, (packets, bytes, digest));
@@ -669,11 +669,52 @@ fn seek(data: Vec<u8>, words: &[String]) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ebml_kit::{cluster, element, mkv, simple, track, uint};
+
+    /// The trims of the one packet of an audio track with CodecDelay `delay_ns`.
+    fn trims_of(codec: &str, rate: f64, delay_ns: u64, padding_ns: i64) -> (u64, u64) {
+        let fields = [
+            element(0x86, codec.as_bytes()),
+            uint(0x56aa, delay_ns),
+            element(0xe1, &element(0xb5, &rate.to_be_bytes())),
+        ]
+        .concat();
+        let group = [
+            element(0xa1, &[0x81, 0, 0, 0, 7]),
+            element(0x75a2, &padding_ns.to_be_bytes()),
+        ]
+        .concat();
+        let tracks = element(0x1654_ae6b, &track(1, Track::AUDIO, &fields));
+        let mut reader =
+            open_owned(mkv(&[tracks, cluster(0, element(0xa0, &group))].concat())).unwrap();
+        let packet = reader
+            .next_packet(&AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        trims(&reader.tracks()[0], &packet, true).unwrap()
+    }
+
+    #[test]
+    fn trims_count_codec_delay_and_discard_padding_in_samples() {
+        // The delay of Opus counts at 48 kHz whatever the track's rate.
+        assert_eq!(trims_of("A_OPUS", 24_000.0, 6_500_000, 0), (312, 0));
+        assert_eq!(trims_of("A_AAC", 24_000.0, 6_500_000, 0), (156, 0));
+        // Padding at the end trims the end; negative padding adds to the start.
+        assert_eq!(trims_of("A_AAC", 24_000.0, 0, 1_000_000), (0, 24));
+        assert_eq!(trims_of("A_AAC", 24_000.0, 6_500_000, -1_000_000), (180, 0));
+    }
+
+    #[test]
+    fn sample_counts_round_and_refuse_a_rate_that_is_not_whole() {
+        assert_eq!(sample_count(10_416, 48_000.0).unwrap(), 0);
+        assert_eq!(sample_count(10_417, 48_000.0).unwrap(), 1);
+        for rate in [0.0, -48_000.0, 0.5, 44_100.5, f64::NAN, f64::INFINITY] {
+            assert!(sample_count(1, rate).is_err(), "{rate}");
+        }
+    }
 
     #[test]
     fn worker_reads_packets_on_a_track_added_after_the_first_cluster() {
-        use crate::ebml_kit::{cluster, element, mkv, simple, track};
-
         let tracks = |number| element(0x1654_ae6b, &track(number, Track::AUDIO, &[]));
         let media = |number| cluster(u64::from(number), simple(number, 0, 0x80, &[number]));
         let mut input = mkv(&[tracks(1), media(1), tracks(2), media(2), media(2)].concat());

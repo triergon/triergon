@@ -998,3 +998,252 @@ fn immutable_cold_seek_coalesces_refills_and_keeps_scan_faults() {
         }
     }
 }
+
+/// One audio track of a Segment without video.
+struct Audio {
+    codec: &'static [u8],
+    fields: Vec<u8>,
+    delay_ns: i64,
+    /// Block timestamps in milliseconds, by Cluster.
+    clusters: Vec<Vec<u64>>,
+}
+
+/// AAC at 44.1 kHz, AC-3 and Opus at 48 kHz: four Clusters of twelve frames each. The
+/// Opus track has a CodecDelay of 7 ms and a SeekPreRoll of 80 ms.
+fn audio_tracks() -> [Audio; 3] {
+    let rate = |hz: f64| e(0xe1, &e(0xb5, &hz.to_be_bytes()));
+    let clusters = |tick: fn(u64) -> u64| {
+        let ticks: Vec<_> = (0..48).map(tick).collect();
+        ticks.chunks(12).map(<[u64]>::to_vec).collect()
+    };
+    let head = b"OpusHead\x01\x02\x38\x01\x80\xbb\0\0\0\0\0";
+    [
+        Audio {
+            codec: b"A_AAC",
+            fields: [e(0x63a2, &[0x12, 0x10]), rate(44_100.0)].concat(),
+            delay_ns: 0,
+            clusters: clusters(|frame| (frame * 1024 * 1000 + 22_050) / 44_100),
+        },
+        Audio {
+            codec: b"A_AC3",
+            fields: rate(48_000.0),
+            delay_ns: 0,
+            clusters: clusters(|frame| frame * 32),
+        },
+        Audio {
+            codec: b"A_OPUS",
+            fields: [
+                e(0x63a2, head),
+                u(0x56aa, 7_000_000),
+                u(0x56bb, 80_000_000),
+                rate(48_000.0),
+            ]
+            .concat(),
+            delay_ns: 7_000_000,
+            clusters: clusters(|frame| frame * 20 + 1),
+        },
+    ]
+}
+
+impl Audio {
+    fn pts(&self, tick: u64) -> i64 {
+        tick as i64 * 1_000_000 - self.delay_ns
+    }
+    /// The latest Block at or before `target`.
+    fn landing(&self, target: i64) -> u64 {
+        let mut ticks = self.clusters.iter().flatten();
+        *ticks.rfind(|tick| self.pts(**tick) <= target).unwrap()
+    }
+    /// A file whose Cues hold a time in milliseconds, a Cluster and an error in that
+    /// Cluster's position. Each payload is its Block's timestamp.
+    fn file(&self, cues: &[(u64, usize, u64)]) -> Vec<u8> {
+        let tracks = e(
+            0x1654_ae6b,
+            &e(
+                0xae,
+                &[
+                    u(0xd7, 1),
+                    u(0x73c5, 1),
+                    u(0x83, 2),
+                    e(0x86, self.codec),
+                    self.fields.clone(),
+                ]
+                .concat(),
+            ),
+        );
+        let clusters: Vec<_> = self
+            .clusters
+            .iter()
+            .map(|ticks| {
+                let blocks: Vec<_> = ticks
+                    .iter()
+                    .map(|tick| simple(1, 1, (tick - ticks[0]) as i16, 0x80, &tick.to_be_bytes()))
+                    .collect();
+                cluster(ticks[0], blocks.concat())
+            })
+            .collect();
+        let index = |media: usize| {
+            let points: Vec<_> = cues
+                .iter()
+                .map(|&(tick, at, error)| {
+                    let position = media + clusters[..at].iter().map(Vec::len).sum::<usize>();
+                    let track = [u(0xf7, 1), u(0xf1, position as u64 + error)].concat();
+                    e(0xbb, &[u(0xb3, tick), e(0xb7, &track)].concat())
+                })
+                .collect();
+            if points.is_empty() {
+                Vec::new()
+            } else {
+                e(0x1c53_bb6b, &points.concat())
+            }
+        };
+        let media = tracks.len() + index(0).len();
+        ebml_kit::mkv(&[tracks, index(media), clusters.concat()].concat())
+    }
+    /// A Cue for the first Block of every Cluster.
+    fn cued(&self) -> Vec<(u64, usize, u64)> {
+        let starts = self.clusters.iter().enumerate();
+        starts.map(|(at, ticks)| (ticks[0], at, 0)).collect()
+    }
+}
+
+/// The timestamp of a packet of [`Audio::file`].
+fn tick(packet: &PacketView) -> u64 {
+    u64::from_be_bytes(packet.payload.as_slice().try_into().unwrap())
+}
+
+#[test]
+fn audio_lands_on_the_last_block_at_or_before_the_target() {
+    let [aac, ac3, opus] = audio_tracks();
+    assert_eq!(aac.pts(aac.landing(1_010_000_000)), 998_000_000);
+    assert_eq!(ac3.pts(ac3.landing(127_600_000)), 96_000_000);
+    assert_eq!(opus.pts(opus.landing(500_000_000)), 494_000_000);
+    for audio in [aac, ac3, opus] {
+        let (cued, plain) = (audio.file(&audio.cued()), audio.file(&[]));
+        for target in [0, 127_600_000, 128_000_000, 500_000_000, 900_000_000] {
+            let landing = audio.landing(target);
+            for (raw, indexed) in [(&cued, true), (&plain, false)] {
+                for (chunk, quantum) in [(4096, 8192), (7, 1)] {
+                    let run = run_mode(raw, chunk, quantum, false, target, false);
+                    assert_eq!(run.receipt.actual, audio.pts(landing), "{target}");
+                    assert_eq!(run.receipt.indexed, indexed);
+                    assert_eq!((run.receipt.preroll, tick(&run.packets[0])), (0, landing));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn audio_playback_replays_the_cluster_of_the_target_less_the_preroll() {
+    for (audio, preroll) in audio_tracks().into_iter().zip([0, 0, 80_000_000]) {
+        let raw = audio.file(&audio.cued());
+        let last = audio.clusters[3][0];
+        for target in [500_000_000, 900_000_000, audio.pts(last) + 90_000_000] {
+            let run = run(&raw, 4096, 8192, false, target);
+            let wanted = target - preroll as i64;
+            let starts = audio.clusters.iter().map(|ticks| ticks[0]);
+            let start = starts.filter(|tick| audio.pts(*tick) <= wanted).last();
+            // After the last Cue the landing is the last Block before the preroll.
+            let landing = start.map(|start| {
+                if start == last {
+                    audio.landing(wanted)
+                } else {
+                    start
+                }
+            });
+            assert_eq!(
+                Some(run.receipt.actual),
+                landing.map(|tick| audio.pts(tick))
+            );
+            assert_eq!(Some(tick(&run.packets[0])), start);
+            assert_eq!(run.receipt.preroll, preroll);
+            assert_eq!(run.receipt.discard_until, target);
+            assert!(run.receipt.indexed);
+        }
+    }
+}
+
+#[test]
+fn audio_without_a_preceding_cue_or_with_a_stale_one_is_scanned() {
+    for audio in audio_tracks() {
+        let second = audio.clusters[1][0];
+        for cues in [
+            // The first Cue follows the target.
+            vec![(second, 1, 0)],
+            // The chosen Cue points past its Cluster's start, or gives a time at which
+            // no Block starts.
+            vec![(audio.clusters[0][0], 0, 1), (second, 1, 0)],
+            vec![(audio.clusters[0][0] + 3, 0, 0), (second, 1, 0)],
+        ] {
+            let raw = audio.file(&cues);
+            let landing = audio.landing(130_000_000);
+            let exact = run_mode(&raw, 4096, 8192, false, 130_000_000, false);
+            assert_eq!(exact.receipt.actual, audio.pts(landing));
+            assert!(!exact.receipt.indexed);
+            assert_eq!(tick(&exact.packets[0]), landing);
+            let playback = run(&raw, 4096, 8192, false, 130_000_000);
+            assert!(!playback.receipt.indexed && playback.receipt.from_start);
+            assert_eq!(tick(&playback.packets[0]), audio.clusters[0][0]);
+        }
+    }
+}
+
+#[test]
+fn audio_before_the_block_of_the_next_cue_is_found_in_its_cluster() {
+    for audio in audio_tracks() {
+        let cues = [
+            (audio.clusters[0][0], 0, 0),
+            (audio.clusters[1][6], 1, 0),
+            (audio.clusters[2][6], 2, 0),
+        ];
+        let raw = audio.file(&cues);
+        let landing = audio.clusters[1][3];
+        let run = run_mode(&raw, 4096, 8192, false, audio.pts(landing) + 1, false);
+        assert_eq!(run.receipt.actual, audio.pts(landing));
+        assert!(run.receipt.indexed);
+    }
+}
+
+#[test]
+fn audio_beside_video_is_refused_and_the_reader_goes_on() {
+    let clusters = [cluster(
+        0,
+        [simple(1, 1, 0, 0x80, b"v"), simple(2, 1, 0, 0x80, b"a")].concat(),
+    )];
+    let entries = [entry(1, 1, &[]), entry(2, 2, &[])].concat();
+    let fixture = file(&entries, &[], &clusters);
+    let pool = Budget::new(256 * 1024).unwrap();
+    let mut reader = new_reader(&pool, &fixture.raw, Limits::default());
+    let mut feed = Feed::new(&fixture.raw, 64);
+    open(&mut reader, &mut feed).unwrap();
+    for track in [1, 2] {
+        assert!(matches!(
+            reader.seek_for_playback(track, 0),
+            Err(Error::Unsupported(_))
+        ));
+    }
+    assert_eq!(drain(&mut reader, &mut feed, 8192).unwrap().len(), 2);
+}
+
+#[test]
+fn audio_beside_subtitles_and_other_audio_replays_every_track() {
+    let clusters = [0, 1000].map(|time| {
+        cluster(
+            time,
+            [
+                simple(1, 1, 0, 0x80, b"a"),
+                simple(2, 1, 0, 0x80, b"b"),
+                simple(3, 1, 0, 0x80, b"s"),
+                simple(1, 1, 500, 0x80, b"a"),
+            ]
+            .concat(),
+        )
+    });
+    let entries = [entry(1, 2, &[]), entry(2, 2, &[]), entry(3, 17, &[])].concat();
+    let fixture = file(&entries, &[], &clusters);
+    let run = run(&fixture.raw, 4096, 8192, false, 1_200_000_000);
+    assert_eq!(run.receipt.actual, 1_000_000_000);
+    let tracks: Vec<_> = run.packets.iter().map(|packet| packet.track).collect();
+    assert_eq!(tracks, [0, 1, 2, 0]);
+}
