@@ -46,8 +46,7 @@ pub fn track_index(reader: &impl ContainerReader, id: TrackId) -> Option<usize> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use triergon::SourceId;
-    use triergon_core::InputCursor;
+    use triergon::{InputCursor, SourceId};
 
     #[test]
     fn a_window_ends_at_the_grant_and_at_the_input() -> Result<()> {
