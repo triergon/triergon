@@ -160,7 +160,7 @@ mod worker {
         cancel: &AtomicBool,
     ) -> triergon_core::Result<(Engine, SourceOwner<ByteSource>)> {
         let work = || WorkBudget::new(1 << 16);
-        let capabilities = crate::fixture::capabilities(data, layout.seekable());
+        let capabilities = views_worker::input::capabilities(data, layout.seekable());
         let source = SourceOwner::new(ByteSource::new(SOURCE, data.clone(), WINDOW)?);
         let opened = match layout {
             Layout::Matroska => (
@@ -316,7 +316,7 @@ mod worker {
                         let mut source = Some(ByteSource::new(NEXT, data.clone(), WINDOW)?);
                         player.continue_entity(
                             NEXT,
-                            crate::fixture::capabilities(data, false),
+                            views_worker::input::capabilities(data, false),
                             &mut source,
                             false,
                             &mut work(),
@@ -409,7 +409,7 @@ mod worker {
         let mut probe = RawVideoProbe::new(
             pool,
             SOURCE,
-            crate::fixture::capabilities(data, false),
+            views_worker::input::capabilities(data, false),
             ByteSource::new(SOURCE, data.clone(), WINDOW)?,
             RawVideoProbeLimits::default(),
             RawAnnexBLimits::default(),

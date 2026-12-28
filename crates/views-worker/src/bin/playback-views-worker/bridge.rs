@@ -283,7 +283,7 @@ fn matroska(pool: &Budget, data: &Bytes) -> Result<Engine> {
     Ok(Engine::matroska(triergon_matroska::Reader::new(
         pool,
         SOURCE,
-        crate::fixture::capabilities(data, true),
+        views_worker::input::capabilities(data, true),
         triergon_matroska::Limits::default(),
         WINDOW,
     )?))
@@ -301,7 +301,7 @@ fn player(
         Container::Mp4 => {
             let mut opening = Mp4Open::new(
                 SelectedInput {
-                    input: InputCursor::new(pool, SOURCE, crate::fixture::capabilities(data, true), WINDOW)?,
+                    input: InputCursor::new(pool, SOURCE, views_worker::input::capabilities(data, true), WINDOW)?,
                     source,
                     format: Format::Mp4,
                 },

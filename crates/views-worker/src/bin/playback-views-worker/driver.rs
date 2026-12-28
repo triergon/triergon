@@ -1,6 +1,4 @@
 mod bridge;
-#[path = "../../fixture.rs"]
-mod fixture;
 mod hls;
 #[path = "../../playback_fixture.rs"]
 mod playback_fixture;
@@ -9,7 +7,6 @@ mod probe;
 mod source_view;
 mod subtitles;
 
-use fixture::retain as load;
 use playback_worker::runner;
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -56,4 +53,9 @@ extern "C" fn main(
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
     triergon_worker_entry::enter(worker_main)
+}
+
+/// The input as bytes charged to `pool`.
+fn load(pool: &triergon_core::Budget, bytes: Vec<u8>) -> triergon_core::Result<triergon_core::Bytes> {
+    triergon_core::Bytes::try_from_vec(pool, bytes).map_err(|refused| refused.error)
 }

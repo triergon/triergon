@@ -229,7 +229,7 @@ fn micros(time: Option<Time>) -> Result<u64> {
 }
 
 fn player(case: &Case<'_>, pool: &Budget, raw: &Bytes) -> Result<QueuedPlayer<ByteSource>> {
-    let capabilities = crate::fixture::capabilities(raw, true);
+    let capabilities = views_worker::input::capabilities(raw, true);
     let source = SourceOwner::new(ByteSource::new(ID, raw.clone(), WINDOW)?);
     let input = InputCursor::new(pool, ID, capabilities, WINDOW)?;
     let engine = match case.container {
