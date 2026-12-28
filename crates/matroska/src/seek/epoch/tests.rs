@@ -1,9 +1,11 @@
 use super::*;
+use crate::Event;
 use crate::ebml_kit::{crc32, element, mkv, track, uint};
+use crate::seek_scan_kit::{Feed, new_reader};
 use crate::test_kit;
-use crate::test_kit::seed_configuration;
+use crate::test_kit::{exact_floor, seed_configuration};
 use std::io::Cursor;
-use triergon_core::SourceId;
+use triergon_core::{SourceId, Step};
 
 fn epoch_target(pool: &Budget) -> (ElementReader, EpochTarget, Vec<u8>, u64) {
     let first_body = [
@@ -394,4 +396,77 @@ fn epoch_skipped_payload_keeps_the_full_remaining_scan_limit() {
             maximum: 43,
         })
     );
+}
+
+/// Opens `raw`, seeks its first track to `target_ns` and reads to the end one unit of
+/// work at a time, comparing the listed owners with the pool after each.
+fn prove_owners_of_a_seek(raw: &[u8], target_ns: i64) {
+    let pool = Budget::new(4 * 1024 * 1024).unwrap();
+    let mut reader = new_reader(&pool, raw, Limits::default());
+    let mut feed = Feed::new(raw, 7);
+    let (mut sought, mut landed, mut packets) = (false, false, 0);
+    for _ in 0..100_000 {
+        if reader.is_ready() && !sought {
+            reader.seek_for_playback(0, target_ns).unwrap();
+            sought = true;
+        }
+        match reader
+            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
+            .unwrap()
+        {
+            Step::NeedInput(request) => feed.supply(&mut reader, request).unwrap(),
+            Step::Ready(Event::Seek(_)) => landed = true,
+            Step::Ready(Event::Packet(_)) => packets += usize::from(landed),
+            Step::Ready(_) | Step::Yield => (),
+            Step::End(_) => {
+                assert!(landed && packets != 0);
+                return;
+            }
+            other @ Step::Backpressure(_) => panic!("ample pool must finish: {other:?}"),
+        }
+        exact_floor(&reader, 0);
+    }
+    panic!("seek and replay did not finish")
+}
+
+#[test]
+fn a_seek_lists_every_owner_through_cues_scans_and_codec_states() {
+    for (indexed, states) in [(true, true), (true, false), (false, true), (false, false)] {
+        let fixture = checkpoint_file(indexed, states, false, false);
+        prove_owners_of_a_seek(&fixture.raw, 10_000_000);
+    }
+}
+
+#[test]
+fn a_seek_lists_every_owner_while_it_reads_metadata_behind_the_clusters() {
+    let entry = |id: u32, position: usize| {
+        let position = u32::try_from(position).unwrap().to_be_bytes();
+        element(
+            0x4dbb,
+            &[
+                element(0x53ab, &id.to_be_bytes()),
+                element(0x53ac, &position),
+            ]
+            .concat(),
+        )
+    };
+    let head = |cues, tags| {
+        element(
+            0x114d9b74,
+            &[entry(0x1c53bb6b, cues), entry(0x1254c367, tags)].concat(),
+        )
+    };
+    let tracks = element(0x1654ae6b, &track(1, 1, &[]));
+    let block = element(0xa3, &[0x81, 0, 0, 0x80, b'v']);
+    let cluster = element(0x1f43b675, &[uint(0xe7, 0), block].concat());
+    let first = head(0, 0).len() + tracks.len();
+    let positions = [uint(0xf7, 1), uint(0xf1, first as u64)].concat();
+    let point = [uint(0xb3, 0), element(0xb7, &positions)].concat();
+    let cues = element(0x1c53bb6b, &element(0xbb, &point));
+    let tag = [element(0x45a3, b"TITLE"), element(0x4487, b"source")].concat();
+    let tags = element(0x1254c367, &element(0x7373, &element(0x67c8, &tag)));
+    let behind = first + cluster.len();
+    let head = head(behind, behind + cues.len());
+    let raw = mkv(&[head, tracks, cluster, cues, tags].concat());
+    prove_owners_of_a_seek(&raw, 0);
 }
