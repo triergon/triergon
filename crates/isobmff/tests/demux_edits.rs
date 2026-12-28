@@ -7,7 +7,7 @@ use triergon_core::{
 };
 use triergon_isobmff::{
     BuildStatus,
-    compat::mov::edits::{DemuxEditsJob, DemuxMovie},
+    compat::mov::edits::{DemuxEditsJob, DemuxMovie, EncodedEditLimits},
     open::{MovieOpen, OpenLimits, OpenStep},
 };
 
@@ -75,6 +75,27 @@ fn a_reached_limit_fails_the_job_instead_of_dropping_the_plan() {
     let error = planned(&movie).unwrap_err();
     assert!(
         matches!(error, Error::Limit { requested, maximum: 0x10_0000 } if requested > 0x10_0000),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_callers_sample_limit_bounds_each_edited_track() {
+    let limited = |max_samples| {
+        let movie = open(EDITED);
+        let mut job = DemuxEditsJob::with_limits(&movie, EncodedEditLimits { max_samples })?;
+        while job.poll(&mut WorkBudget::new(16), &AtomicBool::new(false))? == BuildStatus::Yield {}
+        Ok::<_, Error>(
+            job.finish()?
+                .iter()
+                .map(Option::is_some)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(limited(2_000_000), Ok(vec![true]));
+    let error = limited(1).unwrap_err();
+    assert!(
+        matches!(error, Error::Policy(_) | Error::Limit { .. }),
         "{error:?}"
     );
 }

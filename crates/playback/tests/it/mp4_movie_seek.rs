@@ -35,6 +35,35 @@ fn encoded_index_resumes_after_pressure_with_a_resolved_edit_plan() {
 }
 
 #[test]
+fn the_plan_sample_limit_also_bounds_the_encoded_edit_plans() {
+    use triergon_core::Error;
+    use triergon_playback::{compat::mov, mp4::PlanLimits};
+
+    let bytes = include_bytes!("../fixtures/mp4/forward-aac-priming.mp4");
+    let indexed = |samples| {
+        let (opened, _pool) = open(bytes, 64, 4096).unwrap();
+        let mut index = mov::index(
+            &opened.movie,
+            PlanLimits {
+                samples,
+                ..PlanLimits::default()
+            },
+        )?;
+        bounded("MP4 plan", || {
+            index.poll(&mut WorkBudget::new(4096), &off())
+        })?;
+        index.finish().map(drop)
+    };
+    // Above the default of 1,000,000 and the file's sample count.
+    indexed(2_000_000).unwrap();
+    let error = indexed(1).unwrap_err();
+    assert!(
+        matches!(error, Error::Policy(_) | Error::Limit { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn movie_time_maps_to_a_source_seek_that_lands_on_the_sync_sample() {
     let raw = include_bytes!("../fixtures/mp4/r-edits-repeat.mov");
     let (mut p, _) = mp4(raw, View::Source, 7, 1).unwrap();

@@ -573,7 +573,12 @@ impl<'a> Mp4IndexJob<'a> {
                 .any(|track| track.edits().is_some() && track.fragments().is_empty())
         {
             job.edits = Some(EditPlanning::Reading(Box::new(
-                iso::compat::mov::edits::DemuxEditsJob::new(movie)?,
+                iso::compat::mov::edits::DemuxEditsJob::with_limits(
+                    movie,
+                    iso::compat::mov::edits::EncodedEditLimits {
+                        max_samples: limits.samples,
+                    },
+                )?,
             )));
             job.phase = IndexPhase::Edits;
         }

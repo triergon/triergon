@@ -88,6 +88,7 @@ pub struct DemuxEditsJob<'a> {
     /// Stands for the movie's source in the jobs' checks. It is never offered a window:
     /// the jobs read only metadata the movie holds, so each step checks cancellation.
     input: InputCursor,
+    limits: EncodedEditLimits,
     stage: Stage<'a>,
 }
 
@@ -134,6 +135,12 @@ impl<'a> DemuxEditsJob<'a> {
     /// A job over `movie`, which must be a complete source opened without recovery.
     /// `Error::Unsupported` otherwise.
     pub fn new(movie: &'a DemuxMovie) -> Result<Self> {
+        Self::with_limits(movie, EncodedEditLimits::default())
+    }
+
+    /// As [`Self::new`], with the caller's bound on the samples of each edited track.
+    /// A track past it fails the job with the limit's error.
+    pub fn with_limits(movie: &'a DemuxMovie, limits: EncodedEditLimits) -> Result<Self> {
         if movie.recovery() || movie.read_scope() != crate::open::MetadataReadScope::CompleteEntity
         {
             return Err(Error::Unsupported(
@@ -167,6 +174,7 @@ impl<'a> DemuxEditsJob<'a> {
         Ok(Self {
             movie,
             input,
+            limits,
             stage,
         })
     }
@@ -267,7 +275,7 @@ impl<'a> DemuxEditsJob<'a> {
                                 context,
                                 std::slice::from_ref(stream),
                                 &self.input,
-                                EncodedEditLimits::default(),
+                                self.limits,
                                 EncodedEditView::RangePlayback,
                             ) {
                                 Ok(planning) => {
