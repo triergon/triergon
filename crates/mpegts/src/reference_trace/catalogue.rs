@@ -9,6 +9,7 @@
 //! The bounded catalogue preserves H.222.0 source validation. Compatibility
 //! observations carry their source status, and only accepted tables activate routes.
 use crate::compat::check_cancel;
+use crate::compat::input::ends_at_cursor;
 use crate::psi::{DESCRIPTOR_LENGTH, PMT_PROGRAM_IDENTITY, fields};
 use crate::psi::{
     DescriptorNamespace, ElementaryStream, PatTable, ProgramAssociation, ProgramMap, PsiCrc32,
@@ -877,10 +878,8 @@ impl Catalogue {
         }
         if end.program != self.program
             || end.format != self.format
-            || end.location.source != input.source()
             || self.entity.is_some_and(|s| s != input.source())
-            || end.location.offset != input.position()
-            || end.token != input.token()
+            || !ends_at_cursor(end, input)
         {
             return Err(Error::Invalid(
                 "demux catalogue entity end disagrees with the input cursor",

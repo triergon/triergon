@@ -3,7 +3,7 @@
 //! scoped [`DemuxObserver`](super::DemuxObserver) and rules the confirmation out.
 use crate::compat::carrier::{ObservedCarrier, confirm_packet, confirm_section};
 use crate::compat::check_cancel;
-use crate::compat::input::confirm_end;
+use crate::compat::input::{confirm_end, ends_at_cursor};
 use crate::compat::pes::observer::SourceContext;
 use crate::pes::START_CODE_PREFIX;
 use crate::psi::fields::{PAT_TABLE_ID, PMT_TABLE_ID};
@@ -534,9 +534,7 @@ impl PacketCompletion {
             || end.program != self.program
             || end.format != self.format
             || Some(input.source()) != self.source
-            || end.location.source != input.source()
-            || end.location.offset != input.position()
-            || end.token != input.token()
+            || !ends_at_cursor(end, input)
         {
             return Err(Error::Invalid(
                 "packet completion actual core/framer End mismatch",

@@ -12,6 +12,7 @@
 //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 use crate::PacketFormat;
 use crate::compat::check_cancel;
+use crate::stream::MediaEntityEnd;
 use crate::transport::SYNC;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
@@ -80,6 +81,13 @@ pub(crate) fn check_token(expected: &InputToken, received: &InputToken) -> Resul
         });
     }
     Ok(())
+}
+
+/// Whether `end` is where `input` stands, on the same source and request.
+pub(crate) fn ends_at_cursor(end: &MediaEntityEnd, input: &InputCursor) -> bool {
+    end.location.source == input.source()
+        && end.location.offset == input.position()
+        && end.token == input.token()
 }
 
 /// Reads past `end` and refuses with `moved` unless the cursor itself reports its end there.
@@ -152,7 +160,7 @@ pub(crate) struct InputBinding {
 impl InputBinding {
     pub(crate) fn continued_media_entity(
         &self,
-        end: &crate::stream::MediaEntityEnd,
+        end: &MediaEntityEnd,
         input: &InputCursor,
     ) -> Result<Self> {
         if self.request.source != end.location.source

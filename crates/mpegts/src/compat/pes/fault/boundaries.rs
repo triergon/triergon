@@ -3,7 +3,7 @@
 use super::{SourceContext, TransportFaultRecovery};
 use crate::PacketFormat;
 use crate::compat::check_cancel;
-use crate::compat::input::{check_token, confirm_end};
+use crate::compat::input::{check_token, confirm_end, ends_at_cursor};
 use crate::compat::pes::observer::{DemuxBoundary, DemuxPacket, has_pcr_discontinuity};
 use crate::stream::entity::TraceOrigin;
 use crate::stream::{FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TraceFault};
@@ -388,9 +388,7 @@ impl TransportFaultRecovery {
             || end.program != scope.program
             || end.format != PacketFormat::Ts188
             || end.epochs != scope.epochs
-            || end.location.source != scope.entity
-            || end.location.offset != input.position()
-            || end.token != input.token()
+            || !ends_at_cursor(end, input)
             || !extent
         {
             return Err(Error::Unsupported(
@@ -440,9 +438,7 @@ impl TransportFaultRecovery {
             || context.epochs != tail.diagnostic.epochs
             || context.byte_run_epoch.is_some()
             || context.source_event_ordinal <= tail.diagnostic.source_event_ordinal
-            || end.location.source != input.source()
-            || end.location.offset != input.position()
-            || end.token != input.token()
+            || !ends_at_cursor(end, input)
         {
             return Err(Error::Invalid(
                 "terminal transport source Finished mismatch",
