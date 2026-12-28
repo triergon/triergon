@@ -8,7 +8,7 @@ use triergon_core::{Budget, Error, InputWindow, Step, WorkBudget};
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::TraceEvent;
-use triergon_mpegts::{AccessUnit, Packet, Reader, ReaderConfig, ReaderEvent};
+use triergon_mpegts::{AccessUnit, Packet, Reader, ReaderEvent};
 
 pub(crate) const PREFIX: &str = "ts-dts-hd-";
 const OPERATION: &str = "mpegts-dts-hd-source-access-units";
@@ -75,12 +75,7 @@ fn operation(pool: &Budget, input: &Request, trace: bool) -> Result<Totals> {
         pool,
         FIRST_SOURCE,
         ts_input::capabilities(&input.input),
-        ReaderConfig {
-            format: input.format,
-            program: Some(input.program),
-            descriptor_namespace: input.namespace,
-            ..ReaderConfig::default()
-        },
+        input.reader_config(),
         64 * 1024,
     )?;
     let cancel = AtomicBool::new(false);
