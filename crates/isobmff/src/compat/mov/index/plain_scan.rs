@@ -2,7 +2,7 @@
 //! samples, one each in order: a regular track without edits, partial sync or
 //! dependency samples, one under a single media edit, or fragments alone. An entry's
 //! timestamp is the decode time shifted as the index shifts it, and a sync sample is
-//! a key. [`PlainScan`] makes [`SeekJob`](super::TrackSeekJob)'s choice from these facts;
+//! a key. [`PlainScan`] makes [`SeekJob`](super::SeekJob)'s choice from these facts;
 //! where an entry needs another rule or fails a check, the seek builds every entry.
 use crate::compat::mov::cursor::{PlainSource, PlainStart, PreviousClock, PreviousSample};
 use crate::compat::mov::edit_list::EmitStart;
@@ -88,7 +88,7 @@ fn timestamp(dts: i128, offset: i128) -> Option<i64> {
 
 /// Whether a sample's bytes fit the index's size and position fields.
 fn representable(start: u64, size: u32) -> bool {
-    size <= 0x1fff_ffff && i64::try_from(start).is_ok()
+    u64::from(size) <= super::MAXIMUM_INDEX_SIZE && i64::try_from(start).is_ok()
 }
 
 #[derive(Debug)]

@@ -5,9 +5,9 @@ use triergon_core::{
 use triergon_isobmff::{
     CursorStatus,
     compat::mov::{
-        edits::{EncodedEditJob, EncodedEditLimits, EncodedEditPlan},
+        edits::{EncodedEditJob, EncodedEditLimits, EncodedEditPlan, EncodedEditView},
         encoded::EncodedStream,
-        packets::{PacketCursor, PacketLimits},
+        packets::{PacketCursor, PacketLimits, PacketSource},
         seek::{IndexCursor, IndexLimits},
     },
     sample_groups::{RecoveryKind, RecoveryLimits, RecoveryLookup},
@@ -22,11 +22,12 @@ impl Source {
         configs: &'a [EncodedStream],
         i: &InputCursor,
     ) -> EncodedEditJob<'a> {
-        EncodedEditJob::new_with_recovery_groups(
+        EncodedEditJob::with_view(
             self.context(&configs[0]),
             configs,
             i,
             EncodedEditLimits::default(),
+            EncodedEditView::RecoveryGroups,
         )
         .unwrap()
     }
@@ -345,11 +346,12 @@ fn dependency_view_retains_the_roll_description() {
     let s = Source::new(BASE);
     let mut i = s.input();
     let configs = s.configs(&mut i);
-    let mut old = EncodedEditJob::new_with_dependency_table(
+    let mut old = EncodedEditJob::with_view(
         s.context(&configs[0]),
         &configs,
         &i,
         EncodedEditLimits::default(),
+        EncodedEditView::DependencyTable,
     )
     .unwrap();
     let plan = finish(&mut old, &mut i, 1).unwrap();
@@ -503,12 +505,12 @@ fn validated_source_plan_survives_output_pressure_without_extra_group_allocation
     let plans = [Some(plan.clone())];
     let hold = s.pool.reserve(s.pool.available()).unwrap();
     assert!(matches!(
-        PacketCursor::new_encoded_regular(
+        PacketCursor::with_source(
             &s.pool,
             &[s.track()],
             &s.media,
             PacketLimits::default(),
-            &plans
+            PacketSource::edited(&plans)
         ),
         Err(Error::Backpressure { .. })
     ));
@@ -520,12 +522,12 @@ fn validated_source_plan_survives_output_pressure_without_extra_group_allocation
 fn packet_hint_does_not_become_public_index_key() {
     let s = Source::new(fixture("reserved-source-retained"));
     let plans = [Some(s.recovery_plan(1).unwrap())];
-    let mut c = IndexCursor::new_encoded_regular(
+    let mut c = IndexCursor::new(
         &s.pool,
         s.track(),
         &s.media,
         IndexLimits::default(),
-        &plans,
+        Some(&plans),
     )
     .unwrap();
     let mut flags = Vec::new();
@@ -591,18 +593,16 @@ fn configured_sample_limit_still_bounds_source_scan() {
     let s = Source::new(BASE);
     let mut i = s.input();
     let configs = s.configs(&mut i);
-    let mut j = EncodedEditJob::new_with_recovery_groups(
+    let mut j = EncodedEditJob::with_view(
         s.context(&configs[0]),
         &configs,
         &i,
         EncodedEditLimits { max_samples: 1 },
+        EncodedEditView::RecoveryGroups,
     )
     .unwrap();
     assert_eq!(
         finish(&mut j, &mut i, 1).unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("encoded edit sample count")
     );
 }

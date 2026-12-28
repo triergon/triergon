@@ -18,8 +18,7 @@ fn index(pool: &Budget, movie: &support::Movie, quantum: u64) -> Vec<IndexEntry>
     let sources = movie.demux();
     let baseline = pool.used();
     let mut cursor =
-        IndexCursor::new_complete_source(pool, sources[0], &movie.media, IndexLimits::default())
-            .unwrap();
+        IndexCursor::new(pool, sources[0], &movie.media, IndexLimits::default(), None).unwrap();
     assert_eq!(
         cursor
             .poll(&mut WorkBudget::new(0), &AtomicBool::new(false))
@@ -323,7 +322,7 @@ fn demux_index_limit_and_cancellation_failures_are_sticky_without_storage_leak()
         max_entries: 2,
         ..IndexLimits::default()
     };
-    let mut job = IndexCursor::new_complete_source(&pool, tracks[0], &movie.media, limits).unwrap();
+    let mut job = IndexCursor::new(&pool, tracks[0], &movie.media, limits, None).unwrap();
     let mut error = None;
     for _ in 0..4096 {
         match job.poll(&mut WorkBudget::new(1), &AtomicBool::new(false)) {

@@ -2,7 +2,6 @@
 //!
 //! [`FragmentClockJob`] folds one fragment's sample durations onto FFmpeg's signed 64-bit
 //! clock from its `tfdt` and reports where that clock overflows, with FFmpeg's return code.
-//! [`check_signed_decode_runs`] refuses a file whose decode run ends past the signed clock.
 //! The unsigned `tfdt` and the exact source end are kept beside the signed values.
 use crate::{
     BuildStatus, Next, Sample,
@@ -39,27 +38,9 @@ impl FragmentClockResult {
     /// signed clock overflows, `None` otherwise. `None` says nothing about the rest of the
     /// open.
     pub fn demux_open_result(&self) -> Option<i32> {
-        self.rejected_source_ordinal.map(|_| -1_094_995_529)
+        self.rejected_source_ordinal
+            .map(|_| super::INVALID_DATA_RESULT)
     }
-}
-/// Refuses a decode run that FFmpeg's signed clock cannot finish.
-///
-/// FFmpeg accumulates durations from an explicit `tfdt` at or below `i64::MAX`, so
-/// the run must also end at or below it. Its open and index operations fail on such
-/// a fragment. A higher start stays on [`ClockField`], and source indexes keep the
-/// unsigned start and the exact end either way.
-pub fn check_signed_decode_runs(fragments: &[FragmentIndex]) -> Result<()> {
-    let maximum = i128::from(i64::MAX);
-    for fragment in fragments {
-        if fragment
-            .decode_time()
-            .is_some_and(|start| i128::from(start.ticks()) <= maximum)
-            && fragment.decode_end().is_some_and(|end| end > maximum)
-        {
-            return Err(Error::Invalid("native signed decode run overflow"));
-        }
-    }
-    Ok(())
 }
 /// Folds one fragment's sample durations onto FFmpeg's signed clock.
 ///
@@ -86,7 +67,7 @@ impl<'a> FragmentClockJob<'a> {
     /// Starts the job for `index`, bound to `input`'s current source, token and position.
     /// Fails with `Error::ForeignPool` when the fragment is not in `input`'s pool,
     /// `Error::Unsupported` when it has no `tfdt` or no known decode end, and
-    /// `Error::Limit` when it has more than `maximum` samples.
+    /// `Error::Policy` when it has more than `maximum` samples.
     pub fn new(index: &'a FragmentIndex, input: &InputCursor, maximum: u64) -> Result<Self> {
         if !index.raw().bytes().belongs_to(input.budget()) {
             return Err(Error::ForeignPool);
@@ -97,12 +78,7 @@ impl<'a> FragmentClockJob<'a> {
                 "fragment open clock needs an explicit tfdt",
             ))?
             .ticks();
-        if index.sample_count() > maximum {
-            return Err(Error::Limit {
-                requested: usize::try_from(index.sample_count()).map_err(|_| Error::Overflow)?,
-                maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-            });
-        }
+        crate::require_count(index.sample_count(), maximum, "fragment clock sample count")?;
         if index.decode_end().is_none() {
             return Err(Error::Unsupported(
                 "fragment open clock source decode endpoint unknown",

@@ -247,7 +247,8 @@ fn switched_source_description_never_replaces_initial_demux_layout() {
     assert_eq!(second.demux_range(), &(725..741));
     assert_eq!(third.demux_range().start, 733);
     assert_eq!(p.table.descriptions().len(), 3);
-    assert_eq!(second.source_samples(), 5..9);
+    // The fifth to the eighth sample of the track.
+    assert_eq!((second.dts(), second.duration()), (4, 4));
     assert_eq!(
         first.source_table().bytes().as_ref(),
         p.table.raw().bytes().as_ref()
@@ -275,8 +276,7 @@ fn whole_and_work_one_plans_are_identical() {
         let mut rows = Vec::new();
         while let Some(x) = next(&mut c, &mut input, quantum).unwrap() {
             rows.push((
-                x.demux_ordinal(),
-                x.source_samples(),
+                x.source_range().clone(),
                 x.demux_range().clone(),
                 x.dts(),
                 x.duration(),
@@ -472,10 +472,7 @@ fn source_sample_limit_is_checked_before_metadata_walk() {
     };
     assert!(matches!(
         PcmCursor::new(&p.header, &p.table, &input, p.media.clone(), limits),
-        Err(Error::Limit {
-            requested: 2049,
-            maximum: 2048
-        })
+        Err(Error::Policy("PCM source sample count"))
     ));
 }
 #[test]

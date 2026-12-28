@@ -4,9 +4,11 @@
 use crate::{
     BuildStatus, CursorStatus,
     compat::mov::{
-        encoded_edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditPlan},
+        encoded_edits::{
+            EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditPlan, EncodedEditView,
+        },
         encoded_metadata::EncodedSelection,
-        encoded_stream::{EncodedStream, EncodedStreamJob},
+        encoded_stream::{EncodedEntryView, EncodedStream, EncodedStreamJob},
     },
     config::ConfigurationLimits,
     media_kind,
@@ -60,16 +62,14 @@ impl Deref for DemuxMovie {
 }
 
 enum Stage<'a> {
-    /// Admitting the sample entry of track `track`.
+    /// Admitting the sample entry of the track after those in `streams`.
     Streams {
-        track: usize,
         job: Option<Box<EncodedStreamJob<'a>>>,
         streams: BudgetVec<Option<EncodedStream>>,
     },
-    /// Planning the edit of track `track` from its admitted stream.
+    /// Planning the edit of the track after those in `plans` from its admitted stream.
     Plans {
         streams: &'a [Option<EncodedStream>],
-        track: usize,
         job: Option<Box<EncodedEditJob<'a>>>,
         plans: BudgetVec<Option<EncodedEditPlan>>,
     },
@@ -112,13 +112,22 @@ fn edited_media(track: &MovieTrack) -> bool {
         && track.table().descriptions().len() == 1
 }
 
-/// A refusal of the encoded view that leaves the track to the plain edit handling;
-/// backpressure and cancellation stop the job.
+/// Whether `error` says that the track's own metadata is outside the encoded view, which
+/// leaves the track to the plain edit handling. Any other failure, such as a reached
+/// limit, a full pool or a cancellation, says nothing about the track and stops the job.
 fn declined(error: Error) -> Result<()> {
     match error {
-        Error::Backpressure { .. } | Error::Cancelled => Err(error),
-        _ => Ok(()),
+        Error::Unsupported(_) | Error::Invalid(_) | Error::Truncated | Error::Overflow => Ok(()),
+        _ => Err(error),
     }
+}
+
+/// Adds the next track's row to `rows`, which hold one for each of `tracks` tracks.
+fn record<T>(rows: &mut BudgetVec<T>, tracks: usize, row: T) -> Result<()> {
+    if rows.is_empty() {
+        rows.try_reserve_exact(tracks)?;
+    }
+    rows.try_push(row).map_err(|failure| failure.error)
 }
 
 impl<'a> DemuxEditsJob<'a> {
@@ -137,13 +146,11 @@ impl<'a> DemuxEditsJob<'a> {
         } else if let Some(streams) = cache.streams.get() {
             Stage::Plans {
                 streams: streams.as_slice(),
-                track: 0,
                 job: None,
                 plans: BudgetVec::new(movie.pool()),
             }
         } else {
             Stage::Streams {
-                track: 0,
                 job: None,
                 streams: BudgetVec::new(movie.pool()),
             }
@@ -164,20 +171,17 @@ impl<'a> DemuxEditsJob<'a> {
         })
     }
 
-    /// Reads within `work`: `Ready` once every track is planned. A failure is final for
-    /// the job; the tracks it has not planned are not kept.
+    /// Reads within `work`: `Ready` once every track is planned. A track whose metadata
+    /// the encoded view refuses has no plan; a reached limit, a full pool or a
+    /// cancellation fails the job, and the tracks it has not planned are not kept.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
         let movie = self.movie;
         let tracks = movie.tracks();
         loop {
             match &mut self.stage {
                 Stage::Ready(_) => return Ok(BuildStatus::Ready),
-                Stage::Streams {
-                    track,
-                    job,
-                    streams,
-                } => {
-                    let Some(t) = tracks.get(*track) else {
+                Stage::Streams { job, streams } => {
+                    let Some(t) = tracks.get(streams.len()) else {
                         let streams = std::mem::replace(streams, BudgetVec::new(movie.pool()));
                         let streams = movie
                             .edits
@@ -186,7 +190,6 @@ impl<'a> DemuxEditsJob<'a> {
                             .get_or_init(|| streams);
                         self.stage = Stage::Plans {
                             streams: streams.as_slice(),
-                            track: 0,
                             job: None,
                             plans: BudgetVec::new(movie.pool()),
                         };
@@ -197,27 +200,26 @@ impl<'a> DemuxEditsJob<'a> {
                     }
                     let stream = match job {
                         None if !edited_media(t) => None,
-                        None => {
-                            match EncodedStreamJob::new_range_playback(
-                                t.header(),
-                                t.table(),
-                                &self.input,
-                                EncodedSelection {
-                                    major_brand: movie.major_brand(),
-                                    description: t.table().descriptions()[0].index,
-                                    limits: ConfigurationLimits::default(),
-                                },
-                            ) {
-                                Ok(admission) => *job = Some(Box::new(admission)),
-                                Err(error) => {
-                                    declined(error)?;
-                                    streams.try_reserve_exact(1)?;
-                                    streams.try_push(None).map_err(|failure| failure.error)?;
-                                    *track += 1;
-                                }
+                        None => match EncodedStreamJob::with_view(
+                            t.header(),
+                            t.table(),
+                            &self.input,
+                            EncodedSelection {
+                                major_brand: movie.major_brand(),
+                                description: t.table().descriptions()[0].index,
+                                limits: ConfigurationLimits::default(),
+                            },
+                            EncodedEntryView::RangePlayback,
+                        ) {
+                            Ok(admission) => {
+                                *job = Some(Box::new(admission));
+                                continue;
                             }
-                            continue;
-                        }
+                            Err(error) => {
+                                declined(error)?;
+                                None
+                            }
+                        },
                         Some(admission) => match admission.poll(&mut self.input, work, cancel) {
                             Ok(CursorStatus::Yield) => return Ok(BuildStatus::Yield),
                             Ok(_) => Some(admission.take(&mut self.input, cancel)?),
@@ -227,19 +229,16 @@ impl<'a> DemuxEditsJob<'a> {
                             }
                         },
                     };
-                    streams.try_reserve_exact(1)?;
-                    streams.try_push(stream).map_err(|failure| failure.error)?;
+                    record(streams, tracks.len(), stream)?;
                     *job = None;
-                    *track += 1;
                 }
                 Stage::Plans {
                     streams,
-                    track,
                     job,
                     plans,
                 } => {
                     let streams = *streams;
-                    let Some(t) = tracks.get(*track) else {
+                    let Some(t) = tracks.get(plans.len()) else {
                         let plans = std::mem::replace(plans, BudgetVec::new(movie.pool()));
                         let plans = movie
                             .edits
@@ -252,7 +251,7 @@ impl<'a> DemuxEditsJob<'a> {
                     if !work.try_charge(1) {
                         return Ok(BuildStatus::Yield);
                     }
-                    let plan = match (job.as_mut(), streams.get(*track)) {
+                    let plan = match (job.as_mut(), streams.get(plans.len())) {
                         (None, Some(Some(stream))) => {
                             let edits = t
                                 .edits()
@@ -264,21 +263,22 @@ impl<'a> DemuxEditsJob<'a> {
                                 media_base: t.header().time_base()?,
                                 movie_base: movie.header().time_base()?,
                             };
-                            match EncodedEditJob::new_range_playback(
+                            match EncodedEditJob::with_view(
                                 context,
                                 std::slice::from_ref(stream),
                                 &self.input,
                                 EncodedEditLimits::default(),
+                                EncodedEditView::RangePlayback,
                             ) {
-                                Ok(planning) => *job = Some(Box::new(planning)),
+                                Ok(planning) => {
+                                    *job = Some(Box::new(planning));
+                                    continue;
+                                }
                                 Err(error) => {
                                     declined(error)?;
-                                    plans.try_reserve_exact(1)?;
-                                    plans.try_push(None).map_err(|failure| failure.error)?;
-                                    *track += 1;
+                                    None
                                 }
                             }
-                            continue;
                         }
                         (None, _) => None,
                         (Some(planning), _) => match planning.poll(&mut self.input, work, cancel) {
@@ -290,10 +290,8 @@ impl<'a> DemuxEditsJob<'a> {
                             }
                         },
                     };
-                    plans.try_reserve_exact(1)?;
-                    plans.try_push(plan).map_err(|failure| failure.error)?;
+                    record(plans, tracks.len(), plan)?;
                     *job = None;
-                    *track += 1;
                 }
             }
         }

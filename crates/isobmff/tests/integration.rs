@@ -4,6 +4,7 @@ mod common;
 mod container_reader;
 mod cts_append;
 mod demux_clock;
+mod demux_edits;
 mod description_recovery;
 mod direct_recovery;
 mod dvd_subtitle_track;

@@ -6,7 +6,7 @@ use triergon_isobmff::{
     boxes::BoxView,
     compat::mov::{
         edits::{EditCursor, EditLimits},
-        packets::{DemuxTrack, PacketCursor, PacketLimits},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
     },
     movie::{EditList, MovieHeader, TrackHeader},
     table::SampleTable,
@@ -310,9 +310,14 @@ fn rewinding_checked_edits_reuses_the_reserved_cursor() {
         edits: Some((&edits, movie_base)),
     }];
     for only_required_storage in [false, true] {
-        let mut cursor =
-            PacketCursor::new_complete_source(&pool, &tracks, &media, PacketLimits::default())
-                .unwrap();
+        let mut cursor = PacketCursor::with_source(
+            &pool,
+            &tracks,
+            &media,
+            PacketLimits::default(),
+            PacketSource::COMPLETE,
+        )
+        .unwrap();
         let cancel = AtomicBool::new(false);
         let _reserve_for_open = only_required_storage.then(|| {
             pool.reserve(pool.available() - size_of::<EditCursor<'_>>())

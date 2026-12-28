@@ -6,8 +6,9 @@
 //! [`custom_read_maximum`](crate::compat::mov::recovery::DescriptionContext::custom_read_maximum)
 //! bytes per call. The model reads no media and never repairs a source range, clock or end
 //! of file.
-use super::transport_window::{
-    CAPACITY, CHILD_LIMIT, Revisit, SourceWalk, WalkKind, WalkSource, Window, visual_entry,
+use super::{
+    modeled_open::{ModeledOpen, ModeledOpenState, OpenReplay},
+    transport_window::WalkKind,
 };
 use crate::{
     BuildStatus,
@@ -20,60 +21,6 @@ use std::{
 };
 use triergon_core::{Budget, Error, Result, WorkBudget};
 
-const CONSUMPTION_BOUNDS: &str = "raw-video transport metadata consumption bounds";
-const RGB24_FIELDS: &str = "raw-video transport unreviewed RGB24 entry fields";
-
-/// How FFmpeg's reader returns to the start of the sample entry after reading the entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EntryRevisit {
-    /// The entry start is still in the buffer; the revisit reads nothing.
-    Buffered,
-    /// The entry start lies at least the buffered length before the buffer; the reader
-    /// refills from the entry start.
-    DirectCallback,
-    /// The entry start lies less than the buffered length before the buffer. The refill
-    /// can start anywhere from that length before the buffer to the entry start, and the
-    /// model keeps every such start.
-    OneWindowCallbackSet,
-}
-
-/// The buffer states FFmpeg's reader can be in when open returns. It is a model, not a
-/// record of FFmpeg's reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModeledOpenState {
-    /// Least absolute file offset just past the buffered bytes, over the possible states.
-    pub source_position_min: u64,
-    /// Greatest absolute file offset just past the buffered bytes, over the possible states.
-    pub source_position_max: u64,
-    /// Absolute file offset of the next byte the reader returns; the same in every state.
-    pub logical_position: u64,
-    /// Number of possible buffer states, from 1 to 64.
-    pub possible_windows: u32,
-    /// How the reader returned to the start of the sample entry during open.
-    pub entry_revisit: EntryRevisit,
-}
-
-/// How FFmpeg's reader reaches end of file for a first packet that starts at or past the
-/// physical end of the source.
-///
-/// In every possible buffer state the reader skips forward by reading and discarding the
-/// rest of the source, through callback calls that each return bytes, and the next call,
-/// at the physical end, returns end of file. No packet bytes are produced.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModeledInitialRead {
-    pub(crate) possible_windows: u32,
-    /// Fewest callback calls returning bytes before the call that returns end of file, over
-    /// the possible buffer states.
-    pub positive_callback_calls_min: u64,
-    /// Most callback calls returning bytes before the call that returns end of file, over
-    /// the possible buffer states.
-    pub positive_callback_calls_max: u64,
-    /// Absolute file offset of the call that returns end of file: the physical length of
-    /// the source.
-    pub terminal_callback_position: u64,
-    pub(crate) terminal_callback_requested: u32,
-}
-
 /// The buffer states FFmpeg's reader can be in after opening a small QuickTime raw-video
 /// file, built by [`RawVideoTransportBuilder`].
 ///
@@ -82,34 +29,23 @@ pub struct ModeledInitialRead {
 /// reaches.
 #[derive(Debug)]
 pub struct RawVideoTransportModel {
-    ftyp: BoxView,
-    movie: BoxView,
-    table: BoxView,
-    physical_length: u64,
-    custom_read_maximum: usize,
-    media: Range<u64>,
-    open: ModeledOpenState,
-    revisit_seed: Window,
-    revisit: Revisit,
+    open: ModeledOpen,
 }
 impl RawVideoTransportModel {
-    pub(crate) fn context(&self) -> DescriptionContext {
-        DescriptionContext {
-            physical_length: self.physical_length,
-            custom_read_maximum: self.custom_read_maximum,
-        }
+    pub(crate) fn open(&self) -> &ModeledOpen {
+        &self.open
     }
     /// The buffer states when open returns.
     pub fn modeled_open_state(&self) -> ModeledOpenState {
-        self.open
+        self.open.state
     }
     /// The `moov` box the model was built from.
     pub fn source_movie(&self) -> &BoxView {
-        &self.movie
+        &self.open.movie
     }
     /// The `ftyp` box the model was built from.
     pub fn source_file_type(&self) -> &BoxView {
-        &self.ftyp
+        &self.open.ftyp
     }
     /// Whether a buffer state FFmpeg reports after open is exactly one of the possible
     /// states. `source_position` is the absolute file offset just past the buffered bytes;
@@ -121,62 +57,14 @@ impl RawVideoTransportModel {
         ptr_offset: u64,
         end_offset: u64,
     ) -> bool {
-        for anchor in self.revisit.first_anchor..=self.revisit.last_anchor {
-            let mut window = self.revisit.window_at(self.revisit_seed, anchor);
-            if window
-                .consume(self.media.start, self.context(), CONSUMPTION_BOUNDS)
-                .is_err()
-            {
-                return false;
-            }
-            if window.matches(source_position, ptr_offset, end_offset) {
-                return true;
-            }
-        }
-        false
+        self.open
+            .includes_window(source_position, ptr_offset, end_offset)
     }
     /// Whether FFmpeg reaches end of file, rather than seeking, when it reads a first packet
     /// at the given absolute byte range. The model covers packets of 1 byte to 16 MiB
     /// starting at or beyond EOF and at most 32 KiB beyond every possible buffer end.
     pub fn models_initial_eof(&self, range: Range<u64>) -> bool {
-        self.initial_read_plan(range).is_some()
-    }
-    /// How FFmpeg's reader reaches end of file for a first packet at `range`, or `None`
-    /// where the model does not apply. It applies to a packet of 1 byte to 16 MiB that
-    /// starts at or past the physical end, at most 32768 bytes past the buffer end in every
-    /// possible state, so that FFmpeg skips to it by reading and discarding.
-    pub(crate) fn initial_read_plan(&self, range: Range<u64>) -> Option<ModeledInitialRead> {
-        let windows = (0..self.open.possible_windows).map(|index| {
-            let anchor = self.revisit.first_anchor.checked_add(u64::from(index))?;
-            let mut window = self.revisit.window_at(self.revisit_seed, anchor);
-            window
-                .consume(self.media.start, self.context(), CONSUMPTION_BOUNDS)
-                .ok()?;
-            Some(window)
-        });
-        super::transport_window::initial_read_plan(self.context(), range, windows)
-    }
-    pub(crate) fn require_binding(
-        &self,
-        raw: &BoxView,
-        pool: &Budget,
-        context: DescriptionContext,
-        media: &[Range<u64>],
-    ) -> Result<()> {
-        if !self.table.bytes().belongs_to(pool) || !raw.bytes().belongs_to(pool) {
-            return Err(Error::ForeignPool);
-        }
-        if self.table.header() != raw.header()
-            || self.table.bytes().as_ref() != raw.bytes().as_ref()
-            || context.physical_length != self.physical_length
-            || context.custom_read_maximum != self.custom_read_maximum
-            || media != [self.media.clone()]
-        {
-            return Err(Error::Unsupported(
-                "raw-video transport source/configuration binding",
-            ));
-        }
-        Ok(())
+        self.open.initial_read_plan(range).is_some()
     }
 }
 
@@ -190,23 +78,7 @@ impl RawVideoTransportModel {
 /// and the builder holds at most 64 buffer states.
 #[derive(Debug)]
 pub struct RawVideoTransportBuilder<'a> {
-    ftyp: BoxView,
-    movie: BoxView,
-    table: BoxView,
-    entry: BoxView,
-    roots: &'a [BoxHeader],
-    context: DescriptionContext,
-    media: Range<u64>,
-    structure: SourceWalk,
-    action: u8,
-    window: Window,
-    revisit: Revisit,
-    ready: bool,
-    failed: Option<Error>,
-    next_anchor: u64,
-    source_min: Option<u64>,
-    source_max: u64,
-    windows: u32,
+    open: OpenReplay<'a>,
 }
 impl<'a> RawVideoTransportBuilder<'a> {
     /// Starts a model of the file with these `ftyp` and `moov` boxes, `roots` its top-level
@@ -222,167 +94,38 @@ impl<'a> RawVideoTransportBuilder<'a> {
         pool: &Budget,
         context: DescriptionContext,
     ) -> Result<Self> {
-        if !ftyp.bytes().belongs_to(pool)
-            || !movie.bytes().belongs_to(pool)
-            || !table.raw().bytes().belongs_to(pool)
-        {
-            return Err(Error::ForeignPool);
-        }
-        let media = roots
-            .last()
-            .filter(|header| header.kind == *b"mdat")
-            .ok_or(Error::Unsupported(
-                "raw-video transport media is not terminal",
-            ))?
-            .payload_range()?;
-        if context.physical_length > CAPACITY
-            || context.physical_length == 0
-            || !matches!(context.custom_read_maximum, 1 | 2 | 3 | 4 | 7 | 64 | 65536)
-            || media.start > media.end
-            || media.end != context.physical_length
-            || ftyp.header().kind != *b"ftyp"
-            || ftyp.payload() != b"qt  \0\0\0\0qt  "
-            || movie.header().kind != *b"moov"
-            || roots.len() > CHILD_LIMIT as usize
-            || table.descriptions().len() != 1
-        {
-            return Err(Error::Unsupported(
-                "raw-video transport outside its small domain",
-            ));
-        }
-        let entry = table.descriptions()[0].raw().clone();
-        visual_entry(&entry, RGB24_FIELDS)?;
-        Ok(Self {
-            ftyp,
-            movie,
-            table: table.raw().clone(),
-            entry,
-            roots,
-            context,
-            media,
-            structure: SourceWalk::new(),
-            action: 0,
-            window: Window::default(),
-            revisit: Revisit::buffered(0),
-            ready: false,
-            failed: None,
-            next_anchor: 0,
-            source_min: None,
-            source_max: 0,
-            windows: 0,
-        })
+        let kind = WalkKind::TerminalMedia;
+        let open = OpenReplay::new(kind, ftyp, movie, roots, table, pool, context)?;
+        Ok(Self { open })
     }
     /// Checks further box headers and metadata boxes, then works out the buffer states.
     /// Fails with `Error::Unsupported` where the file leaves the accepted set.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
+        self.open.healthy()?;
         let result = self.poll_inner(work, cancel);
-        if let Err(error) = result
-            && !matches!(error, Error::Backpressure { .. })
-        {
-            self.failed = Some(error);
-            self.ready = false;
-        }
-        result
+        self.open.settle(result)
     }
     fn poll_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if self.ready {
+            if self.open.is_complete() {
                 return Ok(BuildStatus::Ready);
             }
-            if self.structure.poll(
-                WalkKind::TerminalMedia,
-                WalkSource {
-                    ftyp: &self.ftyp,
-                    movie: &self.movie,
-                    table: &self.table,
-                    entry: &self.entry,
-                    roots: self.roots,
-                    physical_length: self.context.physical_length,
-                    media: &self.media,
-                },
-                work,
-                cancel,
-            )? == BuildStatus::Yield
-            {
+            if self.open.poll_entry(work, cancel)? == BuildStatus::Yield || !work.try_charge(1) {
                 return Ok(BuildStatus::Yield);
             }
-            if !work.try_charge(1) {
-                return Ok(BuildStatus::Yield);
-            }
-            match self.action {
-                0 => self.window.consume(
-                    self.entry
-                        .header()
-                        .end()?
-                        .ok_or(Error::Overflow)?
-                        .checked_sub(2)
-                        .ok_or(Error::Overflow)?,
-                    self.context,
-                    CONSUMPTION_BOUNDS,
-                )?,
-                1 => {
-                    self.revisit = self.window.revisit_set(
-                        self.entry.header().start,
-                        "raw-video transport unreviewed forward entry revisit",
-                    )?;
-                    self.next_anchor = self.revisit.first_anchor;
-                }
-                2 => {
-                    let mut candidate = self.revisit.window_at(self.window, self.next_anchor);
-                    candidate.consume(self.media.start, self.context, CONSUMPTION_BOUNDS)?;
-                    self.source_min = Some(
-                        self.source_min
-                            .map_or(candidate.end, |v| v.min(candidate.end)),
-                    );
-                    self.source_max = self.source_max.max(candidate.end);
-                    self.windows = self.windows.checked_add(1).ok_or(Error::Overflow)?;
-                    if self.next_anchor == self.revisit.last_anchor {
-                        self.ready = true;
-                    } else {
-                        self.next_anchor =
-                            self.next_anchor.checked_add(1).ok_or(Error::Overflow)?;
-                    }
-                }
-                _ => return Err(Error::Invalid("raw-video transport invalid replay action")),
-            }
-            if self.action < 2 {
-                self.action += 1;
-            }
+            let mut window = self.open.next_window();
+            self.open.read(&mut window, self.open.media.start)?;
+            self.open.record(window)?;
         }
     }
     /// Returns the model after [`poll`](Self::poll) returned `Ready`; `Error::Invalid`
     /// before then.
     pub fn finish(self) -> Result<RawVideoTransportModel> {
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        if !self.ready {
-            return Err(Error::Invalid("raw-video transport builder not ready"));
-        }
         Ok(RawVideoTransportModel {
-            ftyp: self.ftyp,
-            movie: self.movie,
-            table: self.table,
-            physical_length: self.context.physical_length,
-            custom_read_maximum: self.context.custom_read_maximum,
-            media: self.media.clone(),
-            open: ModeledOpenState {
-                source_position_min: self
-                    .source_min
-                    .ok_or(Error::Invalid("raw-video transport empty window set"))?,
-                source_position_max: self.source_max,
-                logical_position: self.media.start,
-                possible_windows: self.windows,
-                entry_revisit: self.revisit.kind,
-            },
-            revisit_seed: self.window,
-            revisit: self.revisit,
+            open: self.open.finish()?,
         })
     }
 }

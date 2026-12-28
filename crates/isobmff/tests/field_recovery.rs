@@ -7,7 +7,10 @@ use triergon_isobmff::{
     boxes::BoxView,
     compat::mov::{
         packets::PacketLimits,
-        recovery::{RecoveryTrackHeader, RunRecoveryBuilder, RunRecoveryTable},
+        recovery::{
+            DescriptionContext, DescriptionRecoveryBuilder, DescriptionRecoveryTable,
+            RecoveryTrackHeader, RunRecoveryBuilder, RunRecoveryTable,
+        },
         seek::IndexLimits,
     },
     movie::TrackHeader,
@@ -40,6 +43,25 @@ fn table(stbl: BoxView, p: &Budget) -> RunRecoveryTable {
     {}
     b.finish().unwrap()
 }
+/// The table that carries FFmpeg's index of the same samples.
+fn indexed(stbl: BoxView, p: &Budget) -> DescriptionRecoveryTable {
+    let mut b = DescriptionRecoveryBuilder::new(stbl, p.clone(), Limits::default()).unwrap();
+    while b
+        .poll(&mut WorkBudget::new(1), &AtomicBool::new(false))
+        .unwrap()
+        != BuildStatus::Ready
+    {}
+    b.finish().unwrap()
+}
+/// The file of the index tests, whose sync table names a sample past the last.
+const BAD_SYNC: &[u8] = include_bytes!("fixtures/bad-stss-out-of-range.mov");
+fn index_context() -> DescriptionContext {
+    DescriptionContext {
+        physical_length: BAD_SYNC.len() as u64,
+        #[cfg(feature = "reference-trace")]
+        custom_read_maximum: 65536,
+    }
+}
 #[test]
 fn zero_scale_stays_zero_and_source_clock_cannot_be_constructed() {
     let p = Budget::new(1 << 20).unwrap();
@@ -48,14 +70,8 @@ fn zero_scale_stays_zero_and_source_clock_cannot_be_constructed() {
         &p,
     );
     assert_eq!(h.source().timescale, 0);
-    assert!(!h.source_clock_valid());
     assert!(h.source().time_base().is_err());
     assert_eq!(h.demux_projection_base().unwrap().denominator(), 1);
-    #[cfg(feature = "reference-trace")]
-    assert_eq!(
-        h.source_clock_error(),
-        Some(Error::Invalid("zero media/movie timescale"))
-    );
     assert_eq!(
         TrackHeader::parse(
             &h.source().raw_tkhd,
@@ -201,10 +217,10 @@ fn ordered_walk_never_sorts_filters_or_rewinds_positive_sync_rows() {
 #[test]
 fn no_key_start_index_is_only_demux_projection_and_has_zero_initial_distance() {
     let p = Budget::new(1 << 20).unwrap();
-    let (raw, h, media) = source(include_bytes!("fixtures/bad-stss-out-of-range.mov"), &p);
-    let t = table(raw, &p);
+    let (raw, h, media) = source(BAD_SYNC, &p);
+    let t = indexed(raw, &p);
     let mut c = t
-        .index_cursor(&p, &h, &media, IndexLimits::default())
+        .description_index_cursor(&p, &h, &media, IndexLimits::default(), index_context())
         .unwrap();
     let mut n = 0;
     loop {
@@ -215,10 +231,11 @@ fn no_key_start_index_is_only_demux_projection_and_has_zero_initial_distance() {
             CursorStatus::Yield => {}
             CursorStatus::End => break,
             CursorStatus::Ready => {
-                let e = c.take_entry().unwrap();
-                assert_eq!(e.flags, 0);
-                assert_eq!(e.min_distance, n);
-                assert_eq!(e.source.access, Access::Unknown);
+                let e = c.take_event().unwrap();
+                let entry = e.demux_entry.unwrap();
+                assert_eq!(entry.flags, 0);
+                assert_eq!(entry.min_distance, n);
+                assert_eq!(e.source_event.declaration.access, Access::Unknown);
                 n += 1;
             }
         }
@@ -228,10 +245,10 @@ fn no_key_start_index_is_only_demux_projection_and_has_zero_initial_distance() {
 #[test]
 fn recovery_demux_index_limit_is_sticky() {
     let p = Budget::new(1 << 20).unwrap();
-    let (raw, h, media) = source(include_bytes!("fixtures/bad-stss-out-of-range.mov"), &p);
-    let t = table(raw, &p);
+    let (raw, h, media) = source(BAD_SYNC, &p);
+    let t = indexed(raw, &p);
     let mut c = t
-        .index_cursor(
+        .description_index_cursor(
             &p,
             &h,
             &media,
@@ -239,6 +256,7 @@ fn recovery_demux_index_limit_is_sticky() {
                 max_entries: 1,
                 ..IndexLimits::default()
             },
+            index_context(),
         )
         .unwrap();
     loop {
@@ -246,7 +264,7 @@ fn recovery_demux_index_limit_is_sticky() {
             .unwrap()
             == CursorStatus::Ready
         {
-            c.take_entry().unwrap();
+            c.take_event().unwrap();
             break;
         }
     }
@@ -270,8 +288,6 @@ fn source_scale_one_is_not_diagnosed_as_demux_fallback() {
         include_bytes!("fixtures/field-recovery/mdhd-one-baseline.mov"),
         &p,
     );
-    assert!(h.source_clock_valid());
-    #[cfg(feature = "reference-trace")]
-    assert!(h.source_clock_error().is_none());
+    assert!(h.source().time_base().is_ok());
     assert_eq!(h.source().timescale, 1);
 }

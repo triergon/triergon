@@ -7,8 +7,8 @@ use triergon_core::{
 use triergon_isobmff::{
     CursorStatus, Next, Sample,
     compat::mov::encoded::{
-        EncodedConfigSequence, EncodedConfigStep, EncodedCreationSource, EncodedInitial,
-        EncodedStream, EncodedStreamJob,
+        EncodedConfigSequence, EncodedConfigStep, EncodedCreationSource, EncodedEntryView,
+        EncodedInitial, EncodedSelection, EncodedStream, EncodedStreamJob,
     },
     config::ConfigurationLimits,
     movie::TrackHeader,
@@ -73,13 +73,16 @@ impl Source {
     fn configs(&self, i: &mut InputCursor) -> Vec<EncodedStream> {
         (1..=self.table.descriptions().len())
             .map(|n| {
-                let mut j = EncodedStreamJob::new_description(
+                let mut j = EncodedStreamJob::with_view(
                     &self.header,
                     &self.table,
                     i,
-                    Some(*b"isom"),
-                    ConfigurationLimits::default(),
-                    n as u32,
+                    EncodedSelection {
+                        major_brand: Some(*b"isom"),
+                        description: n as u32,
+                        limits: ConfigurationLimits::default(),
+                    },
+                    EncodedEntryView::Regular,
                 )
                 .unwrap();
                 for _ in 0..100000 {

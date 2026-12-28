@@ -14,7 +14,8 @@ use crate::{
     },
     compat::mov::{cursor::PacketLimits, field_recovery::RecoveryTrackHeader},
     reference_trace::mov::{
-        raw_video_transport::ModeledOpenState, root_walk_transport::RootWalkTransportModel,
+        modeled_open::ModeledOpenState, root_walk_transport::RootWalkTransportModel,
+        transport_window::DISCARD_BOUND,
     },
 };
 use std::{
@@ -56,7 +57,7 @@ impl RejectedPacketSeek {
     /// FFmpeg's read return code, `-1094995529` (`AVERROR_INVALIDDATA`). It is neither the
     /// core error nor the read callback's return value.
     pub fn demux_read_result(&self) -> i32 {
-        -1_094_995_529
+        super::INVALID_DATA_RESULT
     }
     /// Packets FFmpeg delivers before the failure: always 0.
     pub fn demux_packets_delivered(&self) -> u64 {
@@ -82,11 +83,6 @@ impl InitialOperation {
     /// caller then runs another operation or keeps its own refusal.
     pub fn rejected_seek(&self) -> Option<&RejectedPacketSeek> {
         self.rejected.as_ref()
-    }
-    /// Takes the rejected first read, or `None` as for
-    /// [`rejected_seek`](Self::rejected_seek).
-    pub fn into_rejected_seek(self) -> Option<RejectedPacketSeek> {
-        self.rejected
     }
 }
 
@@ -129,7 +125,10 @@ impl<'a> InitialOperationJob<'a> {
     /// track's boxes are not in `input`'s pool, and with `Error::Unsupported` unless `input`
     /// is random-access with the model's physical length and `table` and `media` are those
     /// the model was built from.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Each argument is one independent part of the operation"
+    )]
     pub fn new(
         table: &'a DescriptionRecoveryTable,
         header: &RecoveryTrackHeader,
@@ -283,7 +282,7 @@ impl<'a> InitialOperationJob<'a> {
                     .source_range
                     .start
                     .checked_sub(open.source_position_max)
-                    .is_some_and(|gap| gap > 32768)
+                    .is_some_and(|gap| gap > DISCARD_BOUND)
         } else {
             false
         };

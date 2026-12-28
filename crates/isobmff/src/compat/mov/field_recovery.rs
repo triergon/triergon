@@ -35,16 +35,6 @@ impl RecoveryTrackHeader {
     pub fn demux_projection_base(&self) -> Result<TimeBase> {
         TimeBase::new(1, u64::from(self.source.timescale.max(1)))
     }
-    /// Whether the `mdhd` timescale is nonzero, so that source ticks convert to seconds.
-    pub fn source_clock_valid(&self) -> bool {
-        self.source.timescale != 0
-    }
-    /// The `Error::Invalid` strict parsing returns for a zero timescale; `None` when the
-    /// timescale is nonzero.
-    #[cfg(feature = "reference-trace")]
-    pub fn source_clock_error(&self) -> Option<Error> {
-        (!self.source_clock_valid()).then_some(Error::Invalid("zero media/movie timescale"))
-    }
 }
 
 /// A sample's declared byte range beside the part of it that exists before a known source
@@ -56,7 +46,6 @@ pub struct PayloadBounds {
     /// The part of `declared` before the source length; `None` when the sample starts at or
     /// past it, except that an empty sample exactly at the end is available.
     pub available: Option<Range<u64>>,
-    known_source_length: u64,
     /// Whether `declared` ends past the source length.
     pub incomplete_at_known_eof: bool,
 }
@@ -90,7 +79,6 @@ impl PayloadBounds {
         Ok(Self {
             declared: sample.range.clone(),
             available,
-            known_source_length: known_length,
             incomplete_at_known_eof: sample.range.end > known_length,
         })
     }

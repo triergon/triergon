@@ -55,11 +55,6 @@ impl ReceiverClock {
     pub fn public_raw_ticks(self) -> i64 {
         self.returned
     }
-    /// The value the API returns, in ticks of the stream time base; `None` for no
-    /// timestamp.
-    pub fn public_api_ticks(self) -> Option<i64> {
-        (self.returned != i64::MIN).then_some(self.returned)
-    }
     /// Which form of the demuxer's field the API returns.
     pub fn origin(self) -> ReceiverOrigin {
         self.origin

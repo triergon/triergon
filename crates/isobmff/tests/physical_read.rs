@@ -125,12 +125,8 @@ fn feed(input: &mut InputCursor, request: triergon_core::InputRequest, data: &[u
 fn original_refusal_and_invalid_source_declaration_are_both_retained() {
     let bytes = short(BASE);
     let source = Source::new(&bytes);
-    assert!(
-        source
-            .table
-            .first_sample_physical_prefix(source.length)
-            .unwrap()
-    );
+    let plan = source.plan(&source.input(), &source.event());
+    assert!(plan.is_short_at_physical_end());
     let mut old = source
         .table
         .description_packet_cursor(

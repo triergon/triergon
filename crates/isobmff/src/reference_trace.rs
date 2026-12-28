@@ -17,6 +17,7 @@ pub mod mov {
     //! on [`compat::mov`](crate::compat::mov).
 
     pub(crate) mod fragment_open_clock;
+    pub(crate) mod modeled_open;
     pub(crate) mod private_catalogue;
     pub(crate) mod private_diagnostics;
     pub(crate) mod raw_video_transport;
@@ -25,6 +26,9 @@ pub mod mov {
     pub(crate) mod root_walk_transport;
     pub(crate) mod sample_entry_header;
     pub(crate) mod transport_window;
+
+    /// FFmpeg's `AVERROR_INVALIDDATA`, the return code of an operation it refuses.
+    const INVALID_DATA_RESULT: i32 = -1_094_995_529;
 
     pub mod transport {
         //! Models of FFmpeg's buffered reader during open.
@@ -35,10 +39,8 @@ pub mod mov {
         //! [`DescriptionRecoveryTable`](crate::compat::mov::recovery::DescriptionRecoveryTable),
         //! they let a recovered first packet past the physical end report the
         //! end-of-file FFmpeg reaches ([`ModeledInitialRead`]).
-        pub use super::raw_video_transport::{
-            EntryRevisit, ModeledInitialRead, ModeledOpenState, RawVideoTransportBuilder,
-            RawVideoTransportModel,
-        };
+        pub use super::modeled_open::{EntryRevisit, ModeledInitialRead, ModeledOpenState};
+        pub use super::raw_video_transport::{RawVideoTransportBuilder, RawVideoTransportModel};
         pub use super::root_walk_transport::{
             RootWalkAccess, RootWalkTransportBuilder, RootWalkTransportModel,
         };
@@ -76,11 +78,8 @@ pub mod mov {
         //!
         //! [`FragmentClockJob`] folds a fragment's durations onto FFmpeg's signed clock
         //! and reports a fragment whose clock it refuses, with its return code.
-        //! [`check_signed_decode_runs`] refuses the fragments of a file whose decode run
-        //! ends past that clock.
-        pub use super::fragment_open_clock::{
-            FragmentClockJob, FragmentClockResult, check_signed_decode_runs,
-        };
+        pub use super::fragment_open_clock::{FragmentClockJob, FragmentClockResult};
+        pub use crate::compat::mov::clock::check_signed_decode_runs;
     }
 
     pub mod receiver {

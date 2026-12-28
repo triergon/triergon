@@ -22,7 +22,7 @@ use triergon_isobmff::{
 fn duration_scan_preserves_seek_restarts_with_a_tight_pool() {
     use triergon_isobmff::{
         CursorStatus,
-        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits},
+        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
     };
     let metadata = Budget::new(1 << 20).unwrap();
     let table = fragment_sample_table(&metadata);
@@ -54,9 +54,13 @@ fn duration_scan_preserves_seek_restarts_with_a_tight_pool() {
     let cancel = AtomicBool::new(false);
     let keeps_restarts = |limit, duration| {
         let pool = Budget::new(limit).unwrap();
-        let Ok(mut cursor) =
-            PacketCursor::new_complete_source(&pool, &tracks, media, PacketLimits::default())
-        else {
+        let Ok(mut cursor) = PacketCursor::with_source(
+            &pool,
+            &tracks,
+            media,
+            PacketLimits::default(),
+            PacketSource::COMPLETE,
+        ) else {
             return false;
         };
         if duration {
@@ -95,7 +99,7 @@ fn complete_fragment_edit_offsets_the_packet_and_resume_clocks() {
     use triergon_isobmff::compat::mov::seek::{SeekJob, SeekLimits};
     use triergon_isobmff::{
         CursorStatus,
-        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits, ResumePoint},
+        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource, ResumePoint},
     };
     let pool = Budget::new(65536).unwrap();
     let table = fragment_sample_table(&pool);
@@ -120,16 +124,19 @@ fn complete_fragment_edit_offsets_the_packet_and_resume_clocks() {
     let extent = 1000..1006;
     let cancel = AtomicBool::new(false);
     for start in [0, 1] {
-        let mut cursor = PacketCursor::new_complete_source_at(
+        let mut cursor = PacketCursor::with_source(
             &pool,
             &tracks,
             std::slice::from_ref(&extent),
             PacketLimits::default(),
-            &[ResumePoint {
+            PacketSource::COMPLETE,
+        )
+        .and_then(|cursor| {
+            cursor.resume_at(&[ResumePoint {
                 track_id: 7,
                 occurrence: start,
-            }],
-        )
+            }])
+        })
         .unwrap();
         cursor.enable_range_seek_checkpoints();
         let mut rows = Vec::new();
@@ -242,7 +249,7 @@ fn checked_seek_retains_a_non_sync_fragment_prefix_without_marking_it_sync() {
     use triergon_isobmff::{
         CursorStatus,
         compat::mov::{
-            packets::{DemuxTrack, PacketCursor, PacketLimits},
+            packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
             seek::{IndexCursor, IndexLimits, SeekLimits},
         },
     };
@@ -268,14 +275,19 @@ fn checked_seek_retains_a_non_sync_fragment_prefix_without_marking_it_sync() {
     let cancel = AtomicBool::new(false);
 
     let mut work = WorkBudget::new(4096);
-    let mut index =
-        IndexCursor::new_complete_source(&pool, track, media, IndexLimits::default()).unwrap();
+    let mut index = IndexCursor::new(&pool, track, media, IndexLimits::default(), None).unwrap();
     assert_eq!(index.poll(&mut work, &cancel).unwrap(), CursorStatus::Ready);
     let first = index.take_entry().unwrap();
     assert_eq!((first.flags, first.min_distance), (0, 0));
 
-    let mut cursor =
-        PacketCursor::new_complete_source(&pool, &[track], media, PacketLimits::default()).unwrap();
+    let mut cursor = PacketCursor::with_source(
+        &pool,
+        &[track],
+        media,
+        PacketLimits::default(),
+        PacketSource::COMPLETE,
+    )
+    .unwrap();
     cursor.enable_range_seek_checkpoints();
     for _ in 0..3 {
         assert_eq!(
@@ -336,7 +348,7 @@ fn complete_fragment_seek_preserves_the_edited_predecessor_clock_between_runs() 
     use triergon_isobmff::compat::mov::seek::{SeekJob, SeekLimits};
     use triergon_isobmff::{
         CursorStatus,
-        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits},
+        compat::mov::packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
     };
     let pool = Budget::new(65536).unwrap();
     let table = fragment_sample_table(&pool);
@@ -360,8 +372,14 @@ fn complete_fragment_seek_preserves_the_edited_predecessor_clock_between_runs() 
     let extent = 1000..1008;
     let media = std::slice::from_ref(&extent);
     let cancel = AtomicBool::new(false);
-    let mut cursor =
-        PacketCursor::new_complete_source(&pool, &tracks, media, PacketLimits::default()).unwrap();
+    let mut cursor = PacketCursor::with_source(
+        &pool,
+        &tracks,
+        media,
+        PacketLimits::default(),
+        PacketSource::COMPLETE,
+    )
+    .unwrap();
     cursor.enable_range_seek_checkpoints();
     let mut clocks = Vec::new();
     for _ in 0..512 {

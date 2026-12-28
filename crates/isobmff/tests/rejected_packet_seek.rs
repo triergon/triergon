@@ -164,10 +164,8 @@ fn failed_seek_retains_invalid_source_and_literal_read_result_for_every_quantum(
         let mut input = source.input();
         let before = input.token();
         let mut job = source.probe(&model, &input, 1 << 24).unwrap();
-        let result = run(&mut job, &mut input, quantum)
-            .unwrap()
-            .into_rejected_seek()
-            .unwrap();
+        let operation = run(&mut job, &mut input, quantum).unwrap();
+        let result = operation.rejected_seek().unwrap();
         assert_eq!(result.demux_read_result(), -1094995529);
         assert_eq!(result.demux_packets_delivered(), 0);
         assert!(!result.demux_catalogue_published());
@@ -439,10 +437,8 @@ fn retained_source_facts_outlive_every_job_model_and_input_backing() {
     let model = source.model(1, 1).unwrap();
     let mut input = source.input();
     let mut job = source.probe(&model, &input, 1 << 24).unwrap();
-    let output = run(&mut job, &mut input, 1)
-        .unwrap()
-        .into_rejected_seek()
-        .unwrap();
+    let operation = run(&mut job, &mut input, 1).unwrap();
+    let output = operation.rejected_seek().unwrap();
     let raw = output.source_table().bytes().as_ref().to_vec();
     drop(job);
     drop(model);
@@ -451,6 +447,6 @@ fn retained_source_facts_outlive_every_job_model_and_input_backing() {
     assert_eq!(output.source_table().bytes().as_ref(), raw);
     assert_eq!(output.source_event().declaration.range, 40000..40012);
     assert!(pool.used() > Budget::control_storage_bytes());
-    drop(output);
+    drop(operation);
     assert_eq!(pool.used(), Budget::control_storage_bytes());
 }
