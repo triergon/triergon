@@ -125,6 +125,24 @@ pub(in crate::autofit) type Segments = Records<BudgetVec<Segment>, SegmentId>;
 pub(in crate::autofit) type SegmentSlice<'a> = Records<&'a [Segment], SegmentId>;
 pub(in crate::autofit) type SegmentSliceMut<'a> = Records<&'a mut [Segment], SegmentId>;
 
+impl SegmentSliceMut<'_> {
+    pub(in crate::autofit) fn view(&self) -> SegmentSlice<'_> {
+        Records(&*self.0, std::marker::PhantomData)
+    }
+}
+
+impl<'a> SegmentSlice<'a> {
+    /// The segments of the edge whose first is `first`, in the edge's order.
+    pub(in crate::autofit) fn of_edge(
+        &self,
+        first: SegmentId,
+    ) -> impl Iterator<Item = &'a Segment> + use<'a> {
+        let segments = self.0;
+        let after = move |s: &SegmentId| segments[s.0].edge_next.filter(|&next| next != first);
+        std::iter::successors(Some(first), after).map(move |s| &segments[s.0])
+    }
+}
+
 /// Places a blue edge and identifies any unfitted partner. Outside CJK a
 /// neutral edge gives way to a partner that is blue too.
 #[inline]

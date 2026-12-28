@@ -449,21 +449,17 @@ pub(in super::super) fn edge_properties(
     work: &mut WorkBudget,
 ) -> Result<()> {
     for (e, edge) in (0..edges.len()).map(EdgeId).zip(edges.iter()) {
-        let mut s = edge.first;
-        loop {
+        let mut next = Some(edge.first);
+        while let Some(s) = next {
             segments[s].edge = Some(e);
-            s = segments[s].edge_next.unwrap_or(edge.first);
-            if s == edge.first {
-                break;
-            }
+            next = segments[s].edge_next.filter(|&next| next != edge.first);
         }
     }
     charge(work, segments.len())?;
+    let segments = segments.view();
     for e in (0..edges.len()).map(EdgeId) {
         let (mut round, mut straight) = (0, 0);
-        let mut s = edges[e].first;
-        loop {
-            let segment = segments[s];
+        for segment in segments.of_edge(edges[e].first) {
             if segment.flags.contains(EdgeFlags::ROUND) {
                 round += 1;
             } else {
@@ -473,41 +469,16 @@ pub(in super::super) fn edge_properties(
             let serif = segment
                 .serif
                 .filter(|&serif| segments[serif].edge.is_some_and(|other| other != e));
-            let link = segment.link.filter(|&link| segments[link].edge.is_some());
-            if let Some(other) = serif.or(link) {
-                let current = if serif.is_some() {
-                    edges[e].serif
-                } else {
-                    edges[e].link
-                };
-                // The nearer of the edge found so far and the other
-                // segment's edge.
-                let target = match current {
-                    Some(found) => {
-                        let edge_delta =
-                            (i64::from(edges[e].fpos) - i64::from(edges[found].fpos)).abs();
-                        let seg_delta =
-                            (i64::from(segment.pos) - i64::from(segments[other].pos)).abs();
-                        if seg_delta < edge_delta {
-                            segments[other].edge
-                        } else {
-                            Some(found)
-                        }
-                    }
-                    None => segments[other].edge,
-                };
-                if serif.is_some() {
-                    edges[e].serif = target;
-                    if let Some(target) = target {
-                        edges[target].flags.insert(EdgeFlags::SERIF);
-                    }
-                } else {
-                    edges[e].link = target;
+            if let Some(serif) = serif {
+                let found = edges[e].serif;
+                let base = nearer_edge(&edges, e, found, segment, &segments[serif]);
+                edges[e].serif = base;
+                if let Some(base) = base {
+                    edges[base].flags.insert(EdgeFlags::SERIF);
                 }
-            }
-            s = segment.edge_next.unwrap_or(edges[e].first);
-            if s == edges[e].first {
-                break;
+            } else if let Some(link) = segment.link.filter(|&s| segments[s].edge.is_some()) {
+                let found = edges[e].link;
+                edges[e].link = nearer_edge(&edges, e, found, segment, &segments[link]);
             }
         }
         edges[e].flags = if round > 0 && round >= straight {
@@ -516,11 +487,28 @@ pub(in super::super) fn edge_properties(
             EdgeFlags::EMPTY
         };
         // Serifs give way to links.
-        if edges[e].serif.is_some() && edges[e].link.is_some() {
+        if edges[e].link.is_some() {
             edges[e].serif = None;
         }
     }
     Ok(())
+}
+
+/// The nearer to edge `e` of the edge `found` so far and the edge of `other`,
+/// which `segment` of edge `e` leads to.
+fn nearer_edge(
+    edges: &EdgeSlice<'_>,
+    e: EdgeId,
+    found: Option<EdgeId>,
+    segment: &Segment,
+    other: &Segment,
+) -> Option<EdgeId> {
+    let distance = |a: i16, b: i16| (i64::from(a) - i64::from(b)).abs();
+    found
+        .filter(|&found| {
+            distance(edges[e].fpos, edges[found].fpos) <= distance(segment.pos, other.pos)
+        })
+        .or(other.edge)
 }
 
 /// Starts an edge of segment `s` alone, placed in order by the segment's

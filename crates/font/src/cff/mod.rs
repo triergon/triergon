@@ -99,6 +99,35 @@ pub(crate) struct Cff {
     face_units_per_em: u16,
 }
 
+/// The Top DICT of a table, the strings of a `CFF ` one and its global
+/// subroutines.
+fn open(bytes: &[u8], version: Version) -> Result<(&[u8], Index, Index)> {
+    let mut r = Reader::new(bytes);
+    let major = r.u8()?;
+    r.u8()?; // minor
+    let header = usize::from(r.u8()?);
+    match (version, major) {
+        (Version::Cff1, 1) => {
+            r = r.moved_to(header)?;
+            let names = Index::parse(&mut r, version)?;
+            let tops = Index::parse(&mut r, version)?;
+            if names.is_empty() || tops.is_empty() {
+                return Err(Error::Invalid("CFF without a font"));
+            }
+            let strings = Index::parse(&mut r, version)?;
+            let global = Index::parse(&mut r, version)?;
+            Ok((tops.get(bytes, 0)?, strings, global))
+        }
+        (Version::Cff2, 2) => {
+            let size = usize::from(r.u16()?);
+            r = r.moved_to(header)?;
+            let top = r.take(size)?;
+            Ok((top, Index::default(), Index::parse(&mut r, version)?))
+        }
+        _ => Err(Error::Invalid("CFF major version")),
+    }
+}
+
 impl Cff {
     /// The `CFF ` or `CFF2` table at `table`, and the charset of a `CFF `
     /// one. `fvar_axes` is the axis count of the face's `fvar`, zero without
@@ -113,14 +142,11 @@ impl Cff {
         work: &mut WorkBudget,
     ) -> Result<(Self, Option<Charset<'a>>)> {
         let bytes = slice(data, table.offset, table.len)?;
-        let mut r = Reader::new(bytes);
-        let major = r.u8()?;
-        r.u8()?; // minor
-        let header = usize::from(r.u8()?);
+        let (top, strings, global) = open(bytes, version)?;
         let mut cff = Self {
             table,
             charstrings: Index::default(),
-            global: Index::default(),
+            global,
             font_dicts: BudgetVec::new(budget),
             keying: match version {
                 Version::Cff1 => Keying::Name {
@@ -135,28 +161,6 @@ impl Cff {
             glyph_count: 0,
             units_per_em: i64::from(units_per_em),
             face_units_per_em: units_per_em,
-        };
-        let mut strings = Index::default();
-        let top = match (version, major) {
-            (Version::Cff1, 1) => {
-                r = r.moved_to(header)?;
-                let names = Index::parse(&mut r, version)?;
-                let tops = Index::parse(&mut r, version)?;
-                if names.is_empty() || tops.is_empty() {
-                    return Err(Error::Invalid("CFF without a font"));
-                }
-                strings = Index::parse(&mut r, version)?;
-                cff.global = Index::parse(&mut r, version)?;
-                tops.get(bytes, 0)?
-            }
-            (Version::Cff2, 2) => {
-                let size = usize::from(r.u16()?);
-                r = r.moved_to(header)?;
-                let top = r.take(size)?;
-                cff.global = Index::parse(&mut r, version)?;
-                top
-            }
-            _ => return Err(Error::Invalid("CFF major version")),
         };
         let top = cff.font_dict_entries(top, Kind::Top, work)?;
         let mut charstrings = Reader::at(

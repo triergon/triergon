@@ -306,9 +306,7 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
     let points = hints.points.as_mut_slice();
     for edge in axis.edges.as_slice() {
         let delta = edge.pos.distance_from(edge.opos);
-        let mut s = edge.first;
-        loop {
-            let segment = axis.segments[s];
+        for segment in axis.segments.view().of_edge(edge.first) {
             let mut p = segment.first;
             loop {
                 charge(work, 1)?;
@@ -319,10 +317,6 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
                     break;
                 }
                 p = target.next;
-            }
-            s = segment.edge_next.unwrap_or(edge.first);
-            if s == edge.first {
-                break;
             }
         }
     }

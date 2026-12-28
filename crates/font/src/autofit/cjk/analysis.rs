@@ -155,19 +155,11 @@ fn links_lie_near(
     threshold: i64,
 ) -> bool {
     let pos = i64::from(segments[link].pos);
-    let mut s = first;
-    loop {
-        let segment = &segments[s];
-        if let Some(other) = segment.link
-            && (pos - i64::from(segments[other].pos)).abs() >= threshold
-        {
-            return false;
-        }
-        s = segment.edge_next.unwrap_or(first);
-        if s == first {
-            return true;
-        }
-    }
+    segments.of_edge(first).all(|segment| {
+        segment
+            .link
+            .is_none_or(|other| (pos - i64::from(segments[other].pos)).abs() < threshold)
+    })
 }
 
 /// Groups each segment with the nearest edge of like direction and close
