@@ -193,6 +193,129 @@ pub struct EncodedStreamJob<'a> {
     pending_esds: Option<(BoxView, EsdsWalk)>,
     descriptors_left: u32,
 }
+/// How a sample entry's codec, configuration box and fields are read.
+struct EntryForm {
+    kind: EncodedEntryKind,
+    config_kind: [u8; 4],
+    layout: EntryLayout,
+}
+/// The child boxes of an admitted sample entry, and what its sound description adds.
+struct OpenEntry {
+    children: BoxChildren,
+    sound_source: Option<SoundV1Source>,
+    requires_wave: bool,
+}
+impl EntryForm {
+    /// The form of an entry of `format` in a track of `handler`; `Error::Unsupported` for
+    /// one that `view` does not admit.
+    fn admit(handler: &[u8; 4], format: &[u8; 4], view: EncodedEntryView) -> Result<Self> {
+        let (kind, config_kind, layout) = match (handler, format) {
+            (b"vide", b"avc1" | b"avc3") => (EncodedEntryKind::Avc, *b"avcC", EntryLayout::Visual),
+            (b"vide", b"hvc1" | b"hev1") => (EncodedEntryKind::Hevc, *b"hvcC", EntryLayout::Visual),
+            (b"vide", b"dvh1" | b"dvhe") if view == EncodedEntryView::RangePlayback => {
+                (EncodedEntryKind::Hevc, *b"hvcC", EntryLayout::Visual)
+            }
+            (b"vide", b"av01" | b"dav1") if view == EncodedEntryView::RangePlayback => {
+                (EncodedEntryKind::Av1, *b"av1C", EntryLayout::Visual)
+            }
+            (b"vide", b"vp09") if view == EncodedEntryView::RangePlayback => {
+                (EncodedEntryKind::Vp9, *b"vpcC", EntryLayout::Visual)
+            }
+            (b"soun", b"mp4a") => (EncodedEntryKind::Aac, *b"esds", EntryLayout::AudioV0),
+            (b"soun", b"ac-3") => (EncodedEntryKind::Ac3, *b"dac3", EntryLayout::AudioV0),
+            (b"soun", b"ec-3") => (EncodedEntryKind::Eac3, *b"dec3", EntryLayout::AudioV0),
+            (b"soun", b"Opus") if view == EncodedEntryView::RangePlayback => {
+                (EncodedEntryKind::Opus, *b"dOps", EntryLayout::AudioV0)
+            }
+            (b"soun", b"dtsc" | b"dtsh" | b"dtsl") if view == EncodedEntryView::RangePlayback => {
+                (EncodedEntryKind::Dts, *b"ddts", EntryLayout::AudioV0)
+            }
+            _ => return Err(Error::Unsupported("encoded catalogue namespace/handler")),
+        };
+        Ok(Self {
+            kind,
+            config_kind,
+            layout,
+        })
+    }
+
+    /// Finds where the entry's child boxes start under the brand `major`.
+    fn open(
+        &self,
+        entry: &SampleDescription,
+        major: Option<[u8; 4]>,
+        limits: ConfigurationLimits,
+        view: EncodedEntryView,
+    ) -> Result<OpenEntry> {
+        let kind = self.kind;
+        let child_limits = Limits {
+            max_boxes: limits.max_child_boxes,
+            ..Limits::default()
+        };
+        let quicktime = view != EncodedEntryView::Regular && major == Some(*b"qt  ");
+        let sound_version = if quicktime && kind == EncodedEntryKind::Aac {
+            fields::u16_at(entry.raw().payload(), 8)?
+        } else {
+            0
+        };
+        let sound_source = if sound_version == 1 {
+            let sound = SoundV1Source::parse(entry)?;
+            let id = sound.compression_id();
+            let accept_uncompressed = matches!(
+                view,
+                EncodedEntryView::Contexts | EncodedEntryView::RangePlayback
+            );
+            if id != -2 && !(accept_uncompressed && id == 0) {
+                return Err(Error::Unsupported(
+                    "encoded sound-v1 frame-table compression ID",
+                ));
+            }
+            Some(sound)
+        } else {
+            None
+        };
+        let wave_offset = match sound_version {
+            1 => Some(SOUND_V1_BYTES),
+            2 if view == EncodedEntryView::RangePlayback => Some(sound_v2_extensions(entry)?),
+            _ => None,
+        };
+        let quicktime_visual =
+            view == EncodedEntryView::RangePlayback && matches!(self.layout, EntryLayout::Visual);
+        if quicktime && wave_offset.is_none() && !quicktime_visual && kind != EncodedEntryKind::Dts
+        {
+            return Err(Error::Unsupported(
+                if view == EncodedEntryView::RangePlayback {
+                    "QuickTime range playback sample entry"
+                } else {
+                    "encoded QuickTime entry other than sound-v1 AAC"
+                },
+            ));
+        }
+        let children = if kind == EncodedEntryKind::Dts {
+            if major != Some(*b"qt  ") && fields::u16_at(entry.raw().payload(), 8)? != 0 {
+                return Err(Error::Unsupported("DTS QuickTime sample entry brand"));
+            }
+            if entry.format == *b"dtsc" && fields::u16_at(entry.raw().payload(), 8)? == 1 {
+                let sound = SoundV1Source::parse(entry)?;
+                if sound.compression_id() != -2 {
+                    return Err(Error::Unsupported(
+                        "encoded sound-v1 frame-table compression ID",
+                    ));
+                }
+            }
+            dts_entry_children(entry, child_limits)?
+        } else if let Some(offset) = wave_offset {
+            entry.raw().children(offset, child_limits)?
+        } else {
+            entry.extensions(self.layout, child_limits)?
+        };
+        Ok(OpenEntry {
+            children,
+            sound_source,
+            requires_wave: wave_offset.is_some(),
+        })
+    }
+}
 impl<'a> EncodedStreamJob<'a> {
     /// Reads the description of `table` that `selection` names, as `view` admits it.
     /// `Error::Unsupported` for another brand, codec, handler or data reference, or an
@@ -245,98 +368,20 @@ impl<'a> EncodedStreamJob<'a> {
         if entry.data_reference_index != 1 {
             return Err(Error::Unsupported("encoded external data reference"));
         }
-        let (kind, config_kind, layout) = match (&header.handler, &entry.format) {
-            (b"vide", b"avc1" | b"avc3") => (EncodedEntryKind::Avc, *b"avcC", EntryLayout::Visual),
-            (b"vide", b"hvc1" | b"hev1") => (EncodedEntryKind::Hevc, *b"hvcC", EntryLayout::Visual),
-            (b"vide", b"dvh1" | b"dvhe") if view == EncodedEntryView::RangePlayback => {
-                (EncodedEntryKind::Hevc, *b"hvcC", EntryLayout::Visual)
-            }
-            (b"vide", b"av01" | b"dav1") if view == EncodedEntryView::RangePlayback => {
-                (EncodedEntryKind::Av1, *b"av1C", EntryLayout::Visual)
-            }
-            (b"vide", b"vp09") if view == EncodedEntryView::RangePlayback => {
-                (EncodedEntryKind::Vp9, *b"vpcC", EntryLayout::Visual)
-            }
-            (b"soun", b"mp4a") => (EncodedEntryKind::Aac, *b"esds", EntryLayout::AudioV0),
-            (b"soun", b"ac-3") => (EncodedEntryKind::Ac3, *b"dac3", EntryLayout::AudioV0),
-            (b"soun", b"ec-3") => (EncodedEntryKind::Eac3, *b"dec3", EntryLayout::AudioV0),
-            (b"soun", b"Opus") if view == EncodedEntryView::RangePlayback => {
-                (EncodedEntryKind::Opus, *b"dOps", EntryLayout::AudioV0)
-            }
-            (b"soun", b"dtsc" | b"dtsh" | b"dtsl") if view == EncodedEntryView::RangePlayback => {
-                (EncodedEntryKind::Dts, *b"ddts", EntryLayout::AudioV0)
-            }
-            _ => return Err(Error::Unsupported("encoded catalogue namespace/handler")),
-        };
-        let child_limits = Limits {
-            max_boxes: limits.max_child_boxes,
-            ..Limits::default()
-        };
-        let quicktime = metadata_receiver && major == Some(*b"qt  ");
-        let sound_version = if quicktime && kind == EncodedEntryKind::Aac {
-            fields::u16_at(entry.raw().payload(), 8)?
-        } else {
-            0
-        };
-        let sound_source = if sound_version == 1 {
-            let sound = SoundV1Source::parse(&entry)?;
-            let id = sound.compression_id();
-            let accept_uncompressed = matches!(
-                view,
-                EncodedEntryView::Contexts | EncodedEntryView::RangePlayback
-            );
-            if id != -2 && !(accept_uncompressed && id == 0) {
-                return Err(Error::Unsupported(
-                    "encoded sound-v1 frame-table compression ID",
-                ));
-            }
-            Some(sound)
-        } else {
-            None
-        };
-        let wave_offset = match sound_version {
-            1 => Some(SOUND_V1_BYTES),
-            2 if view == EncodedEntryView::RangePlayback => Some(sound_v2_extensions(&entry)?),
-            _ => None,
-        };
-        let quicktime_visual =
-            view == EncodedEntryView::RangePlayback && matches!(layout, EntryLayout::Visual);
-        if quicktime && wave_offset.is_none() && !quicktime_visual && kind != EncodedEntryKind::Dts
-        {
-            return Err(Error::Unsupported(
-                if view == EncodedEntryView::RangePlayback {
-                    "QuickTime range playback sample entry"
-                } else {
-                    "encoded QuickTime entry other than sound-v1 AAC"
-                },
-            ));
-        }
-        let children = if kind == EncodedEntryKind::Dts {
-            if major != Some(*b"qt  ") && fields::u16_at(entry.raw().payload(), 8)? != 0 {
-                return Err(Error::Unsupported("DTS QuickTime sample entry brand"));
-            }
-            if entry.format == *b"dtsc" && fields::u16_at(entry.raw().payload(), 8)? == 1 {
-                let sound = SoundV1Source::parse(&entry)?;
-                if sound.compression_id() != -2 {
-                    return Err(Error::Unsupported(
-                        "encoded sound-v1 frame-table compression ID",
-                    ));
-                }
-            }
-            dts_entry_children(&entry, child_limits)?
-        } else if let Some(offset) = wave_offset {
-            entry.raw().children(offset, child_limits)?
-        } else {
-            entry.extensions(layout, child_limits)?
-        };
+        let form = EntryForm::admit(&header.handler, &entry.format, view)?;
+        let OpenEntry {
+            children,
+            sound_source,
+            requires_wave,
+        } = form.open(&entry, major, limits, view)?;
         Ok(Self {
             header,
             entry,
             children: Some(children),
             configuration: None,
             esds: None,
-            kind,
-            config_kind,
+            kind: form.kind,
+            config_kind: form.config_kind,
             limits,
             pool: input.budget().clone(),
             source: input.source(),
@@ -345,7 +390,7 @@ impl<'a> EncodedStreamJob<'a> {
             view,
             major,
             sound_source,
-            requires_wave: wave_offset.is_some(),
+            requires_wave,
             wave_fields: None,
             inspected_boxes: 0,
             wave_source: None,
