@@ -3,6 +3,7 @@
 use std::io::Cursor;
 
 use triergon::mpegts::ReaderEvent;
+use triergon::mpegts::pes::Pes;
 use triergon::mpegts::reader::{ObservationKind, SourceEventView};
 use triergon::mpegts::stream::TraceEvent;
 use triergon::mpegts::transport::ContinuityOutcome;
@@ -27,6 +28,25 @@ fn continuity(rows: &mut Rows<'_>, pid: u16, outcome: ContinuityOutcome) -> Resu
         ContinuityOutcome::Null => 7,
     };
     rows.row(2, &[pid, code])
+}
+
+/// The entity and offset of the first source bytes of a PES header.
+fn first_span(pes: &Pes) -> Result<[u64; 2]> {
+    let spans = pes.header_source_ranges.as_slice();
+    let span = spans.first().ok_or("the PES header has no source span")?;
+    Ok([span.entity.0, span.offset])
+}
+
+/// A row with the header of a PES and one with its payload, each with its kind and words.
+fn pes_rows(
+    rows: &mut Rows<'_>,
+    pes: &Pes,
+    (header, header_words): (u64, &[u64]),
+    (payload, payload_words): (u64, &[u64]),
+) -> Result {
+    rows.row_with(header, header_words, pes.header.as_bytes())?;
+    let bytes: Vec<_> = pes.payload().flatten().copied().collect();
+    rows.row_with(payload, payload_words, &bytes)
 }
 
 fn source_event(rows: &mut Rows<'_>, event: SourceEventView<'_>) -> Result {
@@ -72,9 +92,8 @@ fn source_event(rows: &mut Rows<'_>, event: SourceEventView<'_>) -> Result {
             rows.row_with(5, &fields, &map.source)
         }
         SourceEventView::Pes(pes) => {
-            let payload: Vec<_> = pes.payload().flatten().copied().collect();
-            rows.row_with(6, &words![pes.pid], pes.header.as_bytes())?;
-            rows.row_with(9, &words![pes.pid, pes.elementary_offset], &payload)
+            let payload = words![pes.pid, pes.elementary_offset];
+            pes_rows(rows, pes, (6, &words![pes.pid]), (9, &payload))
         }
         SourceEventView::Other(TraceEvent::Finished) => rows.row(7, &[]),
         other => Err(format!("unexpected source event in transport control: {other:?}").into()),
@@ -115,18 +134,9 @@ fn boundary_source(event: SourceEventView<'_>, rows: &mut Rows<'_>) -> Result {
         // Private carriage remains inspectable through its validated source PES
         // even though the reader cannot publish a complete access unit for it.
         SourceEventView::Pes(pes) if pes.header.stream_id == 0xbd => {
-            let span = pes
-                .header_source_ranges
-                .as_slice()
-                .first()
-                .ok_or("private PES has no span")?;
-            rows.row_with(
-                19,
-                &words![pes.pid, span.entity.0, span.offset],
-                pes.header.as_bytes(),
-            )?;
-            let payload: Vec<_> = pes.payload().flatten().copied().collect();
-            rows.row_with(20, &[], &payload)
+            let [source, offset] = first_span(pes)?;
+            let header = words![pes.pid, source, offset];
+            pes_rows(rows, pes, (19, &header), (20, &[]))
         }
         SourceEventView::Pat(_)
         | SourceEventView::Other(TraceEvent::Section(_))
@@ -178,28 +188,19 @@ fn interrupted_pes(
             format!("expected a PES crossing a current PMT: {source:?} / {boundary:?}").into(),
         );
     };
-    let span = pes
-        .header_source_ranges
-        .as_slice()
-        .first()
-        .ok_or("interrupted PES has no span")?;
-    rows.row_with(
-        14,
-        &words![
-            pes.pid,
-            span.entity.0,
-            span.offset,
-            pes.elementary_offset,
-            pes.epochs.configuration,
-            pes.epochs.clock,
-            configuration_epoch,
-            map.pcr_pid,
-            map.header.version
-        ],
-        pes.header.as_bytes(),
-    )?;
-    let payload: Vec<_> = pes.payload().flatten().copied().collect();
-    rows.row_with(15, &[], &payload)
+    let [source, offset] = first_span(pes)?;
+    let header = words![
+        pes.pid,
+        source,
+        offset,
+        pes.elementary_offset,
+        pes.epochs.configuration,
+        pes.epochs.clock,
+        configuration_epoch,
+        map.pcr_pid,
+        map.header.version
+    ];
+    pes_rows(rows, pes, (14, &header), (15, &[]))
 }
 
 fn packet_boundary(

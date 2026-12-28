@@ -1,13 +1,11 @@
 //! The headers, metadata blocks and tags an elementary reader keeps, field by field.
 
-use std::sync::atomic::AtomicBool;
-
 use triergon::elementary::{Ac3, Adts, Flac, FlacBlockKind, Format, MpegAudio, TagKind};
 use triergon::framing::mpeg_audio::{MpegInfoKind, MpegVersion};
 use triergon_harness_runner::records::ABSENT;
 use views_worker::{Result, Rows, words};
 
-use super::metadata::opened;
+use super::metadata::{opened, read_to_end};
 
 /// The facts a format keeps beside its packets.
 pub(super) trait Facts: Format {
@@ -19,15 +17,7 @@ pub(super) fn run<F: Facts>(input: &[u8], rows: &mut Rows<'_>) -> Result {
         Ok((reader, _)) => reader,
         Err(error) => return rows.refusal(&[], error),
     };
-    // The trailing tag is discovered during the last read.
-    let cancel = AtomicBool::new(false);
-    let error = loop {
-        match reader.next_packet(&cancel) {
-            Ok(Some(_)) => {}
-            Ok(None) => break None,
-            Err(error) => break Some(error),
-        }
-    };
+    let end = read_to_end(&mut reader);
     reader.reader().format().report(rows)?;
     for tag in reader.reader().tags() {
         let kind = match tag.kind {
@@ -43,9 +33,9 @@ pub(super) fn run<F: Facts>(input: &[u8], rows: &mut Rows<'_>) -> Result {
         let duration = track.duration().unwrap_or(ABSENT);
         rows.row(2, &words![track.sample_rate(), channels, duration])?;
     }
-    match error {
-        Some(error) => rows.refusal(&[], error),
-        None => rows.row(7, &[]),
+    match end {
+        Ok(()) => rows.row(7, &[]),
+        Err(error) => rows.refusal(&[], error),
     }
 }
 

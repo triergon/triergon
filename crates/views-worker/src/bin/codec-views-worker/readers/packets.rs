@@ -116,6 +116,20 @@ fn elementary_tracks<F: Format>(reader: &elementary::Reader<F>) -> Vec<String> {
     reader.stream().map(line).into_iter().collect()
 }
 
+/// Hand `emit` every event that `next` reads before the end or a refusal.
+fn events<E>(
+    mut next: impl FnMut() -> triergon::Result<Option<E>>,
+    mut emit: impl FnMut(&E) -> io::Result<()>,
+) -> io::Result<End> {
+    loop {
+        match next() {
+            Ok(Some(event)) => emit(&event)?,
+            Ok(None) => return Ok(Ok(())),
+            Err(error) => return Ok(Err(error)),
+        }
+    }
+}
+
 /// `packets-stream ogg FILE`: read a source that cannot seek.
 pub(crate) fn stream(_: &str, arguments: &[&str]) -> Result {
     let ["ogg", path] = arguments else {
@@ -129,13 +143,10 @@ pub(crate) fn stream(_: &str, arguments: &[&str]) -> Result {
         Err(error) => return Ok(finish(&mut out, &[], Err(error))?),
     };
     let cancel = AtomicBool::new(false);
-    let end = loop {
-        match reader.next_event(&cancel) {
-            Ok(Some(event)) => ogg_event(&event, &mut out)?,
-            Ok(None) => break Ok(()),
-            Err(error) => break Err(error),
-        }
-    };
+    let end = events(
+        || reader.next_event(&cancel),
+        |event| ogg_event(event, &mut out),
+    )?;
     finish(&mut out, &ogg_tracks(reader.tracks()), end)?;
     Ok(out.flush()?)
 }
@@ -384,13 +395,10 @@ fn seek_elementary<F: Format>(input: &[u8], request: SeekRequest) -> Result {
         detail.probes,
         F::PREROLL,
     )?;
-    let end = loop {
-        match reader.next_event(&cancel) {
-            Ok(Some(event)) => elementary_event(&event, &mut out)?,
-            Ok(None) => break Ok(()),
-            Err(error) => break Err(error),
-        }
-    };
+    let end = events(
+        || reader.next_event(&cancel),
+        |event| elementary_event(event, &mut out),
+    )?;
     finish(&mut out, &elementary_tracks(reader.reader()), end)?;
     Ok(out.flush()?)
 }

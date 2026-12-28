@@ -195,18 +195,25 @@ pub(crate) fn ogg_tracks<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Oper
     })
 }
 
-type Opened<'a, F> = (
-    elementary::BlockingReader<F, Cursor<&'a [u8]>>,
-    Option<elementary::Packet>,
-);
+type Reader<'a, F> = elementary::BlockingReader<F, Cursor<&'a [u8]>>;
 
-pub(super) fn opened<F: Format>(input: &[u8]) -> triergon::Result<Opened<'_, F>> {
+/// A reader of `input` and its first packet.
+pub(super) fn opened<F: Format>(
+    input: &[u8],
+) -> triergon::Result<(Reader<'_, F>, Option<elementary::Packet>)> {
     let mut reader = elementary::BlockingReader::<F, _>::open_seekable(
         Cursor::new(input),
         elementary::Limits::default(),
     )?;
     let first = reader.next_packet(&AtomicBool::new(false))?;
     Ok((reader, first))
+}
+
+/// Read the remaining packets, after which the reader knows its trailing tags.
+pub(super) fn read_to_end<F: Format>(reader: &mut Reader<'_, F>) -> triergon::Result<()> {
+    let cancel = AtomicBool::new(false);
+    while reader.next_packet(&cancel)?.is_some() {}
+    Ok(())
 }
 
 pub(super) fn elementary<F: Format>(input: &[u8], family: &str, rows: &mut Rows<'_>) -> Result {
@@ -246,19 +253,10 @@ pub(super) fn elementary<F: Format>(input: &[u8], family: &str, rows: &mut Rows<
         config.len()
     ];
     rows.row_with(2, &fields, config)?;
-    // The push reader can only discover footer tags by reaching them.
-    if family == "mp3" {
-        let cancel = AtomicBool::new(false);
-        loop {
-            match reader.next_packet(&cancel) {
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(error) => {
-                    rows.refusal(&[], error)?;
-                    break;
-                }
-            }
-        }
+    if family == "mp3"
+        && let Err(error) = read_to_end(&mut reader)
+    {
+        rows.refusal(&[], error)?;
     }
     let metadata = reader.reader();
     let mut pairs = flac_comments(metadata.stream().map_or(&[], TrackInfo::configuration))?;
