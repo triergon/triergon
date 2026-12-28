@@ -250,8 +250,7 @@ pub(crate) fn parse_slice_header(
             let st_sps = r.flag()?;
             let num_st = sps.num_short_term_ref_pic_sets;
             if !st_sps {
-                let mdpb = sps.max_dec_pic_buffering - 1;
-                sh.st_rps = parse_st_rps(&mut r, num_st, num_st, &sps.st_rps[..num_st], mdpb)?;
+                sh.st_rps = parse_st_rps(&mut r, num_st, num_st, &sps.st_rps[..num_st])?;
             } else {
                 if num_st == 0 {
                     return Err(DecodeError::Invalid(

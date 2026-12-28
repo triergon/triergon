@@ -91,7 +91,9 @@ identical output.
   picture's, and a segment whose address does not increase within the picture are
   refused.
 - Limits: picture size capped at level 6.2 (35,651,584 luma samples, 16,888 per side)
-  before allocation; DPB size from `sps_max_dec_pic_buffering` (at most 16).
+  before allocation; DPB size from `sps_max_dec_pic_buffering` (at most 16). A reference
+  picture set of up to 16 pictures and a reorder depth of up to 15 are accepted when the
+  declared size is smaller, although 7.4.8 and 7.4.3.2.1 forbid it.
 - Storage: pictures (also while a caller holds one), the decoded picture buffer, the
   frame pool, collocated motion, block and CTB maps, parameter sets, tile and scan
   tables, the SAO band buffer and the RBSP being parsed are charged to the budget before

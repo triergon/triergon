@@ -267,9 +267,9 @@ fn sps_before_vui<const LENIENT: bool, const SET_CAPACITY: usize>(
                 return Err(Error::Invalid("HEVC decoded picture buffer size"));
             }
         } else {
-            // H.265 §7.4.3.2.1 bounds the reorder count by the buffer size.
             max_references = bits.bounded(15)?;
-            reorder = bits.bounded(max_references)?;
+            // §7.4.3.2.1 bounds it by the buffer size; the HEVC decoder reads more too.
+            reorder = bits.bounded(15)?;
             latency = bits.bounded(u32::MAX - 1)?;
         }
     }
@@ -802,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn a_strict_sps_refuses_a_reorder_count_above_its_buffer_size() {
+    fn a_strict_sps_reads_a_reorder_count_above_its_buffer_size() {
         let sps = HevcSpsPrefix {
             id: 0,
             vps_id: 0,
@@ -812,14 +812,11 @@ mod tests {
             height: 16,
         };
         // Bit depths and order count width 0, ordering info present, then
-        // sps_max_dec_pic_buffering_minus1 0 and sps_max_num_reorder_pics 1.
-        let mut bytes = [0xff; 16];
-        bytes[0] = 0xfa;
-        let read = sps_before_vui::<false, 78>(&mut Rbsp::new(&bytes), sps, |_| Ok(()));
-        assert_eq!(
-            read.err(),
-            Some(Error::Invalid("HEVC configuration field out of range"))
-        );
+        // sps_max_dec_pic_buffering_minus1 0 and sps_max_num_reorder_pics 1; of what
+        // follows, no scaling list, PCM or reference picture set.
+        let mut bits = Rbsp::new(&[0xfa, 0xfe, 0x10]);
+        let read = sps_before_vui::<false, 78>(&mut bits, sps, |_| Ok(()));
+        assert_eq!(read.map(|read| (read.buffering, read.reorder)), Ok((0, 1)));
     }
 
     #[test]

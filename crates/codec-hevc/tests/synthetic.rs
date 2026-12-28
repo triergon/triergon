@@ -239,20 +239,17 @@ fn an_sps_change_within_a_coded_video_sequence_is_refused() {
     assert_eq!(sizes, [64, 64, 128, 128]);
 }
 
-/// A sequence whose decoded picture buffer holds two pictures has at most one reference
-/// picture in a short-term set (7.4.8).
+/// A sequence that declares a buffer of two pictures may reference more than one: a set
+/// is held to the 16 pictures of the largest buffer.
 #[test]
-fn a_reference_picture_set_is_bounded_by_the_decoded_picture_buffer() {
-    let mut decoder = Decoder::new();
-    let _ = decoder.send(&access_unit(), None);
-    assert_eq!(
-        decoder.send_nal(&bare_nal(1, &support::p_slice(1, 2)), None),
-        Err(DecodeError::Invalid("num_negative_pics"))
-    );
-    assert_ne!(
-        decoder.send_nal(&bare_nal(1, &support::p_slice(1, 1)), None),
-        Err(DecodeError::Invalid("num_negative_pics"))
-    );
+fn a_reference_picture_set_may_outgrow_the_buffer_its_sequence_declares() {
+    let refused = Err(DecodeError::Invalid("num_negative_pics"));
+    for (refs, is_refused) in [(2, false), (16, false), (17, true)] {
+        let mut decoder = Decoder::new();
+        let _ = decoder.send(&access_unit(), None);
+        let sent = decoder.send_nal(&bare_nal(1, &support::p_slice(20, refs)), None);
+        assert_eq!(sent == refused, is_refused, "{refs} references: {sent:?}");
+    }
 }
 
 /// Slice segments of a picture come in increasing address order: one at an address
@@ -305,22 +302,19 @@ fn a_pps_is_checked_against_the_sps_it_refers_to() {
     );
 }
 
-/// No more pictures are reordered than the decoded picture buffer holds beside the
-/// current one (7.4.3.2.1).
+/// A reorder depth is held to the largest buffer, not to the one its sequence declares.
 #[test]
-fn a_reorder_depth_is_bounded_by_the_decoded_picture_buffer() {
-    let options = SpsOptions {
-        reorder: 2,
-        ..SpsOptions::default()
-    };
-    let mut decoder = Decoder::new();
-    assert_eq!(
-        decoder.send_nal(
-            &bare_nal(33, &support::sps_with(64, 64, 8, 2, &options)),
-            None
-        ),
-        Err(DecodeError::Invalid("sps_max_num_reorder_pics"))
-    );
+fn a_reorder_depth_may_outgrow_the_buffer_its_sequence_declares() {
+    let refused = Err(DecodeError::Invalid("sps_max_num_reorder_pics"));
+    for (reorder, expected) in [(2, Ok(())), (15, Ok(())), (16, refused)] {
+        let options = SpsOptions {
+            reorder,
+            ..SpsOptions::default()
+        };
+        let sps = support::sps_with(64, 64, 8, 2, &options);
+        let sent = Decoder::new().send_nal(&bare_nal(33, &sps), None);
+        assert_eq!(sent, expected, "{reorder} pictures");
+    }
 }
 
 /// A PCM block is a coding block: with 16x16 as the smallest coding block there is no

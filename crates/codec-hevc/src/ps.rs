@@ -32,13 +32,17 @@ impl ShortTermRps {
     }
 }
 
+/// Most pictures of a short-term reference picture set. A set above the
+/// sps_max_dec_pic_buffering_minus1 pictures 7.4.8 allows is read, so that a stream which
+/// declares too small a buffer still decodes.
+const MAX_SET_PICTURES: u32 = 16;
+
 /// st_ref_pic_set( stRpsIdx ). `sets` holds candidate RPSs 0..stRpsIdx-1.
 pub(crate) fn parse_st_rps(
     r: &mut BitCursor<'_>,
     st_rps_idx: usize,
     num_short_term_ref_pic_sets: usize,
     sets: &[ShortTermRps],
-    max_dec_pic_buffering_minus1: u32,
 ) -> Result<ShortTermRps> {
     let mut out = ShortTermRps::default();
     let inter = if st_rps_idx != 0 { r.flag()? } else { false };
@@ -88,14 +92,13 @@ pub(crate) fn parse_st_rps(
                 out.num_negative = count as u8;
             }
         }
-        // 7.4.8 bounds the coded counts by the buffer size, not a predicted set's.
-        if count > 16 {
+        if count > MAX_SET_PICTURES as usize {
             return Err(DecodeError::Invalid("too many RPS entries"));
         }
         out.num_positive = count as u8 - out.num_negative;
     } else {
-        let nneg = r.ue_max(max_dec_pic_buffering_minus1, "num_negative_pics")?;
-        let npos = r.ue_max(max_dec_pic_buffering_minus1 - nneg, "num_positive_pics")?;
+        let nneg = r.ue_max(MAX_SET_PICTURES, "num_negative_pics")?;
+        let npos = r.ue_max(MAX_SET_PICTURES - nneg, "num_positive_pics")?;
         out.num_negative = nneg as u8;
         out.num_positive = npos as u8;
         let mut poc = 0i32;
@@ -548,7 +551,8 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
     };
     for _ in start..=max_sub_layers_minus1 {
         max_dec_pic_buffering = r.ue_max(15, "sps_max_dec_pic_buffering_minus1")? + 1;
-        max_num_reorder = r.ue_max(max_dec_pic_buffering - 1, "sps_max_num_reorder_pics")?;
+        // Read above the declared buffer size too, as a reference picture set is.
+        max_num_reorder = r.ue_max(15, "sps_max_num_reorder_pics")?;
         max_latency_increase_plus1 = r.ue()?;
     }
     let log2_min_cb = r.ue_max(3, "log2_min_luma_coding_block_size_minus3")? + 3;
@@ -615,9 +619,8 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
     }
     let num_st = r.ue_max(64, "num_short_term_ref_pic_sets")? as usize;
     let mut st_rps = [ShortTermRps::default(); 64];
-    let mdpb = max_dec_pic_buffering - 1;
     for i in 0..num_st {
-        st_rps[i] = parse_st_rps(&mut r, i, num_st, &st_rps[..i], mdpb)?;
+        st_rps[i] = parse_st_rps(&mut r, i, num_st, &st_rps[..i])?;
     }
     let long_term_refs_present = r.flag()?;
     let mut lt_ref_pic_poc_lsb = [0; 32];
@@ -1114,7 +1117,7 @@ mod tests {
     }
 
     fn predicted(bits: u8, reference: ShortTermRps) -> ShortTermRps {
-        parse_st_rps(&mut BitCursor::new(&[bits]), 1, 2, &[reference], 15).unwrap()
+        parse_st_rps(&mut BitCursor::new(&[bits]), 1, 2, &[reference]).unwrap()
     }
 
     /// inter_ref_pic_set_prediction_flag, deltaRps -1, then entry 0 used, entry 1
@@ -1125,16 +1128,6 @@ mod tests {
         assert_eq!((set.num_negative, set.num_positive), (2, 0));
         assert_eq!(set.delta_poc[..2], [-1, -2]);
         assert_eq!(set.used[..2], [true, true]);
-    }
-
-    /// A candidate set predicted from one that fills a buffer of three pictures has one
-    /// entry more than the buffer holds beside the current picture; only a set a slice
-    /// uses is held to the buffer.
-    #[test]
-    fn a_predicted_set_may_outgrow_the_decoded_picture_buffer() {
-        let reference = reference_set(&[-1, -2], &[]);
-        let set = parse_st_rps(&mut BitCursor::new(&[0b1111_1100]), 1, 2, &[reference], 2);
-        assert_eq!(set.map(|set| set.num_negative), Ok(3));
     }
 
     /// deltaRps +1 moves the entry at -1 onto the current picture, which no list takes,
