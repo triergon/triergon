@@ -17,6 +17,9 @@ impl Bits {
     pub fn ue(&mut self, value: u32) {
         self.0.ue(value);
     }
+    pub fn se(&mut self, value: i32) {
+        self.ue(value.unsigned_abs() * 2 - u32::from(value > 0));
+    }
     /// rbsp_trailing_bits() or byte_alignment(): a one, then zeros to the byte boundary.
     pub fn align_one(mut self) -> Vec<u8> {
         self.0.flag(true);
@@ -125,12 +128,22 @@ pub fn sps_with(
     b.align_one()
 }
 
-pub fn pps() -> Vec<u8> {
-    pps_with(false)
+/// Optional PPS fields; the default signals none of them.
+#[derive(Default)]
+pub struct PpsOptions {
+    pub lists_modification: bool,
+    pub init_qp_minus26: i32,
+    /// cu_qp_delta_enabled_flag with this diff_cu_qp_delta_depth.
+    pub qp_delta_depth: Option<u32>,
+    pub log2_parallel_merge_level_minus2: u32,
 }
 
-/// [`pps`] with lists_modification_present_flag set as given.
-pub fn pps_with(lists_modification: bool) -> Vec<u8> {
+pub fn pps() -> Vec<u8> {
+    pps_with(&PpsOptions::default())
+}
+
+/// [`pps`] with the fields `options` sets.
+pub fn pps_with(options: &PpsOptions) -> Vec<u8> {
     let mut b = Bits::default();
     b.ue(0); // pps_pic_parameter_set_id
     b.ue(0); // pps_seq_parameter_set_id
@@ -141,10 +154,13 @@ pub fn pps_with(lists_modification: bool) -> Vec<u8> {
     b.flag(false); // cabac_init_present_flag
     b.ue(0); // num_ref_idx_l0_default_active_minus1
     b.ue(0); // num_ref_idx_l1_default_active_minus1
-    b.ue(0); // init_qp_minus26 (se(v) 0)
+    b.se(options.init_qp_minus26);
     b.flag(false); // constrained_intra_pred_flag
     b.flag(false); // transform_skip_enabled_flag
-    b.flag(false); // cu_qp_delta_enabled_flag
+    b.flag(options.qp_delta_depth.is_some()); // cu_qp_delta_enabled_flag
+    if let Some(depth) = options.qp_delta_depth {
+        b.ue(depth); // diff_cu_qp_delta_depth
+    }
     b.ue(0); // pps_cb_qp_offset
     b.ue(0); // pps_cr_qp_offset
     for _ in 0..9 {
@@ -154,20 +170,25 @@ pub fn pps_with(lists_modification: bool) -> Vec<u8> {
         // pps_scaling_list_data_present
         b.flag(false);
     }
-    b.flag(lists_modification); // lists_modification_present_flag
-    b.ue(0); // log2_parallel_merge_level_minus2
+    b.flag(options.lists_modification); // lists_modification_present_flag
+    b.ue(options.log2_parallel_merge_level_minus2);
     b.flag(false); // slice_segment_header_extension_present_flag
     b.flag(false); // pps_extension_present_flag
     b.align_one()
 }
 
 pub fn idr_slice() -> Vec<u8> {
+    idr_slice_with(0)
+}
+
+/// [`idr_slice`] with the given slice_qp_delta.
+pub fn idr_slice_with(qp_delta: i32) -> Vec<u8> {
     let mut b = Bits::default();
     b.flag(true); // first_slice_segment_in_pic_flag
     b.flag(false); // no_output_of_prior_pics_flag
     b.ue(0); // slice_pic_parameter_set_id
     b.ue(2); // slice_type: I
-    b.ue(0); // slice_qp_delta (se(v) 0)
+    b.se(qp_delta);
     with_filler(b)
 }
 

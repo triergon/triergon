@@ -86,14 +86,15 @@ identical output.
   (8.1.3). IDR and BLA set the flag, as do CRA pictures at bitstream start, immediately
   after EOS, or that bring another SPS than the sequence before them (such a CRA is
   handled as a BLA). Another SPS at a picture that is not an IRAP is refused.
-- Every slice segment is decoded with the SPS and PPS its picture started with. A PPS
-  outside the ranges its SPS gives it, a segment that names another PPS than its
-  picture's, and a segment whose address does not increase within the picture are
-  refused.
+- Every slice segment is decoded with the SPS and PPS its picture started with. A
+  segment that names another PPS than its picture's and a segment whose address does not
+  increase within the picture are refused.
+- A field outside the range its SPS gives it is accepted where decoding does not depend
+  on the range: the initial QP (each slice's QP is checked), the quantisation group and
+  parallel merge sizes, the smallest PCM block, and, above the declared buffer size, a
+  reference picture set of up to 16 pictures and a reorder depth of up to 15.
 - Limits: picture size capped at level 6.2 (35,651,584 luma samples, 16,888 per side)
-  before allocation; DPB size from `sps_max_dec_pic_buffering` (at most 16). A reference
-  picture set of up to 16 pictures and a reorder depth of up to 15 are accepted when the
-  declared size is smaller, although 7.4.8 and 7.4.3.2.1 forbid it.
+  before allocation; DPB size from `sps_max_dec_pic_buffering` (at most 16).
 - Storage: pictures (also while a caller holds one), the decoded picture buffer, the
   frame pool, collocated motion, block and CTB maps, parameter sets, tile and scan
   tables, the SAO band buffer and the RBSP being parsed are charged to the budget before

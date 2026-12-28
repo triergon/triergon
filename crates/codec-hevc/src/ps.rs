@@ -612,7 +612,7 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
         log2_min_pcm = r.ue_max(2, "log2_min_pcm_luma_coding_block_size_minus3")? + 3;
         log2_max_pcm =
             log2_min_pcm + r.ue_max(2, "log2_diff_max_min_pcm_luma_coding_block_size")?;
-        if log2_min_pcm < log2_min_cb.min(5) || log2_max_pcm > log2_ctb.min(5) {
+        if log2_max_pcm > log2_ctb.min(5) {
             return Err(DecodeError::Invalid("PCM size"));
         }
         pcm_lf = r.flag()?;
@@ -932,8 +932,9 @@ pub(crate) struct Active {
 }
 
 impl Active {
-    /// Refuses a PPS whose fields are outside the ranges its SPS gives them (7.4.3.3.1)
-    /// or that uses a tool outside the SPS's profile.
+    /// Refuses a PPS that uses a tool outside the SPS's profile or tiles that do not fit
+    /// its picture. Its other fields decode at any value read, also outside the ranges
+    /// 7.4.3.3.1 takes from the SPS.
     pub(crate) fn new(sps: Shared<Sps>, pps: Shared<Pps>, budget: &Budget) -> Result<Self> {
         if let Some(tool) = pps.range_ext_tool
             && sps.profile_idc >= 4
@@ -942,16 +943,6 @@ impl Active {
         }
         if pps.scc_ext && sps.profile_idc >= 9 {
             return Err(DecodeError::Unsupported("pps_scc_extension (SCC)"));
-        }
-        let qp_bd_offset = 6 * (sps.bit_depth_luma as i32 - 8);
-        if pps.init_qp < -qp_bd_offset {
-            return Err(DecodeError::Invalid("init_qp_minus26"));
-        }
-        if pps.diff_cu_qp_delta_depth > sps.log2_ctb - sps.log2_min_cb {
-            return Err(DecodeError::Invalid("diff_cu_qp_delta_depth"));
-        }
-        if pps.log2_parallel_merge_level > sps.log2_ctb {
-            return Err(DecodeError::Invalid("log2_parallel_merge_level_minus2"));
         }
         let layout = std::sync::Arc::new(Layout::new(&sps, &pps, budget)?);
         Ok(Active { sps, pps, layout })

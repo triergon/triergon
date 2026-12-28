@@ -3,7 +3,7 @@
 use triergon_codec_hevc::{DecodeError, Decoder};
 
 mod support;
-use support::{SpsOptions, access_unit, bare_nal, idr_slice, pps, slice_segment, sps};
+use support::{PpsOptions, SpsOptions, access_unit, bare_nal, idr_slice, pps, slice_segment, sps};
 
 /// A picture whose first slice references nothing, then a P slice of it that does: the
 /// P slice is refused, and a later slice of the same picture, fed NAL unit by NAL unit,
@@ -71,7 +71,11 @@ fn a_conformance_window_is_checked_before_it_is_scaled() {
 fn a_slice_reference_count_must_match_its_picture() {
     let mut first = Vec::new();
     support::nal(&mut first, 33, &sps(64, 64, 8, 5));
-    support::nal(&mut first, 34, &support::pps_with(true));
+    let pps = PpsOptions {
+        lists_modification: true,
+        ..PpsOptions::default()
+    };
+    support::nal(&mut first, 34, &support::pps_with(&pps));
     support::nal(&mut first, 19, &idr_slice());
     let mut b = support::Bits::default();
     b.flag(false); // first_slice_segment_in_pic_flag
@@ -270,35 +274,62 @@ fn a_slice_segment_address_must_increase_within_a_picture() {
     }
 }
 
-/// A quantisation group cannot be smaller than the SPS's smallest coding block: with
-/// 16x16 CTBs and 8x8 coding blocks diff_cu_qp_delta_depth is at most 1 (7.4.3.3.1).
-#[test]
-fn a_pps_is_checked_against_the_sps_it_refers_to() {
-    let mut b = support::Bits::default();
-    b.ue(0); // pps_pic_parameter_set_id
-    b.ue(0); // pps_seq_parameter_set_id
-    b.put(0, 7); // dependent_slice_segments_enabled .. cabac_init_present
-    b.ue(0); // num_ref_idx_l0_default_active_minus1
-    b.ue(0); // num_ref_idx_l1_default_active_minus1
-    b.ue(0); // init_qp_minus26 (se(v) 0)
-    b.flag(false); // constrained_intra_pred_flag
-    b.flag(false); // transform_skip_enabled_flag
-    b.flag(true); // cu_qp_delta_enabled_flag
-    b.ue(2); // diff_cu_qp_delta_depth
-    b.ue(0); // pps_cb_qp_offset
-    b.ue(0); // pps_cr_qp_offset
-    b.put(0, 10); // pps_slice_chroma_qp_offsets_present .. lists_modification_present
-    b.ue(0); // log2_parallel_merge_level_minus2
-    b.put(0, 2); // slice_segment_header_extension_present, pps_extension_present
+/// The planes of the picture an SPS, a PPS and an IDR slice give.
+fn decoded(sps: &SpsOptions, pps: &PpsOptions, slice_qp_delta: i32) -> Vec<u8> {
     let mut decoder = Decoder::new();
-    let _ = decoder.send_nal(&bare_nal(33, &sps(64, 64, 8, 2)), None);
-    assert_eq!(
-        decoder.send_nal(&bare_nal(34, &b.align_one()), None),
-        Ok(())
+    let sps = bare_nal(33, &support::sps_with(64, 64, 8, 2, sps));
+    assert_eq!(decoder.send_nal(&sps, None), Ok(()));
+    let pps = bare_nal(34, &support::pps_with(pps));
+    assert_eq!(decoder.send_nal(&pps, None), Ok(()));
+    // The filler that is the slice data decodes until it ends.
+    let _ = decoder.send_nal(
+        &bare_nal(19, &support::idr_slice_with(slice_qp_delta)),
+        None,
     );
+    decoder.flush();
+    let mut samples = Vec::new();
+    for plane in &decoder.receive().expect("a picture").planes {
+        plane.write_raw(&mut samples);
+    }
+    samples
+}
+
+/// A field outside the range its SPS gives it (7.4.3.2.1, 7.4.3.3.1) decodes as the value
+/// in range that means the same.
+#[test]
+fn a_field_outside_the_range_of_its_sps_decodes() {
+    let (sps, pps) = (SpsOptions::default(), PpsOptions::default());
+    // A slice QP of 0 from an initial QP below it.
+    let below = PpsOptions {
+        init_qp_minus26: -27,
+        ..PpsOptions::default()
+    };
+    let lowest = PpsOptions {
+        init_qp_minus26: -26,
+        ..PpsOptions::default()
+    };
+    assert_eq!(decoded(&sps, &below, 1), decoded(&sps, &lowest, 0));
+    // Quantisation groups of 4x4 and of the 8x8 smallest coding block.
+    let group = |depth| PpsOptions {
+        qp_delta_depth: Some(depth),
+        ..PpsOptions::default()
+    };
+    assert_eq!(decoded(&sps, &group(2), 0), decoded(&sps, &group(1), 0));
+    // A merge region of 64x64 with 16x16 coding tree blocks.
+    let region = PpsOptions {
+        log2_parallel_merge_level_minus2: 4,
+        ..PpsOptions::default()
+    };
+    assert_eq!(decoded(&sps, &region, 0), decoded(&sps, &pps, 0));
+    // 8x8 PCM blocks, which no 16x16 smallest coding block is.
+    let blocks = |pcm| SpsOptions {
+        log2_min_cb_minus3: 1,
+        pcm,
+        ..SpsOptions::default()
+    };
     assert_eq!(
-        decoder.send_nal(&bare_nal(19, &idr_slice()), None),
-        Err(DecodeError::Invalid("diff_cu_qp_delta_depth"))
+        decoded(&blocks(true), &pps, 0),
+        decoded(&blocks(false), &pps, 0)
     );
 }
 
@@ -315,25 +346,6 @@ fn a_reorder_depth_may_outgrow_the_buffer_its_sequence_declares() {
         let sent = Decoder::new().send_nal(&bare_nal(33, &sps), None);
         assert_eq!(sent, expected, "{reorder} pictures");
     }
-}
-
-/// A PCM block is a coding block: with 16x16 as the smallest coding block there is no
-/// 8x8 PCM block (7.4.3.2.1).
-#[test]
-fn a_pcm_block_is_no_smaller_than_a_coding_block() {
-    let mut options = SpsOptions {
-        pcm: true,
-        ..SpsOptions::default()
-    };
-    let mut decoder = Decoder::new();
-    let sps = support::sps_with(64, 64, 8, 2, &options);
-    assert_eq!(decoder.send_nal(&bare_nal(33, &sps), None), Ok(()));
-    options.log2_min_cb_minus3 = 1;
-    let sps = support::sps_with(64, 64, 8, 2, &options);
-    assert_eq!(
-        decoder.send_nal(&bare_nal(33, &sps), None),
-        Err(DecodeError::Invalid("PCM size"))
-    );
 }
 
 /// After the end of a stream nothing is left to refer to: a trailing picture is skipped
