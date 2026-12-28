@@ -50,8 +50,7 @@ discards what is held for a seek, and a builder that gives up its result ends in
 `into_…`. Names still differ today. Container readers seek with `request_seek`, and their
 `reset` restarts from the beginning. Many framers, feeds and receivers advance with
 `poll` or `advance`, take input with `push`, and end builders in `finish(self)`. Decoders
-`flush` at the end of a stream; a session's `flush` is the discard for a seek, and
-`end_of_stream` its end.
+take whole access units and `flush` at the end of a stream.
 
 ## Resources
 
