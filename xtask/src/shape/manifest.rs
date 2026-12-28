@@ -480,7 +480,7 @@ pub fn inputs() -> Vec<(&'static str, String)> {
 /// Writes the generated text files that differ from what is on disk.
 pub fn write_inputs(root: &Path) -> R<()> {
     let directory = root.join(TEXT_DIRECTORY);
-    std::fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     for (name, contents) in inputs() {
         let path = directory.join(name);
         if std::fs::read(&path).ok().as_deref() != Some(contents.as_bytes()) {
@@ -609,7 +609,7 @@ mod tests {
         let rows = text_rows(root, false, None).unwrap();
         let scripts: Vec<&str> = rows
             .iter()
-            .filter_map(|r| r.get("profile").and_then(Value::as_str))
+            .filter_map(|r| crate::json::string_field(r, "profile"))
             .collect();
         for script in [
             "latn", "grek", "cyrl", "hebr", "arab", "deva", "beng", "taml", "gujr", "guru", "knda",

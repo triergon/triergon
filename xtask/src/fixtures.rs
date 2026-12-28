@@ -5,7 +5,7 @@ pub(crate) mod font_store;
 pub(crate) mod ts;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::json::{self, Value};
 
@@ -89,8 +89,7 @@ impl Writer {
 
 pub(crate) fn stage(root: &Path) -> Result<crate::process::TempDir, String> {
     let directory = root.join(".research");
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     crate::process::TempDir::new(Some(&directory))
 }
 
@@ -113,8 +112,7 @@ pub(crate) fn publish_pinned(source: &Path, output: &Path, pin: &str) -> Result<
     }
     if source != output {
         let parent = output.parent().ok_or("fixture without a directory")?;
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("{}: {error}", parent.display()))?;
+        crate::files::make_directory(parent)?;
         crate::fetch::publish(output, &bytes)?;
     }
     Ok(())
@@ -268,7 +266,7 @@ impl crate::fonts::CorpusFile {
 
 /// The rights fields of a case whose file comes from corpus `source`.
 pub(crate) fn font_rights(source: &Value) -> Result<Vec<(&'static str, Value)>, String> {
-    if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {
+    if json::string_field(source, "generator") == Some("authored-fonts") {
         return Ok(vec![("rights", Value::str("authored-synthetic"))]);
     }
     let licence = source.text("licence")?;
@@ -364,10 +362,7 @@ pub fn required_pins(
             continue;
         };
         let Some(path) = select(path) else { continue };
-        if !path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        {
+        if !crate::files::plain(path) {
             return Err(format!("{} escapes its corpus", input.path.display()));
         }
         if pins

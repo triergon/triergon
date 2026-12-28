@@ -90,7 +90,7 @@ pub fn main(root: &Path, args: &[String]) -> R<String> {
     for (path, data) in &outputs {
         let path = root.join(path);
         fs::create_dir_all(path.parent().expect("file has a parent")).map_err(|e| e.to_string())?;
-        fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::write(&path, data)?;
     }
     Ok(format!("wrote {GOLDS} and {MANIFEST} from {SET}"))
 }
@@ -225,8 +225,8 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
     let golds = rust(&cases);
     let manifest = Value::object([
         ("set", Value::str(SET)),
-        ("key", set.get("key").cloned().unwrap_or(Value::Null)),
-        ("sha256", set.get("sha256").cloned().unwrap_or(Value::Null)),
+        ("key", json::or_null(&set, "key")),
+        ("sha256", json::or_null(&set, "sha256")),
         ("reference", Value::str("FFprobe 9.0.2")),
         ("ffprobe_sha256", Value::str(reference.unwrap_or_default())),
         ("arguments", Value::strings(ARGUMENTS)),

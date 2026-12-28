@@ -326,7 +326,7 @@ fn value(token: &str) -> Result<Value, String> {
 }
 
 /// A decimal or `0x` hexadecimal integer, optionally negative.
-pub(super) fn number(token: &str) -> Result<i32, String> {
+pub(crate) fn number(token: &str) -> Result<i32, String> {
     let (negative, digits) = match token.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, token),

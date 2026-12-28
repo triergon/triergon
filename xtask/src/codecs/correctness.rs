@@ -279,8 +279,7 @@ pub fn manifest(out: &Path, lanes: &[String]) -> Result<(), String> {
         ("schema", Value::str(MANIFEST_SCHEMA)),
         ("vectors", Value::Array(rows)),
     ]);
-    fs::write(out, json::to_python(&document, Some(1)) + "\n")
-        .map_err(|e| format!("{}: {e}", out.display()))?;
+    crate::files::write(out, json::to_python(&document, Some(1)) + "\n")?;
     println!("{count} vectors");
     Ok(())
 }
@@ -431,7 +430,7 @@ pub(super) fn compare_hevc(
             Err(Stop::Timeout(argv)) => timeout_row(argv),
             Err(Stop::Fatal(message)) => return Err(message),
         };
-        failed |= decoded.get("status").and_then(Value::as_str) != Some("pass");
+        failed |= json::string_field(&decoded, "status") != Some("pass");
         let row = Value::object([("path", Value::str(path)), ("decoder", decoded)]);
         println!("{}", json::to_python(&row, None));
     }
@@ -574,7 +573,7 @@ fn audio_decoder(
         decoder_lane(lane).to_owned()
     };
     let format = if lane == "ac3-nodither" {
-        vector.get("format").and_then(Value::as_str)
+        json::string_field(vector, "format")
     } else if lane == "track-reset" {
         session::reset_audio_format(&media_lane, path)?
     } else {
@@ -754,10 +753,7 @@ fn audio_decoder(
                 .cloned()
                 .unwrap_or(Value::Null),
         ),
-        (
-            "ours_layout".to_owned(),
-            info.get("layout").cloned().unwrap_or(Value::Null),
-        ),
+        ("ours_layout".to_owned(), json::or_null(&info, "layout")),
         (
             "ffmpeg_samples".to_owned(),
             match reference_channels.filter(|&c| c != 0) {
@@ -848,7 +844,7 @@ fn audio_decoder(
             .map(|_| json_lines(&reference_run.stderr));
         let timeline =
             session::timeline(a, path, &media_lane, &diagnostics, reset_rows.as_deref())?;
-        same_frames = timeline.get("status").and_then(Value::as_str) == Some("pass");
+        same_frames = json::string_field(&timeline, "status") == Some("pass");
         row.push(("timeline".into(), timeline));
     }
     if lane == "session-flac" && session::flac_depth_refusal(&ours_run, &reference_run) {
@@ -859,7 +855,7 @@ fn audio_decoder(
         return Ok(Value::Object(row));
     }
     if lane == "session-flac"
-        && vector.get("on_refusal").and_then(Value::as_str) == Some("skip")
+        && json::string_field(vector, "on_refusal") == Some("skip")
         && reference_run.stderr.contains("Decode error rate")
     {
         // Compare the skipped frames and PCM independently of the CLI's error-rate ceiling.
@@ -887,7 +883,7 @@ fn audio_decoder(
         let reference_shape = Value::Array(
             frames
                 .iter()
-                .map(|v| v.get("nb_samples").cloned().unwrap_or(Value::Null))
+                .map(|v| json::or_null(v, "nb_samples"))
                 .collect(),
         );
         same_frames = candidate_count == Some(frames.len() as i128)
@@ -926,7 +922,7 @@ fn audio_decoder(
         (Some(v), Some(n)) => python::equals_int(v, n),
         _ => false,
     };
-    let ours_layout = info.get("layout").and_then(Value::as_str);
+    let ours_layout = json::string_field(&info, "layout");
     let reference_layout = stream
         .as_ref()
         .and_then(|s| s.get("channel_layout"))
@@ -1247,9 +1243,8 @@ fn open_cases<'a>(manifest: &'a Value, vectors: &[Value]) -> Result<Vec<&'a str>
             return Err(format!("open case {name}: listed twice"));
         }
         if !vectors.iter().any(|v| {
-            v.get("name").and_then(Value::as_str) == Some(name)
-                || v.get("lane")
-                    .and_then(Value::as_str)
+            json::string_field(v, "name") == Some(name)
+                || json::string_field(v, "lane")
                     .and_then(session::lane)
                     .and_then(|lane| vector_name(lane, v))
                     .as_deref()
@@ -1260,18 +1255,11 @@ fn open_cases<'a>(manifest: &'a Value, vectors: &[Value]) -> Result<Vec<&'a str>
         open.push(name);
         Ok(())
     };
-    for case in manifest
-        .get("open_cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for case in json::items(manifest, "open_cases") {
         admit(case)?;
     }
     for (form, deviation) in deviations(manifest) {
-        let cases = deviation
-            .get("cases")
-            .and_then(Value::as_array)
-            .unwrap_or_default();
+        let cases = json::items(deviation, "cases");
         if cases.is_empty() || deviation.get("targets").is_some() {
             return Err(
                 "a codec deviation or policy difference names its cases and holds on every target"
@@ -1306,7 +1294,7 @@ fn all_vectors(manifests: &[Value]) -> Result<Vec<Value>, String> {
 }
 
 fn vector_lanes<'a>(vector: &'a Value, selected: Option<&[String]>) -> [Option<&'a str>; 3] {
-    let base = vector.get("lane").and_then(Value::as_str);
+    let base = json::string_field(vector, "lane");
     let priming = (base == Some("aac")
         && selected.is_some_and(|lanes| lanes.iter().any(|lane| lane == AAC_CONTAINER_PRIMING)))
     .then_some(AAC_CONTAINER_PRIMING);
@@ -1344,7 +1332,7 @@ pub fn grade(a: &Grade) -> Result<(), String> {
         for (id, refusal) in session::registered_refusals(manifest)? {
             if open.contains(&id)
                 || !vectors.iter().any(|vector| {
-                    vector.get("sha256").and_then(Value::as_str) == Some(refusal.sha256)
+                    json::string_field(vector, "sha256") == Some(refusal.sha256)
                         && vector_lanes(vector, Some(&[]))
                             .into_iter()
                             .flatten()
@@ -1382,8 +1370,7 @@ pub fn grade(a: &Grade) -> Result<(), String> {
         .open(&a.out)
         .map_err(|e| format!("{}: {e}", a.out.display()))?;
     let text = |v: &Value, key: &str| -> Result<String, String> {
-        v.get(key)
-            .and_then(Value::as_str)
+        json::string_field(v, key)
             .map(str::to_owned)
             .ok_or_else(|| format!("vector without {key}"))
     };
@@ -1398,10 +1385,7 @@ pub fn grade(a: &Grade) -> Result<(), String> {
             continue;
         }
         let tmp = TempDir::new(a.scratch.as_deref())?;
-        let original = v
-            .get("source")
-            .and_then(Value::as_str)
-            .map(|source| a.root.join(source));
+        let original = json::string_field(v, "source").map(|source| a.root.join(source));
         let source = original.as_deref().map(python::path);
         let path = if original.is_some() {
             tmp.0.join(
@@ -1415,14 +1399,8 @@ pub fn grade(a: &Grade) -> Result<(), String> {
         let mut row = vec![
             ("lane".to_owned(), Value::str(lane.as_str())),
             ("name".to_owned(), Value::str(name.as_str())),
-            (
-                "path".to_owned(),
-                v.get("path").cloned().unwrap_or(Value::Null),
-            ),
-            (
-                "sha256".to_owned(),
-                v.get("sha256").cloned().unwrap_or(Value::Null),
-            ),
+            ("path".to_owned(), json::or_null(v, "path")),
+            ("sha256".to_owned(), json::or_null(v, "sha256")),
         ];
         let generated = if original.is_some() {
             damage::materialize(
@@ -1450,9 +1428,7 @@ pub fn grade(a: &Grade) -> Result<(), String> {
             ));
         } else if variant_manifest(&lane).is_some() && !path.is_file() {
             row.push(("status".into(), Value::str("input-missing")));
-        } else if Some(crate::files::sha256(&path)?.as_str())
-            != v.get("sha256").and_then(Value::as_str)
-        {
+        } else if Some(crate::files::sha256(&path)?.as_str()) != json::string_field(v, "sha256") {
             row.push(("status".into(), Value::str("input-hash-mismatch")));
         } else if let Some(policy) = pcm_policy::Policy::for_lane(&lane) {
             row.push((
@@ -1521,7 +1497,7 @@ pub fn grade(a: &Grade) -> Result<(), String> {
             .any(|(key, _)| key == "decoder" || play::lane(&lane) && key == "output");
         let infrastructure_error = row.iter().any(|(_, value)| {
             matches!(
-                value.get("status").and_then(Value::as_str),
+                json::string_field(value, "status"),
                 Some("operation-error" | "fixture-error" | "timeout")
             )
         });

@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::corpus::Paths;
 use crate::fixtures::bmff::{boxes, find, locate, number, patch_marker};
 use crate::fixtures::{Input, Rows, Writer};
-use crate::isobmff_bench::{strings, text};
+use crate::isobmff_bench::strings;
 use crate::json::Value;
 
 type R<T> = Result<T, String>;
@@ -109,11 +109,12 @@ fn rows(root: &Path, out: &Path) -> R<[Rows; 2]> {
     for row in listing.list("cases")? {
         let entry = row.get("input").ok_or("seek input absent")?;
         let input = Input::authored(
-            format!("{}/{}", text(entry, "directory")?, text(entry, "path")?),
-            text(entry, "sha256")?,
+            format!("{}/{}", entry.text("directory")?, entry.text("path")?),
+            entry.text("sha256")?,
         );
-        let id = text(row, "id")?;
-        let label = text(row, "case")?
+        let id = row.text("id")?;
+        let label = row
+            .text("case")?
             .rsplit_once("-t")
             .ok_or("missing seek label")?
             .0;

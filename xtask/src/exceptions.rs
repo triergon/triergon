@@ -53,7 +53,7 @@ pub fn counted(data: &[(String, Value)], case_counts: &BTreeMap<String, usize>) 
     let with = |key: &str, value: &str| {
         let count = contracts
             .iter()
-            .filter(|contract| contract.get(key).and_then(Value::as_str) == Some(value))
+            .filter(|contract| crate::json::string_field(contract, key) == Some(value))
             .count();
         Value::int(count as i64)
     };
@@ -113,7 +113,7 @@ fn elementary_reader_deviations(data: &[(String, Value)]) -> Option<Value> {
         .iter()
         .filter(|row| {
             matches!(
-                row.get("lane").and_then(Value::as_str),
+                crate::json::string_field(row, "lane"),
                 Some("reader-flac" | "reader-mp3" | "reader-aac" | "reader-ac3" | "reader-eac3")
             )
         })
@@ -175,7 +175,7 @@ pub fn not_compared_errors(root: &Path, list: Option<&Value>) -> Vec<String> {
         };
         let mut names = BTreeSet::new();
         for feature in features {
-            let text = |key: &str| feature.get(key).and_then(Value::as_str);
+            let text = |key: &str| crate::json::string_field(feature, key);
             let Some(feature_name) = text("name").filter(|n| is_name(n)) else {
                 errors.push(format!(
                     "{at}: a feature's name is lowercase letters, digits and `-`"
@@ -259,10 +259,7 @@ fn per_target(entries: &[Value], covered: usize) -> Option<Value> {
             .get("cases")
             .and_then(Value::as_array)
             .map_or(covered, <[Value]>::len) as i64;
-        let named: Vec<&str> = entry
-            .get("targets")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let named: Vec<&str> = crate::json::items(entry, "targets")
             .iter()
             .filter_map(Value::as_str)
             .collect();

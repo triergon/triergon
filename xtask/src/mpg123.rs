@@ -28,11 +28,8 @@ fn configure(prefix: &Path) -> Vec<String> {
 
 pub fn verify(record: &Value) -> Result<(), String> {
     let args = configure(Path::new(""));
-    let actual = record
-        .get("configure_argv")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
-    if record.get("archive_sha256").and_then(Value::as_str) == Some(RELEASE.sha256)
+    let actual = json::items(record, "configure_argv");
+    if json::string_field(record, "archive_sha256") == Some(RELEASE.sha256)
         && actual.len() == args.len()
         && actual
             .iter()

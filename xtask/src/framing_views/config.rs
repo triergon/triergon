@@ -1,6 +1,5 @@
 //! Authored codec configuration controls and reused pinned decoder vectors.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::fixtures::{BitWriter, Input, Rows, Writer};
@@ -75,7 +74,7 @@ impl Corpus {
 }
 
 fn text(path: &Path) -> Result<String> {
-    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+    crate::files::read_text(path)
 }
 
 fn rows(paths: &Paths) -> Result<(PathBuf, [Rows; 4])> {

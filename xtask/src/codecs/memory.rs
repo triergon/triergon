@@ -12,7 +12,6 @@
 //! least [`PAIRS`] pairs. Every raw observation is written.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -88,10 +87,7 @@ pub fn verdict(
     gate_build: bool,
     ceilings: policy::Memory,
 ) -> Value {
-    let status = measured
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("invalid-memory-observation");
+    let status = json::string_field(measured, "status").unwrap_or("invalid-memory-observation");
     let admitted = status == "qualified" && pairs >= PAIRS && platform && gate_build;
     let below = |name: &str, ceiling: f64| {
         measured
@@ -111,8 +107,7 @@ pub fn verdict(
 }
 
 fn write(path: &Path, value: &Value) -> Result<(), String> {
-    fs::write(path, json::to_python(value, Some(1)) + "\n")
-        .map_err(|e| format!("{}: {e}", path.display()))
+    crate::files::write(path, json::to_python(value, Some(1)) + "\n")
 }
 
 /// How long one observer run of `manifest`'s workloads may take on `target`: its
@@ -206,46 +201,42 @@ pub fn run(options: &Options) -> Result<(), String> {
         let mut record = vec![
             ("id".to_owned(), Value::str(id)),
             ("operation".to_owned(), Value::str(operation)),
-            (
-                "input_sha256".to_owned(),
-                w.get("sha256").cloned().unwrap_or(Value::Null),
-            ),
+            ("input_sha256".to_owned(), json::or_null(w, "sha256")),
         ];
-        let ready = if Some(crate::files::sha256(&input)?.as_str())
-            != w.get("sha256").and_then(Value::as_str)
-        {
-            Err(Value::object([(
-                "status",
-                Value::str("input-hash-mismatch"),
-            )]))
-        } else {
-            match (
-                work(inputs.candidates.of(operation), operation, &input),
-                work(&inputs.reference, operation, &input),
-            ) {
-                (Ok(candidate), Ok(reference))
-                    if crate::harness::diff::equal(&candidate, &reference) =>
-                {
-                    let expected =
-                        Value::object([("candidate", candidate), ("reference", reference)]);
-                    record.push(("expected_outputs".into(), expected.clone()));
-                    Ok((
-                        expected,
-                        [format!("{operation}-memory"), python::path(&input)],
-                    ))
+        let ready =
+            if Some(crate::files::sha256(&input)?.as_str()) != json::string_field(w, "sha256") {
+                Err(Value::object([(
+                    "status",
+                    Value::str("input-hash-mismatch"),
+                )]))
+            } else {
+                match (
+                    work(inputs.candidates.of(operation), operation, &input),
+                    work(&inputs.reference, operation, &input),
+                ) {
+                    (Ok(candidate), Ok(reference))
+                        if crate::harness::diff::equal(&candidate, &reference) =>
+                    {
+                        let expected =
+                            Value::object([("candidate", candidate), ("reference", reference)]);
+                        record.push(("expected_outputs".into(), expected.clone()));
+                        Ok((
+                            expected,
+                            [format!("{operation}-memory"), python::path(&input)],
+                        ))
+                    }
+                    (Ok(candidate), Ok(reference)) => Err(Value::object([
+                        ("status", Value::str("unequal-memory-work")),
+                        ("candidate_work", candidate),
+                        ("reference_work", reference),
+                    ])),
+                    (candidate, reference) => Err(Value::object([
+                        ("status", Value::str("worker-failure")),
+                        ("candidate", candidate.err().map_or(Value::Null, Value::str)),
+                        ("reference", reference.err().map_or(Value::Null, Value::str)),
+                    ])),
                 }
-                (Ok(candidate), Ok(reference)) => Err(Value::object([
-                    ("status", Value::str("unequal-memory-work")),
-                    ("candidate_work", candidate),
-                    ("reference_work", reference),
-                ])),
-                (candidate, reference) => Err(Value::object([
-                    ("status", Value::str("worker-failure")),
-                    ("candidate", candidate.err().map_or(Value::Null, Value::str)),
-                    ("reference", reference.err().map_or(Value::Null, Value::str)),
-                ])),
-            }
-        };
+            };
         planned.push((w, id, record, input, ready));
     }
     let pairs =
@@ -288,7 +279,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             Err(refused) => refused,
             Ok(_) => memory.ok_or("a codec memory collection did not run")?,
         };
-        if measured.get("status").and_then(Value::as_str) != Some("qualified") {
+        if json::string_field(&measured, "status") != Some("qualified") {
             unmeasured.push(id.to_owned());
         }
         let parity_matches = parity.as_ref().is_none_or(|parity| {
@@ -310,11 +301,11 @@ pub fn run(options: &Options) -> Result<(), String> {
             refusals.is_empty() && parity_matches,
             ceilings,
         );
-        if measured.get("status").and_then(Value::as_str) == Some("qualified") {
+        if json::string_field(&measured, "status") == Some("qualified") {
             let held = verdict.get("memory_gate").is_some_and(Value::truthy);
             bounds.push((id.to_owned(), held));
         }
-        let bound = |key: &str| measured.get(key).cloned().unwrap_or(Value::Null);
+        let bound = |key: &str| json::or_null(&measured, key);
         let mut line = vec![("id".to_owned(), Value::str(id))];
         line.extend(match &verdict {
             Value::Object(fields) => fields.clone(),

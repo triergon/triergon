@@ -315,7 +315,7 @@ pub(crate) fn fetch_opus(root: &Path, net: &dyn crate::fetch::Transport) -> R<Ve
     let mut verified = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let name = format!("testvector{:02}.bit", index + 1);
-        if row.get("file").and_then(Value::as_str) != Some(name.as_str()) {
+        if json::string_field(row, "file") != Some(name.as_str()) {
             return Err(format!("unexpected Opus vector: {name}"));
         }
         let pin = crate::harness::validation::hash(row, "sha256")?;

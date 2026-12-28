@@ -70,12 +70,12 @@ pub(super) fn fixtures(dir: &Path) -> Result<(), String> {
 
 pub(super) fn recovery_rebind(root: &Path, dir: &Path) -> Result<(), String> {
     let path = root.join("crates/mpegts/tests/data/ts188-basic.ts");
-    let input = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let input = crate::files::read(&path)?;
     let sample = input
         .get(376..564)
         .ok_or("basic TS control has no PES carrier")?;
     let hevc_path = root.join("crates/mpegts/tests/data/raw-hevc-structural.hevc");
-    let hevc = std::fs::read(&hevc_path).map_err(|e| format!("{}: {e}", hevc_path.display()))?;
+    let hevc = crate::files::read(&hevc_path)?;
     let mut hevc_carrier = [0xff; 188];
     let Some(pes) = 188usize
         .checked_sub(14 + hevc.len())

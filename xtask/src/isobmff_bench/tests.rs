@@ -164,15 +164,15 @@ fn expected_work_preserves_proofs_and_exact_integer_types() {
     let candidate = case.work(true, false);
     let reference = case.work(false, false);
     assert!(candidate.get("input_sha256").is_none());
-    assert_eq!(text(&reference, "input_sha256").unwrap(), case.input_sha);
-    assert_eq!(text(&reference, "contract_sha256").unwrap(), WORK_CONTRACT);
+    assert_eq!(reference.text("input_sha256").unwrap(), case.input_sha);
+    assert_eq!(reference.text("contract_sha256").unwrap(), WORK_CONTRACT);
     assert!(work_matches(&reference, &reference, false));
     assert!(!work_matches(&candidate, &reference, false));
     let mut altered = reference.clone();
     field(
         &mut altered,
         "digest",
-        Value::float(number(&reference, "digest").unwrap() as f64),
+        Value::float(reference.integer("digest").unwrap() as f64),
     );
     assert!(!work_matches(&altered, &reference, false));
     field(
@@ -308,7 +308,7 @@ fn memory_role_proofs_preserve_exact_outputs_and_all_four_reports() {
         evidence.get("parity").unwrap().get("expected"),
         expected.get("candidate")
     );
-    assert_eq!(text(&evidence, "input_sha256").unwrap(), case.input_sha);
+    assert_eq!(evidence.text("input_sha256").unwrap(), case.input_sha);
 }
 
 #[test]
@@ -328,17 +328,17 @@ fn recorded_sampling_must_match_the_selected_integer_counts_and_seed() {
 fn every_fifty_iteration_count_and_digest_composes_from_single_operation_work() {
     let suite = Suite::load(&root()).unwrap();
     for case in &suite.cases {
-        let one = u64::try_from(number(&case.work(false, false), "digest").unwrap()).unwrap();
+        let one = u64::try_from(case.work(false, false).integer("digest").unwrap()).unwrap();
         let digest =
             (0..ITERATIONS).fold(0u64, |total, _| total.wrapping_mul(31).wrapping_add(one));
         assert_eq!(
-            number(&case.work(false, true), "digest").unwrap(),
+            case.work(false, true).integer("digest").unwrap(),
             i128::from(digest)
         );
         for key in ["packets", "bytes"] {
             assert_eq!(
-                number(&case.work(false, true), key).unwrap(),
-                number(&case.work(false, false), key).unwrap() * i128::from(ITERATIONS)
+                case.work(false, true).integer(key).unwrap(),
+                case.work(false, false).integer(key).unwrap() * i128::from(ITERATIONS)
             );
         }
     }
@@ -528,7 +528,7 @@ fn streamed_report_retains_raw_samples_aliases_and_proof_fields() {
     assert_eq!(
         cases
             .iter()
-            .map(|c| text(c, "profile").unwrap())
+            .map(|c| c.text("profile").unwrap())
             .collect::<Vec<_>>(),
         ["original", "alias", "refusal"]
     );

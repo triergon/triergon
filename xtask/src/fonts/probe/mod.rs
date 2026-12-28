@@ -11,7 +11,7 @@
 //! it on 32-bit ARMv7. `probe` compares the
 //! reference with that record and the candidate with the reference.
 
-mod asm;
+pub(crate) mod asm;
 mod font;
 
 use std::fs;

@@ -92,7 +92,7 @@ pub(super) fn main(root: &Path, opts: &Options) -> Result<i32, String> {
         .work
         .clone()
         .unwrap_or_else(|| root.join("target/aac-ps-tables"));
-    fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    crate::files::make_directory(&work)?;
     let work = fs::canonicalize(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let ps_input = work.join("ps_input");
     fs::copy(build_ps_input(root)?, &ps_input)
@@ -109,7 +109,7 @@ pub(super) fn main(root: &Path, opts: &Options) -> Result<i32, String> {
         recover.arg("--rerun");
     }
     run(recover.arg(&work).arg(&out))?;
-    let text = fs::read_to_string(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let text = crate::files::read_text(&out)?;
     let value = json::parse(&text).map_err(|e| format!("{}: {e:?}", out.display()))?;
     let books = render_books(&value)?;
     let (tables, precision) = render_tables(&value)?;
@@ -136,17 +136,15 @@ pub(super) fn main(root: &Path, opts: &Options) -> Result<i32, String> {
 
 fn rustfmt(work: &Path, text: &str) -> Result<String, String> {
     let path = work.join("generated.rs");
-    fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::files::write(&path, text)?;
     run(Command::new("rustfmt")
         .args(["--edition", "2024"])
         .arg(&path))?;
-    fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::files::read_text(&path)
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("tables.json: missing string {key}"))
+    json::string_field(v, key).ok_or_else(|| format!("tables.json: missing string {key}"))
 }
 
 fn array_of<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {

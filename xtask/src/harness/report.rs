@@ -218,11 +218,7 @@ fn auxiliary_input_failure(
 ) -> Result<Option<&'static str>, String> {
     for input in inputs {
         let file = Path::new(s(input, "file").ok_or_else(|| format!("{kind} without input path"))?);
-        if file.as_os_str().is_empty()
-            || file
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+        if file.as_os_str().is_empty() || !crate::files::plain(file) {
             return Err(format!("{kind} input escapes corpus"));
         }
         let path = corpus.join(file);
@@ -322,10 +318,7 @@ pub fn fate_coverage(
     mapping: &Value,
     cache: Option<&Path>,
 ) -> Result<Vec<Value>, String> {
-    let rules = mapping
-        .get("rules")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let rules = json::items(mapping, "rules");
     let reference = root.join(".research/reference");
     let build = json::read(&reference.join("build.json")).ok();
     let enabled: Vec<String> = fs::read_to_string(reference.join("fate-list.txt"))
@@ -347,18 +340,14 @@ pub fn fate_coverage(
         }
     }
     let mut rows = Vec::new();
-    for case in index
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for case in json::items(index, "cases") {
         let id = s(case, "id").unwrap_or_default();
         let mut row = vec![
             ("id".to_owned(), Value::str(id)),
             ("status".to_owned(), Value::str("unmapped")),
             (
                 "definitions".to_owned(),
-                case.get("definition_files").cloned().unwrap_or(Value::Null),
+                json::or_null(case, "definition_files"),
             ),
             (
                 "enabled_in_reference_configuration".to_owned(),
@@ -366,22 +355,13 @@ pub fn fate_coverage(
             ),
         ];
         if let Some(rule) = rules.iter().find(|r| s(r, "id") == Some(id)) {
-            row[1].1 = rule.get("status").cloned().unwrap_or(Value::Null);
-            row.push((
-                "operation".into(),
-                rule.get("operation").cloned().unwrap_or(Value::Null),
-            ));
-            row.push((
-                "sample".into(),
-                rule.get("sample").cloned().unwrap_or(Value::Null),
-            ));
+            row[1].1 = json::or_null(rule, "status");
+            row.push(("operation".into(), json::or_null(rule, "operation")));
+            row.push(("sample".into(), json::or_null(rule, "sample")));
             if let Some(cache) = cache {
                 let sample = s(rule, "sample").unwrap_or_default();
                 let path = cache.join(sample);
-                if Path::new(sample)
-                    .components()
-                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
-                {
+                if !crate::files::plain(sample) {
                     return Err("sample escapes cache".into());
                 }
                 let asset = if path.is_file() {
@@ -426,7 +406,7 @@ pub(super) fn reviewed_inputs(root: &Path) -> Result<Vec<Value>, String> {
 /// manifest of fetched samples records. Any other rights value is unreviewed.
 pub(super) fn rights_reviewed(reviewed: &[Value], case: &Value) -> bool {
     fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
-        value.get(key).and_then(Value::as_array).unwrap_or_default()
+        json::items(value, key)
     }
     match s(case, "rights") {
         Some("authored-synthetic") => true,
@@ -480,9 +460,7 @@ fn unpinned(mut ran: Value, contract: &Value, id: &str, target: &str) -> Value {
 
 /// The arguments a prefix worker takes after a case's input.
 pub fn case_arguments(case: &Value) -> Vec<std::ffi::OsString> {
-    case.get("arguments")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    json::items(case, "arguments")
         .iter()
         .filter_map(Value::as_str)
         .map(Into::into)
@@ -521,18 +499,11 @@ pub(crate) fn resolved_case_arguments(
         let relative = Path::new(declared)
             .strip_prefix(".research/subtitle-corpus")
             .map_err(|_| "IFO palette input is outside the subtitle corpus")?;
-        if relative.as_os_str().is_empty()
-            || relative
-                .components()
-                .any(|part| !matches!(part, std::path::Component::Normal(_)))
-        {
+        if relative.as_os_str().is_empty() || !crate::files::plain(relative) {
             return Err("IFO palette input escapes corpus".into());
         }
         let path = corpus.join(relative);
-        let pinned = case
-            .get("companions")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let pinned = json::items(case, "companions")
             .iter()
             .any(|pin| s(pin, "file").map(Path::new) == Some(relative));
         if !pinned && path.try_exists().map_err(|error| error.to_string())? {
@@ -629,11 +600,7 @@ impl PrefixFeature {
             } else {
                 Some(text("reference")?)
             },
-            cases: listing
-                .get("cases")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-                .to_vec(),
+            cases: json::items(&listing, "cases").to_vec(),
             contract: contract.to_path_buf(),
             manifest: manifest.to_path_buf(),
             corpus,
@@ -701,11 +668,7 @@ impl PrefixFeature {
     /// A case's input file, which may not escape the corpus directory.
     pub fn input(&self, case: &Value) -> Result<PathBuf, String> {
         let file = s(case, "file").unwrap_or_default();
-        if file.is_empty()
-            || Path::new(file)
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+        if file.is_empty() || !crate::files::plain(file) {
             return Err(format!("{}: input escapes corpus", self.id));
         }
         Ok(self.corpus.join(file))
@@ -769,10 +732,7 @@ pub(crate) fn input_problem(
     prefix: Option<&str>,
 ) -> Result<Option<&'static str>, String> {
     let file = s(case, "file").ok_or("case without input path")?;
-    if Path::new(file)
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
+    if !crate::files::plain(file) {
         return Err("input escapes corpus".into());
     }
     let path = corpus.join(file);
@@ -792,7 +752,7 @@ pub(crate) fn input_problem(
 pub(crate) fn case_files(corpus: &Path, case: &Value) -> Result<Vec<PathBuf>, String> {
     let mut files = vec![corpus.join(s(case, "file").ok_or("case without input path")?)];
     for key in ["entities", "companions"] {
-        for input in case.get(key).and_then(Value::as_array).unwrap_or_default() {
+        for input in json::items(case, key) {
             files.push(corpus.join(s(input, "file").ok_or("input without a path")?));
         }
     }
@@ -945,7 +905,7 @@ pub(crate) fn create_output(path: &Path) -> Result<(), String> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+        crate::files::make_directory(parent)?;
     }
     fs::create_dir(path)
         .map_err(|error| format!("{}: {error}; use a new output directory", path.display()))
@@ -956,11 +916,7 @@ fn reserve_case_outputs(output: &Path, cases: &[Value]) -> Result<(), String> {
     for case in cases {
         let id = s(case, "id").unwrap_or_default();
         let relative = Path::new(id);
-        if relative.as_os_str().is_empty()
-            || relative
-                .components()
-                .any(|part| !matches!(part, std::path::Component::Normal(_)))
-        {
+        if relative.as_os_str().is_empty() || !crate::files::plain(relative) {
             return Err(format!(
                 "case id {id:?} does not name a relative output directory"
             ));
@@ -1024,11 +980,7 @@ pub(crate) fn gate_key(
         ("media-worker".to_owned(), media),
         ("ffmpeg-worker".to_owned(), native),
     ];
-    for case in manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for case in json::items(&manifest, "cases") {
         let selected = selected_operation(case, &contract, &identity)?;
         for record in [&selected.reference, &selected.measured] {
             let path = root.join(s(record, "path").unwrap_or_default());
@@ -1202,7 +1154,7 @@ fn collect_with_inputs(
         if !fresh {
             return Err("additional vector receipt has stale source/contract identity".into());
         }
-        additional.push(receipt.get("case").cloned().unwrap_or(Value::Null));
+        additional.push(json::or_null(&receipt, "case"));
     }
     let measures = options.benchmark || options.memory;
     if measures {
@@ -1220,10 +1172,7 @@ fn collect_with_inputs(
         ("target", Value::str(&target)),
         ("identity", identity.clone()),
         ("contract_sha256", Value::str(&contract_sha)),
-        (
-            "contract_id",
-            contract.get("id").cloned().unwrap_or(Value::Null),
-        ),
+        ("contract_id", json::or_null(&contract, "id")),
         ("corpus_manifest_sha256", Value::str(&manifest_sha)),
         (
             "environment",
@@ -1264,10 +1213,7 @@ fn collect_with_inputs(
         .canonicalize()
         .map_err(|e| format!("{}: {e}", options.corpus.display()))?;
     let reviewed = reviewed_inputs(root)?;
-    let cases = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let cases = json::items(&manifest, "cases");
     reserve_case_outputs(&options.output, cases)?;
     let mut rows: Vec<Value> = Vec::new();
     let mut memory_jobs = Vec::new();
@@ -1299,10 +1245,7 @@ fn collect_with_inputs(
         }
         let file = s(case, "file").unwrap_or_default();
         let path = corpus.join(file);
-        if Path::new(file)
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+        if !crate::files::plain(file) {
             return Err("input escapes corpus".into());
         }
         let sha = s(case, "sha256").unwrap_or_default();
@@ -1549,7 +1492,7 @@ fn collect_with_inputs(
         rows.push(
             CaseReport {
                 id: &id,
-                profile: case.get("profile").cloned().unwrap_or(Value::Null),
+                profile: json::or_null(case, "profile"),
                 reference_worker: selected.reference_worker,
                 reference: reference_summary(&selected.reference),
                 measurement: selected
@@ -1650,10 +1593,7 @@ fn collect_with_inputs(
         )?;
     }
     let reasons = |key: &str| {
-        verdict
-            .get(key)
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        json::items(&verdict, key)
             .iter()
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()

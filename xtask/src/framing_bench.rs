@@ -70,14 +70,14 @@ fn options(root: &Path, args: &[String]) -> Result<Options, String> {
 pub(crate) fn generate(output: &Path) -> Result<(), String> {
     let original = fixtures::load()?;
     let additional = fixtures::load_additional()?;
-    fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    crate::files::make_directory(output)?;
     for (id, bytes) in original
         .into_iter()
         .map(|case| (case.id, case.bytes))
         .chain(additional.into_iter().map(|case| (case.id, case.bytes)))
     {
         let path = output.join(format!("{id}.bsf"));
-        fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::write(&path, bytes)?;
     }
     Ok(())
 }
@@ -102,7 +102,7 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
     if previous.iter().any(|row| {
         !inputs
             .iter()
-            .any(|input| row.get("id").and_then(Value::as_str) == Some(input.id.as_str()))
+            .any(|input| json::string_field(row, "id") == Some(input.id.as_str()))
     }) {
         return Err("packet framing manifest has an unexpected additional case".into());
     }
@@ -110,7 +110,7 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
     for fixtures::AdditionalInput { id, bytes, group } in inputs {
         let file = format!("{id}.bsf");
         let path = options.corpus.join(&file);
-        fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::write(&path, &bytes)?;
         let output = Command::new(&reference)
             .arg("nal-fold")
             .arg(&path)
@@ -146,7 +146,7 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
         if !replace
             && let Some(previous) = previous
                 .iter()
-                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                .find(|entry| json::string_field(entry, "id") == Some(id.as_str()))
             && (previous.get("sha256") != row.get("sha256")
                 || previous.get("expected") != row.get("expected"))
         {

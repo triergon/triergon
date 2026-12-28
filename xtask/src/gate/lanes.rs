@@ -32,11 +32,10 @@ pub(super) fn video_workload_names(list: &str) -> String {
     workloads(&list)
         .iter()
         .filter(|row| {
-            row.get("operation")
-                .and_then(Value::as_str)
+            json::string_field(row, "operation")
                 .is_some_and(|operation| operation.starts_with("video-"))
         })
-        .filter_map(|row| row.get("path").and_then(Value::as_str))
+        .filter_map(|row| json::string_field(row, "path"))
         .filter_map(|path| path.rsplit('/').next())
         .collect::<Vec<_>>()
         .join(",")
@@ -113,7 +112,7 @@ fn validate(root: &Path, registry: &Value) -> Result<(), String> {
             return Err(format!("{lane}: unrecognized or unscheduled lane"));
         }
         if !matches!(
-            definition.get("build").and_then(Value::as_str),
+            json::string_field(definition, "build"),
             Some("stable" | "simd" | "session")
         ) {
             return Err(format!("{lane}: unknown build"));
@@ -148,9 +147,7 @@ fn validate(root: &Path, registry: &Value) -> Result<(), String> {
 }
 
 fn workloads(list: &Value) -> &[Value] {
-    list.get("workloads")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    json::items(list, "workloads")
 }
 
 fn validate_subset(root: &Path, list: &str, operation: &str) -> Result<(), String> {
@@ -158,7 +155,7 @@ fn validate_subset(root: &Path, list: &str, operation: &str) -> Result<(), Strin
     let target = json::read(&root.join(workload_path(list)))?;
     let mut expected = workloads(&origin)
         .iter()
-        .filter(|row| row.get("operation").and_then(Value::as_str) == Some(operation))
+        .filter(|row| json::string_field(row, "operation") == Some(operation))
         .peekable();
     if expected.peek().is_none() || !expected.eq(workloads(&target)) {
         return Err(format!(
@@ -188,7 +185,7 @@ fn validate_workload_vectors(root: &Path) -> Result<(), String> {
                 lane
             };
             if !vectors.iter().any(|vector| {
-                vector.get("lane").and_then(Value::as_str) == Some(lane)
+                json::string_field(vector, "lane") == Some(lane)
                     && vector.get("path") == row.get("path")
                     && vector.get("sha256") == row.get("sha256")
             }) {

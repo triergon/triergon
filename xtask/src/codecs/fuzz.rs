@@ -61,12 +61,8 @@ pub fn run(
     let manifest = json::read(&root.join(MANIFEST))?;
     let mut seeds = Vec::new();
     let mut largest = 0;
-    for vector in manifest
-        .get("vectors")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
-        let text = |key: &str| vector.get(key).and_then(Value::as_str).unwrap_or_default();
+    for vector in json::items(&manifest, "vectors") {
+        let text = |key: &str| json::string_field(vector, key).unwrap_or_default();
         let name = text("name");
         if text("lane") != lane
             || !(only.is_empty() || only.iter().any(|o| name.contains(o.as_str())))

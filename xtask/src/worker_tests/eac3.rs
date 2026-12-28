@@ -104,7 +104,7 @@ pub(super) fn run(root: &Path) -> Outcome {
             && summary.get("digest") == Some(&Value::int(fold))
             && summary.get("packets") == Some(&Value::int(3))
             && summary.get("eof") == Some(&Value::Bool(true))
-            && reference.get("refusal").and_then(Value::as_str) == Some("");
+            && json::string_field(reference, "refusal") == Some("");
         let stock_ok = same_fold(&stock);
         matched += usize::from(ok);
         stock_matches += usize::from(stock_ok);

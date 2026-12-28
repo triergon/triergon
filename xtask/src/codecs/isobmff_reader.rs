@@ -88,7 +88,7 @@ pub fn verify_inputs(root: &Path) -> Result<String, String> {
 /// The cases of `corpus.json`, checked against the counts the contract states.
 pub fn corpus(root: &Path) -> Result<Vec<Case>, String> {
     let manifest = json::read(&root.join(FEATURE).join("corpus.json"))?;
-    if manifest.get("schema").and_then(Value::as_str) != Some(CORPUS_SCHEMA) {
+    if json::string_field(&manifest, "schema") != Some(CORPUS_SCHEMA) {
         return Err(format!(
             "{FEATURE}/corpus.json: schema is not {CORPUS_SCHEMA}"
         ));
@@ -96,8 +96,7 @@ pub fn corpus(root: &Path) -> Result<Vec<Case>, String> {
     let mut cases = Vec::new();
     for item in manifest.list("cases")? {
         let text = |key: &str| {
-            item.get(key)
-                .and_then(Value::as_str)
+            json::string_field(item, key)
                 .map(str::to_owned)
                 .ok_or_else(|| format!("a case without {key}"))
         };
@@ -253,7 +252,7 @@ fn scope(value: &Value, id: &str) -> Result<Scope, String> {
         fields,
         packets,
         reference,
-        seeks: value.get("cases").and_then(Value::as_str) == Some("seeks"),
+        seeks: json::string_field(value, "cases") == Some("seeks"),
     })
 }
 
@@ -265,7 +264,7 @@ impl Rules {
     }
 
     fn parse(document: &Value, differences: &Value) -> Result<Rules, String> {
-        if document.get("schema").and_then(Value::as_str) != Some(RULES_SCHEMA) {
+        if json::string_field(document, "schema") != Some(RULES_SCHEMA) {
             return Err(format!("rules schema is not {RULES_SCHEMA}"));
         }
         let ffprobe_options =
@@ -388,13 +387,11 @@ fn reference(
             .find(|(i, _)| *i == index)
             .map_or(-1 - index, |(_, k)| *k);
         let number = |name: &str| int(packet.get(name)).map_or(Value::Null, Value::int);
-        let flags = packet.get("flags").and_then(Value::as_str);
+        let flags = json::string_field(packet, "flags");
         let fields: Fields = [
             number("size"),
             number("pos"),
-            packet
-                .get("data_hash")
-                .and_then(Value::as_str)
+            json::string_field(packet, "data_hash")
                 .and_then(|h| h.strip_prefix("MD5:"))
                 .map_or(Value::Null, Value::str),
             flags.map_or(Value::Null, |f| Value::int(i128::from(f.contains('K')))),
@@ -450,7 +447,7 @@ fn parse_candidate(stdout: &str, bases: &[(i128, Ratio)]) -> Result<(Reading, Va
     let tracks = end.list("tracks")?;
     let mut reading = Reading {
         tracks: tracks.iter().filter_map(|t| int(t.get("id"))).collect(),
-        error: match end.get("end").and_then(Value::as_str) {
+        error: match json::string_field(&end, "end") {
             Some("eof") => None,
             _ => Some(python::str(end.get("error").unwrap_or(&Value::Null))),
         },
@@ -461,7 +458,7 @@ fn parse_candidate(stdout: &str, bases: &[(i128, Ratio)]) -> Result<(Reading, Va
     let mut at = 0;
     for line in lines {
         let packet = python::loads(line).ok_or("codec-worker: a line is not JSON")?;
-        match packet.get("event").and_then(Value::as_str) {
+        match json::string_field(&packet, "event") {
             Some("seek") => {
                 receipt = packet;
                 continue;
@@ -485,10 +482,7 @@ fn parse_candidate(stdout: &str, bases: &[(i128, Ratio)]) -> Result<(Reading, Va
         let fields: Fields = [
             number("size"),
             number("position"),
-            packet
-                .get("hash")
-                .and_then(Value::as_str)
-                .map_or(Value::Null, Value::str),
+            json::string_field(&packet, "hash").map_or(Value::Null, Value::str),
             number("sync"),
             time("pts"),
             time("dts"),
@@ -949,7 +943,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
     let cases = corpus(&options.root)?;
     let only: Option<Vec<&str>> = options.only.as_deref().map(|o| o.split(',').collect());
     if let Some(parent) = options.out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        crate::files::make_directory(parent)?;
     }
     let mut out = fs::OpenOptions::new()
         .create(true)
@@ -1027,8 +1021,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
         ("columns", Value::strings(COLUMNS)),
         ("cases", Value::Array(proposals)),
     ]);
-    fs::write(&record, differences_text(&document))
-        .map_err(|e| format!("{}: {e}", record.display()))?;
+    crate::files::write(&record, differences_text(&document))?;
     counts.sort_unstable();
     for (status, n) in &counts {
         println!("COUNT {status} {n}");

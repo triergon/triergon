@@ -160,11 +160,11 @@ fn alternate_references_get_their_own_pin_note() {
     let contract = Value::Object(Vec::new());
     let pins = generator.pin_file("alternate-font-reference", &contract, vec![], vec![]);
     assert_eq!(
-        pins.get("reference").and_then(Value::as_str),
+        json::string_field(&pins, "reference"),
         Some("alternate-font-reference")
     );
     assert_eq!(
-        pins.get("note").and_then(Value::as_str),
+        json::string_field(&pins, "note"),
         Some(
             "Folds recorded with alternate-font-reference by `cargo xtask fonts manifest --record`."
         )

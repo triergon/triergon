@@ -32,7 +32,7 @@ fn authored() -> [side_data::Cases; 4] {
 
 pub(crate) fn generate(root: &Path) -> Result<String, String> {
     let directory = root.join(DIRECTORY);
-    fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     let mut count = 0;
     for (name, bytes) in authored().into_iter().flatten() {
         let path = directory.join(format!("{name}.mkv"));
@@ -101,11 +101,7 @@ pub(crate) fn manifest(root: &Path, id: &str) -> Result<Value, String> {
             json::read(&root.join("harness/features/matroska-segment-metadata/corpus.json"))?;
         let catalogue = catalogue.list("cases")?;
         for old in catalogue {
-            let string = |key| {
-                old.get(key)
-                    .and_then(Value::as_str)
-                    .ok_or("invalid catalogue case")
-            };
+            let string = |key| json::string_field(old, key).ok_or("invalid catalogue case");
             let args: &[&str] = if source { &["source"] } else { &[] };
             rows.push(case(
                 string("id")?,

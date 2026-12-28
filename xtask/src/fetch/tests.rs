@@ -219,7 +219,7 @@ fn spec_catalog_matches_the_manifest() {
         .and_then(Value::as_array)
         .unwrap()
         .iter()
-        .map(|s| s.get("id").and_then(Value::as_str).unwrap().to_owned())
+        .map(|s| json::string_field(s, "id").unwrap().to_owned())
         .collect();
     ids.sort();
     let mut catalog: Vec<_> = SPECS.iter().map(|s| s.0.to_owned()).collect();
