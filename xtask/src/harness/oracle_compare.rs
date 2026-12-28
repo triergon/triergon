@@ -301,10 +301,7 @@ pub(crate) fn compare_with_inputs(
         };
         rows.push(Value::object([
             ("id", Value::str(case_id)),
-            (
-                "input_sha256",
-                case.get("sha256").cloned().unwrap_or(Value::Null),
-            ),
+            ("input_sha256", json::or_null(case, "sha256")),
             ("parity", parity),
         ]));
     }

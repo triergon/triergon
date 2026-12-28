@@ -201,10 +201,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         let mut record = vec![
             ("id".to_owned(), Value::str(id)),
             ("operation".to_owned(), Value::str(operation)),
-            (
-                "input_sha256".to_owned(),
-                w.get("sha256").cloned().unwrap_or(Value::Null),
-            ),
+            ("input_sha256".to_owned(), json::or_null(w, "sha256")),
         ];
         let ready =
             if Some(crate::files::sha256(&input)?.as_str()) != json::string_field(w, "sha256") {
@@ -308,7 +305,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             let held = verdict.get("memory_gate").is_some_and(Value::truthy);
             bounds.push((id.to_owned(), held));
         }
-        let bound = |key: &str| measured.get(key).cloned().unwrap_or(Value::Null);
+        let bound = |key: &str| json::or_null(&measured, key);
         let mut line = vec![("id".to_owned(), Value::str(id))];
         line.extend(match &verdict {
             Value::Object(fields) => fields.clone(),

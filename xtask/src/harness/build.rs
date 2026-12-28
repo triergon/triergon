@@ -1812,10 +1812,7 @@ fn build_selected(
             ]),
         ),
         ("source_hashes", files_of("source_hashes")),
-        (
-            "build_input_hashes",
-            graph.get("shared_files").cloned().unwrap_or(Value::Null),
-        ),
+        ("build_input_hashes", json::or_null(&graph, "shared_files")),
         (
             "workspace_provenance",
             Value::object([

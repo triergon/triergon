@@ -12,3 +12,8 @@ pub(crate) fn items<'a>(object: &'a Value, name: &str) -> &'a [Value] {
         .and_then(Value::as_array)
         .unwrap_or_default()
 }
+
+/// A copy of a named field; null when it is absent.
+pub(crate) fn or_null(object: &Value, name: &str) -> Value {
+    object.get(name).cloned().unwrap_or(Value::Null)
+}

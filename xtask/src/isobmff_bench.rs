@@ -336,10 +336,7 @@ impl Case {
         } else {
             &self.memory_outputs
         };
-        outputs
-            .get(if candidate { "candidate" } else { "reference" })
-            .cloned()
-            .unwrap_or(Value::Null)
+        json::or_null(outputs, if candidate { "candidate" } else { "reference" })
     }
 
     #[cfg(test)]
@@ -1053,11 +1050,8 @@ pub(crate) fn measure_time(
                 Value::str(raw.text("status").unwrap_or("invalid")),
             ),
             ("pass", Value::Bool(pass)),
-            ("ratio", raw.get("ratio").cloned().unwrap_or(Value::Null)),
-            (
-                "per_iteration_ns",
-                raw.get("per_iteration_ns").cloned().unwrap_or(Value::Null),
-            ),
+            ("ratio", json::or_null(&raw, "ratio")),
+            ("per_iteration_ns", json::or_null(&raw, "per_iteration_ns")),
             (
                 "raw",
                 Value::str(format!("case-{:04}/timing.json", case.index)),
@@ -1134,15 +1128,11 @@ pub(crate) fn measure_memory(
             ("pass", Value::Bool(pass)),
             (
                 "heap_ratio_upper_95",
-                raw.get("heap_ratio_upper_95")
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                json::or_null(&raw, "heap_ratio_upper_95"),
             ),
             (
                 "total_rss_ratio_upper_95",
-                raw.get("total_rss_ratio_upper_95")
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                json::or_null(&raw, "total_rss_ratio_upper_95"),
             ),
             (
                 "raw",

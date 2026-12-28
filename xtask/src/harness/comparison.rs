@@ -260,9 +260,7 @@ pub fn measurable(record: &Value) -> Result<(), String> {
 }
 
 pub fn reference_summary(record: &Value) -> Value {
-    Value::object(
-        ["id", "sha256", "kind"].map(|k| (k, record.get(k).cloned().unwrap_or(Value::Null))),
-    )
+    Value::object(["id", "sha256", "kind"].map(|k| (k, crate::json::or_null(record, k))))
 }
 
 /// The exact selected worker hashes of a recorded case, or why its evidence
@@ -311,7 +309,7 @@ pub fn validate_case_evidence(
         }
         let reviewed = Value::object([
             ("status", Value::str("reviewed")),
-            ("rule", rule.get("id").cloned().unwrap_or(Value::Null)),
+            ("rule", crate::json::or_null(rule, "id")),
         ]);
         if !parity
             .get("raw_native_disposition")
@@ -338,10 +336,7 @@ pub fn validate_case_evidence(
     };
     Ok(Value::object([
         ("candidate", candidate.cloned().unwrap_or(Value::Null)),
-        (
-            "reference",
-            measured.get("sha256").cloned().unwrap_or(Value::Null),
-        ),
+        ("reference", crate::json::or_null(&measured, "sha256")),
     ]))
 }
 

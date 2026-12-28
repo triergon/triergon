@@ -1193,10 +1193,7 @@ fn grade(root: &Path, options: &Options) -> R<i32> {
         ("additional_cases", Value::Array(additional)),
         ("acceptance", verdict.clone()),
         ("case_storage", Value::str("inline")),
-        (
-            "timing_environment",
-            timed.get("environment").cloned().unwrap_or(Value::Null),
-        ),
+        ("timing_environment", json::or_null(&timed, "environment")),
         (
             "grading_inputs",
             Value::object([

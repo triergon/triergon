@@ -760,7 +760,7 @@ pub fn library_identity(data: &Value) -> Value {
             "first_LOAD_vaddr",
             "needed_closure",
         ]
-        .map(|k| (k, inspection.get(k).cloned().unwrap_or(Value::Null)));
+        .map(|k| (k, json::or_null(inspection, k)));
         fields.push(("inspected_main_ELF".into(), Value::object(main)));
     }
     Value::Object(fields)
@@ -778,7 +778,7 @@ pub fn linked_hashes(linked: &Value) -> Value {
                 let map = rows.iter().map(|r| {
                     (
                         s(r, "realpath").unwrap_or_default().to_owned(),
-                        r.get("sha256").cloned().unwrap_or(Value::Null),
+                        json::or_null(r, "sha256"),
                     )
                 });
                 (name.clone(), Value::Object(map.collect()))
@@ -1568,11 +1568,7 @@ pub fn conditional_coverage(parsed: &Value, owner: &Value, admission: Option<&Ad
         .collect();
     let mut covered: BTreeMap<String, Value> = BTreeMap::new();
     if let Some(admission) = admission {
-        let sha = admission
-            .certificate
-            .get("certificate_sha256")
-            .cloned()
-            .unwrap_or(Value::Null);
+        let sha = json::or_null(&admission.certificate, "certificate_sha256");
         let listing = s(parsed, "raw_listing").unwrap_or_default();
         let versions = symbol_versions(listing).unwrap_or_default();
         let method = |name: &str| {
@@ -1826,10 +1822,7 @@ pub fn load_kernel_profile(root: &Path, observer_sha: &str, probe_sha: &str) -> 
     let path = s(pin, "proof_path").ok_or("'proof_path'")?;
     let profile = Value::object([
         ("proof_path", Value::str(path)),
-        (
-            "proof_sha256",
-            pin.get("proof_sha256").cloned().unwrap_or(Value::Null),
-        ),
+        ("proof_sha256", json::or_null(pin, "proof_sha256")),
         ("proof", json::read(&root.join(path))?),
     ]);
     if !kernel_profile_current(root, &profile, Some(observer_sha), Some(probe_sha)) {

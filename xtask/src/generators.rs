@@ -880,7 +880,7 @@ fn fold(worker: &Path, mode: &str, directory: &Path, row: &Value) -> R<Value> {
     )
     .map_err(|error| format!("{id}: {error}"))?;
     let mut pin: Vec<(&str, Value)> = ["packets", "bytes", "digest"]
-        .map(|key| (key, data.get(key).cloned().unwrap_or(Value::Null)))
+        .map(|key| (key, json::or_null(&data, key)))
         .into();
     if host_dependent(&data) {
         pin.push((HOST_DEPENDENT, Value::Bool(true)));

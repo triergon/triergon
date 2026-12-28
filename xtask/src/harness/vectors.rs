@@ -149,11 +149,8 @@ fn qualify(root: &Path, options: &ExternalOptions) -> R<i32> {
     let mut case = vec![
         ("id", Value::str(&file)),
         ("profile", Value::str(&file)),
-        (
-            "input_sha256",
-            spec.get("sha256").cloned().unwrap_or(Value::Null),
-        ),
-        ("rights", spec.get("rights").cloned().unwrap_or(Value::Null)),
+        ("input_sha256", json::or_null(&spec, "sha256")),
+        ("rights", json::or_null(&spec, "rights")),
         ("reference", summary.clone()),
         ("operation", operation.clone()),
         ("parity", result.clone()),
@@ -650,7 +647,7 @@ fn matroska_traces(
             };
             verdicts.push((
                 format!("{id}/{}", s(case, "id").unwrap_or_default()),
-                result.get("status").cloned().unwrap_or(Value::Null),
+                json::or_null(&result, "status"),
             ));
         }
     }
@@ -783,7 +780,7 @@ fn prefix_traces(
             )?;
             verdicts.push((
                 format!("{}/{id}", feature.id),
-                result.get("status").cloned().unwrap_or(Value::Null),
+                json::or_null(&result, "status"),
             ));
         }
     }

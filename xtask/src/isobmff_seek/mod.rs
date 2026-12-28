@@ -114,14 +114,8 @@ fn parse(value: &Value, index: usize) -> R<Case> {
         arguments: strings(value, "arguments")?,
         candidate_options,
         alias: None,
-        time_outputs: value
-            .get("expected_time_outputs")
-            .cloned()
-            .unwrap_or(Value::Null),
-        memory_outputs: value
-            .get("expected_memory_outputs")
-            .cloned()
-            .unwrap_or(Value::Null),
+        time_outputs: json::or_null(value, "expected_time_outputs"),
+        memory_outputs: json::or_null(value, "expected_memory_outputs"),
     };
     if value.get("alias_of") != Some(&Value::Null) {
         return Err(invalid("seek cases have no aliases"));
@@ -181,11 +175,7 @@ fn check_work(case: &Case) -> R<()> {
         }
         let mut expected = Case::projected_work(&reference)?;
         if is_range_plan(case) {
-            field(
-                &mut expected,
-                "digest",
-                candidate.get("digest").cloned().unwrap_or(Value::Null),
-            );
+            field(&mut expected, "digest", json::or_null(&candidate, "digest"));
         }
         if candidate != expected {
             return Err("invalid candidate work projection".into());

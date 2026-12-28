@@ -150,7 +150,7 @@ pub fn work(trace: &Value) -> Result<(usize, usize), String> {
 pub fn check_work(cx: &mut Context<'_>, measured: &Value, trace: &Value, what: &str) -> Outcome {
     let expected = scalar_trace_checksum(trace).map_err(|e| format!("{what}: {e}"))?;
     let (packets, bytes) = work(trace).map_err(|e| format!("{what}: {e}"))?;
-    let at = |key: &str| measured.get(key).cloned().unwrap_or(Value::Null);
+    let at = |key: &str| crate::json::or_null(measured, key);
     cx.equal(
         &at("digest"),
         &Value::int(expected),

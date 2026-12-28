@@ -152,10 +152,10 @@ impl Key {
                 let bytes = if report.is_file() {
                     Value::str(crate::files::sha256(report)?)
                 } else {
-                    result.get("report_sha256").cloned().unwrap_or(Value::Null)
+                    json::or_null(&result, "report_sha256")
                 };
                 Ok(Value::object([
-                    ("key", result.get("key").cloned().unwrap_or(Value::Null)),
+                    ("key", json::or_null(&result, "key")),
                     ("report_sha256", bytes),
                 ]))
             })
@@ -180,28 +180,13 @@ pub fn cited(root: &Path, key: &Key) -> R<Option<Value>> {
             .iter()
             .find(|result| json::string_field(result, "key") == Some(&key.sha256))?;
         Some(Value::object([
-            ("set", set.get("name").cloned().unwrap_or(Value::Null)),
-            (
-                "set_sha256",
-                set.get("sha256").cloned().unwrap_or(Value::Null),
-            ),
-            (
-                "source_revisions",
-                set.get("source_revisions").cloned().unwrap_or(Value::Null),
-            ),
-            ("path", result.get("path").cloned().unwrap_or(Value::Null)),
-            (
-                "status",
-                result.get("status").cloned().unwrap_or(Value::Null),
-            ),
-            (
-                "report_sha256",
-                result.get("report_sha256").cloned().unwrap_or(Value::Null),
-            ),
-            (
-                "cases_checked",
-                result.get("cases_checked").cloned().unwrap_or(Value::Null),
-            ),
+            ("set", json::or_null(set, "name")),
+            ("set_sha256", json::or_null(set, "sha256")),
+            ("source_revisions", json::or_null(set, "source_revisions")),
+            ("path", json::or_null(result, "path")),
+            ("status", json::or_null(result, "status")),
+            ("report_sha256", json::or_null(result, "report_sha256")),
+            ("cases_checked", json::or_null(result, "cases_checked")),
         ]))
     }))
 }
@@ -328,7 +313,7 @@ fn restore_outputs(root: &Path, set: &str, path: &str, output: &Path) -> R<()> {
 pub fn record(output: &Path, key: &Key, status: i32, reused: Option<Value>) -> R<()> {
     let report = output.join("report.json");
     let report_sha256 = match &reused {
-        Some(cited) => cited.get("report_sha256").cloned().unwrap_or(Value::Null),
+        Some(cited) => json::or_null(cited, "report_sha256"),
         None if report.is_file() => Value::str(crate::files::sha256(&report)?),
         None => Value::Null,
     };
@@ -407,15 +392,9 @@ pub fn listed(entries: &[(String, Vec<u8>)]) -> R<Vec<Value>> {
             ("path", Value::str(path)),
             ("command", component("command")),
             ("target", component("target")),
-            ("key", result.get("key").cloned().unwrap_or(Value::Null)),
-            (
-                "status",
-                result.get("status").cloned().unwrap_or(Value::Null),
-            ),
-            (
-                "report_sha256",
-                result.get("report_sha256").cloned().unwrap_or(Value::Null),
-            ),
+            ("key", json::or_null(&result, "key")),
+            ("status", json::or_null(&result, "status")),
+            ("report_sha256", json::or_null(&result, "report_sha256")),
         ]));
         if result.get("cases_checked") == Some(&Value::Bool(true))
             && let Some(Value::Object(fields)) = results.last_mut()
@@ -480,7 +459,7 @@ fn worker(path: &Path) -> R<Value> {
                     json::string_field(library, "realpath")
                         .unwrap_or_default()
                         .to_owned(),
-                    library.get("sha256").cloned().unwrap_or(Value::Null),
+                    json::or_null(library, "sha256"),
                 )
             })
             .collect();

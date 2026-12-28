@@ -1139,19 +1139,13 @@ fn save_reference_result(
 
 // Bind completion/refusal facts and work, excluding raw logs and timing data.
 fn observation_hash(observation: &Value) -> String {
-    let mut data = observation.get("data").cloned().unwrap_or(Value::Null);
+    let mut data = json::or_null(observation, "data");
     if let Value::Object(fields) = &mut data {
         fields.retain(|(key, _)| key != "elapsed_ns");
     }
     let stable = Value::object([
-        (
-            "status",
-            observation.get("status").cloned().unwrap_or(Value::Null),
-        ),
-        (
-            "exit",
-            observation.get("exit").cloned().unwrap_or(Value::Null),
-        ),
+        ("status", json::or_null(observation, "status")),
+        ("exit", json::or_null(observation, "exit")),
         ("data", data),
     ]);
     sha256::hex(json::canonical(&stable).as_bytes())

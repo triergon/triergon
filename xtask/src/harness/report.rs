@@ -347,7 +347,7 @@ pub fn fate_coverage(
             ("status".to_owned(), Value::str("unmapped")),
             (
                 "definitions".to_owned(),
-                case.get("definition_files").cloned().unwrap_or(Value::Null),
+                json::or_null(case, "definition_files"),
             ),
             (
                 "enabled_in_reference_configuration".to_owned(),
@@ -355,15 +355,9 @@ pub fn fate_coverage(
             ),
         ];
         if let Some(rule) = rules.iter().find(|r| s(r, "id") == Some(id)) {
-            row[1].1 = rule.get("status").cloned().unwrap_or(Value::Null);
-            row.push((
-                "operation".into(),
-                rule.get("operation").cloned().unwrap_or(Value::Null),
-            ));
-            row.push((
-                "sample".into(),
-                rule.get("sample").cloned().unwrap_or(Value::Null),
-            ));
+            row[1].1 = json::or_null(rule, "status");
+            row.push(("operation".into(), json::or_null(rule, "operation")));
+            row.push(("sample".into(), json::or_null(rule, "sample")));
             if let Some(cache) = cache {
                 let sample = s(rule, "sample").unwrap_or_default();
                 let path = cache.join(sample);
@@ -1160,7 +1154,7 @@ fn collect_with_inputs(
         if !fresh {
             return Err("additional vector receipt has stale source/contract identity".into());
         }
-        additional.push(receipt.get("case").cloned().unwrap_or(Value::Null));
+        additional.push(json::or_null(&receipt, "case"));
     }
     let measures = options.benchmark || options.memory;
     if measures {
@@ -1178,10 +1172,7 @@ fn collect_with_inputs(
         ("target", Value::str(&target)),
         ("identity", identity.clone()),
         ("contract_sha256", Value::str(&contract_sha)),
-        (
-            "contract_id",
-            contract.get("id").cloned().unwrap_or(Value::Null),
-        ),
+        ("contract_id", json::or_null(&contract, "id")),
         ("corpus_manifest_sha256", Value::str(&manifest_sha)),
         (
             "environment",
@@ -1501,7 +1492,7 @@ fn collect_with_inputs(
         rows.push(
             CaseReport {
                 id: &id,
-                profile: case.get("profile").cloned().unwrap_or(Value::Null),
+                profile: json::or_null(case, "profile"),
                 reference_worker: selected.reference_worker,
                 reference: reference_summary(&selected.reference),
                 measurement: selected

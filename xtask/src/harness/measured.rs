@@ -359,7 +359,7 @@ impl Source {
 }
 
 fn field(value: &Value, key: &str) -> Value {
-    value.get(key).cloned().unwrap_or(Value::Null)
+    json::or_null(value, key)
 }
 
 #[cfg(test)]

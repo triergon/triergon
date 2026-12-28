@@ -753,10 +753,7 @@ fn audio_decoder(
                 .cloned()
                 .unwrap_or(Value::Null),
         ),
-        (
-            "ours_layout".to_owned(),
-            info.get("layout").cloned().unwrap_or(Value::Null),
-        ),
+        ("ours_layout".to_owned(), json::or_null(&info, "layout")),
         (
             "ffmpeg_samples".to_owned(),
             match reference_channels.filter(|&c| c != 0) {
@@ -886,7 +883,7 @@ fn audio_decoder(
         let reference_shape = Value::Array(
             frames
                 .iter()
-                .map(|v| v.get("nb_samples").cloned().unwrap_or(Value::Null))
+                .map(|v| json::or_null(v, "nb_samples"))
                 .collect(),
         );
         same_frames = candidate_count == Some(frames.len() as i128)
@@ -1402,14 +1399,8 @@ pub fn grade(a: &Grade) -> Result<(), String> {
         let mut row = vec![
             ("lane".to_owned(), Value::str(lane.as_str())),
             ("name".to_owned(), Value::str(name.as_str())),
-            (
-                "path".to_owned(),
-                v.get("path").cloned().unwrap_or(Value::Null),
-            ),
-            (
-                "sha256".to_owned(),
-                v.get("sha256").cloned().unwrap_or(Value::Null),
-            ),
+            ("path".to_owned(), json::or_null(v, "path")),
+            ("sha256".to_owned(), json::or_null(v, "sha256")),
         ];
         let generated = if original.is_some() {
             damage::materialize(

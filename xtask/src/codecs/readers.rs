@@ -2242,7 +2242,7 @@ fn view_status(row: &Value, view: &str) -> Option<String> {
 }
 
 fn seek_observation(row: &Value) -> Value {
-    let field = |name| row.get(name).cloned().unwrap_or(Value::Null);
+    let field = |name| json::or_null(row, name);
     Value::object([
         ("candidate_end", field("candidate_end")),
         ("candidate_packets", field("candidate_packets")),

@@ -477,7 +477,7 @@ pub(super) fn main(root: &Path, output: &Path, record: bool, record_pins: bool) 
                     rows.iter()
                         .find(|row| json::string_field(row, "id") == Some(&case.id))
                 });
-            let mut parity = row.get("parity").cloned().unwrap_or(Value::Null);
+            let mut parity = json::or_null(&row, "parity");
             let differs = json::string_field(&parity, "status") == Some("mismatch");
             parity = match outputs.pinned(listed, &target) {
                 // Both sides write the bytes the case was listed with.

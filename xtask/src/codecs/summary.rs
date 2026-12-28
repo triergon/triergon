@@ -595,7 +595,7 @@ fn summarize_with(
     let video_refusals = video_refusals(&video_manifest)?;
     for row in &rows {
         let lane = text(row.get("lane")).ok_or("row without lane")?.to_owned();
-        let name = row.get("name").cloned().unwrap_or(Value::Null);
+        let name = json::or_null(row, "name");
         let empty = empty();
         let decoder = row.get("decoder").unwrap_or(&empty);
         let output = row.get("output").unwrap_or(&empty);
@@ -697,7 +697,7 @@ fn summarize_with(
             Some(slot) => slot.1 += 1,
             None => counts.push((class, 1)),
         }
-        let status = |v: &Value| v.get("status").cloned().unwrap_or(Value::Null);
+        let status = |v: &Value| json::or_null(v, "status");
         if c == "FAIL" || c == "open" {
             let disposition = expected
                 .map(|expected| expected.reason)
@@ -760,7 +760,7 @@ fn summarize_with(
         let mut listed_row = vec![
             ("lane", Value::str(lane.as_str())),
             ("name", name),
-            ("sha256", row.get("sha256").cloned().unwrap_or(Value::Null)),
+            ("sha256", json::or_null(row, "sha256")),
             ("classification", Value::str(c)),
             ("decoder", status(decoder)),
             ("output", status(output)),
@@ -795,7 +795,7 @@ fn summarize_with(
         println!("{lane} {}", python::repr(&counts(c)));
     }
     for f in &failures {
-        let numbers = f.get("output_numbers").cloned().unwrap_or(Value::Null);
+        let numbers = json::or_null(f, "output_numbers");
         let worst = numbers
             .get("max_abs")
             .or_else(|| numbers.get("max_abs_lsb"))

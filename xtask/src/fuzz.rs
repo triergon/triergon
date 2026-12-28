@@ -456,7 +456,7 @@ pub fn compare(outcomes: &[(String, Value)]) -> R<Value> {
         if left == "ok" && right == "ok" {
             // A reference's host-dependence flag describes the reference alone
             // (the candidate cannot know it); the work is compared.
-            let mut b = other.get("data").cloned().unwrap_or(Value::Null);
+            let mut b = json::or_null(other, "data");
             if let Value::Object(members) = &mut b {
                 members.retain(|(key, _)| key != crate::generators::HOST_DEPENDENT);
             }
@@ -657,8 +657,8 @@ pub fn feature_manifest(root: &Path, feature: &Feature) -> R<(Value, usize)> {
         seeds.push(Value::object([
             ("id", Value::str(id)),
             ("path", Value::str(relative(&path))),
-            ("sha256", case.get("sha256").cloned().unwrap_or(Value::Null)),
-            ("rights", case.get("rights").cloned().unwrap_or(Value::Null)),
+            ("sha256", json::or_null(case, "sha256")),
+            ("rights", json::or_null(case, "rights")),
             (
                 "arguments",
                 Value::strings(
@@ -894,7 +894,7 @@ pub fn campaign(root: &Path, args: &Campaign) -> R<i32> {
                 .get(s(operation, "id").unwrap_or_default())
                 .cloned()
                 .unwrap_or(Value::Null);
-            let roles = operation.get("roles").cloned().unwrap_or(Value::Null);
+            let roles = json::or_null(operation, "roles");
             let keys = |v: &Value| match v {
                 Value::Object(m) => sorted_keys(m)
                     .into_iter()
@@ -1167,11 +1167,8 @@ pub fn campaign(root: &Path, args: &Campaign) -> R<i32> {
             let result = Value::object([
                 ("ordinal", Value::int(cases as i64)),
                 ("seed_id", Value::str(id)),
-                (
-                    "seed_sha256",
-                    row.get("sha256").cloned().unwrap_or(Value::Null),
-                ),
-                ("rights", row.get("rights").cloned().unwrap_or(Value::Null)),
+                ("seed_sha256", json::or_null(row, "sha256")),
+                ("rights", json::or_null(row, "rights")),
                 ("round", Value::int(round as i64)),
                 ("input_sha256", Value::str(&input_sha)),
                 ("recipe", recipe),

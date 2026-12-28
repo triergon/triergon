@@ -121,7 +121,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         let path = inputs
             .root
             .join(get_str(w, "path").ok_or("workload without path")?);
-        let input_sha = w.get("sha256").cloned().unwrap_or(Value::Null);
+        let input_sha = json::or_null(w, "sha256");
         if input_sha.as_str() != Some(crate::files::sha256(&path)?.as_str()) {
             return Err(format!("input hash differs from the workload: {id}"));
         }

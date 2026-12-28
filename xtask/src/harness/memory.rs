@@ -687,14 +687,8 @@ fn darwin_qualification(host: &dyn Host, root: &Path, candidate: &Path, referenc
             .and_then(|listing| linux::allocator_symbols(&listing, false))
         {
             Ok(parsed) => {
-                symbols.push((
-                    name.to_owned(),
-                    parsed
-                        .get("allocator_imports")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                ));
-                let uncovered = parsed.get("uncovered").cloned().unwrap_or(Value::Null);
+                symbols.push((name.to_owned(), json::or_null(&parsed, "allocator_imports")));
+                let uncovered = json::or_null(&parsed, "uncovered");
                 if uncovered.truthy() {
                     errors.push(format!(
                         "{name}: uncovered allocator imports {}",
@@ -873,10 +867,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
                     ),
                 ]);
                 if target == path {
-                    let imports = parsed
-                        .get("allocator_imports")
-                        .cloned()
-                        .unwrap_or(Value::Null);
+                    let imports = json::or_null(&parsed, "allocator_imports");
                     if !imports.truthy() {
                         errors.push(format!(
                             "{role}: selected worker allocator coverage empty/unproven"
@@ -964,10 +955,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
         );
         for (role, target, owner, parsed) in parsed_targets {
             let reviewed = linux::conditional_coverage(&parsed, &owner, admission.as_ref());
-            let remaining = reviewed
-                .get("remaining_uncovered")
-                .cloned()
-                .unwrap_or(Value::Null);
+            let remaining = json::or_null(&reviewed, "remaining_uncovered");
             let label = format!("{role}:{target}");
             details.retain(|(k, _)| *k != label);
             details.push((label, reviewed));
@@ -1007,13 +995,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
             let key = linux::digest(&Value::object([
                 ("profile", profile.clone()),
                 ("identities", Value::object(identities.clone())),
-                (
-                    "guard",
-                    guard
-                        .get("certificate_sha256")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                ),
+                ("guard", json::or_null(&guard, "certificate_sha256")),
             ]));
             kernel_certificate = if let Some(certificate) = cached(&KERNEL_CACHE, &key) {
                 certificate
@@ -1341,15 +1323,12 @@ fn evaluate_selected(
         ("status", Value::str("qualified")),
         (
             "total_rss_ratio_upper_95",
-            total.get("upper_95").cloned().unwrap_or(Value::Null),
+            json::or_null(&total, "upper_95"),
         ),
-        (
-            "heap_ratio_upper_95",
-            heap.get("upper_95").cloned().unwrap_or(Value::Null),
-        ),
+        ("heap_ratio_upper_95", json::or_null(&heap, "upper_95")),
         (
             "rss_growth_ratio_upper_95",
-            growth.get("upper_95").cloned().unwrap_or(Value::Null),
+            json::or_null(&growth, "upper_95"),
         ),
         ("total_rss_ratio", total),
         ("heap_ratio", heap),
@@ -2168,7 +2147,7 @@ fn collect_invocation(
         Value::strings(contaminants.clone()),
     );
     if !contaminants.is_empty() {
-        let status = result.get("status").cloned().unwrap_or(Value::Null);
+        let status = json::or_null(&result, "status");
         push(&mut result, "measurement_status", status);
         push(&mut result, "status", Value::str("contaminated"));
     }

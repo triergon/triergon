@@ -371,10 +371,7 @@ pub fn selected_graph(
                     ("alias", Value::str(text(dep, "name")?)),
                     ("package", Value::str(text(other, "name")?)),
                     ("manifest", Value::str(other_manifest)),
-                    (
-                        "kinds",
-                        dep.get("dep_kinds").cloned().unwrap_or(Value::Null),
-                    ),
+                    ("kinds", json::or_null(dep, "dep_kinds")),
                 ]),
             ));
         }
