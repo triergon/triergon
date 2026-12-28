@@ -20,10 +20,15 @@
 //! keyframe bisects again for the keyframe its page's granule positions name (Theora I
 //! appendix A.2.3). Otherwise it reads the source again from its start.
 //!
-//! Until reading has reached the next link, a bisection may probe past the end of its
-//! own. A later link shows by a first page, by the granule position 0 of its header
-//! pages, or by a page sequence number that does not rise.
-use super::{Phase, Reader, Stream};
+//! Until reading has reached the next link, a probe may find a page of a later link that
+//! reuses the serial number. Such a link shows by a first page, by the granule position 0
+//! of its header pages, or by a page sequence number or granule position that falls. The
+//! search therefore reads the first pages of media one after the other, and then steps no
+//! further past the last page it found than that page lies past the start of the media. A
+//! page of a later link is then nearer to the start of its link than the page before it is
+//! to the start of its own, and one of the two falls unless the later link packs both more
+//! pages and more time into the same bytes.
+use super::{Link, Phase, Reader, Stream};
 use crate::compat::clock::ReferenceClock;
 use crate::headers::Headers;
 use crate::mapping::{Previous, Timeline};
@@ -46,18 +51,39 @@ pub(super) struct Bisection {
     timeline: Timeline,
     /// In link-local ticks of the track time base.
     goal: i64,
-    /// Pages before this offset hold headers.
+    /// Delivery resumes here when no page is early enough.
+    start: u64,
+    /// Probes start at or after this offset: the pages before it hold headers, or none of
+    /// them is the stream's.
     data: u64,
-    /// A page start delivery may resume from: the link start, or a page whose granule
-    /// position is at most the goal.
-    lo: u64,
-    /// The sequence number of the page at `lo`, once a probe found it.
-    sequence: Option<u32>,
+    /// The last page found whose granule position is at most the goal.
+    lo: Option<Found>,
     /// No page at or after this offset is early enough.
     hi: u64,
+    step: Step,
     probe: Option<ProbeWindow>,
     probe_limit: u64,
     pub(super) scanned: u64,
+}
+
+/// How the next probe is chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// The link may end before the span does: read its first [`LINEAR`] bytes of media.
+    Walk,
+    /// They hold no other link: go as far past the last page found as it lies past the
+    /// start of the media.
+    Reach,
+    /// Halve the span.
+    Halve,
+}
+
+/// A page of the sought stream.
+#[derive(Clone, Copy, Debug)]
+struct Found {
+    offset: u64,
+    sequence: u32,
+    ticks: i64,
 }
 
 /// The source range that one probe may read.
@@ -78,37 +104,56 @@ impl ProbeWindow {
 }
 
 impl Bisection {
+    /// A bisection of `link`, which ends at `next` when that is known and otherwise by
+    /// the source's `length`.
     pub(super) fn new(
         serial: u32,
         timeline: Timeline,
         goal: i64,
-        start: u64,
-        data: u64,
-        end: u64,
+        link: Link,
+        next: Option<u64>,
+        length: u64,
         probe_limit: u64,
     ) -> Bisection {
+        let hi = next.unwrap_or(length);
         Bisection {
             serial,
             timeline,
             goal,
-            data,
-            lo: start,
-            sequence: None,
-            hi: end,
+            start: link.start,
+            data: link.data.unwrap_or(hi),
+            lo: None,
+            hi,
+            step: if next.is_none() && probe_limit >= LINEAR {
+                Step::Walk
+            } else {
+                Step::Halve
+            },
             probe: None,
             probe_limit,
             scanned: 0,
         }
     }
 
+    /// The offset probes start from and the bytes from there to `hi`.
+    fn span(&self) -> (u64, u64) {
+        let floor = self.lo.map_or(self.data, |lo| lo.offset.max(self.data));
+        (floor, self.hi.saturating_sub(floor))
+    }
+
     /// The next offset to probe, or `None` when delivery should resume at
     /// [`Bisection::resume`].
     pub(super) fn next_probe(&mut self) -> Option<ProbeWindow> {
-        let floor = self.lo.max(self.data);
-        if self.probe_limit == 0 || self.hi.saturating_sub(floor) <= LINEAR {
+        let (floor, span) = self.span();
+        if self.probe_limit == 0 || span <= LINEAR {
             return None;
         }
-        let start = floor + (self.hi - floor) / 2;
+        let start = floor
+            + match self.step {
+                Step::Walk => 0,
+                Step::Reach => (floor - self.data).max(LINEAR).min(span / 2),
+                Step::Halve => span / 2,
+            };
         let probe = ProbeWindow {
             start,
             end: start.saturating_add(self.probe_limit),
@@ -118,7 +163,7 @@ impl Bisection {
     }
 
     pub(super) fn resume(&self) -> u64 {
-        self.lo
+        self.lo.map_or(self.start, |lo| lo.offset)
     }
 
     /// Whether a probe is being read.
@@ -129,30 +174,50 @@ impl Bisection {
     /// A page read while probing, which starts after the link's headers.
     pub(super) fn page(&mut self, probe: ProbeWindow, page: &Page, position: u64) {
         let header = &page.header;
+        let walk = self.step == Step::Walk;
+        let granule = header.granule_position();
         // Every first page of a link comes before its other pages (RFC 3533 section 4).
         if page.offset >= self.hi || header.begin_of_stream() {
-            self.exhausted(probe, position);
-        } else if header.serial == self.serial
-            && let Some(granule) = header.granule_position()
+            self.hi = probe.start;
+        } else if walk && page.offset - probe.start >= LINEAR {
+            self.step = Step::Reach;
+        } else if header.serial != self.serial {
+            return;
+        } else if !walk
+            && (granule == Some(0) || self.lo.is_some_and(|lo| header.sequence <= lo.sequence))
         {
-            // The sequence starts again in a later link that reuses the serial, and its
-            // header pages state granule position 0. A page of this link that states it
-            // is no better a start than the link's own.
-            if granule == 0 || self.sequence.is_some_and(|lo| header.sequence <= lo) {
+            // A later link. A page of this one that states granule position 0 is no
+            // better a start than the link's own.
+            self.hi = probe.start;
+        } else if let Some(ticks) = granule.filter(|&g| g != 0).map(|g| self.timeline.ticks(g)) {
+            if ticks > self.goal || !walk && self.lo.is_some_and(|lo| ticks < lo.ticks) {
                 self.hi = probe.start;
-            } else if self.timeline.ticks(granule) <= self.goal {
-                self.lo = page.offset;
-                self.sequence = Some(header.sequence);
             } else {
-                self.hi = probe.start;
+                self.lo = Some(Found {
+                    offset: page.offset,
+                    sequence: header.sequence,
+                    ticks,
+                });
+                if walk {
+                    return;
+                }
             }
-            self.settle(probe, position);
+        } else {
+            return;
         }
+        self.settle(probe, position);
     }
 
-    /// The probe found no page of the serial before the end, the next link or its limit.
+    /// The probe found no page of the serial before the end or its limit. A stream whose
+    /// pages lie that far apart is searched by halves from there.
     pub(super) fn exhausted(&mut self, probe: ProbeWindow, position: u64) {
-        self.hi = probe.start;
+        let (floor, span) = self.span();
+        if self.step == Step::Halve || probe.start == floor + span / 2 {
+            self.hi = probe.start;
+        } else {
+            self.step = Step::Halve;
+            self.data = position;
+        }
         self.settle(probe, position);
     }
 
@@ -426,7 +491,6 @@ impl Reader {
             return self.restart();
         };
         landing.replays_from_start = link == 0;
-        let end = self.links.get(link + 1).map_or(length, |next| next.start);
         let timeline = *track.timeline();
         // The bisection's goal only bounds the search, so it saturates.
         let goal = landing
@@ -437,9 +501,9 @@ impl Reader {
             track.serial,
             timeline,
             goal,
-            start.start,
-            start.data.unwrap_or(end),
-            end,
+            start,
+            self.links.get(link + 1).map(|next| next.start),
+            length,
             self.limits.seek_probe_bytes,
         );
         self.link = link;

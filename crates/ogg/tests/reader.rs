@@ -1240,24 +1240,43 @@ fn pages_after_a_header_that_runs_past_the_end_are_read() {
 
 #[test]
 fn a_seek_stays_in_its_link_when_the_next_reuses_the_serial() {
-    // Links of different lengths, each longer than several probes.
-    let link = |packets: usize, out: &mut Vec<u8>| {
+    // The media of both links is coded at one rate; the second's comment header and page
+    // lengths vary.
+    let link = |packets: usize, per_page: usize, comment: usize, out: &mut Vec<u8>| {
         let mut muxer = Muxer::new(7);
         muxer.packet(&opus_head(312), 0, out);
         muxer.flush(false, out);
-        muxer.packet(b"OpusTags\0\0\0\0\0\0\0\0", 0, out);
+        let mut tags = b"OpusTags\0\0\0\0\0\0\0\0".to_vec();
+        tags.resize(tags.len() + comment, 0);
+        muxer.packet(&tags, 0, out);
         muxer.flush(false, out);
         for n in 0..packets {
             muxer.packet(&opus_packet(n, 1200), 960 * (n as i64 + 1), out);
-            if n % 5 == 4 || n + 1 == packets {
+            if (n + 1) % per_page == 0 || n + 1 == packets {
                 muxer.flush(n + 1 == packets, out);
             }
         }
     };
-    for (first, second) in [(1000, 1000), (1000, 400), (1000, 900)] {
+    for (first, second, per_page, comment) in [
+        (1000, 1000, 5, 0),
+        // The second link is shorter.
+        (1000, 400, 5, 0),
+        (1000, 900, 5, 0),
+        // The second link is longer, and the first ends within the search's first steps.
+        (1000, 1500, 5, 0),
+        (400, 1000, 5, 0),
+        (100, 1000, 5, 0),
+        (56, 1000, 5, 0),
+        (42, 1000, 5, 0),
+        (30, 1000, 5, 0),
+        // Its page numbers rise faster than the first's, so only its granules fall.
+        (223, 1000, 1, 0),
+        // Probes land among its header pages, which state no granule position or 0.
+        (400, 1000, 5, 300_000),
+    ] {
         let mut file = Vec::new();
-        link(first, &mut file);
-        link(second, &mut file);
+        link(first, 5, 0, &mut file);
+        link(second, per_page, comment, &mut file);
         let (_, linear, _) = read_with(&file, 1 << 16, 1 << 20, true, Limits::default());
         let linear = summary(&linear);
         for at in [3, first / 3, first / 2, first - 7, first - 1] {
@@ -1265,12 +1284,12 @@ fn a_seek_stays_in_its_link_when_the_next_reuses_the_serial() {
             let (receipt, packets) = seek_after(
                 &file,
                 true,
-                Some(30),
+                Some(10),
                 0,
                 Time::new(i128::from(target), 48_000).unwrap(),
                 SeekPolicy::PreviousRandomAccess,
             );
-            let case = format!("{first} {second} {at}");
+            let case = format!("{first} {second} {per_page} {comment} {at}");
             assert_eq!(packets.len(), linear.len() - at, "{case}");
             assert_eq!(packets[0], linear[at], "{case}");
             assert_eq!(receipt.method, SeekMethod::BoundedScan, "{case}");
