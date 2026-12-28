@@ -241,6 +241,10 @@ enum Control {
 // Behind the inline workspace, byte tags peak at +0.247% media instructions and word tags at +0.158%.
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(u32))]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one per reader, in the workspace it already owns"
+)]
 enum Activity {
     /// Deciding which metadata the SeekHead points at is still unread.
     Opening(Opening),

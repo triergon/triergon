@@ -134,8 +134,8 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     // Move 256 ticks between them, preserving total duration and media bytes.
     variable[83_729..83_733].copy_from_slice(&1272_u32.to_be_bytes());
     variable[83_745..83_749].copy_from_slice(&272_u32.to_be_bytes());
-    write(&output.join(CONTROL), &control)?;
-    write(&output.join(VARIABLE), &variable)?;
+    write(output.join(CONTROL), &control)?;
+    write(output.join(VARIABLE), &variable)?;
     let seed = paths
         .root
         .join("crates/playback/tests/fixtures/mp4")
@@ -149,8 +149,8 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     let mut rescaled = fragmented.clone();
     // Use a 44.1 kHz mdhd clock with the original 48 kHz AAC configuration.
     rescaled[833..837].copy_from_slice(&44_100_u32.to_be_bytes());
-    write(&output.join(FRAGMENTED), &fragmented)?;
-    write(&output.join(RESCALED), &rescaled)?;
+    write(output.join(FRAGMENTED), &fragmented)?;
+    write(output.join(RESCALED), &rescaled)?;
     let mut cases: Vec<_> = [
         (
             "regular-open",
@@ -287,11 +287,11 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     ] {
         crop[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
     }
-    write(&output.join(opus_file), &opus)?;
-    write(&output.join(boundary_file), &boundary)?;
-    write(&output.join(tail_file), &tail)?;
-    write(&output.join(rescaled_file), &rescaled)?;
-    write(&output.join(crop_file), &crop)?;
+    write(output.join(opus_file), &opus)?;
+    write(output.join(boundary_file), &boundary)?;
+    write(output.join(tail_file), &tail)?;
+    write(output.join(rescaled_file), &rescaled)?;
+    write(output.join(crop_file), &crop)?;
     cases.extend([
         mp4_range_case(
             "opus-open",
@@ -349,8 +349,8 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     // Request six preceding packets in the seed's Opus roll description.
     long_roll[2872..2874].copy_from_slice(&(-6_i16).to_be_bytes());
     let composition = mp4_opus_composition_fixture(&opus);
-    write(&output.join(long_roll_file), &long_roll)?;
-    write(&output.join(composition_file), &composition)?;
+    write(output.join(long_roll_file), &long_roll)?;
+    write(output.join(composition_file), &composition)?;
     cases.extend([
         mp4_range_case(
             "opus-recovery-start",
@@ -403,8 +403,8 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     // Replace the optional wave format and marker atoms with free boxes of equal size.
     minimal_wave[1989..1993].copy_from_slice(b"free");
     minimal_wave[2001..2005].copy_from_slice(b"free");
-    write(&output.join(surround_file), &surround)?;
-    write(&output.join(minimal_wave_file), &minimal_wave)?;
+    write(output.join(surround_file), &surround)?;
+    write(output.join(minimal_wave_file), &minimal_wave)?;
     let open = (289, 174_560, 8_952_730_278_029_084_733);
     let seek = (145, 85_958, 4_047_899_442_073_086_333);
     cases.extend([
@@ -438,7 +438,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     {
         return Err("Reordered QuickTime AAC range seed changed".into());
     }
-    write(&output.join(reordered_file), &reordered)?;
+    write(output.join(reordered_file), &reordered)?;
     cases.extend([
         mp4_range_case(
             "quicktime-aac-reordered-open",
@@ -463,7 +463,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     {
         return Err("Fragmented QuickTime AAC range seed changed".into());
     }
-    write(&output.join(fragmented_file), &fragmented)?;
+    write(output.join(fragmented_file), &fragmented)?;
     cases.extend([
         mp4_range_case(
             "quicktime-aac-fragmented-open",
@@ -488,7 +488,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     {
         return Err("QuickTime 7.1 AAC range seed changed".into());
     }
-    write(&output.join(eight_channel_file), &eight_channel)?;
+    write(output.join(eight_channel_file), &eight_channel)?;
     cases.extend([
         mp4_range_case(
             "quicktime-aac-7-1-open",
@@ -514,7 +514,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     if sha256::hex(&hinted) != "93188e58d7231bd9d90d97af6db4a0813cbaf2645cc577ca27b5ed94f7975273" {
         return Err("RTP hint MP4 range seed changed".into());
     }
-    write(&output.join(hinted_file), &hinted)?;
+    write(output.join(hinted_file), &hinted)?;
     cases.extend([
         mp4_range_case(
             "rtp-hints-open",
@@ -540,7 +540,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     if sha256::hex(&program) != "94d4bb82ba6895b4b1de5408ea028b0643eaf838a211724343ab6d09ff9c7cd9" {
         return Err("AAC program range seed changed".into());
     }
-    write(&output.join(program_file), &program)?;
+    write(output.join(program_file), &program)?;
     cases.extend([
         mp4_range_case(
             "aac-program-open",
@@ -588,7 +588,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
         if sha256::hex(&bytes) != hash {
             return Err(format!("Fragmented subtitle range seed changed: {file}"));
         }
-        write(&output.join(&file), &bytes)?;
+        write(output.join(&file), &bytes)?;
         for ((operation, target), expected) in [
             ("open", None),
             ("seek-start", Some("0")),
@@ -609,7 +609,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     }
     let leading_video_file = "avc-leading-edit.mp4";
     let leading_video = leading_video_edit_fixture(&control);
-    write(&output.join(leading_video_file), &leading_video)?;
+    write(output.join(leading_video_file), &leading_video)?;
     cases.extend([
         mp4_range_case(
             "leading-video-edit-open",
@@ -644,7 +644,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     let mut trimmed = leading_video.clone();
     // Start the media edit exactly on the second sync sample's source CTS.
     trimmed[81_782..81_786].copy_from_slice(&18_672_u32.to_be_bytes());
-    write(&output.join(trimmed_file), &trimmed)?;
+    write(output.join(trimmed_file), &trimmed)?;
     cases.extend([
         mp4_range_case(
             "leading-video-edit-trimmed-open",
@@ -663,7 +663,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     ]);
     let unrepresentable_file = "avc-unrepresentable-edit.mp4";
     let unrepresentable = wide_video_edit_fixture(&leading_video, (1_u64 << 59) - 64, 4_000);
-    write(&output.join(unrepresentable_file), &unrepresentable)?;
+    write(output.join(unrepresentable_file), &unrepresentable)?;
     cases.push(mp4_range_case(
         "unrepresentable-video-edit-audio-only",
         unrepresentable_file,
@@ -686,7 +686,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     let duration = u32::from_be_bytes(exact_clock[span.clone()].try_into().expect("edit duration"));
     exact_clock[span].copy_from_slice(&(duration * 16).to_be_bytes());
     let signed_endpoint = wide_video_edit_fixture(&exact_clock, i64::MAX as u64 - 64_000, 64_000);
-    write(&output.join(signed_endpoint_file), &signed_endpoint)?;
+    write(output.join(signed_endpoint_file), &signed_endpoint)?;
     cases.push(mp4_range_case(
         "signed-video-edit-endpoint-audio-only",
         signed_endpoint_file,
@@ -700,7 +700,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     // second sync sample, leaving a reordered decode tail.
     short[81_778..81_782].copy_from_slice(&84_u32.to_be_bytes());
     short[81_782..81_786].copy_from_slice(&18_672_u32.to_be_bytes());
-    write(&output.join(short_file), &short)?;
+    write(output.join(short_file), &short)?;
     cases.push(mp4_range_case(
         "leading-video-edit-short-reordered",
         short_file,
@@ -716,7 +716,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
             .join(overlapping_file),
     )
     .map_err(|error| format!("{overlapping_file}: {error}"))?;
-    write(&output.join(overlapping_file), &overlapping)?;
+    write(output.join(overlapping_file), &overlapping)?;
     cases.extend([
         mp4_range_case(
             "leading-video-edit-overlapping-sync-open",
@@ -947,7 +947,7 @@ fn mp4_range_entries(paths: &Paths, output: &Path) -> Result<Vec<Value>, String>
         }
         entry.copy_from_slice(tag.as_bytes());
         let file = format!("{tag}.mp4");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         cases.push(mp4_range_case(
             &format!("{tag}-open"),
             &file,
@@ -1143,7 +1143,7 @@ fn base(paths: &Paths) -> Result<String, String> {
     }
     for profile in STRUCTURAL {
         let name = format!("{profile}.mkv");
-        write(&output.join(&name), &structural(profile))?;
+        write(output.join(&name), structural(profile))?;
         cases.push((profile.to_owned(), name));
     }
     let mut rows = Vec::new();
@@ -1248,7 +1248,7 @@ fn header_removal(paths: &Paths, source: &Source) -> Result<String, String> {
     ] {
         let data = header_removal_case(source, scope, lace, aac)?;
         let file = format!("{name}.mkv");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(name, &file, &data, vec![]));
     }
     let count = rows.len();
@@ -1457,7 +1457,7 @@ fn zlib_matrix(paths: &Paths, source: &Source) -> Result<String, String> {
     for (name, case) in matrix {
         let data = zlib_case(source, case)?;
         let file = format!("{name}.mkv");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(&name, &file, &data, vec![]));
     }
     let contract = delivery_contract(
@@ -1811,7 +1811,7 @@ fn seek(paths: &Paths, source: &Source) -> Result<String, String> {
     for (name, case) in cases {
         let data = seek_case(source, case)?;
         let file = format!("{name}.mkv");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(
             name,
             &file,
@@ -1867,7 +1867,7 @@ fn seek(paths: &Paths, source: &Source) -> Result<String, String> {
         let name = format!("cues-opus-{detail}");
         let data = subtitle_recovery_lace(source, block_ticks, duration, second_audio, tick_ms, 0)?;
         let file = format!("{name}.mkv");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(
             &name,
             &file,
@@ -1878,7 +1878,7 @@ fn seek(paths: &Paths, source: &Source) -> Result<String, String> {
     let name = "cues-opus-before-first-keyframe";
     let file = format!("{name}.mkv");
     let data = subtitle_recovery_lace(source, 1000, None, None, 20, 1000)?;
-    write(&output.join(&file), &data)?;
+    write(output.join(&file), &data)?;
     rows.push(authored(
         name,
         &file,
@@ -2191,7 +2191,7 @@ fn colour(paths: &Paths, source: &Source) -> Result<String, String> {
     for (name, fields, extra, tracks) in colour_profiles() {
         let data = colour_case(source, fields.as_ref(), &extra, tracks)?;
         let file = format!("{name}.mkv");
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(&name, &file, &data, vec![]));
     }
     let count = rows.len();
@@ -2810,7 +2810,7 @@ fn catalogue(paths: &Paths, source: &Source) -> Result<String, String> {
     for profile in catalogue_profiles()? {
         let data = catalogue_case(source, &profile)?;
         let file = format!("{}.mkv", profile.name);
-        write(&output.join(&file), &data)?;
+        write(output.join(&file), &data)?;
         rows.push(authored(&profile.name, &file, &data, vec![]));
     }
     let count = rows.len();
@@ -2874,7 +2874,7 @@ fn playback_capsules(paths: &Paths) -> Result<String, String> {
         if !crate::files::plain(file) {
             return Err(format!("{id}: file escapes the corpus"));
         }
-        write(&output.join(file), &capsule)?;
+        write(output.join(file), &capsule)?;
     }
     Ok(format!("Built {} playback capsules", rows.len()))
 }

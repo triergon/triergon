@@ -329,7 +329,7 @@ impl TransformComparison<'_> {
                 return Err(format!("candidate refused {} {name}", case.id));
             }
             let actual_samples = floats(&actual, n + n / 2)?;
-            let definition = read(&input.with_extension("f64"))?;
+            let definition = read(input.with_extension("f64"))?;
             if definition.len() != (n + n / 2) * 8 {
                 return Err(format!("incomplete cosine output for {} {name}", case.id));
             }

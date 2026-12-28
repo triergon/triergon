@@ -144,8 +144,8 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
     let mut reference = None;
     for (directory, seekable) in CAPTURES {
         let at = base.join(directory);
-        let rows_data = read(&at.join("ROWS.json"))?;
-        let terminal = json::parse(&String::from_utf8_lossy(&read(&at.join("TERMINAL.json"))?))
+        let rows_data = read(at.join("ROWS.json"))?;
+        let terminal = json::parse(&String::from_utf8_lossy(&read(at.join("TERMINAL.json"))?))
             .map_err(|e| format!("{directory}/TERMINAL.json: {e}"))?;
         if terminal.get("complete") != Some(&Value::Bool(true)) {
             return Err(format!("{directory}: capture incomplete"));
@@ -192,7 +192,7 @@ fn generate(root: &Path, dir: &Path) -> R<(String, String)> {
                         .split_once("/crates/playback/tests/fixtures/")
                         .ok_or_else(|| format!("{name}: input outside the fixtures"))?
                         .1;
-                    let data = read(&root.join(FIXTURES).join(input))?;
+                    let data = read(root.join(FIXTURES).join(input))?;
                     if sha256::hex(&data) != sha {
                         return Err(format!("{input}: SHA-256 differs from the capture"));
                     }
@@ -282,8 +282,8 @@ fn with_input(observed: Read, input_sha256: &str) -> Read {
 /// Check one FFprobe call against its recorded hashes and parse what it printed.
 fn capture(dir: &Path, row: &Value) -> R<Read> {
     let base = format!("{}--{}", row.text("id")?, row.text("mode")?);
-    let stdout = read(&dir.join(format!("{base}.stdout")))?;
-    let stderr = read(&dir.join(format!("{base}.stderr")))?;
+    let stdout = read(dir.join(format!("{base}.stdout")))?;
+    let stderr = read(dir.join(format!("{base}.stderr")))?;
     if sha256::hex(&stdout) != row.text("stdout_sha256")?
         || sha256::hex(&stderr) != row.text("stderr_sha256")?
     {

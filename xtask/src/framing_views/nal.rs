@@ -267,7 +267,7 @@ fn scripts(paths: &Paths, corpora: &mut Corpora) -> Result<()> {
     for case in distinct {
         let id = case.text("id")?;
         let file = case.text("file")?;
-        let input = crate::files::read(&original.join(file))?;
+        let input = crate::files::read(original.join(file))?;
         if Some(sha256::hex(&input).as_str()) != json::string_field(case, "sha256") {
             return Err(format!("packet framing script changed: {id}"));
         }
@@ -297,7 +297,7 @@ fn scripts(paths: &Paths, corpora: &mut Corpora) -> Result<()> {
 fn raw_fixture(paths: &Paths, id: &str, codec: Codec, corpora: &mut Corpora) -> Result<()> {
     let ext = if codec == Codec::Avc { "h264" } else { "hevc" };
     let root = paths.root.join(RAW);
-    let raw = crate::files::read(&root.join(format!("{id}.{ext}")))?;
+    let raw = crate::files::read(root.join(format!("{id}.{ext}")))?;
     let geometry =
         fs::read_to_string(root.join(format!("{id}.packets"))).map_err(|e| e.to_string())?;
     let mut packets = Vec::new();

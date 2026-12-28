@@ -657,7 +657,7 @@ fn finish_case(
     let directory = a.out.join(&id);
     crate::files::make_directory(&directory)?;
     write(
-        &directory.join("result.json"),
+        directory.join("result.json"),
         json::to_python(&Value::Object(record), Some(1)).as_bytes(),
     )?;
     let mut line = vec![("id".to_owned(), Value::str(id.as_str()))];
@@ -928,7 +928,7 @@ fn finish(
 ) -> Result<(), String> {
     failing.extend(failing_bounds(&summary));
     write(
-        &a.out.join("summary.json"),
+        a.out.join("summary.json"),
         json::to_python(&Value::Array(summary), Some(1)).as_bytes(),
     )?;
     finish_requirements(&failing, still_open)
@@ -1039,7 +1039,7 @@ fn prepare(root: &Path, a: &Options) -> Result<Prepared, String> {
         ("utc", Value::float(python::time())),
     ]);
     write(
-        &a.out.join("identity.json"),
+        a.out.join("identity.json"),
         json::to_python(&identity, Some(1)).as_bytes(),
     )?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -1060,7 +1060,7 @@ fn prepare(root: &Path, a: &Options) -> Result<Prepared, String> {
                 let case = correctness_and_timing(root, a, &exe, gate, &refusals, case, bounds)?;
                 if matches!(a.stage, Stage::Parity | Stage::Timing) {
                     write(
-                        &a.out.join(&case.id).join(TIMING_RECORD),
+                        a.out.join(&case.id).join(TIMING_RECORD),
                         json::to_python(&Value::Object(case.record.clone()), Some(1)).as_bytes(),
                     )?;
                 }

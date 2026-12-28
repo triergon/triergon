@@ -252,7 +252,7 @@ fn wire(corpus: &mut Corpus<'_>) -> R<()> {
 }
 
 fn landings(corpus: &mut Corpus<'_>) -> R<()> {
-    let original = files::read(&corpus.paths.root.join(FRAGMENTED))?;
+    let original = files::read(corpus.paths.root.join(FRAGMENTED))?;
     let args = |kind: &str, offset: usize, length: usize, ranges: &[u64]| {
         let mut args = vec![
             kind.into(),
@@ -341,7 +341,7 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
         }
     }
     let clock = files::read(
-        &corpus
+        corpus
             .paths
             .root
             .join(TESTS)
@@ -382,7 +382,7 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
         ("dts-zero-rate", "ddts-only-size-20.mov", 503, [0; 4]),
     ] {
         let mut file = files::read(
-            &corpus
+            corpus
                 .paths
                 .root
                 .join(TESTS)
@@ -432,7 +432,7 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
         )?;
     }
     let base = files::read(
-        &corpus
+        corpus
             .paths
             .root
             .join(TESTS)
@@ -471,7 +471,7 @@ fn trace(corpus: &mut Corpus<'_>) -> R<()> {
         }
     }
     // The root-walk tests construct trailers around the same front movie.
-    let root = files::read(&corpus.paths.root.join(TESTS).join("r-front-stco.mov"))?;
+    let root = files::read(corpus.paths.root.join(TESTS).join("r-front-stco.mov"))?;
     let offset = root
         .windows(4)
         .position(|word| word == b"stco")

@@ -380,7 +380,7 @@ fn asc(root: &Path, corpus: &mut Corpus) -> Result<()> {
         let record = pce(counts, true);
         sample(&format!("pce-{label}"), &record.data, record.count)?;
     }
-    let record = bytes(&root.join("crates/framing/tests/aac-fixtures/compat-pce-93.bin"))?;
+    let record = bytes(root.join("crates/framing/tests/aac-fixtures/compat-pce-93.bin"))?;
     sample("pce-declared-93", &record, 93)?;
     sample("pce-physical", &record, record.len() * 8)?;
 

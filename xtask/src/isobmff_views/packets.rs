@@ -42,7 +42,7 @@ fn variant_path(feature: &str, name: &str) -> String {
 
 pub(crate) fn generate(paths: &Paths) -> Result<String> {
     let root = &paths.root;
-    let read = |name: &str| crate::files::read(&root.join(FIXTURES).join(name));
+    let read = |name: &str| crate::files::read(root.join(FIXTURES).join(name));
     let pcm = read("qt-pcm/pcm-s16be-mono-end.mov")?;
     let dts = read("range-encoded-edits/leading-eac3.mp4")?;
     let mut variants = Vec::new();
