@@ -2,19 +2,19 @@
 //!
 //! Assembly uses actual carrier starts, declared lengths and logical EOF.
 //! Each packet retains those boundaries and the source extents of its payload.
+use crate::compat::check_cancel;
 use crate::pes::{HeaderBuffer, PesHeader, stream_id};
 use crate::psi::{ElementaryStream, stream_type};
 use crate::transport::TransportPacket;
 use crate::{AssemblyStep, ParseLimits, SourceEpochs, SourceRange, checked_pid};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::container::{CodecId, MediaKind, TrackInfo};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation, WorkBudget,
 };
 
-// Public option data in the reference's doc/demuxers.texi, not a parser
-// implementation. This operation leaves cap-boundary/split contexts unsupported
-// rather than changing the reference buffer or guessing their packet shape.
+/// The payload size at which the reference splits a PES by default, as its demuxer
+/// documentation gives it. A PES that would reach it is refused.
 const DEFAULT_PACKET_CAP: usize = 204_800;
 
 mod audio;
@@ -31,6 +31,7 @@ pub use audio::{PrivateAudioCarriage, PrivateAudioDescriptors};
 pub use compact::{CompactPayload, DemuxSpanView, DemuxSpanViews, PayloadCursor};
 pub use delivery::{CompactDemuxObserver, FeedObserver};
 pub use dvb::DvbSubtitlesDescriptors;
+pub(crate) use input::has_pcr_discontinuity;
 pub(crate) use pes_list::ListGrowth;
 use pes_list::PesList;
 
@@ -65,6 +66,11 @@ impl DemuxScope {
         checked_pid(self.pid)?;
         limits.validate().map(|_| ())
     }
+    /// Whether the scope is AVC video on the first video stream ID, the only stream that
+    /// damaged carriers are recovered for.
+    pub(crate) fn is_avc(self) -> bool {
+        self.stream_type == stream_type::H264 && self.stream_id == stream_id::VIDEO_FIRST
+    }
 }
 
 /// A carriage `DemuxObserver::new_registered` cuts: one PMT stream type with one PES
@@ -89,6 +95,14 @@ impl RegisteredCarriage {
     /// The PES stream ID this carriage requires: the first video or the first audio stream.
     pub fn stream_id(self) -> u8 {
         self.signature().1
+    }
+
+    /// The carriage of a PMT entry with `stream_type`, when that type alone names one.
+    #[inline]
+    pub(crate) fn from_stream_type(stream_type: u8) -> Option<Self> {
+        [Self::Avc, Self::Hevc, Self::AacAdts, Self::AacLatm]
+            .into_iter()
+            .find(|carriage| carriage.stream_type() == stream_type)
     }
 
     fn signature(self) -> (u8, u8) {
@@ -280,7 +294,7 @@ impl DemuxPacket {
 /// ([`CompactPayload`]); it reports the same header, spans and carrier facts.
 pub type CompactDemuxPacket = DemuxPacket<CompactPayload>;
 
-trait PublishedPayload {
+pub(crate) trait PublishedPayload {
     fn from_spans(spans: BudgetVec<DemuxSpan>, logical: usize, grouped: bool) -> Self;
 }
 
@@ -354,6 +368,16 @@ struct Pending {
 }
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Pending>() == 136 && align_of::<Pending>() == 8);
+/// A step that needs the pushed carrier ran without one.
+const NO_PENDING: Error = Error::Internal("PES observer input missing");
+/// A step that needs the carrier's payload ran without one.
+const NO_PAYLOAD: Error = Error::Internal("PES observer payload missing");
+impl Pending {
+    #[inline]
+    fn payload(&self) -> Result<&Bytes> {
+        self.payload.as_ref().ok_or(NO_PAYLOAD)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Arena {
@@ -653,7 +677,7 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxPacket>> {
-        self.poll_bound(work, cancel, None)
+        self.poll_payload_bound(work, cancel, None)
     }
     /// As [`poll`](Self::poll), for an observer bound to `input` with
     /// [`bind_input`](Self::bind_input).
@@ -665,17 +689,8 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxPacket>> {
-        self.poll_bound(work, cancel, Some(input))
+        self.poll_payload_bound(work, cancel, Some(input))
     }
-    pub(crate) fn poll_bound(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        input: Option<&triergon_core::InputCursor>,
-    ) -> Result<AssemblyStep<DemuxPacket>> {
-        self.poll_payload_bound(work, cancel, input)
-    }
-
     /// Hands back the span list of a packet this observer emitted once its
     /// payload has been consumed ([`PayloadCursor::into_spans`]), so the next
     /// PES fills it without allocating. Admission, payload runs and growth
@@ -710,16 +725,14 @@ impl DemuxObserver {
         Ok(())
     }
 
-    fn poll_payload_bound<P: PublishedPayload>(
+    pub(crate) fn poll_payload_bound<P: PublishedPayload>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
         input: Option<&triergon_core::InputCursor>,
     ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         self.validate_input(input)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if let Some(error) = self.fault {
             return Err(error);
         }
@@ -736,9 +749,7 @@ impl DemuxObserver {
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if work.remaining() == 0 {
                 return Ok(AssemblyStep::Yield);
             }

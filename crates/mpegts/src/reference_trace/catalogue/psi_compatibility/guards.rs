@@ -1,5 +1,5 @@
 use super::*;
-use crate::psi::PMT_PROGRAM_IDENTITY;
+use crate::psi::{PMT_PROGRAM_IDENTITY, PsiCrc32};
 use crate::stream::test_source;
 use triergon_core::SourceCapabilities;
 const BAD_DESC: &[u8] = include_bytes!("../../../../tests/data/pmt-descriptor-overrun.ts");
@@ -447,4 +447,48 @@ fn compatibility_cannot_be_enabled_after_a_source_fact() {
         v.enable_psi_compatibility(PsiCompatibilityPolicies::ALL)
             .is_err()
     );
+}
+
+/// One TS188 carrier of a complete PAT that lists only `program`.
+fn pat_carrier(counter: u8, version: u8, program: u16) -> Vec<u8> {
+    let [high, low] = program.to_be_bytes();
+    let mut section = vec![0, 0xb0, 13, 0, 1, 0xc1 | (version << 1), 0, 0];
+    section.extend([high, low, 0xf0, 0]);
+    section.extend(PsiCrc32::of(&section).to_be_bytes());
+    let mut carrier = vec![0x47, 0x40, 0, 0x10 | counter, 0];
+    carrier.extend(section);
+    carrier.resize(188, 0xff);
+    carrier
+}
+/// The evidence records that each PAT's section adds by itself, before the source reports its
+/// table. Each PAT is a version and its one program; the view selects program 1.
+fn records_of_sections(pats: &[(u8, u16)]) -> Vec<usize> {
+    let data: Vec<u8> = pats
+        .iter()
+        .zip(0..)
+        .flat_map(|(&(version, program), counter)| pat_carrier(counter, version, program))
+        .collect();
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    let run = source(&data, &budget);
+    let mut v =
+        Catalogue::new_selected_carriage(budget, ParseLimits::default(), 1, PacketFormat::Ts188)
+            .unwrap();
+    v.enable_psi_compatibility(PsiCompatibilityPolicies::ALL)
+        .unwrap();
+    let mut added = Vec::new();
+    for item in &run.items {
+        let before = v.evidence().len();
+        assert!(feed(&mut v, item).unwrap());
+        if matches!(item.event, TraceEvent::Section(_)) {
+            added.push(v.evidence().len() - before);
+        }
+    }
+    added
+}
+#[test]
+fn only_a_repeat_of_the_selected_programs_pat_is_retained_again() {
+    assert_eq!(records_of_sections(&[(0, 1), (0, 1)]), [0, 1]);
+    assert_eq!(records_of_sections(&[(0, 2), (0, 2)]), [0, 0]);
+    assert_eq!(records_of_sections(&[(0, 1), (1, 2), (1, 2)]), [0, 0, 0]);
+    assert_eq!(records_of_sections(&[(0, 1), (1, 2), (0, 1)]), [0, 0, 1]);
 }

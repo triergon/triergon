@@ -16,7 +16,6 @@ use triergon_core::{
 /// Why the view is shorter than asked for.
 #[derive(Debug)]
 pub(crate) enum Wait {
-    /// More input is needed.
     Input(InputRequest),
     /// The work budget is spent.
     Yield,
@@ -28,6 +27,17 @@ pub(crate) enum Flow<T> {
     Ready(T),
     Wait(Wait),
 }
+
+/// The value of a [`Flow`]; a wait returns to the caller's caller.
+macro_rules! ready {
+    ($flow:expr) => {
+        match $flow {
+            Flow::Ready(value) => value,
+            Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
+        }
+    };
+}
+pub(crate) use ready;
 
 impl<T> From<Step<T>> for Flow<T> {
     fn from(step: Step<T>) -> Self {

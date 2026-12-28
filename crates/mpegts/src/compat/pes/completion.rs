@@ -1,27 +1,20 @@
 //! The confirmation that an input carried only control traffic (H.222.0 (08/2023) §§2.4.3.3
 //! and 2.4.4 tell control PIDs and sections from PES payload). Any other payload needs a
 //! scoped [`DemuxObserver`](super::DemuxObserver) and rules the confirmation out.
+use crate::compat::carrier::{ObservedCarrier, confirm_packet, confirm_section};
+use crate::compat::check_cancel;
+use crate::compat::input::{confirm_end, ends_at_cursor};
 use crate::compat::pes::observer::SourceContext;
 use crate::pes::START_CODE_PREFIX;
 use crate::psi::fields::{PAT_TABLE_ID, PMT_TABLE_ID};
 use crate::psi::{PatReader, Section, SectionAssembler, TableStep};
 use crate::stream::entity::{ObservedTrace, TraceOrigin};
 use crate::stream::{FaultKind, MediaEntityEnd, TraceEvent};
-use crate::transport::{TransportInspection, TransportInspector, TransportPacket, pid};
+use crate::transport::{TransportPacket, pid};
 use crate::{AssemblyStep, PacketFormat, ParseLimits};
-use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{
-    Budget, BudgetVec, Bytes, Error, InputCursor, Result, SourceId, SourceLocation, Step,
-    WorkBudget,
-};
+use std::sync::atomic::AtomicBool;
+use triergon_core::{Budget, BudgetVec, Error, InputCursor, Result, SourceId, WorkBudget};
 
-/// One physical carrier admitted by [`PacketCompletion`]: the PSI sections it carries are
-/// checked against its bytes.
-#[derive(Debug)]
-struct PhysicalCarrier {
-    packet: TransportPacket,
-    context: SourceContext,
-}
 #[derive(Debug)]
 struct ControlRoute {
     pid: u16,
@@ -31,6 +24,65 @@ struct ControlRoute {
     touched: bool,
     anchored: bool,
     sections: usize,
+}
+impl ControlRoute {
+    /// Assembles the payload of a `carrier` on the PMT PID, which must hold only this
+    /// program's PMT sections.
+    fn push(
+        &mut self,
+        carrier: &TransportPacket,
+        source: SourceId,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        self.touched = true;
+        let body = carrier
+            .payload
+            .as_ref()
+            .ok_or(Error::Internal("packet completion PMT payload missing"))?;
+        if carrier.payload_unit_start && body.as_ref().starts_with(&START_CODE_PREFIX) {
+            return Err(Error::Unsupported(
+                "packet completion PES start on declared PMT PID",
+            ));
+        }
+        self.anchored |= carrier.payload_unit_start;
+        if !self.anchored {
+            return Err(Error::Unsupported(
+                "packet completion unanchored PMT continuation",
+            ));
+        }
+        self.assembler
+            .push(
+                body.clone(),
+                carrier.payload_unit_start,
+                source,
+                carrier.payload_source_offset,
+            )
+            .map_err(|e| e.error)?;
+        loop {
+            match self.assembler.poll(work, cancel)? {
+                AssemblyStep::Output(section) => {
+                    let raw = section.bytes().as_ref();
+                    if section.crc_remainder() != Some(0)
+                        || raw.len() < 12
+                        || raw[0] != PMT_TABLE_ID
+                        || u16::from_be_bytes([raw[3], raw[4]]) != self.program
+                    {
+                        return Err(Error::Unsupported(
+                            "packet completion control PMT identity/CRC",
+                        ));
+                    }
+                    self.sections = self.sections.checked_add(1).ok_or(Error::Overflow)?;
+                }
+                AssemblyStep::NeedPayload => return Ok(()),
+                _ => {
+                    return Err(Error::Internal(
+                        "packet completion reserved PMT work exhausted",
+                    ));
+                }
+            }
+        }
+    }
 }
 /// Confirmation that one completely covered physical input contained only control traffic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +122,7 @@ pub struct PacketCompletion {
     origin: Option<TraceOrigin>,
     next_offset: u64,
     last_context: Option<SourceContext>,
-    carriers: BudgetVec<PhysicalCarrier>,
+    carriers: BudgetVec<ObservedCarrier>,
     /// PAT sections admitted; a route's association is the count when its PAT arrived.
     pat_facts: usize,
     routes: BudgetVec<ControlRoute>,
@@ -82,43 +134,13 @@ pub struct PacketCompletion {
     confirmation: Option<NoMediaConfirmation>,
     pat_pid_seen: bool,
 }
-fn check_cancel(cancel: &AtomicBool) -> Result<()> {
-    if cancel.load(Ordering::Relaxed) {
-        Err(Error::Cancelled)
-    } else {
-        Ok(())
-    }
-}
 impl PacketCompletion {
     /// A TS188 completion for `program`, charging its evidence to `budget`; see
     /// [`new_for_format`](Self::new_for_format) for M2TS.
     ///
     /// Fails with `Invalid` for program 0 or invalid `limits`.
     pub fn new(budget: Budget, limits: ParseLimits, program: u16) -> Result<Self> {
-        if program == 0 {
-            return Err(Error::Invalid("packet completion selected program"));
-        }
-        limits.validate()?;
-        Ok(Self {
-            carriers: BudgetVec::new(&budget),
-            pat_facts: 0,
-            routes: BudgetVec::new(&budget),
-            diagnostics: 0,
-            budget,
-            limits,
-            program,
-            format: PacketFormat::Ts188,
-            source: None,
-            origin: None,
-            next_offset: 0,
-            last_context: None,
-            no_media_blocker: None,
-            fault: None,
-            physical_end: None,
-            source_finished: None,
-            confirmation: None,
-            pat_pid_seen: false,
-        })
+        Self::new_for_format(budget, limits, program, PacketFormat::Ts188)
     }
     #[cfg(test)]
     fn confirmation(&self) -> Option<NoMediaConfirmation> {
@@ -132,9 +154,30 @@ impl PacketCompletion {
         program: u16,
         format: PacketFormat,
     ) -> Result<Self> {
-        let mut value = Self::new(budget, limits, program)?;
-        value.format = format;
-        Ok(value)
+        if program == 0 {
+            return Err(Error::Invalid("packet completion selected program"));
+        }
+        limits.validate()?;
+        Ok(Self {
+            carriers: BudgetVec::new(&budget),
+            pat_facts: 0,
+            routes: BudgetVec::new(&budget),
+            diagnostics: 0,
+            budget,
+            limits,
+            program,
+            format,
+            source: None,
+            origin: None,
+            next_offset: 0,
+            last_context: None,
+            no_media_blocker: None,
+            fault: None,
+            physical_end: None,
+            source_finished: None,
+            confirmation: None,
+            pat_pid_seen: false,
+        })
     }
     #[cfg(test)]
     fn empty_refusal(&self) -> Option<Error> {
@@ -158,6 +201,11 @@ impl PacketCompletion {
             .and_then(|v| v.checked_add(16384))
             .ok_or(Error::Overflow)?;
         u64::try_from(units).map_err(|_| Error::Overflow)
+    }
+    /// Fails when cancelled, or with the error that stopped the proof.
+    fn check_open(&self, cancel: &AtomicBool) -> Result<()> {
+        check_cancel(cancel)?;
+        self.fault.map_or(Ok(()), Err)
     }
     fn block_empty(&mut self, error: Error) {
         if self.no_media_blocker.is_none() {
@@ -186,61 +234,6 @@ impl PacketCompletion {
         }
         Ok(())
     }
-    fn inspect_control_carrier(
-        &self,
-        packet: &TransportPacket,
-        source: SourceId,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<TransportPacket> {
-        let mut inspector = TransportInspector::new(
-            packet.source.clone(),
-            self.format,
-            SourceLocation {
-                source,
-                offset: packet.source_offset,
-            },
-            &self.budget,
-        )
-        .map_err(|e| e.error)?;
-        let actual = match inspector.poll(work, cancel)? {
-            AssemblyStep::Output(TransportInspection::Accepted(p)) => p,
-            AssemblyStep::Output(TransportInspection::Rejected(_)) => {
-                return Err(Error::Invalid(
-                    "packet completion supplied accepted carrier is invalid",
-                ));
-            }
-            _ => {
-                return Err(Error::Internal(
-                    "packet completion reserved transport work exhausted",
-                ));
-            }
-        };
-        if packet.source_id != Some(source)
-            || packet.prefix.as_ref().map(Bytes::as_ref)
-                != actual.prefix.as_ref().map(Bytes::as_ref)
-            || packet.source.as_ref() != actual.source.as_ref()
-            || packet.pid != actual.pid
-            || packet.payload_unit_start != actual.payload_unit_start
-            || packet.continuity_counter != actual.continuity_counter
-            || packet.scrambling != actual.scrambling
-            || packet.transport_error != actual.transport_error
-            || packet.payload_source_offset != actual.payload_source_offset
-            || packet.payload.as_ref().map(Bytes::as_ref)
-                != actual.payload.as_ref().map(Bytes::as_ref)
-        {
-            return Err(Error::Invalid(
-                "packet completion actual raw/decoded carrier mismatch",
-            ));
-        }
-        if actual.transport_error || actual.scrambling != 0 {
-            return Err(Error::Unsupported(
-                "packet completion unreadable physical payload",
-            ));
-        }
-        Ok(actual)
-    }
-
     fn carrier(
         &mut self,
         packet: &TransportPacket,
@@ -257,7 +250,7 @@ impl PacketCompletion {
         if self.carriers.len() >= self.limits.source_spans {
             return Err(Error::Policy("packet completion physical-carrier limit"));
         }
-        let actual = self.inspect_control_carrier(packet, source, work, cancel)?;
+        let actual = confirm_packet(packet, source, self.format, &self.budget, work, cancel)?;
         if actual.source_offset != self.next_offset {
             self.block_empty(Error::Unsupported(
                 "packet completion physical coverage gap/order",
@@ -292,129 +285,24 @@ impl PacketCompletion {
             || (actual.pid == pid::NULL && !actual.payload_unit_start)
         {
             // Null and no-payload carriers.
-        } else if let Some(index) = self
+        } else if let Some(route) = self
             .routes
-            .as_slice()
-            .iter()
-            .position(|r| r.pid == actual.pid)
+            .as_mut_slice()
+            .iter_mut()
+            .find(|route| route.pid == actual.pid)
         {
-            let route = &mut self.routes.as_mut_slice()[index];
-            route.touched = true;
-            let body = actual
-                .payload
-                .as_ref()
-                .ok_or(Error::Internal("packet completion PMT payload missing"))?;
-            if actual.payload_unit_start && body.as_ref().starts_with(&START_CODE_PREFIX) {
-                return Err(Error::Unsupported(
-                    "packet completion PES start on declared PMT PID",
-                ));
-            }
-            if !route.anchored && !actual.payload_unit_start {
-                return Err(Error::Unsupported(
-                    "packet completion unanchored PMT continuation",
-                ));
-            }
-            if actual.payload_unit_start {
-                route.anchored = true;
-            }
-            route
-                .assembler
-                .push(
-                    body.clone(),
-                    actual.payload_unit_start,
-                    source,
-                    actual.payload_source_offset,
-                )
-                .map_err(|e| e.error)?;
-            loop {
-                match route.assembler.poll(work, cancel)? {
-                    AssemblyStep::Output(section) => {
-                        let raw = section.bytes().as_ref();
-                        if section.crc_remainder() != Some(0)
-                            || raw.len() < 12
-                            || raw[0] != PMT_TABLE_ID
-                            || u16::from_be_bytes([raw[3], raw[4]]) != route.program
-                        {
-                            return Err(Error::Unsupported(
-                                "packet completion control PMT identity/CRC",
-                            ));
-                        }
-                        route.sections = route.sections.checked_add(1).ok_or(Error::Overflow)?;
-                    }
-                    AssemblyStep::NeedPayload => break,
-                    _ => {
-                        return Err(Error::Internal(
-                            "packet completion reserved PMT work exhausted",
-                        ));
-                    }
-                }
-            }
+            route.push(&actual, source, work, cancel)?;
         } else {
             self.block_empty(Error::Unsupported(
                 "packet completion physical payload needs validated PES observer",
             ));
         }
         self.carriers
-            .try_push(PhysicalCarrier {
+            .try_push(ObservedCarrier {
                 packet: actual,
                 context,
             })
             .map_err(|e| e.error)?;
-        Ok(())
-    }
-    fn literal_section(&self, section: &Section, context: SourceContext) -> Result<()> {
-        if !section.bytes().belongs_to(&self.budget) {
-            return Err(Error::ForeignPool);
-        }
-        let mut at = 0usize;
-        let mut carrier = 0usize;
-        let mut end = 0u64;
-        for range in section.source_ranges() {
-            if range.bytes == 0 || range.offset < end || Some(range.entity) != self.source {
-                return Err(Error::Invalid("packet completion source section ranges"));
-            }
-            end = range.end()?;
-            while self.carriers.as_slice().get(carrier).is_some_and(|c| {
-                c.packet.source_offset + c.packet.source.len() as u64 <= range.offset
-            }) {
-                carrier += 1;
-            }
-            let c = self.carriers.as_slice().get(carrier).ok_or(Error::Invalid(
-                "packet completion source section has no physical carrier",
-            ))?;
-            let p = &c.packet;
-            let body = p.payload.as_ref().ok_or(Error::Invalid(
-                "packet completion source section on no-payload carrier",
-            ))?;
-            if p.pid != section.pid()
-                || c.context.source_event_ordinal >= context.source_event_ordinal
-                || range.offset < p.payload_source_offset
-                || end
-                    > p.payload_source_offset
-                        .checked_add(body.len() as u64)
-                        .ok_or(Error::Overflow)?
-            {
-                return Err(Error::Invalid(
-                    "packet completion source section physical provenance",
-                ));
-            }
-            let first = usize::try_from(range.offset - p.payload_source_offset)
-                .map_err(|_| Error::Overflow)?;
-            let next = at.checked_add(range.bytes).ok_or(Error::Overflow)?;
-            if section.bytes().as_ref().get(at..next)
-                != body.as_ref().get(first..first + range.bytes)
-            {
-                return Err(Error::Invalid(
-                    "packet completion source section literal mismatch",
-                ));
-            }
-            at = next;
-        }
-        if at != section.bytes().len() || at == 0 {
-            return Err(Error::Invalid(
-                "packet completion source section exact accounting",
-            ));
-        }
         Ok(())
     }
     fn pat(
@@ -430,13 +318,24 @@ impl PacketCompletion {
         {
             return Ok(());
         }
-        self.literal_section(section, context)?;
+        if !section.bytes().belongs_to(&self.budget) {
+            return Err(Error::ForeignPool);
+        }
+        confirm_section(section, self.carriers.as_slice(), cancel, |carrier| {
+            if carrier.context.source_event_ordinal < context.source_event_ordinal {
+                Ok(())
+            } else {
+                Err(Error::Invalid(
+                    "packet completion section precedes its carrier",
+                ))
+            }
+        })?;
         if self.pat_facts >= self.limits.source_spans {
             return Err(Error::Policy("packet completion PAT-fact limit"));
         }
         let mut reader = PatReader::new(section, &self.budget, self.limits)?;
         let TableStep::Output(decoded) = reader.poll(work, cancel)? else {
-            return Err(Error::Invalid(
+            return Err(Error::Internal(
                 "packet completion reserved PAT work exhausted",
             ));
         };
@@ -579,7 +478,6 @@ impl PacketCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        check_cancel(cancel)?;
         self.check_origin(origin, context)?;
         let consumed = self.observe(event, origin.source, context, work, cancel)?;
         if consumed && self.origin.is_none() {
@@ -597,10 +495,7 @@ impl PacketCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        check_cancel(cancel)?;
-        if let Some(e) = self.fault {
-            return Err(e);
-        }
+        self.check_open(cancel)?;
         let cost = self.required_work(event)?;
         if !work.try_charge(cost) {
             return Ok(false);
@@ -639,9 +534,7 @@ impl PacketCompletion {
             || end.program != self.program
             || end.format != self.format
             || Some(input.source()) != self.source
-            || end.location.source != input.source()
-            || end.location.offset != input.position()
-            || end.token != input.token()
+            || !ends_at_cursor(end, input)
         {
             return Err(Error::Invalid(
                 "packet completion actual core/framer End mismatch",
@@ -654,7 +547,11 @@ impl PacketCompletion {
         }
         Ok(())
     }
-    /// The composed source must supply its real drained InputCursor/TS End.
+    /// Records the physical end `end` that the bound source reported on `input`. `Ok(false)`
+    /// leaves it unrecorded under a short work grant.
+    ///
+    /// Fails with `Invalid` for a second end, an end of another source and an `input` that is
+    /// not drained.
     pub fn seal_physical_end(
         &mut self,
         end: &MediaEntityEnd,
@@ -662,10 +559,7 @@ impl PacketCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        check_cancel(cancel)?;
-        if let Some(e) = self.fault {
-            return Err(e);
-        }
+        self.check_open(cancel)?;
         if self.physical_end.is_some() || self.source_finished.is_some() {
             return Err(Error::Invalid("packet completion duplicate physical End"));
         }
@@ -674,14 +568,12 @@ impl PacketCompletion {
         if !work.try_charge(cost) {
             return Ok(false);
         }
-        match input.read_into(&mut [0_u8; 1], &mut WorkBudget::new(1), cancel)? {
-            Step::End(actual) if actual == end.location => {}
-            _ => {
-                return Err(Error::Invalid(
-                    "packet completion core no longer reports physical End",
-                ));
-            }
-        }
+        confirm_end(
+            input,
+            end.location,
+            cancel,
+            Error::Invalid("packet completion core no longer reports physical End"),
+        )?;
         if self.next_offset != end.location.offset {
             self.block_empty(Error::Unsupported(
                 "packet completion incomplete physical carrier coverage",
@@ -690,46 +582,18 @@ impl PacketCompletion {
         self.physical_end = Some(end.clone());
         Ok(true)
     }
-    // Recheck physical EOF after the parser has issued Finished.
-    fn validate_finished(
-        &self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
-        check_cancel(cancel)?;
-        if let Some(e) = self.fault {
-            return Err(e);
-        }
-        let end = self.physical_end.as_ref().ok_or(Error::Invalid(
-            "packet completion missing real physical End",
-        ))?;
-        self.end_matches(end, input)?;
-        if self.source_finished.is_none() {
-            return Err(Error::Invalid("packet completion source has not Finished"));
-        }
-        // A later core failure can retain its old token/position. Re-read the
-        // actual terminal state; identity/advertised size alone are insufficient.
-        match input.read_into(&mut [0_u8; 1], work, cancel)? {
-            Step::End(actual) if actual == end.location => Ok(true),
-            Step::Yield => Ok(false),
-            _ => Err(Error::Invalid(
-                "packet completion core terminal is not confirmed EOF",
-            )),
-        }
-    }
-    /// No metadata count, filename or empty observer selects this path. Every
-    /// literal physical carrier must have a non-media classification and EOF.
+    /// Confirms, once, that every carrier up to the physical end was control traffic.
+    /// `Ok(None)` leaves the confirmation available under a larger work grant.
+    ///
+    /// Fails with the reason when a carrier may hold media, a PMT section is unfinished or the
+    /// source has not finished.
     pub fn confirm_no_media(
         &mut self,
         input: &mut InputCursor,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<NoMediaConfirmation>> {
-        check_cancel(cancel)?;
-        if let Some(e) = self.fault {
-            return Err(e);
-        }
+        self.check_open(cancel)?;
         if self.confirmation.is_some() {
             return Err(Error::Invalid(
                 "packet completion duplicate no-media receipt",
@@ -739,9 +603,20 @@ impl PacketCompletion {
         if !work.try_charge(cost) {
             return Ok(None);
         }
-        if !self.validate_finished(input, &mut WorkBudget::new(1), cancel)? {
-            return Err(Error::Invalid("packet completion terminal grant exhausted"));
-        }
+        let end = self.physical_end.as_ref().ok_or(Error::Invalid(
+            "packet completion missing real physical End",
+        ))?;
+        self.end_matches(end, input)?;
+        let source_finished = self
+            .source_finished
+            .ok_or(Error::Invalid("packet completion source has not Finished"))?;
+        // The source can fail after it reported its end, so read that end again.
+        confirm_end(
+            input,
+            end.location,
+            cancel,
+            Error::Invalid("packet completion core terminal is not confirmed EOF"),
+        )?;
         if let Some(e) = self.no_media_blocker {
             return Err(e);
         }
@@ -762,17 +637,11 @@ impl PacketCompletion {
                 ));
             }
         }
-        let end = self
-            .physical_end
-            .as_ref()
-            .ok_or(Error::Internal("packet completion lost End"))?;
         let confirmation = NoMediaConfirmation {
             source: end.location.source,
             source_bytes: end.location.offset,
             physical_carriers: self.carriers.len(),
-            source_finished: self
-                .source_finished
-                .ok_or(Error::Internal("packet completion lost Finished"))?,
+            source_finished,
         };
         self.confirmation = Some(confirmation);
         Ok(Some(confirmation))

@@ -3,7 +3,7 @@ use super::{
     DemuxClock, DemuxScope, DemuxTimeView, DiagnosticTimeView, MalformedInputCompletion,
     MalformedSourceDisposition, MalformedSourceEvent, NoPacketsConfirmation,
     PROGRAM_LEVEL_READER_REQUIRED, PesFaultKind, PesFaultPacket, RecoveredPes, SourceContext,
-    TransportFaultRecovery,
+    TransportFaultRecovery, TransportTailConfirmation,
 };
 use crate::pes::PesHeader;
 use crate::stream::{FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent};
@@ -253,6 +253,11 @@ impl SelectedProgramRecovery {
         } else {
             Ok(true)
         }
+    }
+
+    /// The held terminal carrier, once the source's end has confirmed it.
+    pub(crate) fn terminal_confirmation(&self) -> Option<&TransportTailConfirmation> {
+        self.observer.as_ref()?.terminal_confirmation()
     }
 
     /// Confirm a completed logical source with no observation, including any

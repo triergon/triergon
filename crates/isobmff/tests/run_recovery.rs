@@ -239,7 +239,6 @@ fn a_decode_table_one_sample_short_is_completed_with_a_zero_last_delta() {
     // stts [(5, 1000)] for six samples: the sums give the sixth sample's decode time.
     let short = include_bytes!("fixtures/run-recovery/run57-04-r-front-stco-lastcount5.mov");
     let table = build(short, &p, 1).unwrap();
-    assert!(table.decode_run_completed());
     assert_eq!(table.coverage(), &[None, None]);
     let mut cursor = table.source_prefix_cursor();
     let mut samples = Vec::new();
@@ -257,7 +256,13 @@ fn a_decode_table_one_sample_short_is_completed_with_a_zero_last_delta() {
             .collect::<Vec<_>>()
     );
     let exact = include_bytes!("fixtures/run-recovery/run57-00-r-front-stco-unchanged.mov");
-    assert!(!build(exact, &p, 1).unwrap().decode_run_completed());
+    let table = build(exact, &p, 1).unwrap();
+    let mut cursor = table.source_prefix_cursor();
+    let mut durations = Vec::new();
+    while let Next::Item(sample) = cursor.poll(&mut WorkBudget::new(1)).unwrap() {
+        durations.push(sample.duration_ticks);
+    }
+    assert_eq!(durations, [1000; 6]);
 }
 #[test]
 fn zero_run_counts_and_tables_two_samples_short_are_not_recovered() {

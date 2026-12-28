@@ -30,7 +30,8 @@ use triergon_mpegts::{
     AccessUnit, Packet, PacketFormat, Reader, ReaderConfig, ReaderEvent, SourceEpochs, Track,
 };
 
-use super::{CAPACITY, SOURCE, Stop, WINDOW, WORK, capabilities, explain};
+use super::{CAPACITY, WINDOW, WORK};
+use crate::input::{SOURCE, Stop, capabilities, explain, packet_format, supply};
 use triergon_harness_runner::{Operation, Totals};
 
 mod wire;
@@ -49,11 +50,7 @@ pub(super) fn operation<'a>(
     let [size, program, rest @ ..] = args else {
         return Err("expected SIZE PROGRAM [--dvb|--atsc] [[--discontinuity] ENTITY]...".into());
     };
-    let format = match *size {
-        "188" => PacketFormat::Ts188,
-        "192" => PacketFormat::M2ts192,
-        _ => return Err("expected TS188 or M2TS192".into()),
-    };
+    let format = packet_format(Some(size))?;
     let program = program.parse().map_err(explain)?;
     let (descriptor_namespace, mut rest) = match rest {
         ["--dvb", rest @ ..] => (DescriptorNamespace::Dvb, rest),
@@ -259,23 +256,13 @@ fn drain<R: ViewReader>(mut reader: R, out: &mut Output<'_, '_>) -> Result<(), S
                     }
                 }
                 let bytes = &out.entities[index].bytes;
-                let start = usize::try_from(request.offset)?;
-                if start == bytes.len() {
-                    if let Some(next) = out.entities.get(index + 1) {
-                        index += 1;
-                        reader.continue_entity(request, SourceId(1 + index as u64), next)?;
-                    } else {
-                        reader.finish(request.source, request.token)?;
-                    }
+                if request.offset == bytes.len() as u64
+                    && let Some(next) = out.entities.get(index + 1)
+                {
+                    index += 1;
+                    reader.continue_entity(request, SourceId(1 + index as u64), next)?;
                 } else {
-                    let data = bytes
-                        .slice(start..bytes.len().min(start.saturating_add(request.maximum)))?;
-                    reader.provide(&InputWindow::new(
-                        request.source,
-                        request.token,
-                        request.offset,
-                        data,
-                    )?)?;
+                    supply(&mut reader, bytes, request)?;
                 }
             }
             Step::Ready(Event::Packet(packet)) => {

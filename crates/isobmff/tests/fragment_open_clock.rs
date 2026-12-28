@@ -4,8 +4,9 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Error, InputCursor, SourceCapabilities, SourceId, WorkBudget};
 use triergon_isobmff::{
     BuildStatus, Limits,
+    compat::mov::clock::check_signed_decode_runs,
     fragment::{FragmentBuilder, FragmentContext, FragmentIndex, ImplicitBase, Trex},
-    reference_trace::mov::fragment_clock::{FragmentClockJob, check_signed_decode_runs},
+    reference_trace::mov::fragment_clock::FragmentClockJob,
 };
 
 const DATA: &[u8] = include_bytes!("fixtures/fragment-open/tfdt-control-08.mp4");
@@ -161,7 +162,7 @@ fn source_sample_limit_never_becomes_demux_header_failure() {
     let index = fragment(&pool, DATA);
     assert!(matches!(
         FragmentClockJob::new(&index, &input(&pool), 0),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("fragment clock sample count"))
     ));
 }
 #[test]

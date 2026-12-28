@@ -1,6 +1,5 @@
 //! The packets, track and limits every elementary reader shares.
-use crate::syntax::SeekBasis;
-use crate::syntax::TrackFacts;
+use crate::syntax::{SeekBasis, TrackFacts};
 use triergon_core::container::{
     CodecId, MediaKind, PacketInfo, RandomAccess, SeekReceipt, TrackId, TrackInfo, Trim,
 };
@@ -88,10 +87,9 @@ impl TrackInfo for Track {
     fn codec(&self) -> CodecId {
         self.facts.codec
     }
-    /// FLAC: `fLaC`, STREAMINFO and the VORBIS_COMMENT block when the stream has one
-    /// (FFmpeg keeps STREAMINFO as extradata and applies the comment's channel mask),
-    /// empty for a stream without STREAMINFO. Empty for the other formats, whose frames
-    /// describe themselves.
+    /// FLAC: `fLaC`, STREAMINFO and the VORBIS_COMMENT block when the stream has one,
+    /// whose channel mask a decoder applies; empty for a stream without STREAMINFO.
+    /// Empty for the other formats, whose frames describe themselves.
     fn configuration(&self) -> &[u8] {
         &self.facts.configuration
     }
@@ -122,7 +120,9 @@ impl Packet {
         &self.data
     }
     /// `false` for the last packet when the input ended inside its frame, or when it
-    /// holds trailing bytes that do not start a frame.
+    /// holds trailing bytes that do not start a frame. A FLAC or free-format MPEG audio
+    /// frame does not state its length: it counts as cut short only when it has no room
+    /// for the smallest frame its header allows.
     pub fn is_complete(&self) -> bool {
         self.complete
     }

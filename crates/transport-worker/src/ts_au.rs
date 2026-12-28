@@ -531,9 +531,6 @@ fn operation<Policy: Observation>(
         policy: PhantomData,
     };
     let limits = ReaderConfig {
-        format: request.format,
-        program: Some(request.program),
-        descriptor_namespace: request.namespace,
         unlabelled_dts_core: request.unlabelled_dts_core,
         probe_unlabelled_dts_core: request.probe_dts_core,
         pcr_policy: request.pcr_policy,
@@ -543,7 +540,7 @@ fn operation<Policy: Observation>(
         adts_pes_policy: PesPolicy::ReportUnbounded,
         latm_packet_policy: latm::PacketPolicy::PreservePes,
         dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
-        ..ReaderConfig::default()
+        ..request.reader_config()
     };
     let mut reader = ContinuityReader::new(
         pool,

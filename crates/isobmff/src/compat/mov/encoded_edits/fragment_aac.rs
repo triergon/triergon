@@ -97,41 +97,44 @@ impl FragmentAacTrimJob {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if let Phase::Description(job) = &mut self.phase {
-            let config = match job.poll(work)? {
-                AudioDescriptionStep::Yield => return Ok(None),
-                AudioDescriptionStep::Aac(config) => config,
-                AudioDescriptionStep::Other => return Ok(Some(0)),
+        loop {
+            let parser = match &mut self.phase {
+                Phase::Description(job) => {
+                    let config = match job.poll(work)? {
+                        AudioDescriptionStep::Yield => return Ok(None),
+                        AudioDescriptionStep::Aac(config) => config,
+                        AudioDescriptionStep::Other => return Ok(Some(0)),
+                    };
+                    self.phase = Phase::Audio(AacAscParser::new(
+                        &self.pool,
+                        AacSource {
+                            offset: config.offset,
+                            ..self.source
+                        },
+                        config.bytes,
+                        AacConfigLimits {
+                            maximum_record_bytes: 4096,
+                            maximum_pce_elements: 64,
+                            maximum_comment_bytes: 255,
+                        },
+                    )?);
+                    continue;
+                }
+                Phase::Audio(parser) => parser,
             };
-            self.phase = Phase::Audio(AacAscParser::new(
-                &self.pool,
-                AacSource {
-                    offset: config.offset,
-                    ..self.source
-                },
-                config.bytes,
-                AacConfigLimits {
-                    maximum_record_bytes: 4096,
-                    maximum_pce_elements: 64,
-                    maximum_comment_bytes: 255,
-                },
-            )?);
-        }
-        let Phase::Audio(parser) = &mut self.phase else {
-            return Err(Error::Invalid("fragment AAC parser absent"));
-        };
-        match parser.step(work, cancel)? {
-            BuildStep::Yield => Ok(None),
-            BuildStep::Ready(config) => {
-                let rate = config.facts().signalled_render_rate_hz();
-                let samples = self.media_base.rescale(
-                    self.media_start,
-                    TimeBase::new(1, u64::from(rate))?,
-                    Rounding::NearestAway,
-                )?;
-                Ok(Some(u32::try_from(samples).map_err(|_| Error::Overflow)?))
-            }
-            BuildStep::Complete => Err(Error::Invalid("fragment AAC trim already read")),
+            return match parser.step(work, cancel)? {
+                BuildStep::Yield => Ok(None),
+                BuildStep::Ready(config) => {
+                    let rate = config.facts().signalled_render_rate_hz();
+                    let samples = self.media_base.rescale(
+                        self.media_start,
+                        TimeBase::new(1, u64::from(rate))?,
+                        Rounding::NearestAway,
+                    )?;
+                    Ok(Some(u32::try_from(samples).map_err(|_| Error::Overflow)?))
+                }
+                BuildStep::Complete => Err(Error::Invalid("fragment AAC trim already read")),
+            };
         }
     }
 }

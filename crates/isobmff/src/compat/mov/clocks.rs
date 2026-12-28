@@ -2,7 +2,7 @@
 //! field holds it beside its exact value, a track's stream clock and the clock that
 //! orders packets across tracks. They are projections of the source ticks, which
 //! they never replace.
-use crate::movie::SourceTimeBase;
+use crate::{fragment::FragmentIndex, movie::SourceTimeBase};
 use triergon_core::{Error, Result, Rounding, TickScale, Time, TimeBase};
 
 /// Why a track's stream clock is what it is.
@@ -172,128 +172,6 @@ fn nearest_away(value: u128, divisor: u64) -> u128 {
     quotient + u128::from(remainder >= divisor - remainder)
 }
 
-#[test]
-fn nearest_away_matches_wide_division() {
-    let values = [
-        0,
-        1,
-        u128::from(u64::MAX),
-        u128::from(u64::MAX) + 1,
-        u128::from(i64::MAX.unsigned_abs()) * 1_000_000,
-        u128::MAX / 3,
-        u128::MAX,
-    ];
-    let divisors = [
-        1,
-        2,
-        3,
-        1_000,
-        90_000,
-        u64::from(u32::MAX),
-        1 << 32,
-        u64::MAX,
-    ];
-    let expected = |value: u128, divisor: u64| {
-        let wide = u128::from(divisor);
-        let remainder = value % wide;
-        value / wide + u128::from(remainder >= wide - remainder)
-    };
-    for divisor in divisors {
-        let wide = u128::from(divisor);
-        // Ties and their neighbours: q·d + d/2 is an exact tie for even divisors.
-        let ties = [1, 7, u128::from(u32::MAX), u128::MAX / wide - 1]
-            .into_iter()
-            .flat_map(|quotient| {
-                let base = quotient * wide + wide / 2;
-                [base - 1, base, base + 1]
-            });
-        for value in values.into_iter().chain(ties) {
-            assert_eq!(
-                nearest_away(value, divisor),
-                expected(value, divisor),
-                "{value} / {divisor}"
-            );
-        }
-    }
-}
-
-#[test]
-fn scheduling_keeps_signed_rounding_and_wide_clock_boundaries() {
-    let half_microsecond = TimeBase::new(1, 2_000_000).unwrap();
-    for (ticks, expected) in [(-3, -2), (-1, -1), (0, 0), (1, 1), (3, 2)] {
-        let field = ClockField::from_exact_ticks(ticks).unwrap();
-        assert_eq!(
-            SchedulingClock::from_demux_clock(field, half_microsecond).unwrap(),
-            SchedulingClock::ExactMicroseconds(expected)
-        );
-    }
-    let largest = ClockField::from_exact_ticks(i128::from(i64::MAX)).unwrap();
-    assert_eq!(
-        SchedulingClock::from_demux_clock(largest, TimeBase::new(1, 1_000_000).unwrap()).unwrap(),
-        SchedulingClock::ExactMicroseconds(i64::MAX)
-    );
-    let collision = ClockField::from_exact_ticks(i128::from(i64::MIN / 2)).unwrap();
-    assert!(matches!(
-        SchedulingClock::from_demux_clock(collision, TimeBase::new(1, 500_000).unwrap()),
-        Err(Error::Unsupported(_))
-    ));
-    // A zero or all-ones timescale demuxes in seconds: past about 9.22e12 ticks the
-    // clock no longer fits the signed field and keeps its exact value.
-    let seconds = TimeBase::new(1, 1).unwrap();
-    for ticks in [9_300_000_000_000_i64, -9_300_000_000_000, i64::MAX] {
-        let field = ClockField::from_exact_ticks(i128::from(ticks)).unwrap();
-        assert_eq!(
-            SchedulingClock::from_demux_clock(field, seconds).unwrap(),
-            SchedulingClock::RescaleOverflow {
-                exact_microseconds: Some(i128::from(ticks) * 1_000_000),
-            }
-        );
-    }
-    // A product beyond 128 bits goes through exact time, which cannot hold it either.
-    let wide = TimeBase::new(u64::MAX, 1).unwrap();
-    let field = ClockField::from_exact_ticks(i128::from(i64::MAX)).unwrap();
-    assert_eq!(
-        SchedulingClock::from_demux_clock(field, wide).unwrap(),
-        SchedulingClock::RescaleOverflow {
-            exact_microseconds: None,
-        }
-    );
-}
-
-#[test]
-fn scheduling_matches_exact_time() {
-    let microseconds = TimeBase::new(1, 1_000_000).unwrap();
-    for (numerator, denominator) in [(1, 90_000), (1, 1_001), (1001, 30_000), (1, 7), (3, 2)] {
-        let base = TimeBase::new(numerator, denominator).unwrap();
-        for ticks in [
-            -(1_i64 << 62),
-            -12_345_679,
-            -1,
-            1,
-            45_000,
-            1 << 40,
-            i64::MAX,
-        ] {
-            let exact = Time::from_ticks(i128::from(ticks), base)
-                .unwrap()
-                .to_ticks(microseconds, Rounding::NearestAway)
-                .unwrap();
-            let field = ClockField::from_exact_ticks(i128::from(ticks)).unwrap();
-            let expected = match i64::try_from(exact) {
-                Ok(value) => SchedulingClock::ExactMicroseconds(value),
-                Err(_) => SchedulingClock::RescaleOverflow {
-                    exact_microseconds: Some(exact),
-                },
-            };
-            assert_eq!(
-                SchedulingClock::from_demux_clock(field, base).unwrap(),
-                expected,
-                "{ticks} at {numerator}/{denominator}"
-            );
-        }
-    }
-}
-
 /// A packet time as FFmpeg's MOV demuxer stores it in a signed 64-bit field,
 /// beside the exact value it was computed from. A value outside the field's range
 /// wraps, as it does in the demuxer, for example after a wide `tfdt`. Whether the
@@ -317,12 +195,160 @@ impl ClockField {
     }
     /// The stored bits read as a two's-complement `i64`, the value the field holds.
     pub fn signed_ticks(self) -> i64 {
-        i64::from_be_bytes(self.demux_bits.to_be_bytes())
+        self.demux_bits.cast_signed()
     }
     /// The field's value, `None` when it is `i64::MIN`, which the demuxer reports as
     /// no timestamp. That null is a stored value, not an unknown source time.
     pub fn api_ticks(self) -> Option<i64> {
         let value = self.signed_ticks();
         (value != i64::MIN).then_some(value)
+    }
+}
+
+/// Refuses a decode run that FFmpeg's signed clock cannot finish.
+///
+/// FFmpeg accumulates durations from an explicit `tfdt` at or below `i64::MAX`, so
+/// the run must also end at or below it. Its open and index operations fail on such
+/// a fragment. A higher start stays on [`ClockField`], and source indexes keep the
+/// unsigned start and the exact end either way.
+pub fn check_signed_decode_runs(fragments: &[FragmentIndex]) -> Result<()> {
+    let maximum = i128::from(i64::MAX);
+    for fragment in fragments {
+        if fragment
+            .decode_time()
+            .is_some_and(|start| i128::from(start.ticks()) <= maximum)
+            && fragment.decode_end().is_some_and(|end| end > maximum)
+        {
+            return Err(Error::Invalid("native signed decode run overflow"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_away_matches_wide_division() {
+        let values = [
+            0,
+            1,
+            u128::from(u64::MAX),
+            u128::from(u64::MAX) + 1,
+            u128::from(i64::MAX.unsigned_abs()) * 1_000_000,
+            u128::MAX / 3,
+            u128::MAX,
+        ];
+        let divisors = [
+            1,
+            2,
+            3,
+            1_000,
+            90_000,
+            u64::from(u32::MAX),
+            1 << 32,
+            u64::MAX,
+        ];
+        let expected = |value: u128, divisor: u64| {
+            let wide = u128::from(divisor);
+            let remainder = value % wide;
+            value / wide + u128::from(remainder >= wide - remainder)
+        };
+        for divisor in divisors {
+            let wide = u128::from(divisor);
+            // Ties and their neighbours: q·d + d/2 is an exact tie for even divisors.
+            let ties = [1, 7, u128::from(u32::MAX), u128::MAX / wide - 1]
+                .into_iter()
+                .flat_map(|quotient| {
+                    let base = quotient * wide + wide / 2;
+                    [base - 1, base, base + 1]
+                });
+            for value in values.into_iter().chain(ties) {
+                assert_eq!(
+                    nearest_away(value, divisor),
+                    expected(value, divisor),
+                    "{value} / {divisor}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scheduling_keeps_signed_rounding_and_wide_clock_boundaries() {
+        let half_microsecond = TimeBase::new(1, 2_000_000).unwrap();
+        for (ticks, expected) in [(-3, -2), (-1, -1), (0, 0), (1, 1), (3, 2)] {
+            let field = ClockField::from_exact_ticks(ticks).unwrap();
+            assert_eq!(
+                SchedulingClock::from_demux_clock(field, half_microsecond).unwrap(),
+                SchedulingClock::ExactMicroseconds(expected)
+            );
+        }
+        let largest = ClockField::from_exact_ticks(i128::from(i64::MAX)).unwrap();
+        assert_eq!(
+            SchedulingClock::from_demux_clock(largest, TimeBase::new(1, 1_000_000).unwrap())
+                .unwrap(),
+            SchedulingClock::ExactMicroseconds(i64::MAX)
+        );
+        let collision = ClockField::from_exact_ticks(i128::from(i64::MIN / 2)).unwrap();
+        assert!(matches!(
+            SchedulingClock::from_demux_clock(collision, TimeBase::new(1, 500_000).unwrap()),
+            Err(Error::Unsupported(_))
+        ));
+        // A zero or all-ones timescale demuxes in seconds: past about 9.22e12 ticks the
+        // clock no longer fits the signed field and keeps its exact value.
+        let seconds = TimeBase::new(1, 1).unwrap();
+        for ticks in [9_300_000_000_000_i64, -9_300_000_000_000, i64::MAX] {
+            let field = ClockField::from_exact_ticks(i128::from(ticks)).unwrap();
+            assert_eq!(
+                SchedulingClock::from_demux_clock(field, seconds).unwrap(),
+                SchedulingClock::RescaleOverflow {
+                    exact_microseconds: Some(i128::from(ticks) * 1_000_000),
+                }
+            );
+        }
+        // A product beyond 128 bits goes through exact time, which cannot hold it either.
+        let wide = TimeBase::new(u64::MAX, 1).unwrap();
+        let field = ClockField::from_exact_ticks(i128::from(i64::MAX)).unwrap();
+        assert_eq!(
+            SchedulingClock::from_demux_clock(field, wide).unwrap(),
+            SchedulingClock::RescaleOverflow {
+                exact_microseconds: None,
+            }
+        );
+    }
+
+    #[test]
+    fn scheduling_matches_exact_time() {
+        let microseconds = TimeBase::new(1, 1_000_000).unwrap();
+        for (numerator, denominator) in [(1, 90_000), (1, 1_001), (1001, 30_000), (1, 7), (3, 2)] {
+            let base = TimeBase::new(numerator, denominator).unwrap();
+            for ticks in [
+                -(1_i64 << 62),
+                -12_345_679,
+                -1,
+                1,
+                45_000,
+                1 << 40,
+                i64::MAX,
+            ] {
+                let exact = Time::from_ticks(i128::from(ticks), base)
+                    .unwrap()
+                    .to_ticks(microseconds, Rounding::NearestAway)
+                    .unwrap();
+                let field = ClockField::from_exact_ticks(i128::from(ticks)).unwrap();
+                let expected = match i64::try_from(exact) {
+                    Ok(value) => SchedulingClock::ExactMicroseconds(value),
+                    Err(_) => SchedulingClock::RescaleOverflow {
+                        exact_microseconds: Some(exact),
+                    },
+                };
+                assert_eq!(
+                    SchedulingClock::from_demux_clock(field, base).unwrap(),
+                    expected,
+                    "{ticks} at {numerator}/{denominator}"
+                );
+            }
+        }
     }
 }

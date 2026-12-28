@@ -23,6 +23,7 @@ pub use crate::table::diagnostics::{
 
 mod description;
 mod direct;
+mod walk;
 pub use description::*;
 pub use direct::*;
 
@@ -123,19 +124,10 @@ impl RunRecoveryTable {
     pub fn coverage(&self) -> &[Option<RunCoverage>; 2] {
         &self.coverage
     }
-    /// Whether the `stts` runs stopped one sample short of the sample count. The cursors
-    /// then time the last sample where the stated deltas end and give it duration 0;
-    /// [`raw`](Self::raw) keeps the table as stated.
-    pub fn decode_run_completed(&self) -> bool {
-        !self
-            .storage
-            .decode_runs()
-            .raw
-            .bytes()
-            .shares_storage_with(self.storage.raw().bytes())
-    }
     /// Walks the samples the sample sizes declare, in decode order, timed by the runs that
-    /// cover them; runs past the last sample are not read. The table is still invalid:
+    /// cover them; runs past the last sample are not read. Where the `stts` runs stop one
+    /// sample short of the sample count, the last sample starts where the stated deltas end
+    /// and has duration 0; [`raw`](Self::raw) keeps the table as stated. The table is still invalid:
     /// report [`coverage`](Self::coverage) and [`sync_diagnostic`](Self::sync_diagnostic)
     /// with the samples.
     pub fn source_prefix_cursor(&self) -> RecoverySourceCursor<'_> {
@@ -200,40 +192,14 @@ impl RunRecoveryTable {
                 "initial-description recovery requires the direct packet cursor",
             ));
         }
-        let inner = crate::compat::mov::cursor::PacketCursor::new_complete_source(
+        let inner = crate::compat::mov::cursor::PacketCursor::with_source(
             pool,
             &[self.track(header.source().track_id, header.demux_projection_base()?)],
             media,
             limits,
+            crate::compat::mov::cursor::PacketSource::COMPLETE,
         )?;
         Ok(RecoveryPacketCursor {
-            inner,
-            unknown_access: self.sync_diagnostic.is_some(),
-            source_timescale: header.source().timescale,
-        })
-    }
-    /// Builds FFmpeg's index of this track, one entry per packet; the first entry may be a
-    /// non-key sample. Fails as [`packet_cursor`](Self::packet_cursor) does.
-    pub fn index_cursor<'a>(
-        &'a self,
-        pool: &Budget,
-        header: &RecoveryTrackHeader,
-        media: &'a [std::ops::Range<u64>],
-        limits: crate::compat::mov::index::IndexLimits,
-    ) -> Result<RecoveryIndexCursor<'a>> {
-        if self.initial_description.is_some() {
-            return Err(Error::Unsupported(
-                "initial-description recovery requires the direct packet cursor",
-            ));
-        }
-        let mut inner = crate::compat::mov::index::IndexCursor::new_complete_source(
-            pool,
-            self.track(header.source().track_id, header.demux_projection_base()?),
-            media,
-            limits,
-        )?;
-        inner.allow_recovery_initial_nonkey();
-        Ok(RecoveryIndexCursor {
             inner,
             unknown_access: self.sync_diagnostic.is_some(),
             source_timescale: header.source().timescale,
@@ -302,56 +268,6 @@ impl RecoveryPacketCursor<'_> {
             source: recovery_access(row.source, self.unknown_access),
             demux: row.demux,
             track_id: row.track_id,
-            source_timescale: self.source_timescale,
-        })
-    }
-}
-/// One entry of FFmpeg's index of a [`RunRecoveryTable`], from
-/// [`RunRecoveryTable::index_cursor`].
-#[derive(Debug)]
-pub struct RecoveryIndexEntry {
-    pub(crate) ordinal: u64,
-    pub(crate) position: i64,
-    pub(crate) timestamp: i64,
-    /// The entry's flags as FFmpeg's index reports them; 1 marks a key entry.
-    pub flags: i32,
-    pub(crate) size: u32,
-    /// Entries since the last key entry; 0 at a key entry and at the first entry.
-    pub min_distance: i32,
-    /// The sample as the table declares it; its access is unknown when the sync table was
-    /// rejected.
-    pub source: Sample,
-    /// The `mdhd` timescale; zero when the header was recovered with a zero timescale.
-    pub source_timescale: u32,
-}
-/// FFmpeg's index of a [`RunRecoveryTable`], one entry at a time, from
-/// [`RunRecoveryTable::index_cursor`].
-#[derive(Debug)]
-pub struct RecoveryIndexCursor<'a> {
-    inner: crate::compat::mov::index::IndexCursor<'a>,
-    unknown_access: bool,
-    source_timescale: u32,
-}
-impl RecoveryIndexCursor<'_> {
-    /// Advances to the next entry; take it with [`take_entry`](Self::take_entry).
-    pub fn poll(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<crate::CursorStatus> {
-        self.inner.poll(work, cancel)
-    }
-    /// Consumes the current index entry after `CursorStatus::Ready`, or returns `None`.
-    pub fn take_entry(&mut self) -> Result<RecoveryIndexEntry> {
-        let e = self.inner.take_entry()?;
-        Ok(RecoveryIndexEntry {
-            ordinal: e.ordinal,
-            position: e.position,
-            timestamp: e.timestamp,
-            flags: e.flags,
-            size: e.size,
-            min_distance: e.min_distance,
-            source: recovery_access(e.occurrence.source, self.unknown_access),
             source_timescale: self.source_timescale,
         })
     }

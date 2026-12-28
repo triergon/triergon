@@ -114,8 +114,8 @@ fn all_zero_rows_retain_raw_configuration_and_all_source_ordinals() {
     let (raw, _, _) = parts(ZERO, &p);
     let original = raw.bytes().clone();
     let table = build(raw, &p, 1).unwrap();
-    assert_eq!(table.invalid_description_count(), 3);
     assert_eq!(table.raw().bytes().as_ref(), original.as_ref());
+    // Every row of the table states an invalid description.
     for row in 0..3 {
         let d = table.description_diagnostic(row).unwrap().unwrap();
         assert_eq!(d.raw_description, 0);
@@ -469,7 +469,7 @@ fn metadata_source_sample_and_index_limits_are_not_waived() {
             },
             context
         ),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("packet source sample count"))
     ));
     let mut index = t
         .description_index_cursor(
@@ -485,11 +485,11 @@ fn metadata_source_sample_and_index_limits_are_not_waived() {
         .unwrap();
     assert!(matches!(
         index.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("MOV index entry count"))
     ));
     assert!(matches!(
         index.poll(&mut WorkBudget::new(1), &AtomicBool::new(false)),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("MOV index entry count"))
     ));
 }
 #[test]
@@ -670,7 +670,6 @@ fn source_zero_scale_stays_invalid_while_only_demux_projection_has_fallback() {
     let p = Budget::new(1 << 20).unwrap();
     let (raw, h, m) = parts(bytes, &p);
     assert_eq!(h.source().timescale, 0);
-    assert!(!h.source_clock_valid());
     assert!(h.source().time_base().is_err());
     let t = build(raw, &p, 1).unwrap();
     let mut c = t

@@ -1,11 +1,19 @@
-//! Recovery for an unedited regular track after complete-source range validation fails.
+//! The seek of one track, with recovery for an unedited regular track after
+//! complete-source range validation fails.
 
-use super::{Context, IndexEntry, SeekLanding, SeekLimits, SeekPlan};
+#[cfg(feature = "reference-trace")]
+use super::{IndexCursor, IndexLimits};
+use super::{
+    IndexEntry, MAXIMUM_INDEX_SIZE, SeekLanding, SeekLimits, SeekPlan,
+    track_seek::{Context, IndexSeek},
+};
+#[cfg(feature = "reference-trace")]
+use crate::compat::mov::cursor::PacketCursor;
 use crate::{
     BuildStatus, CursorStatus, Next, Sample,
     compat::mov::{
         clocks::{MediaClock, SchedulingClock, composition_shift_rows},
-        cursor::{ClockOrigin, DemuxTrack, PacketOccurrence},
+        cursor::{ClockOrigin, DemuxTrack, PacketOccurrence, require_one_extent},
         view::PacketProjector,
     },
     table::SampleCursor,
@@ -36,15 +44,14 @@ use triergon_core::{Budget, Error, Result, WorkBudget};
 /// times exact.
 #[derive(Debug)]
 pub struct SeekJob<'a> {
-    validated: super::SeekJob<'a>,
+    validated: IndexSeek<'a>,
     recovery: Option<Box<RecoverySeek<'a>>>,
 }
 
 impl<'a> SeekJob<'a> {
     /// A seek of `track`, whose samples lie in `media`, to `timestamp`, reading
-    /// the track as [`IndexCursor::new_complete_source`](super::IndexCursor::new_complete_source)
-    /// does. `Error::Unsupported`
-    /// for `i64::MIN`, the demuxer's null value.
+    /// the track as an [`IndexCursor`](super::IndexCursor) without edit plans does.
+    /// `Error::Unsupported` for `i64::MIN`, the demuxer's null value.
     pub fn new_complete_source(
         pool: &Budget,
         track: DemuxTrack<'a>,
@@ -52,7 +59,7 @@ impl<'a> SeekJob<'a> {
         timestamp: i64,
         limits: SeekLimits,
     ) -> Result<Self> {
-        let validated = super::SeekJob::build(
+        let validated = IndexSeek::build(
             Context {
                 pool: pool.clone(),
                 track,
@@ -73,7 +80,7 @@ impl<'a> SeekJob<'a> {
     /// not ended cleanly or `timestamp` is the null value.
     #[cfg(feature = "reference-trace")]
     pub fn after_drain(
-        checked: &super::PacketCursor<'a>,
+        checked: &PacketCursor<'a>,
         track_id: u32,
         timestamp: i64,
         max_entries: u64,
@@ -84,17 +91,17 @@ impl<'a> SeekJob<'a> {
         let (cursor, track) = checked.fork_index_track(track_id)?;
         let (pool, media, packets) = checked.checked_index_inputs();
         let limits = SeekLimits {
-            index: super::IndexLimits {
+            index: IndexLimits {
                 packets,
                 max_entries,
             },
             ..SeekLimits::default()
         };
         let mut seek = Self::new_complete_source(pool, track, media, timestamp, limits)?;
-        seek.validated.index = super::IndexCursor::from_cursor(
+        seek.validated.index = IndexCursor::from_cursor(
             cursor,
             max_entries,
-            super::IndexCursor::starts_before_sync(track),
+            IndexCursor::starts_before_sync(track),
             false,
         );
         Ok(seek)
@@ -235,8 +242,10 @@ impl<'a> RecoverySeek<'a> {
             if self.scan.ordinal() == table.sample_count() {
                 let selected = self.selected.ok_or(self.damage)?;
                 let mut validate = selected;
-                let Next::Item(sample) = validate.poll(work).map_err(|_| self.damage)? else {
-                    return Ok(BuildStatus::Yield);
+                let sample = match validate.poll(work).map_err(|_| self.damage)? {
+                    Next::Item(sample) => sample,
+                    Next::Yield => return Ok(BuildStatus::Yield),
+                    Next::End => return Err(self.damage),
                 };
                 let source_time = sample.dts_ticks.ok_or(self.damage)?;
                 let ordinal = selected.ordinal();
@@ -249,7 +258,7 @@ impl<'a> RecoverySeek<'a> {
                 let size =
                     u32::try_from(occurrence.source.range.end - occurrence.source.range.start)
                         .ok()
-                        .filter(|size| *size <= 0x1fff_ffff)
+                        .filter(|size| u64::from(*size) <= MAXIMUM_INDEX_SIZE)
                         .ok_or(self.damage)?;
                 let timestamp = occurrence.demux.dts.ok_or(self.damage)?;
                 self.replay.cursor = selected;
@@ -311,14 +320,7 @@ pub(super) struct RecoveryReplay<'a> {
 impl RecoveryReplay<'_> {
     fn checked_occurrence(&self, source: Sample) -> Result<PacketOccurrence> {
         // The ordinary validation pass already checked the ordering of these extents.
-        let at = self
-            .media
-            .partition_point(|extent| extent.start <= source.range.start);
-        let extent = at
-            .checked_sub(1)
-            .and_then(|at| self.media.get(at))
-            .ok_or(Error::Invalid("sample outside mdat"))?;
-        source.require_within(extent.clone())?;
+        require_one_extent(self.media, &source.range)?;
         let projector = PacketProjector::new(
             self.clock.source_base.require()?,
             self.cursor.table().sync_entry_count(),

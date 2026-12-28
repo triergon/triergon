@@ -570,6 +570,67 @@ fn a_flac_seek_lands_on_the_frame_holding_the_target() {
 }
 
 #[test]
+fn a_flac_seek_reads_from_earlier_when_a_point_misstates_its_sample() {
+    let frames: Vec<Vec<u8>> = (0..400).map(|i| flac_frame(i, 1000)).collect();
+    let offset = |frame: usize| frames[..frame].iter().map(Vec::len).sum::<usize>() as u64;
+    let audio = offset(400);
+    // Sample 441000 lies in frame 107. The last point at or before it names a frame
+    // after it, or bytes that hold no whole frame.
+    for (lying, method) in [
+        (vec![(100 * 4096, offset(200))], SeekMethod::BoundedScan),
+        (
+            vec![
+                (50 * 4096, offset(50)),
+                (90 * 4096, offset(250)),
+                (100 * 4096, offset(200)),
+            ],
+            SeekMethod::Index,
+        ),
+        (vec![(100 * 4096, audio - 20)], SeekMethod::BoundedScan),
+    ] {
+        let mut file = flac_head(400 * 4096, &lying);
+        file.extend(frames.concat());
+        let (reading, detail) = seek::<Flac>(&file, (10, 1), SeekPolicy::PreviousRandomAccess);
+        assert_eq!(reading.packets[0].pts, 107 * 4096, "{lying:?}");
+        assert_eq!(reading.packets.len(), 400 - 107);
+        assert_eq!(detail.basis, SeekBasis::Exact);
+        assert_eq!(detail.receipt.method, method, "{lying:?}");
+        assert_eq!(
+            detail.receipt.landing,
+            Time::new(107 * 4096, 44100).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_flac_tail_without_room_for_a_frame_is_incomplete() {
+    let whole: Vec<u8> = (0..3).flat_map(|i| flac_frame(i, 300)).collect();
+    let header = flac_header(3, 12);
+    // A frame needs a subframe byte and its CRC-16 after the header.
+    for (extra, complete) in [(0, false), (2, false), (3, true)] {
+        let mut file = flac_head(4 * 4096, &[]);
+        file.extend_from_slice(&whole);
+        file.extend_from_slice(&header);
+        file.extend(vec![0; extra]);
+        let reading = invariant::<Flac>(&file);
+        assert_eq!(reading.packets.len(), 4);
+        assert_eq!(reading.packets[3].complete, complete, "{extra} bytes");
+    }
+}
+
+#[test]
+fn an_mpeg_audio_seek_ignores_an_information_frame_the_length_contradicts() {
+    // The information frame describes the first 20 of 200 frames.
+    let audio = mp3_stream(200);
+    let mut file = mp3_info(20, 21 * 417, 576, 1260);
+    file.extend(&audio);
+    let (reading, detail) = seek::<MpegAudio>(&file, (2, 1), SeekPolicy::PreviousRandomAccess);
+    // The bit rate leads into a frame, so the reader counts frames to the target.
+    assert_eq!(detail.basis, SeekBasis::Exact);
+    assert_eq!(reading.packets[0].pts, 88200 / 1152 * 1152);
+}
+
+#[test]
 fn an_mpeg_audio_seek_says_what_its_landing_rests_on() {
     let audio = mp3_stream(200);
     let (reading, detail) = seek::<MpegAudio>(&audio, (2, 1), SeekPolicy::PlaybackPreroll);
@@ -1069,20 +1130,14 @@ fn flac_opening_accepts_the_maximum_frame_limit() {
 fn a_native_flac_stream_needs_exact_streaminfo_length() {
     let mut extended = streaminfo(4096).to_vec();
     extended.push(0);
-    for (body, expected) in [
-        (&[][..], Error::Truncated),
-        (
-            &extended[..],
-            Error::Invalid("FLAC STREAMINFO block length"),
-        ),
-    ] {
+    for body in [&[][..], &extended[..]] {
         let mut file = b"fLaC\x80\0\0".to_vec();
         file.push(body.len() as u8);
         file.extend_from_slice(body);
         file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
         assert_eq!(
             read_file::<Flac>(&file, 100, 1, false).unwrap_err(),
-            expected
+            Error::Invalid("FLAC STREAMINFO block length")
         );
     }
 }

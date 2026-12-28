@@ -18,7 +18,8 @@ use triergon_isobmff::{
     BuildStatus, CursorStatus, Limits, Next, Sample,
     boxes::{BoxEvent, BoxHeader, BoxReader, BoxView, MediaDataPolicy},
     compat::mov::{
-        packets::{DemuxTrack, PacketCursor, PacketLimits, StreamView},
+        clock::check_signed_decode_runs,
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource, StreamView},
         recovery::{
             DescriptionContext, DescriptionRead, DescriptionRecoveryBuilder, PartialSampleReader,
             PayloadBounds, RecoveryTrackHeader,
@@ -30,8 +31,7 @@ use triergon_isobmff::{
     movie::{EditList, MovieHeader, SampleDescription, TrackHeader},
     payload::{SampleReader, SourcePacket},
     reference_trace::mov::{
-        fragment_clock::check_signed_decode_runs, sample_entry::RawVisualEntriesJob,
-        transport::RawVideoTransportBuilder,
+        sample_entry::RawVisualEntriesJob, transport::RawVideoTransportBuilder,
     },
     sample_groups::{
         RecoveryDescriptions, RecoveryKind, RecoveryMappings, RecoveryScope, RecoverySyntax,
@@ -992,11 +992,12 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                 return Err(Error::Invalid("native seek track ID absent").into());
             }
             if r.after_eof {
-                let mut cursor = PacketCursor::new_complete_source(
+                let mut cursor = PacketCursor::with_source(
                     &self.budget,
                     tracks.as_slice(),
                     model.media.as_slice(),
                     PacketLimits::default(),
+                    PacketSource::COMPLETE,
                 )?;
                 loop {
                     match cursor.poll(&mut WorkBudget::new(self.quantum), &self.cancel)? {
@@ -1067,11 +1068,12 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                 trace.as_deref_mut(),
             )?
         } else {
-            let mut cursor = PacketCursor::new_complete_source(
+            let mut cursor = PacketCursor::with_source(
                 &self.budget,
                 tracks.as_slice(),
                 model.media.as_slice(),
                 PacketLimits::default(),
+                PacketSource::COMPLETE,
             )?;
             let result = self.deliver_rows(
                 model,
@@ -1197,12 +1199,7 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
             let mut index = if let Some(cursor) = completed_packets {
                 IndexCursor::replay_track(cursor, track.track_id, limits.max_entries)?
             } else {
-                IndexCursor::new_complete_source(
-                    &self.budget,
-                    *track,
-                    model.media.as_slice(),
-                    limits,
-                )?
+                IndexCursor::new(&self.budget, *track, model.media.as_slice(), limits, None)?
             };
             demux_index_stream(i, track.track_id, stats, trace.as_deref_mut(), || {
                 loop {

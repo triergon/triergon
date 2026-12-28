@@ -5,6 +5,7 @@
 //! how to read a header, how long its frame is, which headers belong to the same
 //! stream, and the format's own opening, timing and seeking facts.
 use crate::stream::Limits;
+use std::cmp::Ordering;
 use triergon_core::container::{CodecId, SeekMethod, Trim};
 use triergon_core::{Budget, BudgetVec, Bytes, Result};
 
@@ -24,7 +25,7 @@ pub enum Length {
     /// The header states the length.
     Known(usize),
     /// The frame runs to the next header of the stream that numbers on from it
-    /// ([`Syntax::numbers_on`]) or that the frame's own check confirms
+    /// ([`Syntax::numbering`]) or that the frame's own check confirms
     /// ([`Syntax::checks`]), at least `minimum` bytes on.
     Search { minimum: usize },
 }
@@ -62,24 +63,12 @@ pub struct SeekContext {
     pub audio_end: Option<u64>,
 }
 
-/// The sample clock a bisecting seek uses.
-pub trait FrameClock<H>: Copy + std::fmt::Debug {
-    fn first_sample(self, header: &H) -> u64;
-}
-
-impl<H> FrameClock<H> for std::convert::Infallible {
-    fn first_sample(self, _header: &H) -> u64 {
-        match self {}
-    }
-}
-
 /// How a seek proceeds.
 #[derive(Clone, Copy, Debug)]
-pub enum Plan<P> {
+pub enum Plan {
     /// Search the byte range by frame timestamps: `low` starts at or before the target
     /// (offset, first sample), `high` ends after it.
     Bisect {
-        clock: P,
         low: (u64, u64),
         high: u64,
         method: SeekMethod,
@@ -123,7 +112,6 @@ pub(crate) mod sealed {
     /// The per-format part of a reader.
     pub trait Syntax: Sized + std::fmt::Debug {
         type Header: Copy + std::fmt::Debug;
-        type FrameClock: FrameClock<Self::Header>;
         /// Most bytes [`Syntax::probe`] reads.
         const PROBE: usize;
         /// First byte of every header.
@@ -147,15 +135,11 @@ pub(crate) mod sealed {
         fn joins(&self, _unit: &Self::Header, _next: &Self::Header) -> bool {
             false
         }
-        /// Whether a header `next` continues the numbering of the frame with `header`:
-        /// with a header CRC this ends a frame whatever its own check says, so a damaged
-        /// frame still ends at its successor.
-        fn numbers_on(&self, _header: &Self::Header, _next: &Self::Header) -> bool {
-            false
-        }
-        /// Whether `next` leaves a hole in the stream's numbering.
-        fn follows_gap(&self, _header: &Self::Header, _next: &Self::Header) -> bool {
-            false
+        /// How the number of `next` compares with the one after `header`'s. An equal one
+        /// ends a frame whatever its own check says, so a damaged frame still ends at its
+        /// successor; a greater one leaves a hole. Formats without numbers answer `Less`.
+        fn numbering(&self, _header: &Self::Header, _next: &Self::Header) -> Ordering {
+            Ordering::Less
         }
         /// Declared maximum frame bytes, if the stream supplies it.
         fn max_frame_size(&self) -> Option<usize> {
@@ -184,12 +168,8 @@ pub(crate) mod sealed {
         fn reserve_metadata(&mut self, _len: usize) -> Result<()> {
             Ok(())
         }
-        /// Bytes a [`Prelude::Keep`] retained.
-        fn keep(&mut self, _bytes: Bytes) -> Result<()> {
-            Ok(())
-        }
-        /// A [`Prelude::Keep`] the retention limit refused.
-        fn omit(&mut self) -> Result<()> {
+        /// Bytes a [`Prelude::Keep`] retained, `None` when the retention limit refused them.
+        fn keep(&mut self, _bytes: Option<Bytes>) -> Result<()> {
             Ok(())
         }
         /// Adopt the first confirmed header as the stream's.
@@ -217,15 +197,13 @@ pub(crate) mod sealed {
         fn trim(&self, _pts: i64, _header: &Self::Header) -> Trim {
             Trim::default()
         }
-        fn plan_seek(&self, _target: u64, context: SeekContext) -> Plan<Self::FrameClock> {
+        fn plan_seek(&self, _target: u64, context: SeekContext) -> Plan {
             Plan::Scan(context.audio_start)
         }
         /// The first sample at a frame found at `offset` after an estimated jump.
         fn estimate(&self, _offset: u64, _context: SeekContext, _basis: SeekBasis) -> u64 {
             0
         }
-        /// Forget the stream: the reader starts again.
-        fn reset(&mut self);
     }
 }
 

@@ -1,11 +1,12 @@
 //! The PES header of the packet being cut.
 use super::body::CONTINUATION_WITHOUT_PACKET;
-use super::{Arena, DemuxObserver, Follow};
+use super::{Arena, DemuxObserver, Follow, NO_PENDING};
+use crate::compat::check_cancel;
 use crate::pes::{
     HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, parse_header, parse_timed_header,
 };
 use crate::{SourceRange, limit, prepare_range};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, WorkBudget};
 
 /// A PES that does not begin with the start code prefix.
@@ -62,14 +63,8 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Internal("PES observer input missing"))?;
-        let payload = pending
-            .payload
-            .as_ref()
-            .ok_or(Error::Internal("PES observer payload missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
+        let payload = pending.payload()?;
         let bytes = &payload[pending.position..];
         let Some((header, declared)) = parse_timed_header(bytes, self.limits.pes_bytes, work)
         else {
@@ -94,9 +89,7 @@ impl DemuxObserver {
         if !self.reserve(Arena::Header, work, cancel)? || !work.try_charge(charge) {
             return Ok(false);
         }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         debug_assert!(self.header_ranges.is_empty());
         self.header_ranges
             .try_push(extent)
@@ -106,10 +99,7 @@ impl DemuxObserver {
         self.declared_total = declared;
         self.body_remaining = declared.map(|total| total - used);
         self.header = Some(header);
-        self.pending
-            .as_mut()
-            .ok_or(Error::Internal("PES observer input missing"))?
-            .position += used;
+        self.pending.as_mut().ok_or(NO_PENDING)?.position += used;
         Ok(true)
     }
 
@@ -172,14 +162,8 @@ impl DemuxObserver {
             }
             return Ok(true);
         }
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Internal("PES observer input missing"))?;
-        let payload = pending
-            .payload
-            .as_ref()
-            .ok_or(Error::Internal("PES observer payload missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
+        let payload = pending.payload()?;
         if pending.position == payload.len() {
             self.pending = None;
             return Ok(true);
@@ -202,15 +186,8 @@ impl DemuxObserver {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        let pending = self
-            .pending
-            .as_mut()
-            .ok_or(Error::Internal("PES observer input missing"))?;
-        let payload = pending
-            .payload
-            .as_ref()
-            .ok_or(Error::Internal("PES observer payload missing"))?
-            .as_ref();
+        let pending = self.pending.as_mut().ok_or(NO_PENDING)?;
+        let payload = pending.payload()?.as_ref();
         let count = (self.raw_header.target.bytes() - self.raw_header.used)
             .min(payload.len() - pending.position)
             .min(work.remaining().min(HEADER_MAX as u64) as usize + 1);
@@ -220,9 +197,7 @@ impl DemuxObserver {
             ..extent
         };
         let write = prepare_range(&mut self.header_ranges, extent, self.limits.source_spans)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         write.commit()?;
         self.raw_header.append(bytes);
         work.take(count as u64 - 1);

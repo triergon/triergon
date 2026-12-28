@@ -4,35 +4,38 @@
 //! packet cursor shifts packet clocks, marks discarded packets and reports skip-samples
 //! side data. Source samples, edits, configuration and clocks are not changed.
 use crate::{
-    Access, CursorStatus, Next, Sample,
-    boxes::BoxView,
+    CursorStatus, Next, Sample,
     compat::mov::{
-        clocks::ClockField,
+        encoded_configs::{validate_configs, validate_range_configs},
+        encoded_recovery::{RecoveryResult, RecoveryWalk},
         encoded_stream::{EncodedEntryKind, EncodedStream},
-        view::PacketView,
     },
     movie::{EditEntry, EditList},
-    sample::DependedOn,
     table::{SampleCursor, SampleTable},
 };
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
-    Budget, BudgetVec, Charged, Error, InputCursor, InputToken, Reservation, Result, Rounding,
-    SourceId, Time, TimeBase, WorkBudget,
+    Budget, BudgetVec, Charged, Error, InputCursor, InputToken, Result, Rounding, SourceId, Time,
+    TimeBase, WorkBudget,
 };
 use triergon_framing::{
     BuildStep,
     aac::{self, AacAscParser, AacConfigLimits, AacSource},
     ac3::{Ac3ConfigKind, Ac3ConfigLimits, Ac3ConfigParser, Ac3Configuration},
-    opus,
 };
 
 pub(crate) mod fragment_aac;
+mod plan;
+mod scan;
+pub use plan::EncodedEditPlan;
+use plan::{EditTiming, OpusDurationRun, OpusTiming};
+use scan::{DecodeSpan, EditScan, FrameClock, LeadingVideoEdit};
 
+const AAC_SAMPLE_TICKS: u32 = 1024;
 // ETSI TS 102 366 Annex F.2: an AC-3 or E-AC-3 ISO media sample covers six blocks.
 const DOLBY_SAMPLE_TICKS: u32 = 1536;
 
-/// Bounds of an encoded edit scan; exceeding one is `Error::Limit`.
+/// Bounds of an encoded edit scan; exceeding one is `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct EncodedEditLimits {
     /// Samples in the track, and `sbgp` runs in each of its recovery groups.
@@ -59,350 +62,38 @@ pub struct EncodedEditContext<'a> {
     /// The `mvhd` timescale as a time base, in which the edit durations are stored.
     pub movie_base: TimeBase,
 }
-#[derive(Clone, Copy, Debug)]
-enum EditTiming {
-    Video,
-    FixedAudio(u32),
-    Opus,
-}
 
-#[derive(Debug)]
-struct OpusDurationRun {
-    end_sample: u64,
-    end_tick: i128,
-    ticks: u32,
-}
-
-#[derive(Debug)]
-struct OpusTiming {
-    first: u64,
-    first_tick: i128,
-    durations: BudgetVec<OpusDurationRun>,
-    _charge: Reservation,
-}
-
-impl OpusTiming {
-    fn duration(&self, occurrence: u64) -> Result<u32> {
-        let runs = self.durations.as_slice();
-        runs.get(runs.partition_point(|run| run.end_sample <= occurrence))
-            .map(|run| run.ticks)
-            .ok_or(Error::Invalid("missing Opus occurrence duration"))
-    }
-
-    fn has_decode_tick(&self, tick: i128) -> bool {
-        let runs = self.durations.as_slice();
-        let row = runs.partition_point(|run| run.end_tick <= tick);
-        let start = if row == 0 { 0 } else { runs[row - 1].end_tick };
-        runs.get(row)
-            .is_some_and(|run| (tick - start) % i128::from(run.ticks) == 0)
-    }
-}
-
-/// How FFmpeg's MOV demuxer applies an encoded track's edit: the media edit, the source
-/// tick at packet time zero, the end of the edit and the samples it keeps. A packet
-/// cursor takes it for the table and edit list it was built from
-/// ([`PacketCursor::new_encoded_regular`](super::packets::PacketCursor::new_encoded_regular)).
-#[derive(Clone, Debug)]
-pub struct EncodedEditPlan {
-    source_table: BoxView,
-    source_edit: BoxView,
-    entry: EditEntry,
-    edit_ordinal: u32,
-    media_base: TimeBase,
-    movie_base: TimeBase,
-    anchor: i128,
-    end: i128,
-    source_end: i128,
-    presentation_end: i128,
-    count: u64,
-    timing: EditTiming,
-    video_prefix: u64,
-    video_last: u64,
-    video_seek_offset: i64,
-    opus_timing: Option<Arc<OpusTiming>>,
-    dts_scale: Option<u32>,
-    dependency_table: bool,
-    recovery_facts: Option<crate::compat::mov::encoded_recovery::RecoveryFacts>,
-    recovery_observation: Option<crate::compat::mov::encoded_recovery::RecoveryObservation>,
-}
-impl EncodedEditPlan {
-    /// The sample groups as the context view read them, for a plan from
-    /// [`EncodedEditJob::new_with_recovery_contexts`] or
-    /// [`EncodedEditJob::new_range_playback`]; `None` otherwise.
-    pub fn recovery_observation(
-        &self,
-    ) -> Option<&crate::compat::mov::encoded_recovery::RecoveryObservation> {
-        self.recovery_observation.as_ref()
-    }
-
-    /// The checked `roll` and `prol` groups, for a plan from
-    /// [`EncodedEditJob::new_with_recovery_groups`]; `None` otherwise.
-    pub fn recovery_facts(&self) -> Option<&crate::compat::mov::encoded_recovery::RecoveryFacts> {
-        self.recovery_facts.as_ref()
-    }
-    /// Whether packets take their disposable flag from the table's `sdtp` bytes: for a
-    /// table with an `sdtp` box under the dependency, recovery and context views.
-    pub(crate) fn has_dependency_view(&self) -> bool {
-        self.dependency_table
-    }
-    /// The `stbl` box of the planned track.
-    pub fn source_table(&self) -> &BoxView {
-        &self.source_table
-    }
-    /// The `elst` box.
-    pub fn source_edit(&self) -> &BoxView {
-        &self.source_edit
-    }
-    /// The media edit applied, as stored.
-    pub fn source_entry(&self) -> EditEntry {
-        self.entry
-    }
-    /// 0-based index of that edit in the `elst` box: 1 after a leading empty edit, else 0.
-    pub(crate) fn edit_ordinal(&self) -> u32 {
-        self.edit_ordinal
-    }
-    pub(crate) fn seek_offset(&self) -> i64 {
-        self.video_seek_offset
-    }
-    /// The source tick that becomes packet time zero, in ticks of the media timescale:
-    /// packet DTS and PTS are the sample's source DTS and CTS minus it. It is the edit's
-    /// media time for audio and, for video, the first presentation time at or after it
-    /// (or that of a sync sample that spans the whole edit), lowered by the duration of
-    /// a leading empty edit, so it can be negative.
-    pub fn anchor_ticks(&self) -> i128 {
-        self.anchor
-    }
-    /// The exclusive end of the edit on the source timeline, in ticks of the media
-    /// timescale: where its presentation starts (the media time for audio, the first
-    /// presentation time at or after it for video) plus its duration.
-    pub fn end_ticks(&self) -> i128 {
-        self.end
-    }
-    /// End of the Opus presentation on the edited timeline: the earlier of the edit's
-    /// end and the last sample's end, less the anchor. The last source duration can
-    /// shorten the last coded packet. `Error::Unsupported` for another codec's plan.
-    fn opus_presentation_end(&self) -> Result<Time> {
-        if !matches!(self.timing, EditTiming::Opus) {
-            return Err(Error::Unsupported("Opus presentation needs an Opus edit"));
-        }
-        let end = self.end.min(self.source_end);
-        Time::from_ticks(
-            end.checked_sub(self.anchor).ok_or(Error::Overflow)?,
-            self.media_base,
-        )
-    }
-
-    pub(crate) fn opus_seek_timestamp(
-        &self,
-        pts: i64,
-        video_base: TimeBase,
-        audio_base: TimeBase,
-    ) -> Result<i64> {
-        let target = Time::from_ticks(i128::from(pts), video_base)?;
-        if target >= self.opus_presentation_end()? {
-            return Err(Error::Unsupported("Opus seek reaches the presentation end"));
-        }
-        target.to_i64_ticks(audio_base, Rounding::Floor)
-    }
-
-    pub(crate) fn opus_occurrence(&self, sample: u64) -> Result<u64> {
-        let timing = self
-            .opus_timing
-            .as_ref()
-            .ok_or(Error::Invalid("missing Opus timing"))?;
-        sample.checked_sub(timing.first).ok_or(Error::Unsupported(
-            "Opus recovery precedes the retained edit prefix",
-        ))
-    }
-
-    pub(crate) fn opus_roll_scope(&self) -> Result<crate::sample_groups::RecoveryScope<'_>> {
-        if !matches!(self.timing, EditTiming::Opus) {
-            return Err(Error::Unsupported("Opus recovery needs an Opus edit"));
-        }
-        let facts = self
-            .recovery_observation
-            .as_ref()
-            .ok_or(Error::Invalid("missing Opus recovery observation"))?
-            .source_result()
-            .map_err(|fault| fault.error)?;
-        let scope = facts.source_scope(crate::sample_groups::RecoveryKind::Roll);
-        if scope.mappings.is_none() || scope.track_descriptions.is_none() {
-            return Err(Error::Unsupported("missing Opus roll group"));
-        }
-        Ok(scope)
-    }
-
-    pub(crate) fn align_seek_timestamp(&self, timestamp: i64, base: TimeBase) -> Result<i64> {
-        let Some(opus) = &self.opus_timing else {
-            return Ok(timestamp);
-        };
-        // MOV keeps an exact secondary seek hit. Between samples it
-        // searches 10 ms earlier. Source roll recovery is a separate policy.
-        let source_tick = i128::from(timestamp)
-            .checked_add(self.anchor)
-            .ok_or(Error::Overflow)?;
-        if source_tick >= opus.first_tick
-            && source_tick < self.end.min(self.source_end)
-            && opus.has_decode_tick(source_tick)
-        {
-            return Ok(timestamp);
-        }
-        let lead = Time::new(1, 100)?.to_i64_ticks(base, Rounding::NearestAway)?;
-        timestamp.checked_sub(lead).ok_or(Error::Overflow)
-    }
-    pub(crate) fn matches(
-        &self,
-        table: &SampleTable,
-        edits: &EditList,
-        media_base: TimeBase,
-        movie_base: TimeBase,
-    ) -> bool {
-        self.media_base == media_base
-            && self.movie_base == movie_base
-            && self.count == table.sample_count()
-            && self.source_table.same_source(table.raw())
-            && self.source_edit.same_source(edits.raw())
-    }
-    // Return the projected packet and its one-based edit sequence.
-    pub(crate) fn project(&self, source: &Sample) -> Result<Option<(PacketView, u64)>> {
-        if source.ordinal == 0 || source.ordinal > self.count {
-            return Err(Error::Invalid("encoded edit source ordinal"));
-        }
-        if source.ordinal <= self.video_prefix || source.ordinal > self.video_last {
-            return Ok(None);
-        }
-        let dts = source
-            .dts_ticks
-            .ok_or(Error::Unsupported("encoded edit source DTS unknown"))?;
-        let cts = source
-            .cts_ticks
-            .ok_or(Error::Unsupported("encoded edit source CTS unknown"))?;
-        let audio = !matches!(self.timing, EditTiming::Video);
-        if audio && dts >= self.end {
-            return Ok(None);
-        }
-        let (duration, sequence) = match &self.opus_timing {
-            Some(opus) if opus.first > 1 => {
-                let Some(occurrence) = source.ordinal.checked_sub(opus.first) else {
-                    return Ok(None);
-                };
-                (opus.duration(occurrence)?, occurrence + 1)
-            }
-            _ => (source.duration_ticks, source.ordinal - self.video_prefix),
-        };
-        let dts_field =
-            ClockField::from_exact_ticks(dts.checked_sub(self.anchor).ok_or(Error::Overflow)?)?;
-        let pts_field =
-            ClockField::from_exact_ticks(cts.checked_sub(self.anchor).ok_or(Error::Overflow)?)?;
-        let source_end = dts
-            .checked_add(i128::from(source.duration_ticks))
-            .ok_or(Error::Overflow)?;
-        let discard = if audio {
-            source_end <= i128::from(self.entry.media_time)
-        } else {
-            cts < i128::from(self.entry.media_time) || cts >= self.presentation_end
-        };
-        let packet = PacketView {
-            source_ordinal: source.ordinal,
-            source_description: source.description_index,
-            source_range: source.range.clone(),
-            pts: pts_field.api_ticks(),
-            dts: dts_field.api_ticks(),
-            pts_field,
-            dts_field,
-            duration: i64::from(duration),
-            flags: u32::from(source.is_container_sync())
-                | if discard { 4 } else { 0 }
-                | if self.dependency_table && source.depended_on() == Some(DependedOn::Unreferenced)
-                {
-                    16
-                } else {
-                    0
-                },
-        };
-        Ok(Some((packet, sequence)))
-    }
-    /// The skip-samples side data FFmpeg's MOV demuxer attaches to the packet of
-    /// `source`, a sample of the planned track; `None` for video, past the edit's end and
-    /// when nothing is trimmed. The first two little-endian 32-bit words count the
-    /// samples to skip at the start and at the end; the last two bytes are zero. DTS
-    /// counts use the sample-entry clock; Opus gives the leading count in media ticks and
-    /// the trailing count in 48 kHz samples. `Error::Unsupported` for an unknown DTS.
-    pub fn skip_samples(&self, source: &Sample) -> Result<Option<[u8; 10]>> {
-        let frame = match self.timing {
-            EditTiming::Video => return Ok(None),
-            EditTiming::FixedAudio(frame) => frame,
-            EditTiming::Opus => return self.opus_skip_samples(source),
-        };
-        let dts = source
-            .dts_ticks
-            .ok_or(Error::Unsupported("encoded edit source DTS unknown"))?;
-        if dts >= self.end {
-            return Ok(None);
-        }
-        let start = if source.ordinal == 1 {
-            u32::try_from(self.entry.media_time).map_err(|_| Error::Overflow)?
-        } else {
-            0
-        };
-        let next = dts
-            .checked_add(i128::from(source.duration_ticks))
-            .ok_or(Error::Overflow)?;
-        let terminal = source.ordinal == self.count || next >= self.end;
-        let end = if terminal {
-            let desired = self.end.min(self.source_end);
-            // stts can shorten the last DTS packet without changing the
-            // number of samples it decodes. Measure trim from the coded size.
-            let nominal = dts.checked_add(i128::from(frame)).ok_or(Error::Overflow)?;
-            u32::try_from(nominal.checked_sub(desired).ok_or(Error::Overflow)?.max(0))
-                .map_err(|_| Error::Overflow)?
-        } else {
-            0
-        };
-        let scale = self.dts_scale.unwrap_or(1);
-        let start = start.div_ceil(scale);
-        let end = end / scale;
-        Ok(skip_side_data(start, end))
-    }
-
-    fn opus_skip_samples(&self, source: &Sample) -> Result<Option<[u8; 10]>> {
-        let first = self.opus_timing.as_ref().map_or(1, |opus| opus.first);
-        let dts = source
-            .dts_ticks
-            .ok_or(Error::Unsupported("encoded edit source DTS unknown"))?;
-        if source.ordinal < first || dts >= self.end {
-            return Ok(None);
-        }
-        let start = if source.ordinal == first {
-            u32::try_from(self.anchor.checked_sub(dts).ok_or(Error::Overflow)?)
-                .map_err(|_| Error::Overflow)?
-        } else {
-            0
-        };
-        let next = dts
-            .checked_add(i128::from(source.duration_ticks))
-            .ok_or(Error::Overflow)?;
-        let end = if next > self.end {
-            let padding = next.checked_sub(self.end).ok_or(Error::Overflow)?;
-            let pcm_base = TimeBase::new(1, u64::from(opus::SAMPLE_RATE))?;
-            let ticks = Time::from_ticks(padding, self.media_base)?
-                .to_ticks(pcm_base, Rounding::NearestAway)?;
-            u32::try_from(ticks).map_err(|_| Error::Overflow)?
-        } else {
-            0
-        };
-        Ok(skip_side_data(start, end))
-    }
-}
-
-fn skip_side_data(start: u32, end: u32) -> Option<[u8; 10]> {
-    if start == 0 && end == 0 {
-        return None;
-    }
-    let mut bytes = [0; 10];
-    bytes[..4].copy_from_slice(&start.to_le_bytes());
-    bytes[4..8].copy_from_slice(&end.to_le_bytes());
-    Some(bytes)
+/// Which tracks an [`EncodedEditJob`] plans and which of their side tables it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncodedEditView {
+    /// AVC, HEVC and AAC LC tracks without an `sdtp` box.
+    Regular,
+    /// Those of [`Regular`](Self::Regular), and tracks with an `sdtp` box: a packet is
+    /// disposable when no other sample depends on it, as in FFmpeg's MOV demuxer. The
+    /// `roll` and `prol` groups of such a track are checked as
+    /// [`RecoveryGroups`](Self::RecoveryGroups) checks them. The reserved `sdtp` value is
+    /// `Error::Unsupported`.
+    DependencyTable,
+    /// Those of [`DependencyTable`](Self::DependencyTable) and the reserved `sdtp` value.
+    /// The `roll` and `prol` groups of every track are checked and kept in
+    /// [`EncodedEditPlan::recovery_facts`] but not applied, as FFmpeg's MOV demuxer does
+    /// not apply them. A fault in either group fails the job. Other grouping types are
+    /// skipped unless they can change the demuxer's key-frame flags.
+    RecoveryGroups,
+    /// Those of [`RecoveryGroups`](Self::RecoveryGroups), but a fault in the groups is
+    /// kept in [`EncodedEditPlan::recovery_observation`] instead of failing the job.
+    /// `sync` groups and `rap ` mappings are `Error::Unsupported`.
+    RecoveryContexts,
+    /// The streams of [`EncodedEntryView::RangePlayback`], with sample groups read as
+    /// [`RecoveryContexts`](Self::RecoveryContexts) does. Leading encoder-delay edits are
+    /// admitted for AC-3, E-AC-3 and DTS. AVC and DTS also support a leading empty edit
+    /// before the media edit. AAC uses the sample durations in `stts` and the coded frame
+    /// length for trim. Opus uses the edit list for priming and keeps each source
+    /// duration. A video edit can begin on the presentation tick of a non-sync sample at
+    /// decode origin.
+    ///
+    /// [`EncodedEntryView::RangePlayback`]: crate::compat::mov::encoded::EncodedEntryView::RangePlayback
+    RangePlayback,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,25 +105,9 @@ enum EditStage {
     Taken,
 }
 
-#[derive(Clone, Copy, Debug)]
-#[repr(u8)]
-enum FrameClock {
-    Video,
-    Opus,
-    Aac,
-    Dolby,
-    Dts {
-        scale: u32,
-        duration: Option<std::num::NonZeroU32>,
-    },
-}
-
-const AAC_SAMPLE_TICKS: u32 = 1024;
-
 /// Plans an encoded track's edit as FFmpeg's MOV demuxer applies it: scans the track's
 /// sample groups, configuration and samples once and returns an [`EncodedEditPlan`].
-/// The constructor chooses the view; poll the job with the input cursor the sample
-/// table was read from.
+/// Poll the job with the input cursor the sample table was read from.
 #[derive(Debug)]
 pub struct EncodedEditJob<'a> {
     context: EncodedEditContext<'a>,
@@ -441,276 +116,34 @@ pub struct EncodedEditJob<'a> {
     pool: Budget,
     source: SourceId,
     token: InputToken,
-    limits: EncodedEditLimits,
     stage: EditStage,
     failed: Option<Error>,
     // Keeping the plan in a phase enum adds up to 0.166% open instructions.
     result: Option<EncodedEditPlan>,
-    entry: EditEntry,
     edit_ordinal: u32,
-    end: i128,
-    anchor: Option<i128>,
-    maximum_cts: Option<i128>,
-    leading_video: Option<LeadingVideoEdit>,
-    source_end: i128,
-    count: u64,
-    clock: FrameClock,
-    opus_preroll_boundary: i128,
-    opus_first: u64,
-    opus_first_tick: i128,
+    scan: EditScan,
     opus_durations: BudgetVec<OpusDurationRun>,
-    range_playback: bool,
-    non_sync_prefix: bool,
-    sync_after_edit: bool,
     aac_program: Option<Box<Charged<AacAscParser>>>,
     dolby_config: Option<Ac3ConfigParser>,
-    descriptions: u32,
-    dependency_table: bool,
-    dependency_recovery: bool,
-    recovery_walk: Option<crate::compat::mov::encoded_recovery::RecoveryWalk>,
-    recovery_facts: Option<crate::compat::mov::encoded_recovery::RecoveryFacts>,
-    recovery_observation: Option<crate::compat::mov::encoded_recovery::RecoveryObservation>,
+    recovery_walk: Option<RecoveryWalk>,
+    recovery: Option<RecoveryResult>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct LeadingVideoEdit {
-    gap: i64,
-    prefix: u64,
-    first_decode: i128,
-    overlapping_sync: Option<i128>,
-    first_visible_decode: Option<i128>,
-    last_sample: Option<u64>,
-    waiting_for_sync: bool,
-    last_cts: i128,
-    last_decode_end: i128,
+/// The one media edit of a track and the empty edit before it.
+struct MediaEdit {
+    /// 0-based position of the media edit in the edit list.
+    ordinal: u32,
+    /// Length of the empty edit before it in media ticks; 0 without one.
+    leading_ticks: i64,
+    entry: EditEntry,
 }
-
-impl<'a> EncodedEditJob<'a> {
-    /// Plans one rate-one media edit with a nonnegative media time for a track with one
-    /// description of AVC, HEVC or AAC LC. `Error::Unsupported` for another edit list,
-    /// codec, clock or sample layout; `Error::ForeignPool` when the context is not in
-    /// `input`'s pool.
-    pub fn new(
-        context: EncodedEditContext<'a>,
-        input: &InputCursor,
-        limits: EncodedEditLimits,
-    ) -> Result<Self> {
-        context.stream.kind().require_regular_codec()?;
-        Self::new_description_bound(context, input, limits, 1, false, false)
-    }
-    /// Like [`new`](Self::new), for a track with several descriptions; `configs` holds
-    /// one admitted stream per `stsd` entry, in order, and is checked as
-    /// [`EncodedInitial::new`](crate::compat::mov::encoded::EncodedInitial::new) checks
-    /// it. An audio track must have one description.
-    pub fn new_with_configs(
-        context: EncodedEditContext<'a>,
-        configs: &[EncodedStream],
-        input: &InputCursor,
-        limits: EncodedEditLimits,
-    ) -> Result<Self> {
-        crate::compat::mov::encoded_configs::validate_configs(
-            context.table,
-            configs,
-            input.budget(),
-        )?;
-        let count = u32::try_from(configs.len()).map_err(|_| Error::Overflow)?;
-        Self::new_description_bound(context, input, limits, count, false, false)
-    }
-    /// Like [`new_with_configs`](Self::new_with_configs), and when the table has an
-    /// `sdtp` box, marks a packet disposable when no other sample depends on it, as
-    /// FFmpeg's MOV demuxer does. Roll groups are checked independently of the
-    /// dependency flags. The reserved `sdtp` value is `Error::Unsupported`.
-    pub fn new_with_dependency_table(
-        context: EncodedEditContext<'a>,
-        configs: &[EncodedStream],
-        input: &InputCursor,
-        limits: EncodedEditLimits,
-    ) -> Result<Self> {
-        crate::compat::mov::encoded_configs::validate_configs(
-            context.table,
-            configs,
-            input.budget(),
-        )?;
-        let count = u32::try_from(configs.len()).map_err(|_| Error::Overflow)?;
-        let dependency_table = context.table.has_dependency_table();
-        let mut job =
-            Self::new_description_bound(context, input, limits, count, dependency_table, false)?;
-        if dependency_table {
-            job.read_recovery_groups()?;
-        }
-        Ok(job)
-    }
-    /// Like [`new_with_dependency_table`](Self::new_with_dependency_table), but accepts
-    /// `roll` and `prol` groups and the reserved `sdtp` value. The groups are checked and
-    /// kept in [`EncodedEditPlan::recovery_facts`] but not applied, as FFmpeg's MOV
-    /// demuxer does not apply them. A fault in either group fails the job. Other grouping
-    /// types are skipped unless they can change the demuxer's key-frame flags.
-    pub fn new_with_recovery_groups(
-        context: EncodedEditContext<'a>,
-        configs: &[EncodedStream],
-        input: &InputCursor,
-        limits: EncodedEditLimits,
-    ) -> Result<Self> {
-        crate::compat::mov::encoded_configs::validate_configs(
-            context.table,
-            configs,
-            input.budget(),
-        )?;
-        let count = u32::try_from(configs.len()).map_err(|_| Error::Overflow)?;
-        let dependency = context.table.has_dependency_table();
-        let mut job =
-            Self::new_description_bound(context, input, limits, count, dependency, false)?;
-        job.read_recovery_groups()?;
-        job.dependency_recovery = true;
-        Ok(job)
-    }
-    fn read_recovery_groups(&mut self) -> Result<()> {
-        self.recovery_walk = Some(crate::compat::mov::encoded_recovery::RecoveryWalk::new(
-            self.context.table,
-            self.limits.max_samples,
-        )?);
-        Ok(())
-    }
-
-    /// Like [`new_with_recovery_groups`](Self::new_with_recovery_groups), but reads the
-    /// sample groups as the context view does: a fault in them is kept in
-    /// [`EncodedEditPlan::recovery_observation`] instead of failing the job. `sync`
-    /// groups and `rap ` mappings are `Error::Unsupported`.
-    pub fn new_with_recovery_contexts(
-        context: EncodedEditContext<'a>,
-        configs: &[EncodedStream],
-        input: &InputCursor,
-        limits: EncodedEditLimits,
-    ) -> Result<Self> {
-        crate::compat::mov::encoded_configs::validate_configs(
-            context.table,
-            configs,
-            input.budget(),
-        )?;
-        Self::new_recovery_bound(context, input, limits, configs.len(), false)
-    }
-    fn new_recovery_bound(
-        context: EncodedEditContext<'a>,
-        input: &InputCursor,
-        limits: EncodedEditLimits,
-        descriptions: usize,
-        range_playback: bool,
-    ) -> Result<Self> {
-        let count = u32::try_from(descriptions).map_err(|_| Error::Overflow)?;
-        let dependency = context.table.has_dependency_table();
-        let recovery = crate::compat::mov::encoded_recovery::RecoveryWalk::for_context(
-            context.table,
-            limits.max_samples,
-        )?;
-        let mut out =
-            Self::new_description_bound(context, input, limits, count, dependency, range_playback)?;
-        out.dependency_recovery = true;
-        out.recovery_walk = Some(recovery);
-        Ok(out)
-    }
-    /// Plans the edit for range playback of a stream from
-    /// `EncodedStreamJob::new_range_playback`, reading sample groups as
-    /// [`new_with_recovery_contexts`](Self::new_with_recovery_contexts) does. Range
-    /// playback admits leading encoder-delay edits for AC-3, E-AC-3 and DTS. AVC and DTS
-    /// also support a leading empty edit before the media edit. AAC uses the sample
-    /// durations in `stts` and the coded frame length for trim. Opus uses the edit list
-    /// for priming and keeps each source duration. A video edit can begin on the
-    /// presentation tick of a non-sync sample at decode origin.
-    pub fn new_range_playback(
-        context: EncodedEditContext<'a>,
-        configs: &[EncodedStream],
-        input: &InputCursor,
-        limits: EncodedEditLimits,
-    ) -> Result<Self> {
-        crate::compat::mov::encoded_configs::validate_range_configs(
-            context.table,
-            configs,
-            input.budget(),
-        )?;
-        let mut job = Self::new_recovery_bound(context, input, limits, configs.len(), true)?;
-        let stream = job.context.stream;
-        let kind = match stream.kind() {
-            EncodedEntryKind::Aac => {
-                let config = &stream.demux().extradata;
-                if config.as_ref().get(1).is_some_and(|byte| byte & 0x78 == 0) {
-                    let parser = AacAscParser::new(
-                        input.budget(),
-                        AacSource {
-                            source: input.source(),
-                            generation: input.token().generation(),
-                            offset: 0,
-                        },
-                        config.clone(),
-                        AacConfigLimits {
-                            maximum_record_bytes: 4096,
-                            maximum_pce_elements: 64,
-                            maximum_comment_bytes: 255,
-                        },
-                    )?;
-                    let parser = Charged::try_new(
-                        input.budget(),
-                        size_of::<Charged<AacAscParser>>(),
-                        || parser,
-                    )?;
-                    job.aac_program = Some(Box::new(parser));
-                }
-                return Ok(job);
-            }
-            EncodedEntryKind::Ac3 => Ac3ConfigKind::Dac3,
-            EncodedEntryKind::Eac3 => Ac3ConfigKind::Dec3,
-            _ => return Ok(job),
-        };
-        let raw = stream.configuration_box();
-        let payload = raw
-            .bytes()
-            .slice(usize::from(raw.header().header_size)..raw.bytes().len())?;
-        job.dolby_config = Some(Ac3ConfigParser::new(
-            input.budget(),
-            input.source(),
-            payload,
-            kind,
-            Ac3ConfigLimits {
-                // Stream admission already bounded this owned box.
-                maximum_record_bytes: raw.bytes().len(),
-                maximum_independent_substreams: 8,
-                maximum_input_window: 4,
-            },
-        )?);
-        Ok(job)
-    }
-    fn new_description_bound(
-        context: EncodedEditContext<'a>,
-        input: &InputCursor,
-        limits: EncodedEditLimits,
-        descriptions: u32,
-        dependency_table: bool,
-        range_playback: bool,
-    ) -> Result<Self> {
-        // Only range playback reads the `dac3`/`dec3` record that gives a Dolby edit its
-        // frame clock.
-        if !range_playback
-            && matches!(
-                context.stream.kind(),
-                EncodedEntryKind::Ac3 | EncodedEntryKind::Eac3
-            )
-        {
-            return Err(Error::Unsupported("encoded codec requires range playback"));
-        }
-        if !context.table.raw().bytes().belongs_to(input.budget())
-            || !context.edits.raw().bytes().belongs_to(input.budget())
-            || !context
-                .stream
-                .configuration_box()
-                .bytes()
-                .belongs_to(input.budget())
-        {
-            return Err(Error::ForeignPool);
-        }
-        let dts = context.stream.dts;
-        let delayed_video = range_playback && context.stream.kind() == EncodedEntryKind::Avc;
-        let (edit_ordinal, leading_ticks) = match context.edits.len() {
+impl MediaEdit {
+    /// Finds the media edit. `delayed_video` admits a leading empty edit, as a DTS core
+    /// track does; `Error::Unsupported` for any other edit list.
+    fn find(context: &EncodedEditContext<'_>, delayed_video: bool) -> Result<Self> {
+        let (ordinal, leading_ticks) = match context.edits.len() {
             1 => (0, 0),
-            2 if dts.is_some() || delayed_video => {
+            2 if context.stream.dts.is_some() || delayed_video => {
                 let leading = context.edits.entry(0)?;
                 if !leading.is_empty()
                     || leading.segment_duration == 0
@@ -737,7 +170,7 @@ impl<'a> EncodedEditJob<'a> {
                 ));
             }
         };
-        let entry = context.edits.entry(edit_ordinal)?;
+        let entry = context.edits.entry(ordinal)?;
         if entry.media_time < 0
             || entry.segment_duration == 0
             || entry.rate_integer != 1
@@ -747,6 +180,179 @@ impl<'a> EncodedEditJob<'a> {
                 "encoded single nonempty rate-one edit required",
             ));
         }
+        Ok(Self {
+            ordinal,
+            leading_ticks,
+            entry,
+        })
+    }
+}
+/// The frame clock an edit is trimmed by, and for DTS the media tick where the
+/// presentation starts.
+fn frame_clock(
+    context: &EncodedEditContext<'_>,
+    media_time: i64,
+    leading_ticks: i64,
+) -> Result<(FrameClock, Option<i128>)> {
+    if let Some(dts) = context.stream.dts {
+        let (scale, frame) = dts.media_clock(context.media_base)?;
+        if frame.is_none() && context.table.sample_count() < 2 {
+            return Err(Error::Unsupported("DTS edit needs a coded frame clock"));
+        }
+        let anchor = i128::from(media_time)
+            .checked_sub(i128::from(leading_ticks))
+            .ok_or(Error::Overflow)?;
+        let clock = FrameClock::Dts {
+            scale,
+            duration: frame.and_then(std::num::NonZeroU32::new),
+        };
+        return Ok((clock, Some(anchor)));
+    }
+    let clock = match context.stream.kind() {
+        EncodedEntryKind::Aac => FrameClock::Aac,
+        EncodedEntryKind::Ac3 | EncodedEntryKind::Eac3 => FrameClock::Dolby,
+        EncodedEntryKind::Opus => FrameClock::Opus {
+            preroll_boundary: 0,
+            first: 1,
+            first_tick: 0,
+        },
+        _ => FrameClock::Video,
+    };
+    Ok((clock, None))
+}
+
+impl<'a> EncodedEditJob<'a> {
+    /// Plans one rate-one media edit with a nonnegative media time for a track with one
+    /// description, under [`EncodedEditView::Regular`]. `Error::Unsupported` for another
+    /// edit list, codec, clock or sample layout; `Error::ForeignPool` when the context is
+    /// not in `input`'s pool.
+    pub fn new(
+        context: EncodedEditContext<'a>,
+        input: &InputCursor,
+        limits: EncodedEditLimits,
+    ) -> Result<Self> {
+        context.stream.kind().require_regular_codec()?;
+        Self::for_descriptions(context, 1, input, limits, EncodedEditView::Regular)
+    }
+    /// Like [`new`](Self::new), under `view` and for a track with one or more
+    /// descriptions. `configs` holds one admitted stream per `stsd` entry, in order, and
+    /// is checked as
+    /// [`EncodedInitial::new`](crate::compat::mov::encoded::EncodedInitial::new) checks
+    /// it, except that range playback admits every codec. An audio track must have one
+    /// description.
+    pub fn with_view(
+        context: EncodedEditContext<'a>,
+        configs: &[EncodedStream],
+        input: &InputCursor,
+        limits: EncodedEditLimits,
+        view: EncodedEditView,
+    ) -> Result<Self> {
+        if view == EncodedEditView::RangePlayback {
+            validate_range_configs(context.table, configs, input.budget())?;
+        } else {
+            validate_configs(context.table, configs, input.budget())?;
+        }
+        let descriptions = u32::try_from(configs.len()).map_err(|_| Error::Overflow)?;
+        let mut job = Self::for_descriptions(context, descriptions, input, limits, view)?;
+        let table = job.context.table;
+        job.recovery_walk = match view {
+            EncodedEditView::Regular => None,
+            EncodedEditView::DependencyTable if !job.scan.dependency_table => None,
+            EncodedEditView::DependencyTable | EncodedEditView::RecoveryGroups => {
+                Some(RecoveryWalk::new(table, limits.max_samples)?)
+            }
+            EncodedEditView::RecoveryContexts | EncodedEditView::RangePlayback => {
+                Some(RecoveryWalk::for_context(table, limits.max_samples)?)
+            }
+        };
+        if view == EncodedEditView::RangePlayback {
+            job.open_configuration(input)?;
+        }
+        Ok(job)
+    }
+    /// Opens the configuration record that gives an audio track its frame clock: an AAC
+    /// program configuration, `dac3` or `dec3`.
+    fn open_configuration(&mut self, input: &InputCursor) -> Result<()> {
+        let stream = self.context.stream;
+        let kind = match stream.kind() {
+            EncodedEntryKind::Aac => {
+                let config = &stream.demux().extradata;
+                if config.as_ref().get(1).is_some_and(|byte| byte & 0x78 == 0) {
+                    let parser = AacAscParser::new(
+                        input.budget(),
+                        AacSource {
+                            source: input.source(),
+                            generation: input.token().generation(),
+                            offset: 0,
+                        },
+                        config.clone(),
+                        AacConfigLimits {
+                            maximum_record_bytes: 4096,
+                            maximum_pce_elements: 64,
+                            maximum_comment_bytes: 255,
+                        },
+                    )?;
+                    let parser = Charged::try_new(
+                        input.budget(),
+                        size_of::<Charged<AacAscParser>>(),
+                        || parser,
+                    )?;
+                    self.aac_program = Some(Box::new(parser));
+                }
+                return Ok(());
+            }
+            EncodedEntryKind::Ac3 => Ac3ConfigKind::Dac3,
+            EncodedEntryKind::Eac3 => Ac3ConfigKind::Dec3,
+            _ => return Ok(()),
+        };
+        let raw = stream.configuration_box();
+        let payload = raw
+            .bytes()
+            .slice(usize::from(raw.header().header_size)..raw.bytes().len())?;
+        self.dolby_config = Some(Ac3ConfigParser::new(
+            input.budget(),
+            input.source(),
+            payload,
+            kind,
+            Ac3ConfigLimits {
+                // Stream admission already bounded this owned box.
+                maximum_record_bytes: raw.bytes().len(),
+                maximum_independent_substreams: 8,
+                maximum_input_window: 4,
+            },
+        )?);
+        Ok(())
+    }
+    fn for_descriptions(
+        context: EncodedEditContext<'a>,
+        descriptions: u32,
+        input: &InputCursor,
+        limits: EncodedEditLimits,
+        view: EncodedEditView,
+    ) -> Result<Self> {
+        let kind = context.stream.kind();
+        let range_playback = view == EncodedEditView::RangePlayback;
+        // Only range playback reads the `dac3`/`dec3` record that gives a Dolby edit its
+        // frame clock.
+        if !range_playback && matches!(kind, EncodedEntryKind::Ac3 | EncodedEntryKind::Eac3) {
+            return Err(Error::Unsupported("encoded codec requires range playback"));
+        }
+        if !context.table.raw().bytes().belongs_to(input.budget())
+            || !context.edits.raw().bytes().belongs_to(input.budget())
+            || !context
+                .stream
+                .configuration_box()
+                .bytes()
+                .belongs_to(input.budget())
+        {
+            return Err(Error::ForeignPool);
+        }
+        let delayed_video = range_playback && kind == EncodedEntryKind::Avc;
+        let MediaEdit {
+            ordinal: edit_ordinal,
+            leading_ticks,
+            entry,
+        } = MediaEdit::find(&context, delayed_video)?;
         if context.table.descriptions().len() != descriptions as usize
             || context.table.sample_count() == 0
             || context.media_base != context.stream.demux().time_base
@@ -762,76 +368,41 @@ impl<'a> EncodedEditJob<'a> {
         {
             return Err(Error::Invalid("encoded edit configuration association"));
         }
-        let (clock, anchor) = if let Some(dts) = dts {
-            let (scale, frame) = dts.media_clock(context.media_base)?;
-            if frame.is_none() && context.table.sample_count() < 2 {
-                return Err(Error::Unsupported("DTS edit needs a coded frame clock"));
-            }
-            let anchor = i128::from(entry.media_time)
-                .checked_sub(i128::from(leading_ticks))
-                .ok_or(Error::Overflow)?;
-            (
-                FrameClock::Dts {
-                    scale,
-                    duration: frame.and_then(std::num::NonZeroU32::new),
-                },
-                Some(anchor),
-            )
-        } else {
-            let clock = match context.stream.kind() {
-                EncodedEntryKind::Aac => FrameClock::Aac,
-                EncodedEntryKind::Ac3 | EncodedEntryKind::Eac3 => FrameClock::Dolby,
-                EncodedEntryKind::Opus => FrameClock::Opus,
-                _ => FrameClock::Video,
-            };
-            (clock, None)
-        };
-        let cursor = context.table.cursor();
+        let (clock, anchor) = frame_clock(&context, entry.media_time, leading_ticks)?;
+        let table = context.table;
         Ok(Self {
             context,
-            cursor,
+            cursor: table.cursor(),
             pending: None,
             pool: input.budget().clone(),
             source: input.source(),
             token: input.token(),
-            limits,
             stage: EditStage::Initialize,
             failed: None,
             result: None,
-            entry,
             edit_ordinal,
-            end: 0,
-            anchor,
-            maximum_cts: None,
-            leading_video: (delayed_video && edit_ordinal != 0).then_some(LeadingVideoEdit {
-                gap: leading_ticks,
-                prefix: 0,
-                first_decode: 0,
-                overlapping_sync: None,
-                first_visible_decode: None,
-                last_sample: None,
-                waiting_for_sync: false,
-                last_cts: 0,
-                last_decode_end: 0,
-            }),
-            source_end: 0,
-            count: 0,
-            clock,
-            opus_preroll_boundary: 0,
-            opus_first: 1,
-            opus_first_tick: 0,
+            scan: EditScan {
+                view,
+                entry,
+                descriptions,
+                dependency_table: view != EncodedEditView::Regular && table.has_dependency_table(),
+                max_samples: limits.max_samples,
+                clock,
+                end: 0,
+                anchor,
+                maximum_cts: None,
+                leading_video: (delayed_video && edit_ordinal != 0)
+                    .then(|| LeadingVideoEdit::new(leading_ticks)),
+                source_end: 0,
+                count: 0,
+                non_sync_prefix: false,
+                sync_after_edit: false,
+            },
             opus_durations: BudgetVec::new(input.budget()),
-            range_playback,
-            non_sync_prefix: false,
-            sync_after_edit: false,
             aac_program: None,
             dolby_config: None,
-            descriptions,
-            dependency_table,
-            dependency_recovery: false,
             recovery_walk: None,
-            recovery_observation: None,
-            recovery_facts: None,
+            recovery: None,
         })
     }
     fn validate_dolby_clock(&self, config: Ac3Configuration) -> Result<()> {
@@ -847,12 +418,12 @@ impl<'a> EncodedEditJob<'a> {
                 fields.syntax_issues().is_empty() && fields.sample_rate_hz() == Some(rate)
             }),
         };
-        if self.descriptions != 1
+        if self.scan.descriptions != 1
             || self.context.media_base.numerator() != 1
             || self.context.media_base.denominator() != u64::from(rate)
             || sample_rate & 0xffff != 0
             || !config_matches_rate
-            || self.entry.media_time >= i64::from(DOLBY_SAMPLE_TICKS)
+            || self.scan.entry.media_time >= i64::from(DOLBY_SAMPLE_TICKS)
         {
             return Err(Error::Unsupported(
                 "encoded Dolby audio clock other than the sample rate",
@@ -906,7 +477,6 @@ impl<'a> EncodedEditJob<'a> {
             return Ok(CursorStatus::Yield);
         }
         loop {
-            self.check(input, work, cancel)?;
             if self.stage == EditStage::Finalize {
                 if !self.collect_opus_durations(work)? || !work.try_charge(1) {
                     return Ok(CursorStatus::Yield);
@@ -914,179 +484,17 @@ impl<'a> EncodedEditJob<'a> {
                 self.result = Some(self.build_plan()?);
                 return Ok(CursorStatus::Ready);
             }
-            if let Some(s) = self.pending.as_ref() {
+            if let Some(sample) = &self.pending {
                 if !work.try_charge(1) {
                     return Ok(CursorStatus::Yield);
                 }
-                if s.duration_ticks == 0
-                    || s.partial_sync
-                    || (s.dependency.is_some() && !self.dependency_table)
-                    || s.access == Access::Unknown
-                    || (s.description_index == 0 || s.description_index > self.descriptions)
-                    || s.fragment_flags.is_some()
-                    || s.composition_offset
-                        .is_some_and(|x| x.version() != 0 || x.raw_bits() > i32::MAX as u32)
-                {
-                    return Err(Error::Unsupported(
-                        "encoded edit recovery/clock/config profile",
-                    ));
-                }
-                if self.dependency_table
-                    && !self.dependency_recovery
-                    && s.depended_on() == Some(DependedOn::Reserved)
-                {
-                    return Err(Error::Unsupported(
-                        "encoded dependency view reserved depended-on value",
-                    ));
-                }
-                let d = s
-                    .dts_ticks
-                    .ok_or(Error::Unsupported("encoded edit source DTS unknown"))?;
-                let c = s
-                    .cts_ticks
-                    .ok_or(Error::Unsupported("encoded edit source CTS unknown"))?;
-                if self.count == 0 {
-                    let allows_non_sync = self.range_playback
-                        && self.context.stream.kind().is_video()
-                        && c == i128::from(self.entry.media_time);
-                    self.non_sync_prefix = !s.is_container_sync();
-                    if d != 0 || (!allows_non_sync && self.non_sync_prefix) {
-                        return Err(Error::Unsupported("encoded edit initial source/key origin"));
-                    }
-                }
-                if d != self.source_end {
-                    return Err(Error::Invalid("encoded edit source decode continuity"));
-                }
-                self.count = self.count.checked_add(1).ok_or(Error::Overflow)?;
-                if self.count > self.limits.max_samples {
-                    return Err(Error::Limit {
-                        requested: usize::try_from(self.count).map_err(|_| Error::Overflow)?,
-                        maximum: usize::try_from(self.limits.max_samples)
-                            .map_err(|_| Error::Overflow)?,
-                    });
-                }
-                match &mut self.clock {
-                    FrameClock::Dts { duration, .. } => {
-                        // A DTS entry without a coded frame clock uses its first sample.
-                        let frame = if let Some(frame) = duration {
-                            frame.get()
-                        } else {
-                            *duration = std::num::NonZeroU32::new(s.duration_ticks);
-                            s.duration_ticks
-                        };
-                        if c != d
-                            || !s.is_container_sync()
-                            || s.duration_ticks > frame
-                            || (self.count < self.context.table.sample_count()
-                                && s.duration_ticks != frame)
-                            || (self.count == 1
-                                && i64::from(s.duration_ticks) <= self.entry.media_time)
-                        {
-                            return Err(Error::Unsupported(
-                                "encoded DTS source packet clock profile",
-                            ));
-                        }
-                    }
-                    FrameClock::Dolby => {
-                        if c != d || s.duration_ticks != DOLBY_SAMPLE_TICKS {
-                            return Err(Error::Unsupported(
-                                "encoded Dolby source packet clock profile",
-                            ));
-                        }
-                    }
-                    FrameClock::Aac => {
-                        if c != d || (s.duration_ticks > AAC_SAMPLE_TICKS && !self.range_playback) {
-                            return Err(Error::Unsupported(
-                                "encoded AAC source packet clock profile",
-                            ));
-                        }
-                    }
-                    FrameClock::Opus => {
-                        if c != d || !s.is_container_sync() {
-                            return Err(Error::Invalid("Opus sample timing or sync flag"));
-                        }
-                        if d <= self.opus_preroll_boundary {
-                            self.opus_first = s.ordinal;
-                            self.opus_first_tick = d;
-                        }
-                    }
-                    FrameClock::Video => {
-                        let media_start = i128::from(self.entry.media_time);
-                        // A reordered sync sample at the edit start can replace
-                        // the prefix even when decoded after its first sample.
-                        if self.non_sync_prefix && c <= media_start && s.is_container_sync() {
-                            return Err(Error::Unsupported(
-                                "encoded edit initial source/key origin",
-                            ));
-                        }
-                        if let Some(video) = &mut self.leading_video {
-                            let duration = i128::from(s.duration_ticks);
-                            // Keep the decode dependencies from the last sync
-                            // sample at or before the media edit's start.
-                            if c <= media_start && s.is_container_sync() {
-                                video.prefix = s.ordinal - 1;
-                                video.first_decode = d;
-                                video.overlapping_sync = (c < media_start
-                                    && c.checked_add(duration).ok_or(Error::Overflow)? >= self.end)
-                                    .then_some(c);
-                                video.first_visible_decode = None;
-                                video.last_sample = None;
-                                video.waiting_for_sync = false;
-                                video.last_cts = c;
-                                self.anchor = None;
-                            }
-                            let visible = (media_start..self.end).contains(&c);
-                            if video.last_sample.is_some() {
-                                if visible {
-                                    return Err(Error::Unsupported(
-                                        "displayed sample after AVC decode tail",
-                                    ));
-                                }
-                            } else {
-                                if visible && video.first_visible_decode.is_none() {
-                                    video.first_visible_decode = Some(d);
-                                }
-                                video.last_cts = video.last_cts.max(c);
-                                video.last_decode_end =
-                                    d.checked_add(duration).ok_or(Error::Overflow)?;
-                                // Continue through a sync boundary so the decoder
-                                // can finish the displayed pictures. An explicit
-                                // composition table can require one further GOP.
-                                if s.is_container_sync()
-                                    && (video.waiting_for_sync
-                                        || c.checked_add(duration).ok_or(Error::Overflow)?
-                                            >= self.end)
-                                {
-                                    if video.waiting_for_sync
-                                        || !self.context.table.has_composition_offsets()
-                                    {
-                                        video.last_sample = Some(s.ordinal);
-                                    } else {
-                                        video.waiting_for_sync = true;
-                                    }
-                                }
-                            }
-                        }
-                        if c >= media_start && self.anchor.is_none_or(|prior| c < prior) {
-                            self.anchor = Some(c);
-                        }
-                        // The presentation anchor can only extend the scan's end.
-                        if c >= self.end {
-                            self.maximum_cts =
-                                Some(self.maximum_cts.map_or(c, |prior| prior.max(c)));
-                            self.sync_after_edit |= s.is_container_sync();
-                        }
-                    }
-                }
-                self.source_end = d
-                    .checked_add(i128::from(s.duration_ticks))
-                    .ok_or(Error::Overflow)?;
+                self.scan.admit(self.context.table, sample)?;
                 self.pending = None;
                 continue;
             }
             match self.cursor.poll(work)? {
                 Next::Yield => return Ok(CursorStatus::Yield),
-                Next::Item(s) => self.pending = Some(s),
+                Next::Item(sample) => self.pending = Some(sample),
                 Next::End => self.stage = EditStage::Finalize,
             }
         }
@@ -1095,11 +503,9 @@ impl<'a> EncodedEditJob<'a> {
     /// Dolby configurations, and the edit's clock. `false` when the budget ran out.
     fn poll_setup(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
         if let Some(walk) = &mut self.recovery_walk {
-            use crate::compat::mov::encoded_recovery::RecoveryResult;
-            match walk.poll(work, cancel)? {
-                Some(RecoveryResult::Facts(facts)) => self.recovery_facts = Some(facts),
-                Some(RecoveryResult::Context(context)) => self.recovery_observation = Some(context),
-                None => return Ok(false),
+            self.recovery = walk.poll(work, cancel)?;
+            if self.recovery.is_none() {
+                return Ok(false);
             }
             self.recovery_walk = None;
         }
@@ -1124,73 +530,7 @@ impl<'a> EncodedEditJob<'a> {
             if !work.try_charge(1) {
                 return Ok(false);
             }
-            let duration = self.entry.duration(self.context.movie_base)?;
-            let rounding = if self.leading_video.is_some()
-                || matches!(self.clock, FrameClock::Dts { .. } | FrameClock::Aac)
-            {
-                // The MOV view rounds these edit durations to the nearest
-                // media tick before choosing the end of the edit.
-                Rounding::NearestAway
-            } else {
-                Rounding::Floor
-            };
-            let ticks = duration.to_ticks(self.context.media_base, rounding)?;
-            self.end = i128::from(self.entry.media_time)
-                .checked_add(ticks)
-                .ok_or(Error::Overflow)?;
-            if self.end <= i128::from(self.entry.media_time) {
-                return Err(Error::Unsupported("encoded edit sub-tick duration"));
-            }
-            match self.context.stream.kind() {
-                EncodedEntryKind::Avc
-                | EncodedEntryKind::Hevc
-                | EncodedEntryKind::Av1
-                | EncodedEntryKind::Vp9
-                | EncodedEntryKind::Dts => {}
-                EncodedEntryKind::Opus => {
-                    // Opus in ISO BMFF, section 4.4. dOps PreSkip does not
-                    // determine the presentation window.
-                    self.anchor = Some(i128::from(self.entry.media_time));
-                    // The MOV view retains the sample at or before one second
-                    // of history when an edit crops the front of the track.
-                    let second =
-                        Time::new(1, 1)?.to_ticks(self.context.media_base, Rounding::Floor)?;
-                    self.opus_preroll_boundary = i128::from(self.entry.media_time) - second;
-                }
-                EncodedEntryKind::Aac => {
-                    // Indexed AAC-LC with 1024 core samples. Range playback
-                    // also accepts the out-of-band program validated above.
-                    let b = self.context.stream.demux().extradata.as_ref();
-                    let a = *b.first().ok_or(Error::Truncated)?;
-                    let c = *b.get(1).ok_or(Error::Truncated)?;
-                    let index = ((a & 7) << 1) | (c >> 7);
-                    let channel_configuration = (c >> 3) & 15;
-                    let program = self.range_playback && channel_configuration == 0;
-                    if a >> 3 != 2
-                        || c & 7 != 0
-                        || (!program && aac::fixed_channel_count(channel_configuration).is_none())
-                        || (!self.range_playback && channel_configuration > 7)
-                        || aac::indexed_frequency(index).map(u64::from)
-                            != Some(self.context.media_base.denominator())
-                        || self.context.media_base.numerator() != 1
-                    {
-                        return Err(Error::Unsupported(
-                            "encoded AAC LC frame clock not established",
-                        ));
-                    }
-                    self.anchor = Some(i128::from(self.entry.media_time));
-                    if self.entry.media_time > i64::from(AAC_SAMPLE_TICKS) * 3 {
-                        return Err(Error::Unsupported(
-                            "encoded AAC long preroll not established",
-                        ));
-                    }
-                }
-                EncodedEntryKind::Ac3 | EncodedEntryKind::Eac3 => {
-                    if Time::from_ticks(ticks, self.context.media_base)? != duration {
-                        return Err(Error::Unsupported("encoded Dolby edit fractional duration"));
-                    }
-                }
-            }
+            self.start_scan()?;
             self.stage = EditStage::Scan;
         }
         if let Some(parser) = &mut self.dolby_config {
@@ -1201,103 +541,182 @@ impl<'a> EncodedEditJob<'a> {
             };
             self.validate_dolby_clock(config)?;
             self.dolby_config = None;
-            self.anchor = Some(i128::from(self.entry.media_time));
+            self.scan.anchor = Some(i128::from(self.scan.entry.media_time));
         }
         Ok(true)
+    }
+    /// Places the edit on the source timeline and checks the codec's frame clock.
+    fn start_scan(&mut self) -> Result<()> {
+        let media_base = self.context.media_base;
+        let scan = &mut self.scan;
+        let media_start = i128::from(scan.entry.media_time);
+        let duration = scan.entry.duration(self.context.movie_base)?;
+        let rounding = if scan.leading_video.is_some()
+            || matches!(scan.clock, FrameClock::Dts { .. } | FrameClock::Aac)
+        {
+            // The MOV view rounds these edit durations to the nearest media tick before
+            // choosing the end of the edit.
+            Rounding::NearestAway
+        } else {
+            Rounding::Floor
+        };
+        let ticks = duration.to_ticks(media_base, rounding)?;
+        scan.end = media_start.checked_add(ticks).ok_or(Error::Overflow)?;
+        if scan.end <= media_start {
+            return Err(Error::Unsupported("encoded edit sub-tick duration"));
+        }
+        match &mut scan.clock {
+            FrameClock::Video | FrameClock::Dts { .. } => {}
+            FrameClock::Opus {
+                preroll_boundary, ..
+            } => {
+                // Opus in ISO BMFF, section 4.4. dOps PreSkip does not determine the
+                // presentation window.
+                scan.anchor = Some(media_start);
+                // The MOV view retains the sample at or before one second of history when
+                // an edit crops the front of the track.
+                *preroll_boundary =
+                    media_start - Time::new(1, 1)?.to_ticks(media_base, Rounding::Floor)?;
+            }
+            FrameClock::Aac => {
+                let range_playback = scan.view == EncodedEditView::RangePlayback;
+                // Indexed AAC-LC with 1024 core samples. Range playback also accepts the
+                // out-of-band program validated above.
+                let [a, c, ..] = *self.context.stream.demux().extradata.as_ref() else {
+                    return Err(Error::Invalid("encoded AAC configuration size"));
+                };
+                let index = ((a & 7) << 1) | (c >> 7);
+                let channel_configuration = (c >> 3) & 15;
+                let program = range_playback && channel_configuration == 0;
+                if a >> 3 != 2
+                    || c & 7 != 0
+                    || (!program && aac::fixed_channel_count(channel_configuration).is_none())
+                    || (!range_playback && channel_configuration > 7)
+                    || aac::indexed_frequency(index).map(u64::from)
+                        != Some(media_base.denominator())
+                    || media_base.numerator() != 1
+                {
+                    return Err(Error::Unsupported(
+                        "encoded AAC LC frame clock not established",
+                    ));
+                }
+                scan.anchor = Some(media_start);
+                if media_start > i128::from(AAC_SAMPLE_TICKS) * 3 {
+                    return Err(Error::Unsupported(
+                        "encoded AAC long preroll not established",
+                    ));
+                }
+            }
+            FrameClock::Dolby => {
+                if Time::from_ticks(ticks, media_base)? != duration {
+                    return Err(Error::Unsupported("encoded Dolby edit fractional duration"));
+                }
+            }
+        }
+        Ok(())
     }
     /// Collects the decode runs an Opus plan projects durations from. `false` when the
     /// budget ran out.
     fn collect_opus_durations(&mut self, work: &mut WorkBudget) -> Result<bool> {
-        if matches!(self.clock, FrameClock::Opus) {
-            // The MOV duration run starts at the first retained occurrence.
-            // Keep the source sample clock intact alongside that projection.
-            let runs = self.context.table.decode_runs();
-            loop {
-                let previous = self.opus_durations.as_slice().last();
-                let samples = previous.map_or(0, |run| run.end_sample);
-                let end_tick = previous.map_or(0, |run| run.end_tick);
-                if samples >= self.count {
-                    break;
-                }
-                if !work.try_charge(1) {
-                    return Ok(false);
-                }
-                let row = self.opus_durations.len() as u32;
-                let count = u64::from(runs.word(row, 0)?);
-                let ticks = runs.word(row, 4)?;
-                let end_sample = samples.checked_add(count).ok_or(Error::Overflow)?;
-                let end_tick = end_tick
-                    .checked_add(i128::from(count) * i128::from(ticks))
-                    .ok_or(Error::Overflow)?;
-                self.opus_durations
-                    .try_push(OpusDurationRun {
-                        end_sample,
-                        end_tick,
-                        ticks,
-                    })
-                    .map_err(|error| error.error)?;
-            }
+        if !matches!(self.scan.clock, FrameClock::Opus { .. }) {
+            return Ok(true);
         }
-        Ok(true)
+        // The MOV duration run starts at the first retained occurrence. Keep the source
+        // sample clock intact alongside that projection.
+        let runs = self.context.table.decode_runs();
+        loop {
+            let previous = self.opus_durations.as_slice().last();
+            let samples = previous.map_or(0, |run| run.end_sample);
+            let end_tick = previous.map_or(0, |run| run.end_tick);
+            if samples >= self.scan.count {
+                return Ok(true);
+            }
+            if !work.try_charge(1) {
+                return Ok(false);
+            }
+            let row = self.opus_durations.len() as u32;
+            let count = u64::from(runs.word(row, 0)?);
+            let ticks = runs.word(row, 4)?;
+            let end_sample = samples.checked_add(count).ok_or(Error::Overflow)?;
+            let end_tick = end_tick
+                .checked_add(i128::from(count) * i128::from(ticks))
+                .ok_or(Error::Overflow)?;
+            self.opus_durations
+                .try_push(OpusDurationRun {
+                    end_sample,
+                    end_tick,
+                    ticks,
+                })
+                .map_err(|error| error.error)?;
+        }
     }
     fn build_plan(&mut self) -> Result<EncodedEditPlan> {
-        let presentation_end = self.end;
-        // A short edit can overlap a single sync sample without
-        // containing its start. MOV retains that packet as discard
-        // and places it at the end of the leading empty edit.
-        let overlapping_sync = self.leading_video.and_then(|video| {
-            (video.last_sample == Some(video.prefix + 1))
-                .then_some(video.overlapping_sync)
-                .flatten()
-        });
-        let anchor = overlapping_sync.or(self.anchor).ok_or(Error::Unsupported(
-            "encoded edit has no presentation anchor",
-        ))?;
-        let dts_scale = if let FrameClock::Dts { scale, .. } = self.clock {
-            let demux_end = self
-                .end
-                .min(self.source_end)
-                .checked_sub(anchor)
-                .ok_or(Error::Overflow)?;
-            i64::try_from(demux_end).map_err(|_| Error::Overflow)?;
-            Some(scale)
-        } else {
-            None
-        };
-        if matches!(self.clock, FrameClock::Dolby) && self.end != self.source_end {
-            return Err(Error::Unsupported(
-                "encoded Dolby edit must end at source end",
-            ));
-        }
-        let timing = match self.clock {
-            FrameClock::Opus => {
-                if i128::from(self.entry.media_time) >= self.source_end {
+        let scan = &self.scan;
+        let media_start = i128::from(scan.entry.media_time);
+        let presentation_end = scan.end;
+        let edit_ticks = presentation_end
+            .checked_sub(media_start)
+            .ok_or(Error::Overflow)?;
+        let anchor = scan
+            .leading_video
+            .and_then(|video| video.overlapping_sync())
+            .or(scan.anchor)
+            .ok_or(Error::Unsupported(
+                "encoded edit has no presentation anchor",
+            ))?;
+        let mut end = presentation_end;
+        let timing = match scan.clock {
+            FrameClock::Dts { scale, duration } => {
+                let demux_end = end
+                    .min(scan.source_end)
+                    .checked_sub(anchor)
+                    .ok_or(Error::Overflow)?;
+                i64::try_from(demux_end).map_err(|_| Error::Overflow)?;
+                EditTiming::FixedAudio {
+                    frame: duration
+                        .ok_or(Error::Internal("DTS edit has no frame clock"))?
+                        .get(),
+                    trim_scale: scale,
+                }
+            }
+            FrameClock::Dolby => {
+                if end != scan.source_end {
+                    return Err(Error::Unsupported(
+                        "encoded Dolby edit must end at source end",
+                    ));
+                }
+                EditTiming::FixedAudio {
+                    frame: DOLBY_SAMPLE_TICKS,
+                    trim_scale: 1,
+                }
+            }
+            FrameClock::Aac => EditTiming::FixedAudio {
+                frame: AAC_SAMPLE_TICKS,
+                trim_scale: 1,
+            },
+            FrameClock::Opus {
+                first, first_tick, ..
+            } => {
+                if media_start >= scan.source_end {
                     return Err(Error::Invalid("Opus edit starts after the last sample"));
                 }
-                EditTiming::Opus
+                let durations =
+                    std::mem::replace(&mut self.opus_durations, BudgetVec::new(&self.pool));
+                EditTiming::Opus(OpusTiming::shared(
+                    &self.pool, first, first_tick, durations,
+                )?)
             }
-            FrameClock::Aac => EditTiming::FixedAudio(AAC_SAMPLE_TICKS),
-            FrameClock::Dolby => EditTiming::FixedAudio(DOLBY_SAMPLE_TICKS),
-            FrameClock::Dts { duration, .. } => EditTiming::FixedAudio(
-                duration
-                    .ok_or(Error::Internal("DTS edit has no frame clock"))?
-                    .get(),
-            ),
             FrameClock::Video => {
-                let duration = self
-                    .end
-                    .checked_sub(i128::from(self.entry.media_time))
-                    .ok_or(Error::Overflow)?;
-                self.end = anchor.checked_add(duration).ok_or(Error::Overflow)?;
-                // Reordered non-sync packets beyond a zero-origin edit
-                // can still be needed to decode the complete edit.
-                let keeps_reordered_tail = self.range_playback
+                end = anchor.checked_add(edit_ticks).ok_or(Error::Overflow)?;
+                // Reordered non-sync packets beyond a zero-origin edit can still be
+                // needed to decode the complete edit.
+                let keeps_reordered_tail = scan.view == EncodedEditView::RangePlayback
                     && anchor == 0
-                    && self.end == self.source_end
-                    && !self.sync_after_edit;
-                if self.leading_video.is_none()
+                    && end == scan.source_end
+                    && !scan.sync_after_edit;
+                if scan.leading_video.is_none()
                     && !keeps_reordered_tail
-                    && self.maximum_cts.is_some_and(|x| x >= self.end)
+                    && scan.maximum_cts.is_some_and(|x| x >= end)
                 {
                     return Err(Error::Unsupported(
                         "encoded video tail selection not established",
@@ -1306,85 +725,33 @@ impl<'a> EncodedEditJob<'a> {
                 EditTiming::Video
             }
         };
-        let opus_timing = if matches!(timing, EditTiming::Opus) {
-            let layout = std::alloc::Layout::new::<[usize; 2]>()
-                .extend(std::alloc::Layout::new::<OpusTiming>())
-                .map_err(|_| Error::Overflow)?
-                .0
-                .pad_to_align();
-            let charge = self.pool.reserve(layout.size())?;
-            Some(Arc::new(OpusTiming {
-                first: self.opus_first,
-                first_tick: self.opus_first_tick,
-                durations: std::mem::replace(&mut self.opus_durations, BudgetVec::new(&self.pool)),
-                _charge: charge,
-            }))
-        } else {
-            None
-        };
-        let (anchor, video_prefix, video_last, video_seek_offset) = match self.leading_video {
-            Some(video) => {
-                let gap = i128::from(video.gap);
-                let origin = anchor.checked_sub(gap).ok_or(Error::Overflow)?;
-                let first = video
-                    .first_decode
-                    .checked_sub(origin)
-                    .ok_or(Error::Overflow)?;
-                let last = video
-                    .last_decode_end
-                    .max(video.last_cts)
-                    .checked_sub(origin)
-                    .ok_or(Error::Overflow)?;
-                let end = presentation_end
-                    .checked_sub(i128::from(self.entry.media_time))
-                    .and_then(|duration| duration.checked_add(gap))
-                    .ok_or(Error::Overflow)?;
-                if first <= i128::from(i64::MIN)
-                    || last > i128::from(i64::MAX)
-                    || end >= i128::from(i64::MAX)
-                {
-                    // An unrepresentable edited track has no usable
-                    // packets. Other tracks keep their own edits.
-                    (origin, 0, 0, 0)
-                } else {
-                    // MOV seeks from the decode time of the first displayed
-                    // sample, while packet DTS retains the composition lead.
-                    let first_visible = video
-                        .first_visible_decode
-                        .or(overlapping_sync.map(|_| video.first_decode))
-                        .ok_or(Error::Invalid("missing video presentation start"))?;
-                    let seek_offset = anchor.checked_sub(first_visible).ok_or(Error::Overflow)?;
-                    (
-                        origin,
-                        video.prefix,
-                        video.last_sample.unwrap_or(self.count),
-                        i64::try_from(seek_offset).map_err(|_| Error::Overflow)?,
-                    )
-                }
-            }
-            None => (anchor, 0, self.count, 0),
+        let span = match &scan.leading_video {
+            Some(video) => video.span(anchor, edit_ticks, scan.count)?,
+            None => DecodeSpan {
+                anchor,
+                prefix: 0,
+                last: scan.count,
+                seek_offset: 0,
+            },
         };
         Ok(EncodedEditPlan {
             source_table: self.context.table.raw().clone(),
             source_edit: self.context.edits.raw().clone(),
-            entry: self.entry,
+            entry: scan.entry,
             edit_ordinal: self.edit_ordinal,
             media_base: self.context.media_base,
             movie_base: self.context.movie_base,
-            anchor,
-            end: self.end,
-            source_end: self.source_end,
+            anchor: span.anchor,
+            end,
+            source_end: scan.source_end,
             presentation_end,
-            count: self.count,
+            count: scan.count,
             timing,
-            video_prefix,
-            video_last,
-            video_seek_offset,
-            opus_timing,
-            dts_scale,
-            dependency_table: self.dependency_table,
-            recovery_facts: self.recovery_facts.take(),
-            recovery_observation: self.recovery_observation.take(),
+            video_prefix: span.prefix,
+            video_last: span.last,
+            video_seek_offset: span.seek_offset,
+            dependency_table: scan.dependency_table,
+            recovery: self.recovery.take(),
         })
     }
     /// Takes the plan once [`poll`](Self::poll) returned `Ready`; `Error::Invalid`

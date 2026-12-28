@@ -5,6 +5,7 @@ use super::observer::{
     PrivateAudioCarriage, RegisteredCarriage,
 };
 use super::{FeedObserver, ReadyContinuation, SourceContext};
+use crate::compat::check_cancel;
 use crate::pes::PesHeader;
 use crate::psi::DescriptorNamespace;
 use crate::stream::feed::{PAYLOAD_RUN_WORK, matches_payload_header};
@@ -16,10 +17,8 @@ use crate::transport::carrier::{PLAIN_PAYLOAD_BYTES, TS188_BYTES};
 use crate::transport::framer::FramedCarrier;
 use crate::{ParseLimits, SourceEpochs, SourceRange};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{
-    Budget, BudgetVec, Error, InputCursor, Result, SourceLocation, Step, WorkBudget,
-};
+use std::sync::atomic::AtomicBool;
+use triergon_core::{Budget, BudgetVec, InputCursor, Result, SourceLocation, Step, WorkBudget};
 
 /// A TS188 source that validates PES and offers continuation carriers to a
 /// compatible PES observer. Published events retain their source order.
@@ -400,9 +399,7 @@ impl FeedPayloadRun<'_> {
             .take(maximum)
             .skip(2)
         {
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(self.cancel)?;
             let expected = self.counter.wrapping_add(carriers as u8) & 15;
             if !matches_payload_header(ts, self.pid, expected) {
                 break;
@@ -416,9 +413,7 @@ impl FeedPayloadRun<'_> {
         if context.source_event_ordinal.checked_add(events).is_none() {
             return Ok(false);
         }
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(self.cancel)?;
         let replacement = if let Some(growth) = growth {
             let Some(replacement) = observer.state.prepare_payload_run_growth(&growth) else {
                 return Ok(false);

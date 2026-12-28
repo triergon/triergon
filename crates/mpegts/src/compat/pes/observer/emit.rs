@@ -1,11 +1,12 @@
 //! Storage growth, packet scheduling and emission.
 use super::{
     Arena, DemuxBoundary, DemuxObserver, DemuxPacket, DemuxPayloadKind, DemuxSpan, Emission,
-    Growth, PES_CORRUPT, PublishedPayload,
+    Growth, NO_PENDING, PES_CORRUPT, PublishedPayload,
 };
+use crate::compat::check_cancel;
 use crate::pes::HEADER_MAX;
 use crate::{AssemblyStep, SourceRange};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, SourceLocation, WorkBudget};
 
 impl DemuxObserver {
@@ -91,9 +92,7 @@ impl DemuxObserver {
             return Ok(false);
         }
         let target = growth.target;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         match arena {
             Arena::Header => self.header_ranges.try_reserve_exact(target - len)?,
             Arena::Payload => self.spans.try_reserve_exact(target - self.spans.len())?,
@@ -104,10 +103,7 @@ impl DemuxObserver {
     }
 
     pub(super) fn begin_pes(&mut self) -> Result<()> {
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Internal("PES observer input missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
         let local_position = if let Some(context) = &self.demux_input {
             context.position(
                 self.scope.entity,
@@ -199,9 +195,7 @@ impl DemuxObserver {
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         while self.output_header.len() < self.header_ranges.len() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if !self.reserve(Arena::OutputHeader, work, cancel)? || !work.try_charge(1) {
                 return Ok(AssemblyStep::Yield);
             }
@@ -213,9 +207,7 @@ impl DemuxObserver {
         if !work.try_charge(1) {
             return Ok(AssemblyStep::Yield);
         }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         let origin = self.origin.ok_or(Error::Internal(
             "PES emission is missing its source position",
         ))?;

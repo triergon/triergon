@@ -101,6 +101,7 @@ pub struct EditCursor<'a> {
     staging: Option<EditOccurrence>,
     after_emit: Phase,
     next_edit: u32,
+    /// The sum of the entries' durations; one past the range of [`Time`] fails the walk.
     movie_cursor: Time,
     demux_movie_ticks: i128,
     demux_source_start: Time,

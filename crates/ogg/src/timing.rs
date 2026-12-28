@@ -15,19 +15,19 @@ use triergon_core::container::Trim;
 /// One media packet of a page while its times are worked out, in link-local ticks.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Slot {
-    pub durations: Durations,
-    pub pts: Option<i64>,
-    pub trim: Trim,
+    pub(crate) durations: Durations,
+    pub(crate) pts: Option<i64>,
+    pub(crate) trim: Trim,
     /// The time FFmpeg reports, from [`crate::compat`].
-    pub reference: Option<ReferenceTiming>,
+    pub(crate) reference: Option<ReferenceTiming>,
 }
 
 /// What a page says about the packets it completes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PageClock {
     /// The granule position in ticks.
-    pub granule: Option<i64>,
-    pub end_of_stream: bool,
+    pub(crate) granule: Option<i64>,
+    pub(crate) end_of_stream: bool,
 }
 
 /// The time where a stream's next packet starts.
@@ -65,28 +65,22 @@ impl Clock {
         if slots.is_empty() {
             return;
         }
-        let mut ends = [None; 255];
-        let ends = &mut ends[..slots.len()];
+        // Packet ends, held in `pts` until the starts are known.
         let forwards = page.end_of_stream && self.next.is_some() || page.granule.is_none();
-        if let (false, Some(granule)) = (forwards, page.granule) {
-            let mut end = Some(granule);
-            for (slot, saved) in slots
-                .iter_mut()
-                .map(AsMut::as_mut)
-                .zip(ends.iter_mut())
-                .rev()
-            {
-                *saved = end;
-                end = end
-                    .zip(duration(slot))
-                    .and_then(|(end, d)| end.checked_sub(d));
-            }
+        let mut end = page.granule.filter(|_| !forwards);
+        for slot in slots.iter_mut().map(AsMut::as_mut).rev() {
+            slot.pts = end;
+            end = end
+                .zip(duration(slot))
+                .and_then(|(end, d)| end.checked_sub(d));
         }
         let mut end = self.next;
         let trims = timeline.trims();
-        for (slot, &backward) in slots.iter_mut().map(AsMut::as_mut).zip(&*ends) {
+        for slot in slots.iter_mut().map(AsMut::as_mut) {
             let duration = duration(slot);
-            end = backward.or_else(|| end.zip(duration).and_then(|(end, d)| end.checked_add(d)));
+            end = slot
+                .pts
+                .or_else(|| end.zip(duration).and_then(|(end, d)| end.checked_add(d)));
             slot.pts = end.zip(duration).and_then(|(end, d)| end.checked_sub(d));
             if trims
                 && let (Some(pts), Some(d)) = (slot.pts, duration)
@@ -116,15 +110,15 @@ impl Clock {
     }
 }
 
-impl AsMut<Slot> for Slot {
-    fn as_mut(&mut self) -> &mut Slot {
-        self
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl AsMut<Slot> for Slot {
+        fn as_mut(&mut self) -> &mut Slot {
+            self
+        }
+    }
 
     fn slots(durations: &[u32]) -> Vec<Slot> {
         durations
