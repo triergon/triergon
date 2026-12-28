@@ -801,11 +801,33 @@ pub(super) fn feed_parity(
     if let Some(listing) = &listing {
         judge_listed(&mut result, (&left, &right), expected, listing, trace);
     }
+    if status(&result) == "mismatch" {
+        let errors = run
+            .trace(&format!("{prefix}trace"), arguments)
+            .and_then(|(stdout, stderr)| diagnostics(&stdout, &stderr));
+        let reason = mismatch_reason(&result, errors.as_ref());
+        set(&mut result, "reason", Value::str(reason));
+    }
     run.write(
         &mode,
         &Value::object([("candidate", left), ("reference", right)]),
     )?;
     Ok(result)
+}
+
+/// What a mismatching row's two workers gave against its pin, and the errors the
+/// candidate's trace names.
+fn mismatch_reason(result: &Value, errors: Option<&Value>) -> String {
+    let fold = |side: &str| json::canonical(result.get(side).unwrap_or(&Value::Null));
+    let named = errors.map_or_else(String::new, |errors| {
+        format!(", naming {}", json::canonical(errors))
+    });
+    format!(
+        "expected {}, the candidate gave {}{named}, the reference {}",
+        fold("expected"),
+        fold("candidate"),
+        fold("reference"),
+    )
 }
 
 /// A case the registry lists, with the candidate's pinned fold when it is recorded.
@@ -1148,6 +1170,18 @@ mod feed_tests {
             Some(&Value::strings(["open_policies"]))
         );
         result.get("status").cloned().unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn a_mismatch_states_both_folds_and_the_errors_the_candidate_names() {
+        let result =
+            json::parse(r#"{"expected":{"packets":8},"candidate":{"packets":1}}"#).unwrap();
+        let errors = diagnostics("", "invalid data: SPS\n");
+        assert_eq!(
+            mismatch_reason(&result, errors.as_ref()),
+            r#"expected {"packets":8}, the candidate gave {"packets":1}, naming [{"class":"invalid","detail":"invalid data: SPS"}], the reference null"#
+        );
+        assert!(!mismatch_reason(&result, None).contains("naming"));
     }
 
     #[test]
