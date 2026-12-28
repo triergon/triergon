@@ -124,7 +124,8 @@ impl PcmStream {
 /// One packet FFmpeg's MOV demuxer emits for QuickTime PCM: up to 1024 consecutive
 /// samples of one chunk. The demuxer reads it with the first description's frame
 /// size, so where a later description's frames differ, the bytes it reads can
-/// reach into another chunk; the source samples it covers are kept beside them.
+/// reach into another chunk; the range of the source samples it covers is kept
+/// beside them.
 #[derive(Clone, Debug)]
 pub struct PcmPacket {
     initial: PcmDescription,
