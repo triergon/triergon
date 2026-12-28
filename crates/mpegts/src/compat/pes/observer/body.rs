@@ -3,9 +3,10 @@ use super::{
     Arena, CarrierStep, DEFAULT_PACKET_CAP, DemuxBoundary, DemuxObserver, DemuxSpan, NO_PAYLOAD,
     NO_PENDING,
 };
+use crate::compat::check_cancel;
 use crate::pes::BodyCut;
 use crate::{SourceRange, limit};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, WorkBudget};
 
 /// A continuation carrier while no PES is being cut.
@@ -151,9 +152,7 @@ impl DemuxObserver {
         transport.end()?;
         let complete = end == payload.len();
         let next_position = if cut.surplus { payload.len() } else { end };
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         // The arena has a free slot and all ranges are checked. Keep the
         // pending carrier until the same poll boundary after moving its payload.
         let bytes = if complete {

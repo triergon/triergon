@@ -1,11 +1,12 @@
 //! The PES header of the packet being cut.
 use super::body::CONTINUATION_WITHOUT_PACKET;
 use super::{Arena, DemuxObserver, Follow, NO_PENDING};
+use crate::compat::check_cancel;
 use crate::pes::{
     HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, parse_header, parse_timed_header,
 };
 use crate::{SourceRange, limit, prepare_range};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, WorkBudget};
 
 /// A PES that does not begin with the start code prefix.
@@ -88,9 +89,7 @@ impl DemuxObserver {
         if !self.reserve(Arena::Header, work, cancel)? || !work.try_charge(charge) {
             return Ok(false);
         }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         debug_assert!(self.header_ranges.is_empty());
         self.header_ranges
             .try_push(extent)
@@ -198,9 +197,7 @@ impl DemuxObserver {
             ..extent
         };
         let write = prepare_range(&mut self.header_ranges, extent, self.limits.source_spans)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         write.commit()?;
         self.raw_header.append(bytes);
         work.take(count as u64 - 1);

@@ -2,11 +2,12 @@
 //!
 //! Assembly uses actual carrier starts, declared lengths and logical EOF.
 //! Each packet retains those boundaries and the source extents of its payload.
+use crate::compat::check_cancel;
 use crate::pes::{HeaderBuffer, PesHeader, stream_id};
 use crate::psi::{ElementaryStream, stream_type};
 use crate::transport::TransportPacket;
 use crate::{AssemblyStep, ParseLimits, SourceEpochs, SourceRange, checked_pid};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::container::{CodecId, MediaKind, TrackInfo};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation, WorkBudget,
@@ -731,9 +732,7 @@ impl DemuxObserver {
         input: Option<&triergon_core::InputCursor>,
     ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         self.validate_input(input)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if let Some(error) = self.fault {
             return Err(error);
         }
@@ -750,9 +749,7 @@ impl DemuxObserver {
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if work.remaining() == 0 {
                 return Ok(AssemblyStep::Yield);
             }
