@@ -2,6 +2,7 @@
 //! (one second apart unless stated, each lasting until the next).
 
 use super::*;
+use triergon_core::{BudgetVec, Error};
 
 const RCL: u8 = 0x20;
 const RU2: u8 = 0x25;
