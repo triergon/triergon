@@ -243,7 +243,7 @@ const LATIN_G2: [char; 96] = chars(concat!(
 ));
 
 const CYRILLIC_G2: [char; 96] = chars(concat!(
-    "\u{a0}¡¢£ ¥#§ ‘“«←↑→↓°±²³×µ¶·÷’”»¼½¾¿",
+    "\u{a0}¡¢£$¥ § ‘“«←↑→↓°±²³×µ¶·÷’”»¼½¾¿",
     " ˋˊˆ˜ˉ˘˙¨.˚ˏˍ˝˛ˇ—¹®©™♪₠‰ɑŁłß⅛⅜⅝⅞",
     "DEFGIJKLNQRSUVWZdefgijklnqrsuvwz",
 ));
@@ -365,6 +365,14 @@ mod tests {
         let set = CharacterSet::from_designation(37).expect("Ukrainian");
         assert_eq!(set.g0_char(0x26), '\u{457}');
         assert_eq!(set.g0_char(0x5F), '\u{407}');
+    }
+
+    /// EN 300 706 table 41: 2/4 is the dollar sign, and 2/6 holds no character.
+    #[test]
+    fn table_41_gives_cyrillic_g2_the_dollar_sign_and_leaves_2_6_blank() {
+        let set = CharacterSet::from_designation(37).expect("Ukrainian");
+        assert_eq!(set.g2_char(0x24), '$');
+        assert_eq!(set.g2_char(0x26), ' ');
     }
 
     /// EN 300 706 table 46: 2/3 is the pound sign.
