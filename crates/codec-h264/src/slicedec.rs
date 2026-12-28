@@ -82,6 +82,46 @@ pub(crate) struct CurPic {
 }
 
 impl CurPic {
+    /// Gives macroblock `addr` the samples of a new frame buffer. A reused buffer holds
+    /// an earlier picture, which a macroblock that is never decoded would show.
+    pub(crate) fn blank_mb(&mut self, addr: usize) {
+        // Column, then the first line and the line step in lines of this picture, in
+        // luma and chroma (6.4.1; chroma is 4:2:0 or absent).
+        let (column, luma, chroma, step) = if self.mbaff {
+            let (column, pair) = self.w.split(addr / 2);
+            let field = [addr, addr ^ 1]
+                .iter()
+                .any(|&mb| self.mbs.as_slice().get(mb).is_some_and(|mb| mb.field));
+            if field {
+                (column, pair * 32 + (addr & 1), pair * 16 + (addr & 1), 2)
+            } else {
+                let second = addr & 1;
+                (column, pair * 32 + second * 16, pair * 16 + second * 8, 1)
+            }
+        } else {
+            let (column, row) = self.w.split(addr);
+            (column, row * 16, row * 8, 1)
+        };
+        // A field picture holds every second line of the frame buffer.
+        let (first, lines) = self.structure.field().map_or((0, 1), |f| (f.index(), 2));
+        let planes = if self.chroma { 3 } else { 1 };
+        for (index, plane) in self.buf.planes.iter_mut().enumerate().take(planes) {
+            let (size, origin, value) = if index == 0 {
+                (16, luma, 0)
+            } else {
+                (8, chroma, 128)
+            };
+            let stride = plane.stride;
+            let data: &mut [u8] = &mut plane.data;
+            for line in 0..size {
+                let start = (first + (origin + line * step) * lines) * stride + column * size;
+                if let Some(row) = data.get_mut(start..start + size) {
+                    row.fill(value);
+                }
+            }
+        }
+    }
+
     pub(crate) fn pic_poc(&self) -> i32 {
         match self.structure {
             Structure::Top => self.poc[0],
@@ -521,6 +561,21 @@ impl<'a> SliceDecoder<'a> {
             self.pic.mbs[addr - 1].field = f;
         }
         self.compute_nb();
+    }
+
+    /// Blanks the macroblocks this slice began and did not finish, after `run` failed.
+    /// `decoded_before` is the picture's count of decoded macroblocks before the slice.
+    pub(crate) fn blank_unfinished(&mut self, decoded_before: usize) {
+        let from = if self.pic.decoded_mbs == decoded_before {
+            self.s.sh.first_mb as usize * (1 + self.pic.mbaff as usize)
+        } else {
+            self.last_mb_in_slice + 1
+        };
+        for addr in from..self.pic_size() {
+            if self.pic.mbs[addr].slice == Some(self.s.slice_tag) {
+                self.pic.blank_mb(addr);
+            }
+        }
     }
 
     /// Decode all macroblocks of the slice (7.3.4 slice_data()).

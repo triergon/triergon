@@ -92,6 +92,9 @@ fn run(points: &[(u8, usize)], live: usize, chunk: u64) -> String {
                     pool.used()
                 );
             }
+            Ok(ParseStep::Backpressure(refusal)) => {
+                return format!("{refusal:?} spent {spent} peak {}", pool.peak());
+            }
             Ok(other) => return format!("{other:?} spent {spent} peak {}", pool.peak()),
             Err(e) => {
                 return format!(

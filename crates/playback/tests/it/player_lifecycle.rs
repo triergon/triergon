@@ -422,7 +422,7 @@ fn actual_bounded_source_index_refuses_resource_exhaustion_and_releases_owners()
     let mut refused = false;
     for _ in 0..10_000 {
         match job.poll(&mut WorkBudget::new(1), &off()) {
-            Err(C::Limit { .. }) => {
+            Err(C::Policy("physical merge samples")) => {
                 refused = true;
                 break;
             }
