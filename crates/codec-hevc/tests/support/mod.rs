@@ -2,40 +2,25 @@
 //! SPS, PPS, IDR and P slices whose slice data is filler.
 #![allow(dead_code)] // Each test file uses its own subset.
 
+use triergon_harness_test_support::bits::BitWriter;
+
 #[derive(Default)]
-pub struct Bits {
-    bytes: Vec<u8>,
-    bit: u32,
-}
+pub struct Bits(BitWriter);
 
 impl Bits {
     pub fn put(&mut self, value: u32, n: u32) {
-        for i in (0..n).rev() {
-            if self.bit == 0 {
-                self.bytes.push(0);
-            }
-            if (value >> i) & 1 != 0 {
-                *self.bytes.last_mut().unwrap() |= 0x80 >> self.bit;
-            }
-            self.bit = (self.bit + 1) % 8;
-        }
+        self.0.put(u64::from(value), n);
     }
     pub fn flag(&mut self, value: bool) {
-        self.put(u32::from(value), 1);
+        self.0.flag(value);
     }
     pub fn ue(&mut self, value: u32) {
-        let code = value + 1;
-        let len = 32 - code.leading_zeros();
-        self.put(0, len - 1);
-        self.put(code, len);
+        self.0.ue(value);
     }
     /// rbsp_trailing_bits() or byte_alignment(): a one, then zeros to the byte boundary.
     pub fn align_one(mut self) -> Vec<u8> {
-        self.flag(true);
-        while self.bit != 0 {
-            self.flag(false);
-        }
-        self.bytes
+        self.0.flag(true);
+        self.0.into_bytes()
     }
 }
 

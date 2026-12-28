@@ -300,6 +300,7 @@ dependencies = [
  "triergon-codec",
  "triergon-framing",
  "triergon-harness-protocol",
+ "triergon-harness-test-support",
  "triergon-pixel",
 ]
 
@@ -515,6 +516,7 @@ dependencies = [
  "triergon-core",
  "triergon-framing",
  "triergon-harness-protocol",
+ "triergon-harness-test-support",
  "triergon-pixel",
 ]
 

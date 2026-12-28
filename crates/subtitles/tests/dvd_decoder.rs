@@ -780,7 +780,7 @@ fn extended(rows: &[Vec<u8>], commands: &[u8]) -> Vec<u8> {
         }
         w.align();
     }
-    let (top, bottom) = (top.bytes, bottom.bytes);
+    let (top, bottom) = (top.into_bytes(), bottom.into_bytes());
     let control = 10 + top.len() + bottom.len();
     let area = [0x85, 1, 0, 31, 1, 0, 15 + rows.len() as u8];
     let mut out = vec![0, 0];
