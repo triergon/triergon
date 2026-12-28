@@ -11,7 +11,7 @@ use crate::compat::pes::fault::{
 };
 use crate::compat::pes::observer::{
     DemuxObserver, DemuxPacket, DemuxScope, PrivateAudioCarriage, PrivateAudioDescriptors,
-    RegisteredCarriage, SourceContext,
+    RegisteredCarriage, SourceContext, has_pcr_discontinuity,
 };
 use crate::pes::stream_id;
 use crate::psi::stream_type;
@@ -208,9 +208,7 @@ impl RecoveryObserver {
             self.hold(job, context, offset);
             return Ok(());
         }
-        let boundary = self.mode == RecoveryMode::SelectedFaults
-            && packet.discontinuity_indicator()
-            && packet.adaptation.as_ref().is_some_and(|a| a.pcr.is_some());
+        let boundary = self.mode == RecoveryMode::SelectedFaults && has_pcr_discontinuity(&packet);
         if boundary {
             if !self.inner.recovery_idle() || packet.prefix.is_some() || !packet.payload_unit_start
             {

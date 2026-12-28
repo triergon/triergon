@@ -23,6 +23,15 @@ const OTHER_FAULT_CONTEXT: Error =
 /// A PCR discontinuity in a carrier that continues a PES.
 const PCR_DISCONTINUITY_INSIDE_PES: Error = Error::Unsupported("PCR discontinuity inside a PES");
 
+/// Whether the carrier signals a discontinuity with a PCR, which starts a new time base.
+pub(crate) fn has_pcr_discontinuity(packet: &TransportPacket) -> bool {
+    packet.discontinuity_indicator()
+        && packet
+            .adaptation
+            .as_ref()
+            .is_some_and(|field| field.pcr.is_some())
+}
+
 impl DemuxObserver {
     pub(crate) fn validate_input(&self, input: Option<&triergon_core::InputCursor>) -> Result<()> {
         match (&self.demux_input, input) {
@@ -301,13 +310,7 @@ impl DemuxObserver {
                 "DVB subtitle PES crosses a damaged byte run or signalled discontinuity",
             ));
         }
-        if !selected_boundary
-            && packet.discontinuity_indicator()
-            && packet
-                .adaptation
-                .as_ref()
-                .is_some_and(|field| field.pcr.is_some())
-        {
+        if !selected_boundary && has_pcr_discontinuity(packet) {
             return Err(UNCONFIRMED_PCR_DISCONTINUITY);
         }
         self.check_order(packet, context)

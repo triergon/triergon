@@ -1,6 +1,6 @@
 //! The PES header of the packet being cut.
 use super::body::CONTINUATION_WITHOUT_PACKET;
-use super::{Arena, DemuxObserver, Follow};
+use super::{Arena, DemuxObserver, Follow, NO_PENDING};
 use crate::pes::{
     HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, parse_header, parse_timed_header,
 };
@@ -62,14 +62,8 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Internal("PES observer input missing"))?;
-        let payload = pending
-            .payload
-            .as_ref()
-            .ok_or(Error::Internal("PES observer payload missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
+        let payload = pending.payload()?;
         let bytes = &payload[pending.position..];
         let Some((header, declared)) = parse_timed_header(bytes, self.limits.pes_bytes, work)
         else {
@@ -106,10 +100,7 @@ impl DemuxObserver {
         self.declared_total = declared;
         self.body_remaining = declared.map(|total| total - used);
         self.header = Some(header);
-        self.pending
-            .as_mut()
-            .ok_or(Error::Internal("PES observer input missing"))?
-            .position += used;
+        self.pending.as_mut().ok_or(NO_PENDING)?.position += used;
         Ok(true)
     }
 
@@ -172,14 +163,8 @@ impl DemuxObserver {
             }
             return Ok(true);
         }
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Internal("PES observer input missing"))?;
-        let payload = pending
-            .payload
-            .as_ref()
-            .ok_or(Error::Internal("PES observer payload missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
+        let payload = pending.payload()?;
         if pending.position == payload.len() {
             self.pending = None;
             return Ok(true);
@@ -202,15 +187,8 @@ impl DemuxObserver {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        let pending = self
-            .pending
-            .as_mut()
-            .ok_or(Error::Internal("PES observer input missing"))?;
-        let payload = pending
-            .payload
-            .as_ref()
-            .ok_or(Error::Internal("PES observer payload missing"))?
-            .as_ref();
+        let pending = self.pending.as_mut().ok_or(NO_PENDING)?;
+        let payload = pending.payload()?.as_ref();
         let count = (self.raw_header.target.bytes() - self.raw_header.used)
             .min(payload.len() - pending.position)
             .min(work.remaining().min(HEADER_MAX as u64) as usize + 1);

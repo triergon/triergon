@@ -1,7 +1,7 @@
 //! Continuations appended without allocation: single carriers and payload runs.
 use super::{
-    Arena, DEFAULT_PACKET_CAP, DemuxObserver, DemuxSpan, Growth, ListGrowth, ReadyContinuation,
-    SourceContext,
+    Arena, DEFAULT_PACKET_CAP, DemuxObserver, DemuxSpan, Growth, ListGrowth, NO_PAYLOAD,
+    ReadyContinuation, SourceContext,
 };
 use crate::SourceRange;
 use crate::transport::TransportPacket;
@@ -42,10 +42,7 @@ impl DemuxObserver {
         if !self.ready_continuation(packet, context, None, work, cancel)? {
             return Ok(ReadyContinuation::Unhandled);
         }
-        let bytes = packet
-            .payload
-            .take()
-            .ok_or(Error::Internal("PES observer payload missing"))?;
+        let bytes = packet.payload.take().ok_or(NO_PAYLOAD)?;
         self.append_carrier_payload(packet, context, bytes)
     }
 
@@ -63,11 +60,7 @@ impl DemuxObserver {
         if !self.ready_continuation(packet, context, Some(input), work, cancel)? {
             return Ok(ReadyContinuation::Unhandled);
         }
-        let bytes = packet
-            .payload
-            .as_ref()
-            .ok_or(Error::Internal("PES observer payload missing"))?
-            .clone();
+        let bytes = packet.payload.as_ref().ok_or(NO_PAYLOAD)?.clone();
         self.append_carrier_payload(packet, context, bytes)
     }
 

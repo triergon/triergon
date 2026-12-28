@@ -1,7 +1,7 @@
 //! Storage growth, packet scheduling and emission.
 use super::{
     Arena, DemuxBoundary, DemuxObserver, DemuxPacket, DemuxPayloadKind, DemuxSpan, Emission,
-    Growth, PES_CORRUPT, PublishedPayload,
+    Growth, NO_PENDING, PES_CORRUPT, PublishedPayload,
 };
 use crate::pes::HEADER_MAX;
 use crate::{AssemblyStep, SourceRange};
@@ -104,10 +104,7 @@ impl DemuxObserver {
     }
 
     pub(super) fn begin_pes(&mut self) -> Result<()> {
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Internal("PES observer input missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
         let local_position = if let Some(context) = &self.demux_input {
             context.position(
                 self.scope.entity,

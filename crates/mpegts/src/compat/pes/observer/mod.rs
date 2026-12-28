@@ -30,6 +30,7 @@ pub use audio::{PrivateAudioCarriage, PrivateAudioDescriptors};
 pub use compact::{CompactPayload, DemuxSpanView, DemuxSpanViews, PayloadCursor};
 pub use delivery::{CompactDemuxObserver, FeedObserver};
 pub use dvb::DvbSubtitlesDescriptors;
+pub(crate) use input::has_pcr_discontinuity;
 pub(crate) use pes_list::ListGrowth;
 use pes_list::PesList;
 
@@ -366,6 +367,16 @@ struct Pending {
 }
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Pending>() == 136 && align_of::<Pending>() == 8);
+/// A step that needs the pushed carrier ran without one.
+const NO_PENDING: Error = Error::Internal("PES observer input missing");
+/// A step that needs the carrier's payload ran without one.
+const NO_PAYLOAD: Error = Error::Internal("PES observer payload missing");
+impl Pending {
+    #[inline]
+    fn payload(&self) -> Result<&Bytes> {
+        self.payload.as_ref().ok_or(NO_PAYLOAD)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Arena {

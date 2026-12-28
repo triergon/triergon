@@ -4,7 +4,7 @@ use super::{SourceContext, TransportFaultRecovery};
 use crate::PacketFormat;
 use crate::compat::check_cancel;
 use crate::compat::input::{check_token, confirm_end};
-use crate::compat::pes::observer::{DemuxBoundary, DemuxPacket};
+use crate::compat::pes::observer::{DemuxBoundary, DemuxPacket, has_pcr_discontinuity};
 use crate::stream::entity::TraceOrigin;
 use crate::stream::{FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TraceFault};
 use crate::transport::TransportPacket;
@@ -194,9 +194,8 @@ impl TransportFaultRecovery {
         packet: TransportPacket,
         context: SourceContext,
     ) -> std::result::Result<(), Refused<TransportPacket>> {
-        let boundary = self.policy.source_pcr_pid == Some(packet.pid)
-            && packet.discontinuity_indicator()
-            && packet.adaptation.as_ref().is_some_and(|a| a.pcr.is_some());
+        let boundary =
+            self.policy.source_pcr_pid == Some(packet.pid) && has_pcr_discontinuity(&packet);
         let end = packet.source_offset.checked_add(packet.source.len() as u64);
         let ts188 = packet.prefix.is_none() && packet.source.len() == TS188_BYTES;
         if boundary

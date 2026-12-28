@@ -1,5 +1,8 @@
 //! The start and body of the packet being cut.
-use super::{Arena, CarrierStep, DEFAULT_PACKET_CAP, DemuxBoundary, DemuxObserver, DemuxSpan};
+use super::{
+    Arena, CarrierStep, DEFAULT_PACKET_CAP, DemuxBoundary, DemuxObserver, DemuxSpan, NO_PAYLOAD,
+    NO_PENDING,
+};
 use crate::pes::BodyCut;
 use crate::{SourceRange, limit};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,10 +14,7 @@ pub(super) const CONTINUATION_WITHOUT_PACKET: Error =
 
 impl DemuxObserver {
     pub(super) fn poll_start(&mut self, work: &mut WorkBudget) -> Result<bool> {
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Internal("PES observer input missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
         let has_payload = pending
             .payload
             .as_ref()
@@ -35,10 +35,7 @@ impl DemuxObserver {
                 )?;
             }
             self.previous_counter = Some(counter);
-            self.pending
-                .as_mut()
-                .ok_or(Error::Internal("PES observer input missing"))?
-                .step = CarrierStep::Counted;
+            self.pending.as_mut().ok_or(NO_PENDING)?.step = CarrierStep::Counted;
         }
         if !has_payload {
             self.pending = None;
@@ -47,7 +44,7 @@ impl DemuxObserver {
         let start = self
             .pending
             .as_ref()
-            .ok_or(Error::Internal("PES observer input missing"))?
+            .ok_or(NO_PENDING)?
             .carrier
             .payload_unit_start;
         if start && self.active {
@@ -62,10 +59,7 @@ impl DemuxObserver {
         } else if !self.active {
             return Err(CONTINUATION_WITHOUT_PACKET);
         }
-        self.pending
-            .as_mut()
-            .ok_or(Error::Internal("PES observer input missing"))?
-            .step = CarrierStep::Started;
+        self.pending.as_mut().ok_or(NO_PENDING)?.step = CarrierStep::Started;
         Ok(true)
     }
 
@@ -95,18 +89,12 @@ impl DemuxObserver {
     }
 
     pub(super) fn poll_body(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
-        let pending = self
-            .pending
-            .as_ref()
-            .ok_or(Error::Internal("PES observer input missing"))?;
+        let pending = self.pending.as_ref().ok_or(NO_PENDING)?;
         if pending.step == CarrierStep::Drained {
             self.pending = None;
             return Ok(true);
         }
-        let payload = pending
-            .payload
-            .as_ref()
-            .ok_or(Error::Internal("PES observer payload missing"))?;
+        let payload = pending.payload()?;
         let available = payload.len() - pending.position;
         if available == 0 {
             self.pending = None;
@@ -137,14 +125,8 @@ impl DemuxObserver {
         if !self.reserve(Arena::Payload, work, cancel)? || !work.try_charge(1) {
             return Ok(false);
         }
-        let pending = self
-            .pending
-            .as_mut()
-            .ok_or(Error::Internal("PES observer input missing"))?;
-        let payload = pending
-            .payload
-            .as_ref()
-            .ok_or(Error::Internal("PES observer payload missing"))?;
+        let pending = self.pending.as_mut().ok_or(NO_PENDING)?;
+        let payload = pending.payload()?;
         let start = pending.position;
         let end = start.checked_add(count).ok_or(Error::Overflow)?;
         payload
@@ -178,7 +160,7 @@ impl DemuxObserver {
             pending
                 .payload
                 .take()
-                .ok_or(Error::Internal("PES observer payload missing"))?
+                .ok_or(NO_PAYLOAD)?
                 .into_slice(start..end)?
         } else {
             payload.slice(start..end)?
