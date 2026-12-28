@@ -8,7 +8,7 @@ use triergon_font::{Font, GlyphId, Limits, Load, Outline};
 
 mod cff;
 
-use cff::{CffProgram, charstring};
+use cff::{CffProgram, charstring, index, long};
 
 pub fn u16s(values: &[u16]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_be_bytes()).collect()
@@ -849,6 +849,110 @@ pub fn cff_tables() -> Tables {
         (*b"name", name(&[(1, "Test Sans"), (2, "Regular")])),
         (*b"CFF ", cff_table()),
     ]
+}
+
+/// A CFF2 face over one axis: glyph 1 a box one of whose sides varies and one
+/// comes from a global subroutine, glyph 2 a curve from a local one.
+pub fn cff2_tables() -> Tables {
+    let wide_index = |objects: &[&str]| {
+        let objects: Vec<_> = objects.iter().map(|text| charstring(text)).collect();
+        [vec![0, 0], index(&objects)].concat()
+    };
+    let global = wide_index(&["50 vlineto"]);
+    let local = wide_index(&["50 60 10 -20 30 40 rrcurveto"]);
+    let charstrings = wide_index(&[
+        "0 hmoveto",
+        "10 0 rmoveto 100 5 1 blend hlineto -107 callgsubr -100 hlineto",
+        "0 100 rmoveto -107 callsubr",
+    ]);
+    // One region from -0.5 to 1 with its peak at 0.25, and its item data.
+    let mut store = u16s(&[30, 1, 0, 12, 1, 0, 22, 1, 1]);
+    store.extend(i16s(&[-(1 << 13), 1 << 12, 1 << 14]));
+    store.extend(u16s(&[0, 0, 1, 0]));
+    // BlueValues, a blended StdHW and the offset of the local subroutines.
+    let private = |subrs: usize| {
+        let numbers = [&[-20, 20, 680, 20][..], &[50, 5, 1], &[subrs as i32]];
+        let operators = [&[6][..], &[23, 10], &[19]];
+        let entries = numbers.into_iter().zip(operators);
+        entries
+            .flat_map(|(numbers, operator)| {
+                let numbers = numbers.iter().flat_map(|&n| long(n));
+                numbers.chain(operator.iter().copied()).collect::<Vec<u8>>()
+            })
+            .collect::<Vec<u8>>()
+    };
+    let private = private(private(0).len());
+    let font_dict = |at: usize| {
+        let dict = [long(private.len() as i32), long(at as i32), vec![18]].concat();
+        [vec![0, 0], index(&[dict])].concat()
+    };
+    let top = |charstrings: usize, store: usize, fonts: usize| {
+        let entries = [(charstrings, &[17][..]), (store, &[24]), (fonts, &[12, 36])];
+        entries
+            .into_iter()
+            .flat_map(|(at, operator)| [long(at as i32), operator.to_vec()].concat())
+            .collect::<Vec<u8>>()
+    };
+    let top_len = top(0, 0, 0).len();
+    let store_at = 5 + top_len + global.len();
+    let charstrings_at = store_at + store.len();
+    let fonts_at = charstrings_at + charstrings.len();
+    let private_at = fonts_at + font_dict(0).len();
+    let table = [
+        vec![2, 0, 5, 0, top_len as u8],
+        top(charstrings_at, store_at, fonts_at),
+        global,
+        store,
+        charstrings,
+        font_dict(private_at),
+        private,
+        local,
+    ]
+    .concat();
+    let mut tables = cff_tables();
+    tables.retain(|(tag, _)| tag != b"CFF ");
+    tables.push((*b"CFF2", table));
+    // One axis, from 100 over 400 to 900, without named instances.
+    let mut fvar = u16s(&[1, 0, 16, 2, 1, 20, 0, 8]);
+    fvar.extend(b"wght");
+    fvar.extend(u16s(&[100, 0, 400, 0, 900, 0, 0, 256]));
+    tables.push((*b"fvar", fvar));
+    tables
+}
+
+/// [`truetype_tables`]' face with a font program of one function, a control
+/// value program and instructions for the square.
+pub fn instructed_tables() -> Tables {
+    let mut tables = truetype_tables(400, 0, "Test Sans", "Regular");
+    // SVTCA y; PUSHB 0 0, CALL; PUSHB 2 1, MIAP; IUP y; SVTCA x; PUSHB 1, MDRP; IUP x.
+    let program = [
+        0x00, 0xb1, 0, 0, 0x2b, 0xb1, 2, 1, 0x3f, 0x30, 0x01, 0xb0, 1, 0xc4, 0x31,
+    ];
+    let mut square = simple(&[SQUARE]);
+    let length = 10 + 2; // after the header and the one contour's end
+    square.splice(length..length + 2, [0, program.len() as u8]);
+    square.splice(length + 2..length + 2, program);
+    let (glyf, loca) = glyf(&[
+        Vec::new(),
+        square,
+        simple(&[BUMP]),
+        composite(&[(0, 1, 10, 20, Some(0.5)), (0x0200, 2, 0, 0, None)]),
+    ]);
+    let mut maxp = 0x0001_0000_u32.to_be_bytes().to_vec();
+    maxp.extend(u16s(&[4, 8, 2, 16, 4, 2, 4, 4, 2, 0, 16, 64, 2, 1]));
+    for (tag, table) in &mut tables {
+        match &*tag {
+            b"glyf" => table.clone_from(&glyf),
+            b"loca" => table.clone_from(&loca),
+            b"maxp" => table.clone_from(&maxp),
+            _ => {}
+        }
+    }
+    // PUSHB 0, FDEF, MDAP, ENDF; then PUSHB 1 70, WCVTP.
+    tables.push((*b"fpgm", vec![0xb0, 0, 0x2c, 0x2f, 0x2d]));
+    tables.push((*b"prep", vec![0xb1, 1, 70, 0x44]));
+    tables.push((*b"cvt ", i16s(&[0, 300])));
+    tables
 }
 
 pub fn bytes(data: &[u8]) -> (Budget, Bytes) {

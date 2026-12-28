@@ -3,8 +3,13 @@
 
 mod support;
 
-use support::{Rng, cff_tables, collection, exercise, font, mutate, truetype_tables};
-use triergon_font::Limits;
+use support::{
+    Rng, bytes, cff_tables, cff2_tables, collection, exercise, font, instructed_tables, mutate,
+    truetype_tables,
+};
+use triergon_core::WorkBudget;
+use triergon_font::compat::libass::at_size;
+use triergon_font::{Font, GlyphId, Limits, Load, Outline};
 
 #[test]
 fn mutated_fonts_never_panic() {
@@ -13,7 +18,9 @@ fn mutated_fonts_never_panic() {
             b"\0\x01\0\0",
             &truetype_tables(400, 0, "Test Sans", "Regular"),
         ),
+        font(b"\0\x01\0\0", &instructed_tables()),
         font(b"OTTO", &cff_tables()),
+        font(b"OTTO", &cff2_tables()),
         collection(&[
             (
                 b"\0\x01\0\0",
@@ -28,6 +35,16 @@ fn mutated_fonts_never_panic() {
     };
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     for seed in &seeds {
+        // Each seed loads whole, so that mutations reach past its headers.
+        let (budget, data) = bytes(seed);
+        let face = Font::new(data, 0, &budget, Limits::default()).unwrap();
+        let mut outline = Outline::new(&budget);
+        let mut work = WorkBudget::new(Limits::default().work);
+        let sized = at_size(&face, 16 * 64).unwrap();
+        for glyph in (1..face.glyph_count()).map(GlyphId) {
+            let loaded = sized.load(glyph, Load::Default, &mut outline, &mut work);
+            assert!(loaded.is_ok(), "{loaded:?}");
+        }
         exercise(seed, limits);
         for round in 0..3000 {
             let mut data = seed.clone();
