@@ -56,15 +56,13 @@ impl Options {
 
 pub fn prepare(file: &Path, args: &Args) -> Result<Box<dyn Prepared>> {
     args.only(&["palette", "ifo_palette", "forced_subs_only"])?;
-    let mut head = [0; 8];
-    let length = File::open(file)?.read(&mut head)?;
-    let head = &head[..length];
+    let head = container::head(file)?;
     let track = if file
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("idx"))
     {
         read_vobsub(file, args.stream)?
-    } else if head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+    } else if head.starts_with(&container::EBML) {
         container::read_file_track(file, CodecId::VobSub, args.stream)?
     } else if head.get(4..8) == Some(b"ftyp") {
         let mut track = container::read_file_track(file, CodecId::VobSub, args.stream)?;
@@ -158,13 +156,11 @@ impl Prepared for Dvd {
         &self.pool
     }
 
-    fn input(&self) -> Option<&Track> {
-        Some(&self.track)
+    fn input(&self) -> &Track {
+        &self.track
     }
 }
 
-/// `value` ticks of `base` in milliseconds, rounded to nearest with ties away
-/// from zero and saturated.
 /// A positive duration in milliseconds, rounded to nearest and saturated to
 /// 32 bits.
 fn milliseconds(value: i64, base: TimeBase) -> u32 {
@@ -266,7 +262,7 @@ fn read_program_stream(file: &Path, stream: usize) -> Result<Track> {
     })?;
     Ok(Track {
         configuration: Vec::new(),
-        time_base: TimeBase::new(1, 90_000)?,
+        time_base: TimeBase::HZ_90000,
         packets,
     })
 }

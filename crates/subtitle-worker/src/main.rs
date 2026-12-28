@@ -168,22 +168,14 @@ pub trait Prepared {
     /// leaves it as it found it.
     fn pool(&self) -> &Budget;
     /// The prepared packets, for `sub-input`.
-    fn input(&self) -> Option<&container::Track> {
-        None
-    }
+    fn input(&self) -> &container::Track;
     /// [`input_digest`] of the prepared packets, which every timed and measured
     /// run reports. A kind whose [`Prepared::input`] view is built on demand
     /// folds its own packets' clocks instead, so a run holds no second copy of
     /// its payloads.
-    fn input_digest(&self) -> Option<u64> {
-        self.input().map(|track| {
-            input_digest(
-                track
-                    .packets
-                    .iter()
-                    .map(|packet| (packet.pts, packet.duration)),
-            )
-        })
+    fn input_digest(&self) -> u64 {
+        let packets = &self.input().packets;
+        input_digest(packets.iter().map(|packet| (packet.pts, packet.duration)))
     }
 }
 
@@ -237,9 +229,8 @@ fn run(words: &[String]) -> Result<()> {
             return Err(format!("usage: subtitle-worker sub-input FILE{USAGE}").into());
         };
         let prepared = prepare(Path::new(file), &Args::parse(arguments)?)?;
-        let track = prepared.input().ok_or("no prepared packet view")?;
         let mut out = io::stdout().lock();
-        container::write_input(&mut out, track)?;
+        container::write_input(&mut out, prepared.input())?;
         out.flush()?;
         return Ok(());
     }
@@ -256,10 +247,7 @@ fn run(words: &[String]) -> Result<()> {
     }
     // Each run also gives the prepared packets' times, worked out outside the
     // operation, so timed and measured runs report the same work as the fold.
-    let input = prepared
-        .input_digest()
-        .map(|digest| vec![("input_digest", digest)])
-        .unwrap_or_default();
+    let input = [("input_digest", prepared.input_digest())];
     measure_with(
         &invocation,
         "subtitle-decode",

@@ -110,7 +110,6 @@ impl Parser {
             entries.push(Entry {
                 start_ms: cue.start_ms,
                 duration_ms: cue.duration_ms,
-                order: 0,
                 text: cue.text_start..end,
                 identifier: None,
                 settings: None,

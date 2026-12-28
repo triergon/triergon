@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
 use triergon_subtitles::compat::charset::Profile;
@@ -298,7 +297,7 @@ const RECEIVER_EUC_KR: M = Profile::EucKr.multibyte();
 fn whole_free_big5_charmap_is_checked_independently() {
     let p = Budget::new(1 << 20).unwrap();
     let mut count = 0;
-    for line in include_str!("../src/text/charset/mapping-data/RECEIVER-BIG5-DATA.txt").lines() {
+    for line in include_str!("../../src/text/charset/mapping-data/RECEIVER-BIG5-DATA.txt").lines() {
         let line = line.strip_prefix("%IRREVERSIBLE%").unwrap_or(line);
         let Some(rest) = line.strip_prefix("<U") else {
             continue;
@@ -347,7 +346,7 @@ fn whole_free_big5_charmap_is_checked_independently() {
 fn euc_extension_preserves_every_original_cp949_restricted_record() {
     let p = Budget::new(1 << 20).unwrap();
     let mut count = 0;
-    for line in include_str!("multibyte-mapping-data/CP949.TXT").lines() {
+    for line in include_str!("../multibyte-mapping-data/CP949.TXT").lines() {
         let fields: Vec<_> = line.split('#').next().unwrap().split_whitespace().collect();
         if fields.len() < 2 || !fields[1].starts_with("0x") {
             continue;
@@ -579,7 +578,7 @@ fn euc_kr_c1_maps_all_8387_primary_records_and_refuses_their_neighbours() {
     use std::collections::BTreeMap;
     let p = Budget::new(1 << 20).unwrap();
     let mut expected = BTreeMap::new();
-    for line in include_str!("multibyte-mapping-data/CP949.TXT").lines() {
+    for line in include_str!("../multibyte-mapping-data/CP949.TXT").lines() {
         let f: Vec<_> = line.split('#').next().unwrap().split_whitespace().collect();
         if f.len() < 2 || !f[1].starts_with("0x") {
             continue;

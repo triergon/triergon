@@ -3,5 +3,7 @@
 //! presentation policy.
 mod model;
 mod session;
-pub use model::{Attachment, Context, Header, Identity, Limits, Metadata, Recovery, Status};
+pub use model::{
+    Attachment, Context, Header, Identity, Limits, Metadata, Record, Recovery, Status,
+};
 pub use session::Builder;

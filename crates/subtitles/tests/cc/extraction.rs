@@ -9,9 +9,7 @@
 //! (`harness/subtitles/cc_streams.py` authors them); each names its case and
 //! the reference's output it pins.
 
-mod nal_streams;
-
-use nal_streams::*;
+use crate::nal_streams::*;
 use std::fs;
 use std::path::PathBuf;
 use triergon_core::{Budget, TimeBase, WorkBudget};

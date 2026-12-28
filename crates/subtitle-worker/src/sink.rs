@@ -42,6 +42,19 @@ pub struct RectHead {
     pub flags: i32,
 }
 
+impl RectHead {
+    /// An ASS event line, which has no geometry.
+    pub const ASS: Self = Self {
+        kind: RectKind::Ass,
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+        colors: 0,
+        flags: 0,
+    };
+}
+
 /// Bitmap content of a rectangle: ARGB words and `h` rows of `w` index bytes.
 pub struct Bitmap<'a> {
     pub palette: &'a [u32],

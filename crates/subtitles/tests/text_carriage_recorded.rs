@@ -60,7 +60,6 @@ fn run_case(index: usize) {
             })
         };
         let original = input.clone();
-        let mut offered = Some(input);
         let mut session = Session::new(&pool, Limits::default());
         let operation = if case.packet {
             Operation::Sample(CallerClock {
@@ -76,7 +75,7 @@ fn run_case(index: usize) {
                 file_name: Bytes::copy_from_slice(&pool, case.file_name).unwrap(),
             }
         };
-        session.provide(&mut offered, operation).unwrap();
+        session.provide(input, operation).unwrap();
         session.finish();
         let cancel = AtomicBool::new(false);
         let mut result = None;
@@ -183,7 +182,6 @@ fn run_case(index: usize) {
         drop(result);
         drop(session);
         drop(original);
-        drop(offered);
         assert_eq!(pool.used(), baseline);
     }
 }

@@ -56,7 +56,7 @@ impl Decoder {
     }
 
     /// Converts until `work` runs out (`None`) or the document is converted.
-    /// Each code unit costs one unit.
+    /// Each code unit costs one unit, spent once it is converted.
     // Inlining the conversion loop into its caller adds 3.3% instructions on UTF-16 documents.
     #[inline(never)]
     pub(super) fn advance(
@@ -65,7 +65,7 @@ impl Decoder {
         work: &mut WorkBudget,
     ) -> Result<Option<Bytes>> {
         while let Some(pair) = source.get(self.at..self.at + 2) {
-            if !work.try_charge(1) {
+            if work.remaining() == 0 {
                 return Ok(None);
             }
             self.at += 2;
@@ -77,6 +77,7 @@ impl Decoder {
             let scalar = match (self.high.take(), unit) {
                 (None, 0xd800..=0xdbff) => {
                     self.high = Some(unit);
+                    work.take(1);
                     continue;
                 }
                 (Some(high), 0xdc00..=0xdfff) => {
@@ -87,14 +88,16 @@ impl Decoder {
                         return Err(self.restore(source, error));
                     }
                     self.at = source.len();
+                    work.take(1);
                     break;
                 }
                 (None, _) => u32::from(unit),
             };
-            let scalar = char::from_u32(scalar).ok_or(Error::Invalid("UTF-16 scalar"))?;
+            let scalar = char::from_u32(scalar).ok_or(Error::Internal("UTF-16 scalar"))?;
             if let Err(error) = self.push(scalar) {
                 return Err(self.restore(source, error));
             }
+            work.take(1);
         }
         let empty = BudgetVec::new(self.output.budget());
         match std::mem::replace(&mut self.output, empty).freeze() {
@@ -137,14 +140,10 @@ impl Decoder {
         #[cfg(feature = "reference-trace")]
         if scalar == '\n' {
             self.output.try_reserve(encoded.len())?;
-            self.line_ends
-                .try_push((length, self.at))
-                .map_err(|error| error.error)?;
+            self.line_ends.try_push((length, self.at))?;
         }
         if let [byte] = encoded {
-            self.output
-                .try_push(*byte)
-                .map_err(|refused| refused.error)?;
+            self.output.try_push(*byte)?;
         } else {
             self.output.try_reserve(encoded.len())?;
             self.output.try_extend_from_slice(encoded)?;

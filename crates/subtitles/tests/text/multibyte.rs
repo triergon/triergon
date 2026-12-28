@@ -130,37 +130,37 @@ fn old_resolver_refusals_are_preserved_and_new_aliases_are_explicit() {
 const PROFILES: [(M, &str, usize); 7] = [
     (
         RECEIVER_GBK,
-        include_str!("multibyte-mapping-data/CP936.TXT"),
+        include_str!("../multibyte-mapping-data/CP936.TXT"),
         21920,
     ),
     (
         RECEIVER_SHIFT_JIS,
-        include_str!("multibyte-mapping-data/SHIFTJIS.TXT"),
+        include_str!("../multibyte-mapping-data/SHIFTJIS.TXT"),
         7070,
     ),
     (
         M::EUC_KR,
-        include_str!("multibyte-mapping-data/CP949.TXT"),
+        include_str!("../multibyte-mapping-data/CP949.TXT"),
         17176,
     ),
     (
         M::WINDOWS_932,
-        include_str!("multibyte-mapping-data/CP932.TXT"),
+        include_str!("../multibyte-mapping-data/CP932.TXT"),
         9795,
     ),
     (
         M::WINDOWS_949,
-        include_str!("multibyte-mapping-data/CP949.TXT"),
+        include_str!("../multibyte-mapping-data/CP949.TXT"),
         17176,
     ),
     (
         M::WINDOWS_950,
-        include_str!("multibyte-mapping-data/CP950.TXT"),
+        include_str!("../multibyte-mapping-data/CP950.TXT"),
         19850,
     ),
     (
         M::SHIFT_JIS,
-        include_str!("multibyte-mapping-data/CP932.TXT"),
+        include_str!("../multibyte-mapping-data/CP932.TXT"),
         9796,
     ),
 ];
@@ -345,11 +345,11 @@ fn packed(records: &[u8]) -> std::collections::BTreeMap<u16, char> {
         .collect()
 }
 
-const GBK: &[u8] = include_bytes!("../src/text/charset/mapping-data/gbk.bin");
-const BIG5: &[u8] = include_bytes!("../src/text/charset/mapping-data/big5.bin");
-const BIG5_PLANE2: &[u8] = include_bytes!("../src/text/charset/mapping-data/big5_plane2.bin");
-const WINDOWS932: &[u8] = include_bytes!("../src/text/charset/mapping-data/windows932.bin");
-const WINDOWS949: &[u8] = include_bytes!("../src/text/charset/mapping-data/windows949.bin");
+const GBK: &[u8] = include_bytes!("../../src/text/charset/mapping-data/gbk.bin");
+const BIG5: &[u8] = include_bytes!("../../src/text/charset/mapping-data/big5.bin");
+const BIG5_PLANE2: &[u8] = include_bytes!("../../src/text/charset/mapping-data/big5_plane2.bin");
+const WINDOWS932: &[u8] = include_bytes!("../../src/text/charset/mapping-data/windows932.bin");
+const WINDOWS949: &[u8] = include_bytes!("../../src/text/charset/mapping-data/windows949.bin");
 
 // These profiles' tables come from the Encoding Standard's indexes or the
 // receiver's C library. Compare the public decoder, including the direct ASCII
@@ -368,7 +368,7 @@ fn every_one_and_two_byte_input_of_the_packed_tables() {
     for (profile, records) in [
         (
             RECEIVER_BIG5,
-            include_bytes!("../src/text/charset/mapping-data/receiver_big5.bin").as_slice(),
+            include_bytes!("../../src/text/charset/mapping-data/receiver_big5.bin").as_slice(),
         ),
         (M::WINDOWS_932, WINDOWS932),
         (M::GBK, GBK),
@@ -390,7 +390,7 @@ fn gbk_extends_code_page_936() {
     let gbk = packed(GBK);
     let cp936 = mapping(
         RECEIVER_GBK,
-        include_str!("multibyte-mapping-data/CP936.TXT"),
+        include_str!("../multibyte-mapping-data/CP936.TXT"),
     );
     for (code, value) in &cp936 {
         assert_eq!(gbk.get(code), Some(value), "{code:04X}");
@@ -418,7 +418,7 @@ fn euc_kr_single(byte: u8, single_max: u8) -> Result<String, Error> {
 #[test]
 fn every_euc_kr_profile_reports_exact_scalars_and_refusals() {
     for (profile, single_max) in [(RECEIVER_EUC_KR, 0x9f)] {
-        let pairs = mapping(profile, include_str!("multibyte-mapping-data/CP949.TXT"));
+        let pairs = mapping(profile, include_str!("../multibyte-mapping-data/CP949.TXT"));
         for first in 0..=u8::MAX {
             let prefix = euc_kr_single(first, single_max);
             assert_eq!(

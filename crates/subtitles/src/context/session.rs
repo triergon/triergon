@@ -1,17 +1,17 @@
 //! Work is one real record transfer or one publication, not a byte countdown.
 //! Opaque source backing is already charged, validated and owned by core Bytes.
-use super::{Attachment, Context, Header, Limits, Metadata, Recovery, Status};
+use super::{Attachment, Context, Header, Limits, Metadata, Record, Recovery, Status};
 use crate::{bound_bytes, cancelled};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
-    Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation, WorkBudget,
+    Budget, BudgetVec, Bytes, Error, Refused, Result, SourceId, SourceLocation, WorkBudget,
 };
 
 /// Collects one track's header, attachments and metadata into a [`Context`].
 ///
 /// Offered bytes must belong to the builder's pool (`Error::ForeignPool`
 /// otherwise) and positions must name the header's source
-/// (`Error::SourceMismatch`). A rejected offer stays in the caller's option.
+/// (`Error::SourceMismatch`). A refused offer is handed back with its error.
 #[derive(Debug)]
 pub struct Builder {
     pool: Budget,
@@ -44,12 +44,10 @@ enum Stage {
     Ready,
 }
 
-#[derive(Debug)]
-enum Record {
-    Attachment(Attachment),
-    Metadata(Metadata),
-}
-
+#[expect(
+    clippy::result_large_err,
+    reason = "A refused offer goes back to the caller inline, without an allocation."
+)]
 impl Builder {
     /// An empty builder whose records are charged to `pool`.
     pub fn new(pool: &Budget, limits: Limits) -> Self {
@@ -60,7 +58,11 @@ impl Builder {
         }
     }
 
+    /// The bytes of `header`'s fields, if it can start a context now.
     fn header_size(&self, header: &Header) -> Result<usize> {
+        if !matches!(self.phase, Phase::Empty | Phase::Ended) {
+            return Err(Error::Invalid("subtitle context header is busy"));
+        }
         if header.identity.track_number == 0 || header.identity.track_uid == 0 {
             return Err(Error::Invalid("zero Matroska subtitle track identity"));
         }
@@ -80,6 +82,7 @@ impl Builder {
         bound_bytes(total, self.limits.max_visible_bytes)?;
         Ok(total)
     }
+
     fn accepting_record(phase: &mut Phase) -> Result<&mut Records> {
         match phase {
             Phase::Collecting(records)
@@ -92,97 +95,90 @@ impl Builder {
         }
     }
 
-    /// Takes the header out of `offered`, starting a context. `Error::Invalid`
-    /// while a header or an untaken context is held, for an empty offer or a
-    /// zero track number or UID; `Error::Limit` for a field past its limit.
-    pub fn provide_header(&mut self, offered: &mut Option<Header>) -> Result<()> {
-        if !matches!(self.phase, Phase::Empty | Phase::Ended) {
-            return Err(Error::Invalid("subtitle context header is busy"));
+    /// Starts a context with `header`. `Error::Invalid` while a header or an
+    /// untaken context is held or for a zero track number or UID;
+    /// `Error::Limit` for a field past its limit.
+    pub fn provide_header(&mut self, header: Header) -> std::result::Result<(), Refused<Header>> {
+        match self.header_size(&header) {
+            Ok(size) => {
+                self.phase = Phase::Collecting(Records {
+                    context: Context {
+                        header,
+                        attachments: BudgetVec::new(&self.pool),
+                        metadata: BudgetVec::new(&self.pool),
+                        visible_bytes: size,
+                    },
+                    pending: None,
+                    stage: Stage::Open,
+                });
+                Ok(())
+            }
+            Err(error) => Err(Refused {
+                error,
+                value: header,
+            }),
         }
-        let size = self.header_size(
-            offered
-                .as_ref()
-                .ok_or(Error::Invalid("empty subtitle context header offer"))?,
-        )?;
-        if let Some(header) = offered.take() {
-            self.phase = Phase::Collecting(Records {
-                context: Context {
-                    header,
-                    attachments: BudgetVec::new(&self.pool),
-                    metadata: BudgetVec::new(&self.pool),
-                    visible_bytes: size,
-                },
-                pending: None,
-                stage: Stage::Open,
-            });
-        }
-        Ok(())
     }
-    /// Takes an attachment out of `offered`; the next poll commits it.
-    /// `Error::Invalid` without a header, after `finish`, while a record is
-    /// pending, for an empty offer or a zero UID. Returns `Error::Policy` past
-    /// `max_attachments` and `Error::Limit` past a byte limit.
-    pub fn provide_attachment(&mut self, offered: &mut Option<Attachment>) -> Result<()> {
-        let records = Self::accepting_record(&mut self.phase)?;
-        let context = &records.context;
-        let attachment = offered
-            .as_ref()
-            .ok_or(Error::Invalid("empty subtitle attachment offer"))?;
-        if context.attachments.len() >= self.limits.max_attachments {
-            return Err(Error::Policy("subtitle context attachment count"));
+
+    /// Takes an attachment; the next poll commits it. `Error::Invalid`
+    /// without a header, after `finish`, while a record is pending or for a
+    /// zero UID; `Error::Policy` past `max_attachments` and `Error::Limit`
+    /// past a byte limit.
+    pub fn provide_attachment(
+        &mut self,
+        attachment: Attachment,
+    ) -> std::result::Result<(), Refused<Attachment>> {
+        let accepted = Self::accepting_record(&mut self.phase).and_then(|records| {
+            let total = records.total_with_attachment(&self.pool, self.limits, &attachment)?;
+            Ok((records, total))
+        });
+        match accepted {
+            Ok((records, total)) => {
+                records.pending = Some((Record::Attachment(attachment), total));
+                Ok(())
+            }
+            Err(error) => Err(Refused {
+                error,
+                value: attachment,
+            }),
         }
-        if attachment.uid == 0 {
-            return Err(Error::Invalid("zero Matroska attachment UID"));
-        }
-        location(attachment.position, context.header.identity.source)?;
-        let label = self.limits.max_label_bytes;
-        let total = field_bytes(
-            &self.pool,
-            &[
-                (Some(&attachment.name), label),
-                (Some(&attachment.media_type), label),
-                (attachment.description.as_ref(), label),
-                (Some(&attachment.data), self.limits.max_attachment_bytes),
-            ],
-        )?;
-        let total = records.total_after(total, self.limits.max_visible_bytes)?;
-        records.pending = offered
-            .take()
-            .map(|value| (Record::Attachment(value), total));
-        Ok(())
     }
-    /// Takes a metadata record out of `offered`; the next poll commits it.
-    /// `Error::Invalid` without a header, after `finish`, while a record is
-    /// pending or for an empty offer. Returns `Error::Policy` past
-    /// `max_metadata` and `Error::Limit` past a byte limit.
-    pub fn provide_metadata(&mut self, offered: &mut Option<Metadata>) -> Result<()> {
-        let records = Self::accepting_record(&mut self.phase)?;
-        let context = &records.context;
-        let metadata = offered
-            .as_ref()
-            .ok_or(Error::Invalid("empty subtitle metadata offer"))?;
-        if context.metadata.len() >= self.limits.max_metadata {
-            return Err(Error::Policy("subtitle context metadata count"));
+
+    /// Takes a metadata record; the next poll commits it. `Error::Invalid`
+    /// without a header, after `finish` or while a record is pending;
+    /// `Error::Policy` past `max_metadata` and `Error::Limit` past a byte
+    /// limit.
+    pub fn provide_metadata(
+        &mut self,
+        metadata: Metadata,
+    ) -> std::result::Result<(), Refused<Metadata>> {
+        let accepted = Self::accepting_record(&mut self.phase).and_then(|records| {
+            let total = records.total_with_metadata(&self.pool, self.limits, &metadata)?;
+            Ok((records, total))
+        });
+        match accepted {
+            Ok((records, total)) => {
+                records.pending = Some((Record::Metadata(metadata), total));
+                Ok(())
+            }
+            Err(error) => Err(Refused {
+                error,
+                value: metadata,
+            }),
         }
-        location(metadata.position, context.header.identity.source)?;
-        let label = self.limits.max_label_bytes;
-        let total = field_bytes(
-            &self.pool,
-            &[(Some(&metadata.key), label), (Some(&metadata.value), label)],
-        )?;
-        let total = records.total_after(total, self.limits.max_visible_bytes)?;
-        records.pending = offered.take().map(|value| (Record::Metadata(value), total));
-        Ok(())
     }
+
     /// Ends the records; the next polls publish the context. A gap in the
-    /// source is not an end. `Error::Invalid` without a header.
+    /// source is not an end. `Error::Invalid` without a header and once the
+    /// context is published.
     pub fn finish(&mut self) -> Result<()> {
         match &mut self.phase {
             Phase::Collecting(records) if records.stage != Stage::Ready => {
                 records.stage = Stage::Finishing;
                 Ok(())
             }
-            _ => Err(Error::Invalid("subtitle context has no header")),
+            Phase::Collecting(_) => Err(Error::Invalid("subtitle context is already published")),
+            Phase::Empty | Phase::Ended => Err(Error::Invalid("subtitle context has no header")),
         }
     }
 
@@ -213,6 +209,7 @@ impl Builder {
         records.stage = Stage::Ready;
         Ok(Status::Ready)
     }
+
     /// The published context, once; later polls report [`Status::End`].
     pub fn take_output(&mut self) -> Option<Context> {
         match std::mem::replace(&mut self.phase, Phase::Ended) {
@@ -227,14 +224,14 @@ impl Builder {
             }
         }
     }
+
     /// Hands back every owner the builder holds, committed or pending.
     pub fn recover(self) -> Recovery {
         let mut recovery = Recovery {
             header: None,
             attachments: BudgetVec::new(&self.pool),
             metadata: BudgetVec::new(&self.pool),
-            pending_attachment: None,
-            pending_metadata: None,
+            pending: None,
             output: None,
         };
         match self.phase {
@@ -249,13 +246,7 @@ impl Builder {
                 recovery.header = Some(records.context.header);
                 recovery.attachments = records.context.attachments;
                 recovery.metadata = records.context.metadata;
-                match records.pending {
-                    Some((Record::Attachment(value), _)) => {
-                        recovery.pending_attachment = Some(value);
-                    }
-                    Some((Record::Metadata(value), _)) => recovery.pending_metadata = Some(value),
-                    None => {}
-                }
+                recovery.pending = records.pending.map(|(record, _)| record);
             }
             Phase::Empty | Phase::Ended => {}
         }
@@ -264,6 +255,52 @@ impl Builder {
 }
 
 impl Records {
+    /// The context's visible bytes with `attachment` added.
+    fn total_with_attachment(
+        &self,
+        pool: &Budget,
+        limits: Limits,
+        attachment: &Attachment,
+    ) -> Result<usize> {
+        if self.context.attachments.len() >= limits.max_attachments {
+            return Err(Error::Policy("subtitle context attachment count"));
+        }
+        if attachment.uid == 0 {
+            return Err(Error::Invalid("zero Matroska attachment UID"));
+        }
+        location(attachment.position, self.context.header.identity.source)?;
+        let label = limits.max_label_bytes;
+        let bytes = field_bytes(
+            pool,
+            &[
+                (Some(&attachment.name), label),
+                (Some(&attachment.media_type), label),
+                (attachment.description.as_ref(), label),
+                (Some(&attachment.data), limits.max_attachment_bytes),
+            ],
+        )?;
+        self.total_after(bytes, limits.max_visible_bytes)
+    }
+
+    /// The context's visible bytes with `metadata` added.
+    fn total_with_metadata(
+        &self,
+        pool: &Budget,
+        limits: Limits,
+        metadata: &Metadata,
+    ) -> Result<usize> {
+        if self.context.metadata.len() >= limits.max_metadata {
+            return Err(Error::Policy("subtitle context metadata count"));
+        }
+        location(metadata.position, self.context.header.identity.source)?;
+        let label = limits.max_label_bytes;
+        let bytes = field_bytes(
+            pool,
+            &[(Some(&metadata.key), label), (Some(&metadata.value), label)],
+        )?;
+        self.total_after(bytes, limits.max_visible_bytes)
+    }
+
     fn total_after(&self, bytes: usize, maximum: usize) -> Result<usize> {
         let total = self
             .context
@@ -274,29 +311,34 @@ impl Records {
         Ok(total)
     }
 
+    /// Commits the pending record, if any, for one unit; `false` when `work`
+    /// has run out. A record the pool cannot store stays pending, unpaid.
     fn commit(&mut self, work: &mut WorkBudget) -> Result<bool> {
-        if self.pending.is_some() && !work.try_charge(1) {
+        let Some((record, total)) = self.pending.take() else {
+            return Ok(true);
+        };
+        if work.remaining() == 0 {
+            self.pending = Some((record, total));
             return Ok(false);
         }
-        if let Some((record, total)) = self.pending.take() {
-            let pushed = match record {
-                Record::Attachment(value) => self
-                    .context
-                    .attachments
-                    .try_push(value)
-                    .map_err(|failure| (Record::Attachment(failure.value), failure.error)),
-                Record::Metadata(value) => self
-                    .context
-                    .metadata
-                    .try_push(value)
-                    .map_err(|failure| (Record::Metadata(failure.value), failure.error)),
-            };
-            if let Err((record, error)) = pushed {
-                self.pending = Some((record, total));
-                return Err(error);
-            }
-            self.context.visible_bytes = total;
+        let pushed = match record {
+            Record::Attachment(value) => self
+                .context
+                .attachments
+                .try_push(value)
+                .map_err(|failure| (Record::Attachment(failure.value), failure.error)),
+            Record::Metadata(value) => self
+                .context
+                .metadata
+                .try_push(value)
+                .map_err(|failure| (Record::Metadata(failure.value), failure.error)),
+        };
+        if let Err((record, error)) = pushed {
+            self.pending = Some((record, total));
+            return Err(error);
         }
+        work.take(1);
+        self.context.visible_bytes = total;
         Ok(true)
     }
 }

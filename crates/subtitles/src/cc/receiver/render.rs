@@ -129,7 +129,8 @@ fn color_tag(out: &mut Text, tag: &[u8], color: Color) -> Result<()> {
 
 /// The glyph the receiver substitutes for a cell's code, if any: the
 /// CEA-608 characters outside ASCII, with a few of its own choices. Other
-/// codes are written as they are.
+/// codes are written as they are: memory holds seven-bit codes, so each is
+/// its ASCII character.
 fn glyph(cell: &Cell) -> Option<char> {
     let character = Character {
         charset: cell.charset,

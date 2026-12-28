@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! The FFmpeg-compatible text receivers: `compat::document` and `compat::ass`.
 //! Their parity with the reference is the `subtitle-text` feature's; these
 //! tests cover the rules they document and their resource behaviour.
@@ -165,6 +164,38 @@ fn document_timestamp_width_selects_the_decimal_bounds() {
             ),
             [cue(1000, 1000, "A")],
         );
+    }
+}
+
+#[test]
+fn a_webvtt_time_has_hours_only_with_a_second_colon() {
+    for (time, milliseconds) in [
+        ("02:03.004", 123_004),
+        ("01:02:03.004", 3_723_004),
+        ("123:02:03.004", 442_923_004),
+    ] {
+        let source = format!("WEBVTT\n\n{time} --> {time}\nA\n\n");
+        assert_eq!(
+            read(source.as_bytes(), document::Syntax::WebVtt, 1),
+            [cue(milliseconds, 0, "A")],
+            "{time}"
+        );
+    }
+    for time in [
+        "03.004",
+        "02:03",
+        "01:02:03",
+        "01:02:.004",
+        "01:02:03:04.005",
+    ] {
+        for timing in [
+            format!("{time} --> 200:00:00.000"),
+            format!("00:01.000 --> {time}"),
+        ] {
+            let source = format!("WEBVTT\n\n{timing}\nA\n\n");
+            let cues = read(source.as_bytes(), document::Syntax::WebVtt, 1);
+            assert!(cues.is_empty(), "{timing}: {cues:?}");
+        }
     }
 }
 
@@ -424,10 +455,12 @@ fn utf16_subrip_retries_conversion_work_after_pool_refusal() {
             Ok(document::Status::Yield)
         ));
         let hold = pool.reserve(pool.available()).unwrap();
+        let mut refused = WorkBudget::new(1);
         assert!(matches!(
-            reader.poll(&mut WorkBudget::new(1), &cancel),
+            reader.poll(&mut refused, &cancel),
             Err(Error::Backpressure { .. })
         ));
+        assert_eq!(refused.spent(), 0, "conversion retry at {converted}");
         drop(hold);
         let mut work = WorkBudget::new(256);
         let document::Status::Ready(cue) = reader.poll(&mut work, &cancel).unwrap() else {

@@ -36,17 +36,9 @@ pub(crate) struct Sps {
     lt_lsbs: BudgetVec<u32>,
 }
 
-fn push_deltas(
-    deltas: &[i32],
-    references: &mut BudgetVec<Reference>,
-) -> std::result::Result<(), Failure> {
+fn push_deltas(deltas: &[i32], references: &mut BudgetVec<Reference>) -> Result<()> {
     references.try_reserve(deltas.len())?;
-    for &delta in deltas {
-        references
-            .try_push(Reference::Delta(delta))
-            .map_err(|rejected| Failure::Memory(rejected.error))?;
-    }
-    Ok(())
+    references.try_extend_with(deltas.len(), |at| Reference::Delta(deltas[at]))
 }
 
 /// One short-term reference picture set: `negative` then `positive` deltas of
@@ -261,12 +253,11 @@ impl Tables {
                     sets.try_push(StSet {
                         start,
                         len: values.len(),
-                    })
-                    .map_err(|rejected| rejected.error)?;
+                    })?;
                 }
                 HevcReferenceSet::LongTermCount(count) => lt_lsbs.try_reserve(count)?,
                 HevcReferenceSet::LongTermLsb(lsb) => {
-                    lt_lsbs.try_push(lsb).map_err(|rejected| rejected.error)?;
+                    lt_lsbs.try_push(lsb)?;
                 }
             }
             Ok(())
