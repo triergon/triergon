@@ -127,3 +127,49 @@ impl<'r> Rows<'r> {
         self.row_with(8, words, detail.as_bytes())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The totals and the trace of the rows `report` writes.
+    fn traced(report: impl FnOnce(&mut Rows<'_>) -> Result) -> (Outcome, String) {
+        let (mut outcome, mut trace) = (Outcome::default(), Vec::new());
+        report(&mut Rows::new(&mut outcome, Some(&mut trace))).unwrap();
+        (outcome, String::from_utf8(trace).unwrap())
+    }
+
+    #[test]
+    fn words_extend_the_sign_of_signed_values() {
+        assert_eq!(words![-1_i8, true, 7_usize], [u64::MAX, 1, 7]);
+    }
+
+    #[test]
+    fn a_custom_line_changes_the_trace_but_not_the_fold() {
+        let fields = words![-2_i64, 5];
+        let (plain, line) = traced(|rows| rows.row_with(3, &fields, b"\x0f"));
+        assert_eq!(line, "3 18446744073709551614 5 0f\n");
+        let (custom, line) = traced(|rows| rows.row_as(3, &fields, b"\x0f", || "-2 5".into()));
+        assert_eq!(line, "-2 5\n");
+        assert_eq!(plain.digest, custom.digest);
+        assert_eq!((plain.packets, plain.bytes), (custom.packets, custom.bytes));
+    }
+
+    #[test]
+    fn a_refusal_is_a_row_with_the_debug_form_of_its_error() {
+        let (refused, line) = traced(|rows| rows.refusal(&[9], "no"));
+        assert_eq!(line, "8 9 226e6f22\n");
+        let (row, _) = traced(|rows| rows.row_with(8, &[9], b"\"no\""));
+        assert_eq!(refused.digest, row.digest);
+    }
+
+    #[test]
+    fn a_fold_reports_no_packet() {
+        let (outcome, line) = traced(|rows| {
+            rows.fold(&[1, 2]);
+            Ok(())
+        });
+        assert_eq!((outcome.packets, outcome.bytes, line.as_str()), (0, 0, ""));
+        assert_ne!(outcome.digest, Outcome::default().digest);
+    }
+}

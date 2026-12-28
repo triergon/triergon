@@ -202,7 +202,7 @@ fn read_movie(source: Reads<'_>, pool: &Budget, rows: &mut Rows<'_>) -> Result<O
                 };
                 for track in reader.tracks() {
                     let header = track.header();
-                    rows.row(5, &words![header.track_id, 1_u64, header.timescale])?;
+                    rows.row(5, &words![header.track_id, 1, header.timescale])?;
                 }
             }
             Ok(Some(_)) => {}

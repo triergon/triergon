@@ -357,3 +357,41 @@ fn check_audio_properties(
         "elementary track rate or channels differ from the source bits",
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(vendor: u32, entries: &[&[u8]]) -> Vec<u8> {
+        let mut block = [&vendor.to_le_bytes()[..], b"abc", &3_u32.to_le_bytes()].concat();
+        for entry in entries {
+            block.extend((entry.len() as u32).to_le_bytes());
+            block.extend(*entry);
+        }
+        block
+    }
+
+    #[test]
+    fn comments_end_at_the_first_truncated_entry() {
+        let block = block(3, &[b"TrackNumber=7", b"no separator", b"TITLE=a=b"]);
+        let track = (b"track".to_vec(), b"7".to_vec());
+        let title = (b"title".to_vec(), b"a=b".to_vec());
+        assert_eq!(comments(&block), [track.clone(), title]);
+        assert_eq!(comments(&block[..block.len() - 1]), [track]);
+    }
+
+    #[test]
+    fn a_truncated_vendor_leaves_no_comments() {
+        assert!(comments(&block(1000, &[b"a=b"])).is_empty());
+        assert!(comments(&[1, 0]).is_empty());
+    }
+
+    #[test]
+    fn cover_art_is_the_image_of_the_picture_block() {
+        // Kind 3, type "a", no description, four empty dimensions, image "hi".
+        let encoded = b"AAAAAwAAAAFhAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACaGk=";
+        assert_eq!(cover_art(encoded).as_deref(), Some(&b"hi"[..]));
+        assert_eq!(cover_art(&encoded[..40]), None);
+        assert_eq!(cover_art(b"****"), None);
+    }
+}

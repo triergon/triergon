@@ -42,3 +42,32 @@ pub fn track_index(reader: &impl ContainerReader, id: TrackId) -> Option<usize> 
     (0..reader.track_count())
         .find(|&index| reader.track(index).is_some_and(|track| track.id() == id))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use triergon::SourceId;
+    use triergon_core::InputCursor;
+
+    #[test]
+    fn a_window_ends_at_the_grant_and_at_the_input() -> Result<()> {
+        let pool = Budget::new(1 << 16)?;
+        let input = b"abcde";
+        let mut cursor = InputCursor::new(&pool, SourceId(1), capabilities(input, true), 4)?;
+        for (offset, maximum, expected) in [
+            (0, 3, Some(&b"abc"[..])),
+            (0, 9, Some(b"abcd")),
+            (3, 9, Some(b"de")),
+        ] {
+            let request = cursor.request_range(offset)?;
+            let window = window(&pool, input, &request, maximum)?;
+            assert_eq!(window.as_ref().map(|window| &window.bytes()[..]), expected);
+        }
+        let request = InputRequest {
+            offset: 5,
+            ..cursor.request()
+        };
+        assert!(window(&pool, input, &request, 9)?.is_none());
+        Ok(())
+    }
+}

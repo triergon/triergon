@@ -358,11 +358,8 @@ fn seek_elementary<F: Format>(input: &[u8], request: SeekRequest) -> Result {
     let receipt = match reader.seek(request, &cancel) {
         Ok(receipt) => receipt,
         Err(error) => {
-            return Ok(finish(
-                &mut out,
-                &elementary_tracks(reader.reader()),
-                Err(error),
-            )?);
+            finish(&mut out, &elementary_tracks(reader.reader()), Err(error))?;
+            return Ok(out.flush()?);
         }
     };
     let detail = reader

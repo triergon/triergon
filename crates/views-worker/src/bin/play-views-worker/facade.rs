@@ -184,7 +184,7 @@ fn ts_packet(packet: &Packet, size: u64, index: usize, rows: &mut Rows<'_>) -> R
         index, pes.pid, pts, dts, duration, position, key, len
     ]);
     fold_bytes(&mut rows.outcome.digest, payload);
-    rows.fold(&words![1_u64, 19_u64, 1_u64, stream]);
+    rows.fold(&words![1, 19, 1, stream]);
     delivered(rows, len);
     rows.print(|| {
         let [pts, dts, duration] = [pts, dts, duration].map(|ticks| ticks as i64);
