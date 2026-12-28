@@ -1,16 +1,13 @@
 //! The session clock, discard and drain rules with caller-provided PCM.
 
-use std::{ffi::OsString, io::Write};
-
 use triergon::{Error, PacketInfo, RandomAccess, TimeBase, TrackId, Trim};
 use triergon_codec::{AudioDecoder, AudioFrame, ChannelLayout, Concealment, Decoded, SampleFormat};
-use triergon_harness_protocol::digest::signed;
+use triergon_harness_runner::{Operation, records::ABSENT};
 use triergon_session::{
     AudioCodec, AudioSession, OnRefusal, PcmBlock, Planar, Planes, QueueLimits, SessionState,
     StreamSelection, VideoCodec, VideoSession,
 };
-
-use triergon_harness_runner::{Operation, Totals};
+use views_worker::{Result, Rows, require, view, words};
 
 const RATE: u32 = 1000;
 const MS: i64 = 1_000_000;
@@ -57,7 +54,7 @@ struct CallerPcm {
 }
 
 impl CallerPcm {
-    fn frame(out: &mut AudioFrame, values: &[u8], rate: u32) -> Result<(), Error> {
+    fn frame(out: &mut AudioFrame, values: &[u8], rate: u32) -> triergon::Result<()> {
         *out = AudioFrame {
             sample_rate: rate,
             layout: ChannelLayout::MONO,
@@ -77,7 +74,7 @@ impl CallerPcm {
 impl AudioDecoder for CallerPcm {
     type Error = Error;
 
-    fn decode(&mut self, unit: &[u8], out: &mut AudioFrame) -> Result<Decoded, Error> {
+    fn decode(&mut self, unit: &[u8], out: &mut AudioFrame) -> triergon::Result<Decoded> {
         let ([scale @ (1 | 2)], data) = unit.split_at_checked(1).ok_or(REFUSED)? else {
             return Err(REFUSED);
         };
@@ -99,7 +96,7 @@ impl AudioDecoder for CallerPcm {
         self.delay
     }
 
-    fn flush(&mut self, out: &mut AudioFrame) -> Result<(), Error> {
+    fn flush(&mut self, out: &mut AudioFrame) -> triergon::Result<()> {
         if self.flush_error {
             return Err(REFUSED);
         }
@@ -116,13 +113,7 @@ impl AudioDecoder for CallerPcm {
     }
 }
 
-fn block(
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    kind: u64,
-    consumed: usize,
-    pcm: &PcmBlock<Planes>,
-) -> Result<(), String> {
+fn block(rows: &mut Rows<'_>, kind: u64, consumed: usize, pcm: &PcmBlock<Planes>) -> Result {
     let [samples] = pcm.samples.planes.as_slice() else {
         return Err("expected mono PCM".into());
     };
@@ -130,35 +121,29 @@ fn block(
         .iter()
         .map(|sample| (*sample * 256.0) as u8)
         .collect();
-    if samples
-        .iter()
-        .zip(&bytes)
-        .any(|(sample, byte)| sample.to_bits() != (f32::from(*byte) / 256.0).to_bits())
-    {
-        return Err("session changed a planar sample".into());
-    }
-    let conditions = u64::from(pcm.concealment.contains(Concealment::DATA_MISSING))
-        | (u64::from(pcm.concealment.contains(Concealment::CHECKSUM_FAILED)) << 1)
-        | (u64::from(pcm.concealment.contains(Concealment::EXTENSION_SKIPPED)) << 2);
-    work.record_trace(
-        trace,
-        kind,
-        &[
-            consumed as u64,
-            u64::from(pcm.sample_rate),
-            pcm.pts.map_or(u64::MAX, signed),
-            pcm.samples.samples_per_channel() as u64,
-            conditions,
-        ],
-        &bytes,
-    )
+    require(
+        samples
+            .iter()
+            .zip(&bytes)
+            .all(|(sample, byte)| sample.to_bits() == (f32::from(*byte) / 256.0).to_bits()),
+        "session changed a planar sample",
+    )?;
+    let conditions = [
+        Concealment::DATA_MISSING,
+        Concealment::CHECKSUM_FAILED,
+        Concealment::EXTENSION_SKIPPED,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(bit, condition)| u64::from(pcm.concealment.contains(condition)) << bit)
+    .sum::<u64>();
+    let pts = pcm.pts.map_or(ABSENT, |pts| pts as u64);
+    let count = pcm.samples.samples_per_channel();
+    let fields = words![consumed, pcm.sample_rate, pts, count, conditions];
+    rows.row_with(kind, &fields, &bytes)
 }
 
-fn lifecycle(
-    input: &[u8],
-    work: &mut Totals,
-    mut trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
+fn lifecycle(input: &[u8], rows: &mut Rows<'_>) -> Result {
     let mut session = AudioSession::with_form(
         QueueLimits {
             units: 2,
@@ -167,9 +152,10 @@ fn lifecycle(
         },
         Planar,
     );
-    if session.feed(&input[..5], None) != Err(Error::Closed) {
-        return Err("an unloaded audio lane accepts a unit".into());
-    }
+    require(
+        session.feed(&input[..5], None) == Err(Error::Closed),
+        "an unloaded audio lane accepts a unit",
+    )?;
     session.load(Some(
         CallerPcm {
             delay: 6,
@@ -197,63 +183,63 @@ fn lifecycle(
             },
         ),
     ] {
-        session
-            .feed_packet(&Packet { raw, pts, trim })
-            .map_err(|error| error.to_string())?;
+        session.feed_packet(&Packet { raw, pts, trim })?;
     }
     let after = &input[10..];
-    if !matches!(session.feed(after, None), Err(Error::Backpressure(_))) {
-        return Err("an occupied audio queue accepted another unit".into());
-    }
+    require(
+        matches!(session.feed(after, None), Err(Error::Backpressure(_))),
+        "an occupied audio queue accepted another unit",
+    )?;
     let mut pcm = PcmBlock::default();
-    if session.pull(Some(17 * MS - 1), 3 * MS, &mut pcm) != 1
-        || pcm.samples.samples_per_channel() != 0
-    {
-        return Err("audio ignored lead or leaked completely discarded samples".into());
-    }
-    session.feed(after, None).map_err(|e| e.to_string())?;
+    require(
+        session.pull(Some(17 * MS - 1), 3 * MS, &mut pcm) == 1
+            && pcm.samples.samples_per_channel() == 0,
+        "audio ignored lead or leaked completely discarded samples",
+    )?;
+    session.feed(after, None)?;
     let consumed = session.pull(Some(17 * MS), 3 * MS, &mut pcm);
-    block(work, &mut trace, 1, consumed, &pcm)?;
-    if session.pull(None, 0, &mut pcm) != 0 {
-        return Err("audio lost the carried block while the output was occupied".into());
-    }
+    block(rows, 1, consumed, &pcm)?;
+    require(
+        session.pull(None, 0, &mut pcm) == 0,
+        "audio lost the carried block while the output was occupied",
+    )?;
     let mut later = PcmBlock::default();
     let consumed = session.pull(None, 0, &mut later);
-    block(work, &mut trace, 2, consumed, &later)?;
-    session.end_of_stream();
-    if session.feed(after, None) != Err(Error::Invalid("decode lane has ended"))
-        || session.pull(None, 0, &mut later) != 0
-        || later.samples.samples_per_channel() != 4
-    {
-        return Err("the drain displaced occupied output or admitted later input".into());
-    }
+    block(rows, 2, consumed, &later)?;
+    session.finish();
+    require(
+        session.feed(after, None) == Err(Error::Invalid("decode lane has ended"))
+            && session.pull(None, 0, &mut later) == 0
+            && later.samples.samples_per_channel() == 4,
+        "the drain displaced occupied output or admitted later input",
+    )?;
     let mut drained = PcmBlock::default();
     let consumed = session.pull(None, 0, &mut drained);
-    block(work, &mut trace, 3, consumed, &drained)?;
-    if session.state() != SessionState::Ended || session.refusals() != 0 {
-        return Err("a drained block did not end the lane".into());
-    }
-    session.flush();
-    if session.state() != SessionState::Starved {
-        return Err("stop removed the audio decoder".into());
-    }
-    session.end_of_stream();
+    block(rows, 3, consumed, &drained)?;
+    require(
+        session.state() == SessionState::Ended && session.refusals() == 0,
+        "a drained block did not end the lane",
+    )?;
+    session.reset();
+    require(
+        session.state() == SessionState::Starved,
+        "stop removed the audio decoder",
+    )?;
+    session.finish();
     let mut empty = PcmBlock::default();
-    if session.pull(None, 0, &mut empty) != 0 || empty.samples.samples_per_channel() != 0 {
-        return Err("stop retained prior drain state".into());
-    }
+    require(
+        session.pull(None, 0, &mut empty) == 0 && empty.samples.samples_per_channel() == 0,
+        "stop retained prior drain state",
+    )?;
     session.load(None);
-    if session.state() != SessionState::Idle || session.feed(after, None) != Err(Error::Closed) {
-        return Err("unload retained queued audio".into());
-    }
-    work.record_trace(&mut trace, 4, &[session.generation()], &[])
+    require(
+        session.state() == SessionState::Idle && session.feed(after, None) == Err(Error::Closed),
+        "unload retained queued audio",
+    )?;
+    rows.row(4, &[session.generation()])
 }
 
-fn refusals(
-    input: &[u8],
-    work: &mut Totals,
-    mut trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
+fn refusals(input: &[u8], rows: &mut Rows<'_>) -> Result {
     let limits = QueueLimits::AUDIO;
     for (mode, policy) in [(0, OnRefusal::Fail), (1, OnRefusal::Skip)] {
         let mut lane = AudioSession::with_form(limits, Planar).on_refusal(policy);
@@ -266,53 +252,47 @@ fn refusals(
             }
             .boxed(),
         ));
-        lane.feed(&[0, 0], Some(0)).map_err(|e| e.to_string())?;
-        lane.feed(&input[..5], Some(10 * MS))
-            .map_err(|e| e.to_string())?;
-        lane.end_of_stream();
+        lane.feed(&[0, 0], Some(0))?;
+        lane.feed(&input[..5], Some(10 * MS))?;
+        lane.finish();
         let mut pcm = PcmBlock::default();
         let consumed = lane.pull(None, 0, &mut pcm);
         if policy == OnRefusal::Fail {
-            if lane.state() != SessionState::Failed(REFUSED)
-                || pcm.samples.samples_per_channel() != 0
-            {
-                return Err("fatal decoder refusal published later audio".into());
-            }
+            require(
+                lane.state() == SessionState::Failed(REFUSED)
+                    && pcm.samples.samples_per_channel() == 0,
+                "fatal decoder refusal published later audio",
+            )?;
         } else {
-            if lane.state() != SessionState::Ended {
-                return Err("skip policy refused the whole lane".into());
-            }
-            block(work, &mut trace, 6, consumed, &pcm)?;
+            require(
+                lane.state() == SessionState::Ended,
+                "skip policy refused the whole lane",
+            )?;
+            block(rows, 6, consumed, &pcm)?;
         }
-        if lane.last_refusal() != Some(REFUSED) {
-            return Err("the session lost its last typed refusal".into());
-        }
-        work.record_trace(
-            &mut trace,
-            5,
-            &[mode, consumed as u64, lane.refusals()],
-            &[],
+        require(
+            lane.last_refusal() == Some(REFUSED),
+            "the session lost its last typed refusal",
         )?;
-        lane.flush();
-        if lane.refusals() != 0 || lane.last_refusal().is_some() {
-            return Err("stop kept diagnostics from the old generation".into());
-        }
-        lane.end_of_stream();
+        rows.row(5, &words![mode, consumed, lane.refusals()])?;
+        lane.reset();
+        require(
+            lane.refusals() == 0 && lane.last_refusal().is_none(),
+            "stop kept diagnostics from the old generation",
+        )?;
+        lane.finish();
         let expected = if policy == OnRefusal::Fail {
             SessionState::Failed(REFUSED)
         } else {
             SessionState::Ended
         };
-        if lane.state() != expected || lane.refusals() != 1 || lane.last_refusal() != Some(REFUSED)
-        {
-            return Err("the same policy did not govern a drain-only error".into());
-        }
-        work.record_trace(
-            &mut trace,
-            7,
-            &[mode, lane.refusals(), lane.generation()],
-            &[],
+        require(
+            lane.state() == expected
+                && lane.refusals() == 1
+                && lane.last_refusal() == Some(REFUSED),
+            "the same policy did not govern a drain-only error",
         )?;
+        rows.row(7, &[mode, lane.refusals(), lane.generation()])?;
     }
 
     let mut audio = AudioSession::new(limits);
@@ -322,44 +302,32 @@ fn refusals(
         video: Some(VideoCodec::H264),
         audio: Some(AudioCodec::Opus),
     };
-    if refused.load(&mut video, &mut audio, &[]).is_ok()
-        || (audio.generation(), video.generation()) != before
-    {
-        return Err("a refused audio configuration changed the stream".into());
-    }
+    require(
+        refused.load(&mut video, &mut audio, &[]).is_err()
+            && (audio.generation(), video.generation()) == before,
+        "a refused audio configuration changed the stream",
+    )?;
     let selection = StreamSelection {
         video: Some(VideoCodec::H264),
         audio: Some(AudioCodec::Aac),
     };
-    selection
-        .load(&mut video, &mut audio, &[])
-        .map_err(|e| e.to_string())?;
-    if audio.state() != SessionState::Starved || video.state() != SessionState::Starved {
-        return Err("the admitted stream did not load both sessions".into());
-    }
-    work.record_trace(
-        &mut trace,
-        8,
-        &[audio.generation(), video.generation()],
-        &[],
-    )
+    selection.load(&mut video, &mut audio, &[])?;
+    require(
+        audio.state() == SessionState::Starved && video.state() == SessionState::Starved,
+        "the admitted stream did not load both sessions",
+    )?;
+    rows.row(8, &[audio.generation(), video.generation()])
 }
 
-pub(super) fn operation<'a>(
-    _prefix: &str,
-    input: &'a [u8],
-    args: &[OsString],
-) -> Result<Operation<'a>, String> {
-    if input.len() != 15 || input[0] != 1 || input[5] != 1 || input[10] != 2 {
-        return Err("the lifecycle control needs three four-sample units".into());
-    }
-    let action = match args {
-        [mode] if mode == "lifecycle" => lifecycle,
-        [mode] if mode == "refusals" => refusals,
+pub(super) fn prepare<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
+    require(
+        input.len() == 15 && input[0] == 1 && input[5] == 1 && input[10] == 2,
+        "the lifecycle control needs three four-sample units",
+    )?;
+    let run = match arguments {
+        ["lifecycle"] => lifecycle,
+        ["refusals"] => refusals,
         _ => return Err("expected lifecycle or refusals".into()),
     };
-    Ok(Operation {
-        name: "audio-session-lifecycle",
-        run: Box::new(move |work, trace| action(input, work, trace)),
-    })
+    view("audio-session-lifecycle", move |rows| run(input, rows))
 }

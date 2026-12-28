@@ -7,8 +7,11 @@ use std::{
 };
 use triergon::{
     AnyReader, Backpressure, Blocking, Budget, BudgetVec, Bytes, CodecId, ContainerReader, Error,
-    PacketInfo, Result, Rounding, SourceId, TimeBase, TrackInfo, WorkBudget,
-    access::{AccessUnitLimits, AccessUnits},
+    PacketInfo, Rounding, SourceId, TimeBase, TrackInfo, WorkBudget,
+    framing::{
+        compat::nal::access::{AccessUnitLimits, AccessUnits},
+        run_build,
+    },
     isobmff::config::ConfigurationLimits,
     mpegts::{Reader, ReaderConfig, psi::DescriptorNamespace},
     open_seekable,
@@ -20,14 +23,12 @@ use triergon::{
     render::ass::{
         Fonts, Frame, Options as ScriptOptions, Renderer, Script, Settings, Size, Timestamp,
     },
-    run_build,
     session::{
         AudioSession, Canvas, PcmBlock, Published, QueueLimits, SessionState, VideoSession,
         audio_codec, audio_configuration, audio_decoder_in, video_codec, video_decoder_in,
     },
 };
-
-pub(super) type PlayResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+use views_worker::{Result, input::capabilities};
 
 const WINDOW: usize = 64 * 1024;
 const WIDTH: usize = 640;
@@ -39,7 +40,7 @@ fn read_file(pool: &Budget, path: &Path) -> Result<Bytes> {
     let len = usize::try_from(file.metadata()?.len()).map_err(|_| Error::Overflow)?;
     let mut bytes = BudgetVec::try_filled(pool, 0, len)?;
     file.read_exact(&mut bytes)?;
-    bytes.freeze().map_err(|refused| refused.error)
+    Ok(bytes.freeze().map_err(|refused| refused.error)?)
 }
 
 #[derive(Clone, Copy)]
@@ -51,17 +52,19 @@ pub(super) struct Options {
 }
 
 pub(super) trait Observer {
-    fn packet(&mut self, index: usize, packet: &impl PacketInfo) -> Result<()>;
-    fn picture(&mut self, picture: &Published) -> Result<()>;
-    fn pcm(&mut self, block: &PcmBlock) -> Result<()>;
-    fn subtitle(&mut self, now_ms: i64, frame: Frame<'_>) -> Result<()>;
+    fn packet(&mut self, index: usize, packet: &impl PacketInfo) -> Result;
+    fn picture(&mut self, picture: &Published) -> Result;
+    fn pcm(&mut self, block: &PcmBlock) -> Result;
+    fn subtitle(&mut self, _now_ms: i64, _frame: Frame<'_>) -> Result {
+        Err("missing subtitle output".into())
+    }
 }
 
 fn play_movie(pool: &Budget, media: Bytes, cancel: &AtomicBool) -> Result<Player<impl Source>> {
     let mut probe = Probe::new(
         pool,
         SourceId(1),
-        crate::fixture::capabilities(&media, true),
+        capabilities(&media, true),
         WINDOW,
         ByteSource::new(SourceId(1), media, WINDOW)?,
     )?;
@@ -74,12 +77,8 @@ fn play_movie(pool: &Budget, media: Bytes, cancel: &AtomicBool) -> Result<Player
     let mut plan = index.finish()?;
     while !plan.identify_tracks(ConfigurationLimits::default(), &mut work())? {}
     let engine = Engine::mp4(opened.input, plan, 1 << 20)?;
-    Player::new(
-        engine,
-        opened.source,
-        Selection::All,
-        PlayerPolicy::default(),
-    )
+    let policy = PlayerPolicy::default();
+    Ok(Player::new(engine, opened.source, Selection::All, policy)?)
 }
 
 fn work() -> WorkBudget {
@@ -87,7 +86,7 @@ fn work() -> WorkBudget {
 }
 
 fn next_output(player: &mut Player<impl Source>, cancel: &AtomicBool) -> Result<Option<Output>> {
-    playback_fixture::next_output(
+    Ok(playback_fixture::next_output(
         |output| player.read_output(output, &mut work(), cancel),
         |progress| match progress {
             Progress::Backpressure {
@@ -100,7 +99,7 @@ fn next_output(player: &mut Player<impl Source>, cancel: &AtomicBool) -> Result<
             .into(),
             _ => Error::Invalid("unexpected state of local file playback"),
         },
-    )
+    )?)
 }
 
 struct Decode<'a, O> {
@@ -134,9 +133,9 @@ impl<O: Observer> Decode<'_, O> {
             .find_map(|(i, track)| video_codec(info(&track).codec()).map(|codec| (i, track, codec)))
             .ok_or(Error::Unsupported("no decodable video track"))?;
         self.video.load(Some(video_decoder_in(vc, self.pool)));
-        let frame = |track: &dyn TrackInfo| {
+        let frame = |track: &dyn TrackInfo| -> Result<AccessUnits> {
             let mut setup = AccessUnits::for_track(self.pool, track, AccessUnitLimits::default())?;
-            run_build(|work| setup.step(work, cancel))?.ok_or(NO_ACCESS_UNIT)
+            Ok(run_build(|work| setup.step(work, cancel))?.ok_or(NO_ACCESS_UNIT)?)
         };
         let audio = if let Some((ai, at, ac)) = find(self.opts.audio)
             .find_map(|(i, track)| audio_codec(info(&track).codec()).map(|codec| (i, track, codec)))
@@ -147,7 +146,7 @@ impl<O: Observer> Decode<'_, O> {
                 .load(Some(audio_decoder_in(ac, &config, self.pool)?));
             Some((ai, frame(info(&at))?))
         } else if self.opts.audio.is_some() {
-            return Err(Error::Unsupported("no decodable selected audio track"));
+            return Err(Error::Unsupported("no decodable selected audio track").into());
         } else {
             None
         };
@@ -163,7 +162,7 @@ impl<O: Observer> Decode<'_, O> {
         info: impl Fn(&T) -> &dyn TrackInfo,
         packet: &impl PacketInfo,
         cancel: &AtomicBool,
-    ) -> PlayResult<()> {
+    ) -> Result {
         let (index, track) = tracks
             .clone()
             .find(|(_, track)| info(track).id() == packet.track())
@@ -202,7 +201,7 @@ impl<O: Observer> Decode<'_, O> {
         Ok(())
     }
 
-    fn step_video(&mut self) -> Result<()> {
+    fn step_video(&mut self) -> Result {
         while self.video.step(None) {
             if let Some(picture) = self.video.latest() {
                 self.observer.picture(picture)?;
@@ -211,7 +210,7 @@ impl<O: Observer> Decode<'_, O> {
         Ok(())
     }
 
-    fn pull_audio(&mut self, duration: Option<(TimeBase, i64)>) -> Result<()> {
+    fn pull_audio(&mut self, duration: Option<(TimeBase, i64)>) -> Result {
         let mut block = PcmBlock::default();
         self.audio.pull(None, 0, &mut block);
         if let Some((base, ticks)) = duration
@@ -228,19 +227,19 @@ impl<O: Observer> Decode<'_, O> {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<()> {
+    fn finish(mut self) -> Result {
         if self.framer.is_none() {
-            return Err(Error::Invalid("no media packets"));
+            return Err(Error::Invalid("no media packets").into());
         }
-        self.video.end_of_stream();
+        self.video.finish();
         self.step_video()?;
-        self.audio.end_of_stream();
+        self.audio.finish();
         while self.audio.state() == SessionState::Running {
             self.pull_audio(None)?;
         }
         for state in [self.video.state(), self.audio.state()] {
             if let SessionState::Failed(error) = state {
-                return Err(error);
+                return Err(error.into());
             }
         }
         Ok(())
@@ -252,7 +251,7 @@ pub(super) fn play_with(
     media: Bytes,
     opts: Options,
     observer: &mut impl Observer,
-) -> PlayResult<()> {
+) -> Result {
     let format = match triergon::probe_whole(&media) {
         Some(triergon::SourceFormat::Matroska) => Format::Matroska,
         Some(triergon::SourceFormat::Isobmff) => Format::Mp4,
@@ -282,7 +281,7 @@ pub(super) fn play_with(
         }
     } else {
         let mut driver = if let Format::Ts(format) = format {
-            let caps = crate::fixture::capabilities(&media, true);
+            let caps = capabilities(&media, true);
             let limits = ReaderConfig {
                 format,
                 descriptor_namespace: opts.namespace,
@@ -300,8 +299,7 @@ pub(super) fn play_with(
             decode.packet(tracks, |track| *track, &packet, &cancel)?;
         }
     }
-    decode.finish()?;
-    Ok(())
+    decode.finish()
 }
 
 pub(super) fn play_with_subtitles(
@@ -311,7 +309,7 @@ pub(super) fn play_with_subtitles(
     subtitles: &Path,
     times_ms: &[i64],
     observer: &mut impl Observer,
-) -> PlayResult<()> {
+) -> Result {
     play_with(pool, media, opts, observer)?;
     let options = ScriptOptions {
         extract_fonts: true,
@@ -338,26 +336,22 @@ mod tests {
     }
 
     impl Observer for Output {
-        fn packet(&mut self, _: usize, _: &impl PacketInfo) -> Result<()> {
+        fn packet(&mut self, _: usize, _: &impl PacketInfo) -> Result {
             Ok(())
         }
 
-        fn subtitle(&mut self, _: i64, _: Frame<'_>) -> Result<()> {
-            Ok(())
-        }
-
-        fn picture(&mut self, _: &Published) -> Result<()> {
+        fn picture(&mut self, _: &Published) -> Result {
             self.pictures += 1;
             Ok(())
         }
 
-        fn pcm(&mut self, block: &PcmBlock) -> Result<()> {
+        fn pcm(&mut self, block: &PcmBlock) -> Result {
             self.audio_samples += block.samples.len() / 2;
             Ok(())
         }
     }
 
-    fn play_mp4(input: &[u8]) -> PlayResult<Output> {
+    fn play_mp4(input: &[u8]) -> Result<Output> {
         let pool = Budget::new(128 << 20)?;
         let mut output = Output::default();
         assert_eq!(
@@ -379,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn mp4_playback_loads_the_video_and_audio_sample_descriptions() -> PlayResult<()> {
+    fn mp4_playback_loads_the_video_and_audio_sample_descriptions() -> Result {
         let input =
             include_bytes!("../../../../playback/tests/fixtures/mp4/encoded-hevc-aac-front.mp4");
         let output = play_mp4(input)?;
@@ -389,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn mp4_playback_stops_aac_pcm_at_the_final_sample_boundary() -> PlayResult<()> {
+    fn mp4_playback_stops_aac_pcm_at_the_final_sample_boundary() -> Result {
         let input = include_bytes!(
             "../../../../playback/tests/fixtures/mp4/avc-aac-quicktime-reordered.mov"
         );

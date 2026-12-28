@@ -1,18 +1,19 @@
+//! The track properties and tags that a general-purpose demuxer publishes.
+
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 use std::sync::atomic::AtomicBool;
 
-use triergon::elementary::{self, Ac3, Adts, Flac, Format, MpegAudio};
+use triergon::elementary::{self, Format};
 use triergon::framing::{flac, vorbis::VorbisHeaders};
 use triergon::ogg;
-use triergon::{CodecId, PacketInfo, TrackInfo};
+use triergon::{CodecId, PacketInfo, TimeBase, TrackInfo};
+use triergon_harness_runner::{Operation, records::ABSENT};
+use views_worker::{Result, Rows, Word, no_arguments, require, view, words};
 
-use super::{Totals, tags};
+use super::tags;
 
 mod ogg_wire;
-
-const ABSENT: u64 = u64::MAX;
 
 fn codec(codec: CodecId) -> u64 {
     match codec {
@@ -55,62 +56,56 @@ fn streaminfo(config: &[u8]) -> &[u8] {
         .map_or(&[], |block| block.body)
 }
 
+/// Take a length and that many bytes from the front of `data`.
+fn sized<'a>(data: &mut &'a [u8], length: impl Fn([u8; 4]) -> u32) -> Option<&'a [u8]> {
+    let (size, rest) = data.split_first_chunk::<4>()?;
+    let (value, rest) = rest.split_at_checked(length(*size) as usize)?;
+    *data = rest;
+    Some(value)
+}
+
+/// The entries of a Vorbis comment block up to its first truncated one, with lowercase
+/// keys under the names other containers give them.
 fn comments(mut data: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let Some((size, rest)) = data.split_first_chunk::<4>() else {
-        return Vec::new();
-    };
-    let vendor = u32::from_le_bytes(*size) as usize;
-    let Some(rest) = rest.get(vendor..) else {
-        return Vec::new();
-    };
-    data = rest;
-    let Some((count, rest)) = data.split_first_chunk::<4>() else {
-        return Vec::new();
-    };
-    let count = u32::from_le_bytes(*count);
-    data = rest;
     let mut entries = Vec::new();
-    for _ in 0..count {
-        let Some((size, rest)) = data.split_first_chunk::<4>() else {
+    let Some(_vendor) = sized(&mut data, u32::from_le_bytes) else {
+        return entries;
+    };
+    let Some((count, mut data)) = data.split_first_chunk::<4>() else {
+        return entries;
+    };
+    for _ in 0..u32::from_le_bytes(*count) {
+        let Some(entry) = sized(&mut data, u32::from_le_bytes) else {
             break;
         };
-        let size = u32::from_le_bytes(*size) as usize;
-        let Some((entry, rest)) = rest.split_at_checked(size) else {
-            break;
-        };
-        data = rest;
-        let Some(eq) = entry.iter().position(|&b| b == b'=') else {
+        let Some(equals) = entry.iter().position(|&byte| byte == b'=') else {
             continue;
         };
-        let mut key = entry[..eq].to_ascii_lowercase();
-        let value = &entry[eq + 1..];
-        key = match key.as_slice() {
+        let key = match entry[..equals].to_ascii_lowercase().as_slice() {
             b"albumartist" => b"album_artist".to_vec(),
             b"tracknumber" => b"track".to_vec(),
             b"discnumber" => b"disc".to_vec(),
             b"description" => b"comment".to_vec(),
-            _ => key,
+            key => key.to_vec(),
         };
-        entries.push((key, value.to_vec()));
+        entries.push((key, entry[equals + 1..].to_vec()));
     }
     entries
 }
 
-fn emit_comments(
-    pairs: &[(Vec<u8>, Vec<u8>)],
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-) -> Result<(), String> {
+/// A row for each tag, then one with their number.
+fn report_comments(pairs: &[(Vec<u8>, Vec<u8>)], rows: &mut Rows<'_>) -> Result {
     for (key, value) in pairs {
         let payload = [key.as_slice(), value.as_slice()].concat();
-        work.record_trace(trace, 5, &[key.len() as u64, value.len() as u64], &payload)?;
+        rows.row_with(5, &words![key.len(), value.len()], &payload)?;
     }
-    Ok(())
+    rows.row(7, &words![pairs.len()])
 }
 
+/// The image of a base64 FLAC PICTURE block.
 fn cover_art(encoded: &[u8]) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
     let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::new();
     let (mut bits, mut count) = (0_u32, 0);
     for &char in encoded.iter().take_while(|&&char| char != b'=') {
         let sextet = alphabet.iter().position(|&value| value == char)? as u32;
@@ -121,108 +116,91 @@ fn cover_art(encoded: &[u8]) -> Option<Vec<u8>> {
             bytes.push((bits >> count) as u8);
         }
     }
-    // FLAC PICTURE: kind, two length-prefixed strings, four dimensions,
-    // and a length-prefixed image (RFC 9639 §8.8).
-    let take_length_prefixed = |data: &[u8]| -> Option<usize> {
-        (u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize).checked_add(4)
-    };
-    let mime = 4_usize;
-    let desc = mime.checked_add(take_length_prefixed(bytes.get(mime..)?)?)?;
-    let image = desc
-        .checked_add(take_length_prefixed(bytes.get(desc..)?)?)?
-        .checked_add(16)?;
-    let remaining = bytes.get(image..)?;
-    let end = image.checked_add(take_length_prefixed(remaining)?)?;
-    let payload = bytes.get(image + 4..end)?;
-    (!payload.is_empty()).then(|| payload.to_vec())
+    // The kind, two length-prefixed strings, four dimensions and a length-prefixed image
+    // (RFC 9639 §8.8).
+    let mut block = bytes.get(4..)?;
+    let _media_type = sized(&mut block, u32::from_be_bytes)?;
+    let _description = sized(&mut block, u32::from_be_bytes)?;
+    block = block.get(16..)?;
+    let image = sized(&mut block, u32::from_be_bytes)?;
+    (!image.is_empty()).then(|| image.to_vec())
 }
 
-pub(super) fn ogg_tracks(
-    input: &[u8],
-    work: &mut Totals,
-    mut trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
-    let reader =
-        match ogg::BlockingReader::open_seekable(Cursor::new(input), ogg::Limits::default()) {
-            Ok(reader) => reader,
-            Err(error) => return views_worker::refusal(work, &mut trace, &[], error),
-        };
-    if reader.tracks().is_empty() {
-        return work.record_trace(&mut trace, 8, &[], &[]);
-    }
-    let mut attachments = Vec::new();
-    for track in reader.tracks() {
-        ogg_wire::check(input, track)?;
-        let code = codec(track.codec());
-        let config = track.configuration();
-        let (identification, setup) = match track.codec() {
-            CodecId::Vorbis if !config.is_empty() => {
-                let headers =
-                    VorbisHeaders::from_laced(config).map_err(|error| error.to_string())?;
-                (headers.identification, headers.setup)
-            }
-            CodecId::Theora => theora_headers(config).unwrap_or((config, &[])),
-            CodecId::Flac => (streaminfo(config), &[][..]),
-            _ => (config, &[][..]),
-        };
-        let frame = track
-            .frame_rate()
-            .and_then(|(num, den)| triergon::TimeBase::new(u64::from(den), u64::from(num)).ok());
-        let fields = [
-            code,
-            u64::from(track.sample_rate().unwrap_or(0)),
-            u64::from(track.channels().unwrap_or(0)),
-            frame.map_or(0, triergon::TimeBase::denominator),
-            frame.map_or(0, triergon::TimeBase::numerator),
-            track.end().map_or(ABSENT, |end| end as u64),
-            u64::from(track.header_error().is_some()),
-            u64::from(track.is_configured()),
-            track.codec_tag().len() as u64,
-        ];
-        work.record_trace(&mut trace, 2, &fields, track.codec_tag())?;
-        for block in [identification, setup] {
-            work.record_trace(&mut trace, 3, &[block.len() as u64], block)?;
+pub(crate) fn ogg_tracks<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
+    no_arguments(arguments)?;
+    view("ogg-tracks", move |rows| {
+        let reader =
+            match ogg::BlockingReader::open_seekable(Cursor::new(input), ogg::Limits::default()) {
+                Ok(reader) => reader,
+                Err(error) => return rows.refusal(&[], error),
+            };
+        if reader.tracks().is_empty() {
+            return rows.row(8, &[]);
         }
-        let prefix = match track.codec() {
-            CodecId::Vorbis => b"\x03vorbis".as_slice(),
-            CodecId::Theora => b"\x81theora",
-            CodecId::Opus => b"OpusTags",
-            _ => b"",
-        };
-        let mut pairs = track
-            .comments()
-            .and_then(|data| data.strip_prefix(prefix))
-            .map_or_else(Vec::new, comments);
-        pairs.sort();
-        pairs.retain(|(key, value)| {
-            if key == b"metadata_block_picture" {
-                if let Some(image) = cover_art(value) {
-                    attachments.push(image);
+        let mut attachments = Vec::new();
+        for track in reader.tracks() {
+            ogg_wire::check(input, track)?;
+            let config = track.configuration();
+            let (identification, setup) = match track.codec() {
+                CodecId::Vorbis if !config.is_empty() => {
+                    let headers = VorbisHeaders::from_laced(config)?;
+                    (headers.identification, headers.setup)
                 }
-                false
-            } else {
-                true
+                CodecId::Theora => theora_headers(config).unwrap_or((config, &[])),
+                CodecId::Flac => (streaminfo(config), &[][..]),
+                _ => (config, &[][..]),
+            };
+            let frame = track
+                .frame_rate()
+                .and_then(|(num, den)| TimeBase::new(u64::from(den), u64::from(num)).ok());
+            let fields = words![
+                codec(track.codec()),
+                track.sample_rate().unwrap_or(0),
+                track.channels().unwrap_or(0),
+                frame.map_or(0, TimeBase::denominator),
+                frame.map_or(0, TimeBase::numerator),
+                track.end().map_or(ABSENT, Word::word),
+                track.header_error().is_some(),
+                track.is_configured(),
+                track.codec_tag().len()
+            ];
+            rows.row_with(2, &fields, track.codec_tag())?;
+            for block in [identification, setup] {
+                rows.row_with(3, &words![block.len()], block)?;
             }
-        });
-        emit_comments(&pairs, work, &mut trace)?;
-        work.record_trace(&mut trace, 7, &[pairs.len() as u64], &[])?;
-        if let Some(error) = track.header_error() {
-            views_worker::refusal(work, &mut trace, &[u64::from(track.serial())], error)?;
+            let prefix = match track.codec() {
+                CodecId::Vorbis => b"\x03vorbis".as_slice(),
+                CodecId::Theora => b"\x81theora",
+                CodecId::Opus => b"OpusTags",
+                _ => b"",
+            };
+            let mut pairs = track
+                .comments()
+                .and_then(|data| data.strip_prefix(prefix))
+                .map_or_else(Vec::new, comments);
+            pairs.sort();
+            for (_, value) in pairs.extract_if(.., |(key, _)| key == b"metadata_block_picture") {
+                attachments.extend(cover_art(&value));
+            }
+            report_comments(&pairs, rows)?;
+            if let Some(error) = track.header_error() {
+                rows.refusal(&words![track.serial()], error)?;
+            }
         }
-    }
-    attachments.sort();
-    for image in attachments {
-        work.record_trace(&mut trace, 6, &[image.len() as u64], &image)?;
-    }
-    Ok(())
+        attachments.sort();
+        for image in attachments {
+            rows.row_with(6, &words![image.len()], &image)?;
+        }
+        Ok(())
+    })
 }
 
-type Opened<'a, F> = (
-    elementary::BlockingReader<F, Cursor<&'a [u8]>>,
-    Option<elementary::Packet>,
-);
+type Reader<'a, F> = elementary::BlockingReader<F, Cursor<&'a [u8]>>;
 
-pub(super) fn opened<F: Format>(input: &[u8]) -> triergon::Result<Opened<'_, F>> {
+/// A reader of `input` and its first packet.
+pub(super) fn opened<F: Format>(
+    input: &[u8],
+) -> triergon::Result<(Reader<'_, F>, Option<elementary::Packet>)> {
     let mut reader = elementary::BlockingReader::<F, _>::open_seekable(
         Cursor::new(input),
         elementary::Limits::default(),
@@ -231,18 +209,26 @@ pub(super) fn opened<F: Format>(input: &[u8]) -> triergon::Result<Opened<'_, F>>
     Ok((reader, first))
 }
 
-fn elementary_fields<F: Format>(
-    input: &[u8],
-    family: &str,
-    work: &mut Totals,
-    mut trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
+/// Read the remaining packets, after which the reader knows its trailing tags.
+pub(super) fn read_to_end<F: Format>(reader: &mut Reader<'_, F>) -> triergon::Result<()> {
+    let cancel = AtomicBool::new(false);
+    while reader.next_packet(&cancel)?.is_some() {}
+    Ok(())
+}
+
+pub(super) fn elementary<F: Format>(input: &[u8], family: &str, rows: &mut Rows<'_>) -> Result {
     let (mut reader, first) = match opened::<F>(input) {
         Ok(opened) => opened,
-        Err(error) => return views_worker::refusal(work, &mut trace, &[], error),
+        Err(error) => return rows.refusal(&[], error),
     };
     let Some(track) = reader.reader().stream() else {
-        return work.record_trace(&mut trace, 8, &[], &[]);
+        return rows.row(8, &[]);
+    };
+    // Rate and channels of these families are checked against the source bits instead.
+    let (rate, channels) = match family {
+        "aac" => (0, 0),
+        "eac3" => (track.sample_rate(), 0),
+        _ => (track.sample_rate(), track.channels().unwrap_or(0)),
     };
     if matches!(family, "aac" | "eac3") {
         let first = first
@@ -251,77 +237,60 @@ fn elementary_fields<F: Format>(
         check_audio_properties(input, family, track, first)?;
     }
     let config = streaminfo(track.configuration());
-    let fields = [
+    let fields = words![
         match track.codec_tag() {
             b"mp1" => 6,
             b"mp2" => 7,
             _ => codec(track.codec()),
         },
-        if family == "aac" {
-            0
-        } else {
-            u64::from(track.sample_rate())
-        },
-        if matches!(family, "aac" | "eac3") {
-            0
-        } else {
-            u64::from(track.channels().unwrap_or(0))
-        },
+        rate,
+        channels,
         track.duration().unwrap_or(ABSENT),
         first
             .as_ref()
             .and_then(|packet| packet.trim().start)
-            .unwrap_or(0) as u64,
-        config.len() as u64,
+            .unwrap_or(0),
+        config.len()
     ];
-    work.record_trace(&mut trace, 2, &fields, config)?;
-    // The push reader can only discover footer tags by reaching them.
-    if family == "mp3" {
-        let cancel = AtomicBool::new(false);
-        loop {
-            match reader.next_packet(&cancel) {
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(error) => {
-                    views_worker::refusal(work, &mut trace, &[], error)?;
-                    break;
-                }
-            }
-        }
+    rows.row_with(2, &fields, config)?;
+    if family == "mp3"
+        && let Err(error) = read_to_end(&mut reader)
+    {
+        rows.refusal(&[], error)?;
     }
     let metadata = reader.reader();
-    let mut pairs = tags::collect(metadata.tags());
-    if let Ok(blocks) =
-        flac::metadata_blocks(metadata.stream().map_or(&[], TrackInfo::configuration))
-    {
-        let mut flac_comments: BTreeMap<_, Vec<u8>> = BTreeMap::new();
-        for block in blocks {
-            let block = block.map_err(|error| error.to_string())?;
-            if block.kind != flac::VORBIS_COMMENT {
+    let mut pairs = flac_comments(metadata.stream().map_or(&[], TrackInfo::configuration))?;
+    if pairs.is_empty() {
+        pairs = tags::collect(metadata.tags());
+    }
+    report_comments(&pairs.into_iter().collect::<Vec<_>>(), rows)
+}
+
+/// The published comments of a FLAC configuration, the values of a repeated key joined.
+fn flac_comments(configuration: &[u8]) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
+    let mut joined = BTreeMap::<_, Vec<u8>>::new();
+    let Ok(blocks) = flac::metadata_blocks(configuration) else {
+        return Ok(joined);
+    };
+    for block in blocks {
+        let block = block?;
+        if block.kind != flac::VORBIS_COMMENT {
+            continue;
+        }
+        for (key, value) in comments(block.body) {
+            if !tags::selected(&key) {
                 continue;
             }
-            for (key, value) in comments(block.body)
-                .into_iter()
-                .filter(|(key, _)| tags::selected(key))
-            {
-                match flac_comments.entry(key) {
-                    Entry::Occupied(mut entry) => {
-                        entry.get_mut().push(b';');
-                        entry.get_mut().extend(value);
-                    }
-                    Entry::Vacant(entry) => {
-                        entry.insert(value);
-                    }
-                }
-            }
-        }
-        if !flac_comments.is_empty() {
-            pairs = flac_comments;
+            joined
+                .entry(key)
+                .and_modify(|joined| {
+                    joined.push(b';');
+                    joined.extend(&value);
+                })
+                .or_insert(value);
         }
     }
-    let pairs: Vec<_> = pairs.into_iter().collect();
-    emit_comments(&pairs, work, &mut trace)?;
-    work.record_trace(&mut trace, 7, &[pairs.len() as u64], &[])
+    Ok(joined)
 }
 
 fn check_audio_properties(
@@ -329,42 +298,38 @@ fn check_audio_properties(
     family: &str,
     track: &elementary::Track,
     first: &elementary::Packet,
-) -> Result<(), String> {
-    let start = usize::try_from(first.offset()).map_err(|error| error.to_string())?;
+) -> Result {
+    let start = usize::try_from(first.offset())?;
     let end = start
         .checked_add(first.payload().len())
         .ok_or("audio extent overflow")?;
     let payload = input
         .get(start..end)
         .ok_or("audio extent lies outside the original source")?;
-    if payload != first.payload() {
-        return Err("first audio packet differs from its raw source extent".into());
-    }
+    require(
+        payload == first.payload(),
+        "first audio packet differs from its raw source extent",
+    )?;
     let (rate, channels) = if family == "aac" {
         let [0xff, sync, mode, flags, ..] = payload else {
             return Err("ADTS metadata has no complete identification prefix".into());
         };
-        if sync & 0xf6 != 0xf0 {
-            return Err("ADTS metadata did not use a valid sync and layer".into());
-        }
+        require(
+            sync & 0xf6 == 0xf0,
+            "ADTS metadata did not use a valid sync and layer",
+        )?;
         let rates = [
             96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
         ];
         let rate = *rates
             .get(usize::from((mode >> 2) & 15))
             .ok_or("reserved ADTS frequency")?;
-        let channels = [
-            None,
-            Some(1),
-            Some(2),
-            Some(3),
-            Some(4),
-            Some(5),
-            Some(6),
-            Some(8),
-        ];
-        let channel = usize::from((mode & 1) << 2 | flags >> 6);
-        (rate, channels[channel])
+        let channels = match (mode & 1) << 2 | flags >> 6 {
+            0 => None,
+            7 => Some(8),
+            code => Some(code),
+        };
+        (rate, channels)
     } else {
         let [0x0b, 0x77, _, _, coding, _, ..] = payload else {
             return Err("E-AC-3 metadata has no complete identification prefix".into());
@@ -385,23 +350,46 @@ fn check_audio_properties(
             Some(channels[usize::from((coding >> 1) & 7)] + (coding & 1)),
         )
     };
-    if track.sample_rate() != rate || track.channels() != channels {
-        return Err("elementary track rate or channels differ from the source bits".into());
-    }
-    Ok(())
+    require(
+        track.sample_rate() == rate && track.channels() == channels,
+        "elementary track rate or channels differ from the source bits",
+    )
 }
 
-pub(super) fn elementary(
-    input: &[u8],
-    format: &str,
-    work: &mut Totals,
-    trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
-    match format {
-        "flac" => elementary_fields::<Flac>(input, format, work, trace),
-        "mp3" => elementary_fields::<MpegAudio>(input, format, work, trace),
-        "aac" => elementary_fields::<Adts>(input, format, work, trace),
-        "ac3" | "eac3" => elementary_fields::<Ac3>(input, format, work, trace),
-        _ => Err("unknown elementary format".into()),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(vendor: u32, entries: &[&[u8]]) -> Vec<u8> {
+        let mut block = [&vendor.to_le_bytes()[..], b"abc", &3_u32.to_le_bytes()].concat();
+        for entry in entries {
+            block.extend((entry.len() as u32).to_le_bytes());
+            block.extend(*entry);
+        }
+        block
+    }
+
+    #[test]
+    fn comments_end_at_the_first_truncated_entry() {
+        let block = block(3, &[b"TrackNumber=7", b"no separator", b"TITLE=a=b"]);
+        let track = (b"track".to_vec(), b"7".to_vec());
+        let title = (b"title".to_vec(), b"a=b".to_vec());
+        assert_eq!(comments(&block), [track.clone(), title]);
+        assert_eq!(comments(&block[..block.len() - 1]), [track]);
+    }
+
+    #[test]
+    fn a_truncated_vendor_leaves_no_comments() {
+        assert!(comments(&block(1000, &[b"a=b"])).is_empty());
+        assert!(comments(&[1, 0]).is_empty());
+    }
+
+    #[test]
+    fn cover_art_is_the_image_of_the_picture_block() {
+        // Kind 3, type "a", no description, four empty dimensions, image "hi".
+        let encoded = b"AAAAAwAAAAFhAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACaGk=";
+        assert_eq!(cover_art(encoded).as_deref(), Some(&b"hi"[..]));
+        assert_eq!(cover_art(&encoded[..40]), None);
+        assert_eq!(cover_art(b"****"), None);
     }
 }

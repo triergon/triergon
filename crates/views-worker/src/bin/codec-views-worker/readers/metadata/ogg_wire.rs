@@ -2,8 +2,9 @@
 
 use triergon::ogg::Track;
 use triergon::{CodecId, Error, TrackInfo};
+use views_worker::{Result, require};
 
-pub(super) fn check(input: &[u8], track: &Track) -> Result<(), String> {
+pub(super) fn check(input: &[u8], track: &Track) -> Result {
     let codec = track.codec();
     let mut packets = Packets::new(input, track.serial());
     let first = packets
@@ -11,10 +12,10 @@ pub(super) fn check(input: &[u8], track: &Track) -> Result<(), String> {
         .ok_or("track has no original identification packet")?;
     let comments = expected_comments(codec, &first, &mut packets, track)?;
     let retained = track.comments();
-    if (track.is_configured() || retained.is_some()) && retained != comments.as_deref() {
-        return Err("Ogg comment view differs from the original logical packet".into());
-    }
-    Ok(())
+    require(
+        (!track.is_configured() && retained.is_none()) || retained == comments.as_deref(),
+        "Ogg comment view differs from the original logical packet",
+    )
 }
 
 fn expected_comments(
@@ -22,50 +23,56 @@ fn expected_comments(
     first: &[u8],
     packets: &mut Packets<'_>,
     track: &Track,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<Vec<u8>>> {
     let comments = match codec {
         CodecId::Opus => {
             let second = packets.next();
-            if !track.configuration().is_empty() && track.configuration() != first {
-                return Err("Opus configuration differs from the original OpusHead".into());
+            let tags = second
+                .as_ref()
+                .is_none_or(|packet| packet.starts_with(b"OpusTags"));
+            if !track.configuration().is_empty() {
+                require(
+                    track.configuration() == first,
+                    "Opus configuration differs from the original OpusHead",
+                )?;
+                require(
+                    track.channels() == first.get(9).copied(),
+                    "Opus channel count differs from the identification packet",
+                )?;
+                require(
+                    !track.is_configured()
+                        || tags
+                        || track.header_error() == Some(Error::Invalid("Opus comment header")),
+                    "invalid Opus comment packet lost its typed error",
+                )?;
             }
-            if !track.configuration().is_empty() && track.channels() != first.get(9).copied() {
-                return Err("Opus channel count differs from the identification packet".into());
-            }
-            if track.is_configured()
-                && !track.configuration().is_empty()
-                && second
-                    .as_ref()
-                    .is_some_and(|packet| !packet.starts_with(b"OpusTags"))
-                && track.header_error() != Some(Error::Invalid("Opus comment header"))
-            {
-                return Err("invalid Opus comment packet lost its typed error".into());
-            }
-            second.filter(|packet| packet.starts_with(b"OpusTags"))
+            second.filter(|_| tags)
         }
         CodecId::Vorbis => {
-            if track.channels().is_some() && track.channels() != first.get(11).copied() {
-                return Err("Vorbis channel count differs from the identification packet".into());
-            }
+            require(
+                track.channels().is_none() || track.channels() == first.get(11).copied(),
+                "Vorbis channel count differs from the identification packet",
+            )?;
             packets
                 .next()
                 .filter(|packet| packet.starts_with(b"\x03vorbis"))
         }
         CodecId::Theora => {
             if let Some(rate) = first.get(22..30) {
-                let num = u32::from_be_bytes(rate[..4].try_into().map_err(|_| "Theora FRN")?);
-                let den = u32::from_be_bytes(rate[4..].try_into().map_err(|_| "Theora FRD")?);
+                let num = u32::from_be_bytes(rate[..4].try_into()?);
+                let den = u32::from_be_bytes(rate[4..].try_into()?);
                 if (num == 0 || den == 0) && first.get(7..9) == Some(&[3, 2]) {
-                    if track.frame_rate().is_some()
-                        || track.header_error() != Some(Error::Invalid("Theora frame rate"))
-                    {
-                        return Err("zero Theora frame rate lost its typed error".into());
-                    }
+                    require(
+                        track.frame_rate().is_none()
+                            && track.header_error() == Some(Error::Invalid("Theora frame rate")),
+                        "zero Theora frame rate lost its typed error",
+                    )?;
                     return Ok(None);
                 }
-                if track.frame_rate().is_some() && track.frame_rate() != Some((num, den)) {
-                    return Err("Theora frame rate differs from its coded fraction".into());
-                }
+                require(
+                    track.frame_rate().is_none_or(|rate| rate == (num, den)),
+                    "Theora frame rate differs from its coded fraction",
+                )?;
             }
             packets
                 .next()
@@ -74,9 +81,10 @@ fn expected_comments(
         CodecId::Flac => {
             if let Some(packed) = first.get(29) {
                 let count = ((packed >> 1) & 7) + 1;
-                if track.channels().is_some() && track.channels() != Some(count) {
-                    return Err("FLAC channel count differs from STREAMINFO".into());
-                }
+                require(
+                    track.channels().is_none_or(|channels| channels == count),
+                    "FLAC channel count differs from STREAMINFO",
+                )?;
             }
             flac_comments(packets)
         }
