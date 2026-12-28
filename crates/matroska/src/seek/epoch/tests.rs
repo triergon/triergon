@@ -80,7 +80,7 @@ fn epoch_skips_unused_simpleblock_allocation_but_charges_all_source_bytes() {
                 result = Some(value);
                 break;
             }
-            ParseStep::Backpressure { .. } => {
+            ParseStep::Backpressure(_) => {
                 panic!("irrelevant SimpleBlock body must not require a32KiB collected owner")
             }
             other @ ParseStep::Finished => panic!("bounded source epoch: {other:?}"),

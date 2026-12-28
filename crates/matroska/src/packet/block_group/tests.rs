@@ -154,7 +154,7 @@ fn retained_external_pressure_keeps_a_real_group_job_pending_and_retries_same_ba
         assert!(work.spent() <= 1);
         match result {
             ParseStep::Yield => (),
-            ParseStep::Backpressure { .. } => {
+            ParseStep::Backpressure(_) => {
                 blocked = true;
                 break;
             }
@@ -220,9 +220,9 @@ fn group_own_storage_is_a_permanent_limit_not_an_infinite_backpressure_facade() 
     for _ in 0..100_000 {
         match job.step(&mut WorkBudget::new(1), &cancel) {
             Ok(ParseStep::Yield) => (),
-            Ok(ParseStep::Backpressure {
+            Ok(ParseStep::Backpressure(triergon_core::Backpressure {
                 requested: amount, ..
-            }) => {
+            })) => {
                 requested = Some(amount);
                 break;
             }

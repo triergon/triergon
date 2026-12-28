@@ -128,7 +128,7 @@ fn range_job_rejects_stale_generation_and_a_transport_failure_even_at_its_pendin
                     blockers.push(pool.reserve(pool.available()).unwrap());
                 }
             }
-            ParseStep::Backpressure { .. } => {
+            ParseStep::Backpressure(_) => {
                 blocked = true;
                 break;
             }

@@ -154,9 +154,9 @@ fn compressed_workspace_is_charged_once_retryable_and_visited_under_work_one() {
         assert!(work.spent() <= 1);
         match result {
             ParseStep::Yield => (),
-            ParseStep::Backpressure {
+            ParseStep::Backpressure(triergon_core::Backpressure {
                 requested: bytes, ..
-            } => {
+            }) => {
                 requested = Some(bytes);
                 break;
             }

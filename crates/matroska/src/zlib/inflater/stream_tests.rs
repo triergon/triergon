@@ -275,7 +275,7 @@ fn literal_backpressure_keeps_exact_work_and_cancel_state() {
             assert!(work.spent() <= units);
             match event {
                 ParseStep::Yield => (),
-                ParseStep::Backpressure { .. } => {
+                ParseStep::Backpressure(_) => {
                     blocked = true;
                     break;
                 }
@@ -370,7 +370,7 @@ fn history_copy_retry_keeps_the_middle_of_an_overlapping_match() {
         decoder
             .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap(),
-        ParseStep::Backpressure { .. }
+        ParseStep::Backpressure(_)
     ));
     assert_eq!(decoder.output_len(), 256);
     drop(occupied);

@@ -182,7 +182,7 @@ fn header(data: &[u8]) -> Result<usize> {
 #[cfg(any(test, feature = "reference-trace"))]
 pub fn decompress(data: &[u8], limits: InflateLimits, cancel: &AtomicBool) -> Result<Vec<u8>> {
     use crate::{step::ParseStep, storage::SharedBytes};
-    use triergon_core::{Backpressure, Budget, WorkBudget};
+    use triergon_core::{Budget, WorkBudget};
     let pool = Budget::new(usize::MAX)?;
     let reader_limits = crate::Limits {
         decompression_ratio: limits.expansion_ratio,
@@ -200,15 +200,7 @@ pub fn decompress(data: &[u8], limits: InflateLimits, cancel: &AtomicBool) -> Re
         match job.step(&mut WorkBudget::new(u64::MAX), cancel)? {
             ParseStep::Event(bytes) => return Ok(bytes.to_vec()),
             ParseStep::Yield => {}
-            ParseStep::Backpressure {
-                requested,
-                available,
-            } => {
-                return Err(Error::Backpressure(Backpressure {
-                    requested,
-                    available,
-                }));
-            }
+            ParseStep::Backpressure(pressure) => return Err(Error::Backpressure(pressure)),
             ParseStep::NeedInput(_) | ParseStep::Finished => return Err(Error::Truncated),
         }
     }

@@ -46,10 +46,10 @@ fn source_and_current_packet_window_are_deduplicated_by_the_real_owner() {
     let result = pressure.step(&graph, &pool, &mut WorkBudget::new(64), &cancel);
     assert!(matches!(
         result,
-        Ok(ParseStep::Backpressure {
+        Ok(ParseStep::Backpressure(triergon_core::Backpressure {
             requested: 1,
             available: 0
-        })
+        }))
     ));
     drop(external);
     assert!(matches!(

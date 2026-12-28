@@ -256,39 +256,27 @@ impl TrackExtensionsJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<TrackExtensions>> {
-        if self.failed {
-            return Err(Error::Closed);
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance_or_assess(work, cancel))
+    }
+    // After a refused allocation, first whether it can ever fit beside what the job holds.
+    fn advance_or_assess(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<TrackExtensions>> {
         if let Some(mut pressure) = self.pressure.take() {
-            match pressure.step(self, &self.pool, work, cancel) {
-                Ok(ParseStep::Event(())) => return Ok(ParseStep::Yield),
-                Ok(other) => {
-                    self.pressure = Some(pressure);
-                    return crate::step::pending(other);
-                }
-                Err(error) => {
-                    self.failed = true;
-                    return Err(error);
-                }
+            let step = pressure.step(self, &self.pool, work, cancel)?;
+            if matches!(step, ParseStep::Event(())) {
+                return Ok(ParseStep::Yield);
             }
+            self.pressure = Some(pressure);
+            return crate::step::pending(step);
         }
-        match self.advance(work, cancel) {
-            Err(Error::Backpressure(Backpressure {
-                requested,
-                available,
-            })) => {
-                self.pressure = Some(crate::storage::usage::Pressure::new(requested));
-                Ok(ParseStep::Backpressure {
-                    requested,
-                    available,
-                })
-            }
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
+        let step = self.advance(work, cancel);
+        if let Err(Error::Backpressure(pressure)) = &step {
+            self.pressure = Some(crate::storage::usage::Pressure::new(pressure.requested));
         }
+        step
     }
     // Keep mapping assembly out of the track-opening frame.
     #[inline(never)]

@@ -770,13 +770,7 @@ impl State {
         let result = self.advance(source, &mut bits, work, cancel);
         self.position.save(&bits);
         match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
+            Err(Error::Backpressure(pressure)) => Ok(ParseStep::Backpressure(pressure)),
             Err(error) => {
                 self.failed = true;
                 Err(error)

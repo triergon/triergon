@@ -252,7 +252,7 @@ fn packet_batch_keeps_pending_output_across_pressure_and_checks_cancel_before_pu
             .unwrap()
         {
             ParseStep::Yield => (),
-            ParseStep::Backpressure { .. } => {
+            ParseStep::Backpressure(_) => {
                 saw_pressure = true;
                 break;
             }

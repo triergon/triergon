@@ -28,7 +28,7 @@ pub(crate) enum SimpleProgress {
     Ready,
     Finished,
     Promote,
-    Backpressure { requested: usize, available: usize },
+    Backpressure(triergon_core::Backpressure),
 }
 
 #[derive(Debug)]
@@ -247,13 +247,7 @@ impl SimplePacketJob {
                 SimpleProgress::Yield | SimpleProgress::Promote => ParseStep::Yield,
                 SimpleProgress::Ready => ParseStep::Event(()),
                 SimpleProgress::Finished => ParseStep::Finished,
-                SimpleProgress::Backpressure {
-                    requested,
-                    available,
-                } => ParseStep::Backpressure {
-                    requested,
-                    available,
-                },
+                SimpleProgress::Backpressure(pressure) => ParseStep::Backpressure(pressure),
             },
         )
     }

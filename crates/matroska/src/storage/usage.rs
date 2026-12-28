@@ -224,10 +224,10 @@ impl Pressure {
                 return Ok(if available >= self.requested {
                     ParseStep::Event(())
                 } else {
-                    ParseStep::Backpressure {
+                    ParseStep::Backpressure(triergon_core::Backpressure {
                         requested: self.requested,
                         available,
-                    }
+                    })
                 });
             }
             if !work.try_charge(1) {

@@ -1016,13 +1016,7 @@ impl Stream {
         Ok(match step {
             ParseStep::Yield => Step::Yield,
             ParseStep::NeedInput(request) => Step::NeedInput(request),
-            ParseStep::Backpressure {
-                requested,
-                available,
-            } => Step::Backpressure(Backpressure {
-                requested,
-                available,
-            }),
+            ParseStep::Backpressure(pressure) => Step::Backpressure(pressure),
             ParseStep::Finished => Step::End(self.envelope.location()),
             ParseStep::Event(_) => return Err(Error::Internal("unexpected job event")),
         })
@@ -1441,14 +1435,8 @@ impl Stream {
                         }
                         SimpleProgress::Finished => self.state = State::Envelope,
                         SimpleProgress::Yield => return Ok(Step::Yield),
-                        SimpleProgress::Backpressure {
-                            requested,
-                            available,
-                        } => {
-                            return Ok(Step::Backpressure(Backpressure {
-                                requested,
-                                available,
-                            }));
+                        SimpleProgress::Backpressure(pressure) => {
+                            return Ok(Step::Backpressure(pressure));
                         }
                     }
                 }

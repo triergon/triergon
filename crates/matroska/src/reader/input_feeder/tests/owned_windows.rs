@@ -286,7 +286,7 @@ fn trace(raw: &[u8], owned: bool, quantum: u64, policy: PayloadOwnership) -> Vec
             ParseStep::NeedInput(request) => format!("need {} {}", request.offset, request.maximum),
             ParseStep::Yield => "yield".into(),
             ParseStep::Finished => "finished".into(),
-            ParseStep::Backpressure { .. } => panic!("unexpected ample-pool pressure"),
+            ParseStep::Backpressure(_) => panic!("unexpected ample-pool pressure"),
         };
         rows.push(format!(
             "{tag}|pos{}|left{}",

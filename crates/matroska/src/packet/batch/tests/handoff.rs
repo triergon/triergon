@@ -174,7 +174,7 @@ fn restored_laces_retry_real_pressure_and_keep_independent_decoded_capacity() {
                 .unwrap()
             {
                 ParseStep::Yield => (),
-                ParseStep::Backpressure { .. } => {
+                ParseStep::Backpressure(_) => {
                     blocked = true;
                     break;
                 }

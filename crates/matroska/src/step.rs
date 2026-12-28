@@ -28,10 +28,7 @@ macro_rules! finish_job_step {
         if $job.failed {
             return Err($crate::Error::Closed);
         }
-        $crate::step::finish($advance, &mut $job.failed, |pressure| $step::Backpressure {
-            requested: pressure.requested,
-            available: pressure.available,
-        })
+        $crate::step::finish($advance, &mut $job.failed, $step::Backpressure)
     }};
 }
 pub(crate) use finish_job_step;
@@ -48,12 +45,7 @@ pub(crate) enum ParseStep<T> {
     /// The work budget ran out; call again with a fresh budget.
     Yield,
     /// Storage the job needs does not fit the pool until retained output is released.
-    Backpressure {
-        /// Bytes the job tried to reserve.
-        requested: usize,
-        /// Bytes free in the pool when the reservation was refused.
-        available: usize,
-    },
+    Backpressure(Backpressure),
     /// The job reached the end of its input range and has no further events.
     Finished,
 }
@@ -68,13 +60,7 @@ impl<T> ParseStep<T> {
         Ok(match self {
             Self::Yield => Step::Yield,
             Self::NeedInput(request) => Step::NeedInput(request),
-            Self::Backpressure {
-                requested,
-                available,
-            } => Step::Backpressure(Backpressure {
-                requested,
-                available,
-            }),
+            Self::Backpressure(pressure) => Step::Backpressure(pressure),
             Self::Event(_) | Self::Finished => {
                 return Err(Error::Internal("unexpected job event"));
             }
@@ -86,13 +72,7 @@ impl<T> ParseStep<T> {
         Ok(match self {
             Self::Event(value) => Step::Ready(value),
             Self::Yield => Step::Yield,
-            Self::Backpressure {
-                requested,
-                available,
-            } => Step::Backpressure(Backpressure {
-                requested,
-                available,
-            }),
+            Self::Backpressure(pressure) => Step::Backpressure(pressure),
             Self::NeedInput(_) | Self::Finished => {
                 return Err(Error::Internal("unexpected job event"));
             }
@@ -105,13 +85,7 @@ pub(crate) fn pending<T, U>(step: ParseStep<T>) -> Result<ParseStep<U>> {
     Ok(match step {
         ParseStep::Yield => ParseStep::Yield,
         ParseStep::NeedInput(request) => ParseStep::NeedInput(request),
-        ParseStep::Backpressure {
-            requested,
-            available,
-        } => ParseStep::Backpressure {
-            requested,
-            available,
-        },
+        ParseStep::Backpressure(pressure) => ParseStep::Backpressure(pressure),
         ParseStep::Finished => ParseStep::Finished,
         ParseStep::Event(_) => return Err(Error::Internal("unexpected job event")),
     })

@@ -102,7 +102,7 @@ fn unknown_cluster_ends_at_its_finite_segment_before_trailing_void() {
                     break;
                 }
                 ParseStep::Event(_) | ParseStep::Yield => (),
-                ParseStep::Backpressure { .. } => panic!("ample pool"),
+                ParseStep::Backpressure(_) => panic!("ample pool"),
             }
         }
         assert!(finished && skipped_void);
@@ -148,7 +148,7 @@ fn header_loop_widths_fragmentation_and_literal_work_keep_source_and_owners() {
                             }
                             held.push(data);
                         }
-                        ParseStep::Backpressure { .. } => panic!("ample authored pool"),
+                        ParseStep::Backpressure(_) => panic!("ample authored pool"),
                         ParseStep::Finished => break,
                         _ => (),
                     }

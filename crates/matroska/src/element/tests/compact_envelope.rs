@@ -121,10 +121,10 @@ fn step_view(
                 false,
             )),
             ParseStep::Yield => Ok(("yield".into(), None, false)),
-            ParseStep::Backpressure {
+            ParseStep::Backpressure(triergon_core::Backpressure {
                 requested,
                 available,
-            } => Ok((format!("pressure {requested} {available}"), None, false)),
+            }) => Ok((format!("pressure {requested} {available}"), None, false)),
             ParseStep::Finished => Ok(("finished".into(), None, true)),
         },
     }
@@ -389,7 +389,7 @@ fn compact_envelope_freeze_pressure_retains_builder_and_retries_once() {
         reader
             .step_typed_compact(&mut one, &AtomicBool::new(false))
             .unwrap(),
-        CompactEnvelopeProgress::Step(ParseStep::Backpressure { .. })
+        CompactEnvelopeProgress::Step(ParseStep::Backpressure(_))
     ));
     assert_eq!(one.spent(), 1);
     assert_eq!(pool.used(), held);

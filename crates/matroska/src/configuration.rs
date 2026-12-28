@@ -222,13 +222,14 @@ impl ConfigurationJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<Configuration>> {
-        if self.failed {
-            return Err(Error::Closed);
-        }
-        if let Err(error) = check(cancel) {
-            self.failed = true;
-            return Err(error);
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
+    }
+    fn advance(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<ParseStep<Configuration>> {
+        check(cancel)?;
         let tracks = match &mut self.seal {
             Seal::Pending(tracks) => tracks,
             Seal::Sealed(result) => return Ok(ParseStep::Event(result.clone())),
@@ -236,25 +237,9 @@ impl ConfigurationJob {
         if !work.try_charge(1) {
             return Ok(ParseStep::Yield);
         }
-        let charge = match self
+        let charge = self
             .pool
-            .reserve(size_of::<Data>() + 2 * size_of::<usize>())
-        {
-            Ok(charge) => charge,
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => {
-                return Ok(ParseStep::Backpressure {
-                    requested,
-                    available,
-                });
-            }
-            Err(error) => {
-                self.failed = true;
-                return Err(error);
-            }
-        };
+            .reserve(size_of::<Data>() + 2 * size_of::<usize>())?;
         let tracks = std::mem::replace(tracks, BudgetVec::new(&self.pool));
         let data = Arc::new(Data {
             tracks,
