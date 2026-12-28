@@ -43,7 +43,6 @@ pub(crate) struct Assembler {
 }
 
 impl Assembler {
-    /// An assembler holding packets of at most `max_packet` bytes.
     pub(crate) fn new(budget: &Budget, max_packet: usize) -> Assembler {
         Assembler {
             partial: BudgetVec::new(budget),

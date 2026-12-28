@@ -16,7 +16,6 @@ use triergon_core::{
 /// Why the view is shorter than asked for.
 #[derive(Debug)]
 pub(crate) enum Wait {
-    /// More input is needed.
     Input(InputRequest),
     /// The work budget is spent.
     Yield,

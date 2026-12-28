@@ -155,7 +155,6 @@ impl PageHeader {
         })
     }
 
-    /// Number of packets that end on `page`.
     pub(crate) fn completed_packets(&self, page: &[u8]) -> usize {
         self.lacing(page)
             .iter()
@@ -402,7 +401,6 @@ impl PageReader {
         }
     }
 
-    /// Drop the first `count` gathered bytes.
     fn drop_front(&mut self, count: usize) {
         let rest = self.buffer.len() - count;
         self.buffer.copy_within(count.., 0);

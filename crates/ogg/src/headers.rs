@@ -38,7 +38,6 @@ pub(crate) enum Headers {
     TheoraSetup,
     /// The Speex comment header, then this many extra headers.
     SpeexComment(u32),
-    /// Speex extra headers still to come.
     SpeexExtra(u32),
     Done,
     /// A packet was not the header the mapping requires there: the stream is invalid.

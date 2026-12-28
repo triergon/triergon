@@ -27,7 +27,6 @@ pub(super) enum Scan {
     Found(usize),
     /// No sync byte before this offset.
     Passed(usize),
-    /// No work left.
     Spent,
 }
 

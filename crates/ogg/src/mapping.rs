@@ -63,7 +63,6 @@ impl Mapping {
         )
     }
 
-    /// What the mapping codes.
     pub(crate) fn kind(self) -> MediaKind {
         match self {
             Mapping::Vorbis | Mapping::Opus | Mapping::Flac | Mapping::Speex => MediaKind::Audio,
@@ -72,7 +71,6 @@ impl Mapping {
         }
     }
 
-    /// The neutral codec.
     pub(crate) fn codec(self) -> CodecId {
         match self {
             Mapping::Vorbis => CodecId::Vorbis,

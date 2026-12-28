@@ -535,7 +535,6 @@ impl<F: Format> triergon_core::source::InputReceiver for Reader<F> {
 impl<F: Format> ContainerReader for Reader<F> {
     type Packet = Packet;
     type Track = Track;
-    /// The track is known.
     type Other = ReaderEvent;
 
     /// Keeps nothing: the stream is found again from the source start.
