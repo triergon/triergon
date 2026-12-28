@@ -183,8 +183,18 @@ impl<'a> SegmentDelta<'a> {
         if code > 0xffff {
             return None;
         }
-        if self.order == SegmentOrder::Unsorted {
-            *state = SegmentState::default();
+        match self.order {
+            SegmentOrder::Sorted => {}
+            // The walk's first code maps only as a lookup gives it. A later one
+            // also maps through a segment that overlaps the first to hold it.
+            SegmentOrder::Overlapping if code == 1 => {
+                steps.spend(self.segments)?;
+                if !(1..self.glyph_count).contains(&self.glyph(code)) {
+                    code += 1;
+                }
+            }
+            SegmentOrder::Overlapping => {}
+            SegmentOrder::Unsorted => *state = SegmentState::default(),
         }
         while state.index < self.segments {
             if state.segment.is_none() {

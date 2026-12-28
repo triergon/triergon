@@ -997,6 +997,17 @@ mod tests {
     }
 
     #[test]
+    fn a_format_4_walk_starts_with_what_a_lookup_gives_code_1() {
+        // The first of the overlapping segments that holds code 1 gives it a
+        // glyph past the glyph count.
+        let data = cmap(&segments(&[(0, 1, 500), (1, 4, 2), (0xffff, 0xffff, 1)]));
+        let charmap = charmaps(&data, 30, u64::MAX)[0];
+        assert_eq!(charmap.glyph(1), None);
+        let pairs: Vec<_> = charmap.mappings().map(Result::unwrap).collect();
+        assert_eq!(pairs, [(2, GlyphId(4)), (3, GlyphId(5)), (4, GlyphId(6))]);
+    }
+
+    #[test]
     fn each_step_is_charged_the_segments_and_groups_it_reads() {
         // Unsorted format 4: after U+F000, the next step reads every segment
         // from the first, 32 of them, before it finds nothing.
