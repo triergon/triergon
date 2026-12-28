@@ -64,6 +64,11 @@ impl DemuxScope {
         checked_pid(self.pid)?;
         limits.validate().map(|_| ())
     }
+    /// Whether the scope is AVC video on the first video stream ID, the only stream that
+    /// damaged carriers are recovered for.
+    pub(crate) fn is_avc(self) -> bool {
+        self.stream_type == stream_type::H264 && self.stream_id == stream_id::VIDEO_FIRST
+    }
 }
 
 /// A carriage `DemuxObserver::new_registered` cuts: one PMT stream type with one PES

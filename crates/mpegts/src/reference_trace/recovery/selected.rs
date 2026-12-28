@@ -18,7 +18,7 @@ impl RecoveryObserver {
         budget: Budget,
         limits: ParseLimits,
     ) -> Result<Self> {
-        if scope.stream_type != stream_type::H264 || scope.stream_id != stream_id::VIDEO_FIRST {
+        if !scope.is_avc() {
             return Err(Error::Unsupported(
                 "selected diagnostics require explicit AVC carriage",
             ));

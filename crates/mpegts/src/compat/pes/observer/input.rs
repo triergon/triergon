@@ -1,13 +1,11 @@
 //! Admission of transport carriers: pushes, bounds, input binding and recovery hooks.
+#[cfg(feature = "reference-trace")]
+use super::DemuxScope;
 use super::{
     CarrierLayout, CarrierStep, DemuxObserver, DemuxSpan, Pending, SourceContext, TimeBase,
 };
 use crate::SourceRange;
-#[cfg(feature = "reference-trace")]
-use super::DemuxScope;
 use crate::compat::check_cancel;
-use crate::pes::stream_id;
-use crate::psi::stream_type;
 use crate::transport::TransportPacket;
 use crate::transport::carrier::TS188_BYTES;
 use std::sync::atomic::AtomicBool;
@@ -19,6 +17,9 @@ const OTHER_EPOCH: Error =
 /// A PCR discontinuity the fault recovery was not configured to confirm.
 const UNCONFIRMED_PCR_DISCONTINUITY: Error =
     Error::Unsupported("PCR discontinuity requires an explicit PES clock boundary policy");
+/// A damaged carrier outside the stream, epoch or byte run that recovery covers.
+const OTHER_FAULT_CONTEXT: Error =
+    Error::Unsupported("selected diagnostic source context unobserved");
 /// A PCR discontinuity in a carrier that continues a PES.
 const PCR_DISCONTINUITY_INSIDE_PES: Error = Error::Unsupported("PCR discontinuity inside a PES");
 
@@ -372,18 +373,19 @@ impl DemuxObserver {
         if let Some(error) = self.input_error(packet, context, false, input, true) {
             return Err(error);
         }
+        self.check_fault_context(context)?;
+        Ok(&self.budget)
+    }
+
+    /// A damaged carrier is recovered only between the packets of an AVC stream.
+    fn check_fault_context(&self, context: SourceContext) -> Result<()> {
         if !self.recovery_idle() {
             return Err(Error::Invalid("selected diagnostic input not drained"));
         }
-        if self.scope.stream_type != stream_type::H264
-            || self.scope.stream_id != stream_id::VIDEO_FIRST
-            || context.byte_run_epoch.is_some()
-        {
-            return Err(Error::Unsupported(
-                "selected diagnostic source context unobserved",
-            ));
+        if !self.scope.is_avc() || context.byte_run_epoch.is_some() {
+            return Err(OTHER_FAULT_CONTEXT);
         }
-        Ok(&self.budget)
+        Ok(())
     }
 
     /// Idle assembly retains arena capacity, but all payload storage moved to
@@ -413,18 +415,9 @@ impl DemuxObserver {
         if !packet.bytes().belongs_to(&self.budget) {
             return Err(Error::ForeignPool);
         }
-        if !self.recovery_idle() {
-            return Err(Error::Invalid("selected diagnostic input not drained"));
-        }
-        if self.scope.stream_type != stream_type::H264
-            || self.scope.stream_id != stream_id::VIDEO_FIRST
-            || packet.source_id() != Some(self.scope.entity)
-            || context.epochs != self.scope.epochs
-            || context.byte_run_epoch.is_some()
-        {
-            return Err(Error::Unsupported(
-                "selected diagnostic source context unobserved",
-            ));
+        self.check_fault_context(context)?;
+        if packet.source_id() != Some(self.scope.entity) || context.epochs != self.scope.epochs {
+            return Err(OTHER_FAULT_CONTEXT);
         }
         if !self.follows_input(context, packet.source_offset()) {
             return Err(Error::Invalid("PES source events are out of order"));

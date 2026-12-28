@@ -5,8 +5,6 @@ use crate::PacketFormat;
 use crate::compat::check_cancel;
 use crate::compat::input::{check_token, confirm_end};
 use crate::compat::pes::observer::{DemuxBoundary, DemuxPacket};
-use crate::pes::stream_id;
-use crate::psi::stream_type;
 use crate::stream::entity::TraceOrigin;
 use crate::stream::{FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TraceFault};
 use crate::transport::TransportPacket;
@@ -92,9 +90,7 @@ impl TransportFaultRecovery {
     /// carrier can only be confirmed on the bound cursor, which
     /// [`continue_media_entity`](Self::continue_media_entity) moves to the next input.
     pub fn bind_source_input(&mut self, input: &InputCursor) -> Result<()> {
-        if let Some(error) = self.fault {
-            return Err(error);
-        }
+        self.check_live()?;
         if !self.inner.recovery_budget().same_pool(input.budget()) {
             return Err(Error::ForeignPool);
         }
@@ -157,9 +153,7 @@ impl TransportFaultRecovery {
         cancel: &AtomicBool,
     ) -> Result<bool> {
         check_cancel(cancel)?;
-        if let Some(error) = self.fault {
-            return Err(error);
-        }
+        self.check_live()?;
         if work.remaining() == 0 {
             return Ok(false);
         }
@@ -203,30 +197,20 @@ impl TransportFaultRecovery {
         let boundary = self.policy.source_pcr_pid == Some(packet.pid)
             && packet.discontinuity_indicator()
             && packet.adaptation.as_ref().is_some_and(|a| a.pcr.is_some());
-        if boundary {
-            let error = self.inner.validate_input(None).err().or_else(|| {
-                let scope = self.scope();
-                (!self.inner.recovery_idle()
-                    || packet.prefix.is_some()
-                    || packet.source.len() != TS188_BYTES
-                    || !packet.payload_unit_start
-                    || context.byte_run_epoch.is_some()
-                    || scope.pid != packet.pid
-                    || scope.stream_type != stream_type::H264
-                    || scope.stream_id != stream_id::VIDEO_FIRST)
-                    .then_some(Error::Unsupported(
-                        "source PCR boundary requires drained AVC TS188 PUSI",
-                    ))
-            });
-            if let Some(error) = error {
-                return Err(Refused {
-                    error,
-                    value: packet,
-                });
-            }
-        }
         let end = packet.source_offset.checked_add(packet.source.len() as u64);
         let ts188 = packet.prefix.is_none() && packet.source.len() == TS188_BYTES;
+        if boundary
+            && (!self.inner.recovery_idle()
+                || !ts188
+                || !packet.payload_unit_start
+                || context.byte_run_epoch.is_some()
+                || !self.scope().is_avc())
+        {
+            return Err(Refused {
+                error: Error::Unsupported("source PCR boundary requires drained AVC TS188 PUSI"),
+                value: packet,
+            });
+        }
         if boundary {
             self.inner.push_clock_boundary(packet, context, None)?;
             self.boundaries.timeline = Some(context);
@@ -252,9 +236,7 @@ impl TransportFaultRecovery {
         event: &TraceEvent,
         context: SourceContext,
     ) -> Result<()> {
-        if let Some(error) = self.fault {
-            return Err(error);
-        }
+        self.check_live()?;
         let old = self.boundaries.timeline.ok_or(Error::Unsupported(
             "no source PCR boundary awaiting Timeline",
         ))?;
@@ -294,9 +276,7 @@ impl TransportFaultRecovery {
         origin: &TraceOrigin,
         context: SourceContext,
     ) -> Result<()> {
-        if let Some(error) = self.fault {
-            return Err(error);
-        }
+        self.check_live()?;
         let token = self
             .boundaries
             .source_input
@@ -338,8 +318,7 @@ impl TransportFaultRecovery {
             || self.boundaries.input_error().is_some()
             || !self.inner.recovery_idle()
             || !self.boundaries.finite_output
-            || scope.stream_type != stream_type::H264
-            || scope.stream_id != stream_id::VIDEO_FIRST
+            || !scope.is_avc()
             || fault.kind != FaultKind::Transport
             || fault.pid.is_some()
             || !carrier
@@ -386,9 +365,7 @@ impl TransportFaultRecovery {
         cancel: &AtomicBool,
     ) -> Result<bool> {
         check_cancel(cancel)?;
-        if let Some(error) = self.fault {
-            return Err(error);
-        }
+        self.check_live()?;
         let scope = self.scope();
         if !self.inner.recovery_budget().same_pool(input.budget())
             || !end.budget.same_pool(input.budget())
@@ -413,7 +390,6 @@ impl TransportFaultRecovery {
             || end.format != PacketFormat::Ts188
             || end.epochs != scope.epochs
             || end.location.source != scope.entity
-            || input.source() != scope.entity
             || end.location.offset != input.position()
             || end.token != input.token()
             || !extent
@@ -446,9 +422,7 @@ impl TransportFaultRecovery {
         cancel: &AtomicBool,
     ) -> Result<bool> {
         check_cancel(cancel)?;
-        if let Some(error) = self.fault {
-            return Err(error);
-        }
+        self.check_live()?;
         if !self.inner.recovery_budget().same_pool(input.budget()) {
             return Err(Error::ForeignPool);
         }

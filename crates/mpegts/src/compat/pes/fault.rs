@@ -392,6 +392,10 @@ impl TransportFaultRecovery {
             .as_ref()
             .is_some_and(|job| job.diagnostic.is_none())
     }
+    /// Fails with the error that stopped the recovery.
+    fn check_live(&self) -> Result<()> {
+        self.fault.map_or(Ok(()), Err)
+    }
     /// Why no carrier can be admitted now: a stopping error, an unconfirmed source boundary
     /// or a carrier that is not drained.
     fn admission_error(&self) -> Option<Error> {
@@ -442,9 +446,7 @@ impl TransportFaultRecovery {
         fault: &TraceFault,
         context: SourceContext,
     ) -> Result<()> {
-        if let Some(error) = self.fault {
-            return Err(error);
-        }
+        self.check_live()?;
         self.pending
             .as_mut()
             .ok_or(Error::Invalid("no transport fault awaiting diagnostic"))?
@@ -455,9 +457,7 @@ impl TransportFaultRecovery {
     /// Fails with `Invalid` while a pushed carrier is not drained, and with the recovery's stopping
     /// error once it has failed.
     pub fn end_of_source(&mut self) -> Result<()> {
-        if let Some(error) = self.fault {
-            return Err(error);
-        }
+        self.check_live()?;
         if self.pending.is_some() {
             return Err(Error::Invalid("transport recovery input not drained"));
         }
