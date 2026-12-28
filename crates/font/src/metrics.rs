@@ -122,7 +122,7 @@ pub(crate) fn glyph_count(data: &[u8]) -> Result<u16> {
 pub struct Os2 {
     /// The table version.
     pub version: u16,
-    /// `usWeightClass`: 1 to 1000, 400 regular and 700 bold.
+    /// `usWeightClass` as stored: 400 is regular and 700 bold.
     pub weight_class: u16,
     /// `usWidthClass`: 1 (ultra-condensed) to 9 (ultra-expanded).
     pub width_class: u16,

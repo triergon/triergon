@@ -213,10 +213,24 @@ struct ContourSegments<'a> {
     offset: usize,
     /// Points left to visit.
     left: usize,
-    began: bool,
-    closed: bool,
-    pending: Option<Point>,
-    cubic: Option<Point>,
+    stage: Stage,
+    controls: Controls,
+}
+
+/// What a contour's segments go on with.
+#[derive(Clone, Copy, Debug)]
+enum Stage {
+    Move,
+    Lines,
+    Done,
+}
+
+/// The control points since the last point on the curve.
+#[derive(Clone, Copy, Debug)]
+enum Controls {
+    None,
+    One(Point),
+    Two(Point, Point),
 }
 
 fn contour_segments(points: &[OutlinePoint]) -> ContourSegments<'_> {
@@ -231,10 +245,12 @@ fn contour_segments(points: &[OutlinePoint]) -> ContourSegments<'_> {
         start,
         offset,
         left,
-        began: points.is_empty(),
-        closed: points.is_empty(),
-        pending: None,
-        cubic: None,
+        stage: if points.is_empty() {
+            Stage::Done
+        } else {
+            Stage::Move
+        },
+        controls: Controls::None,
     }
 }
 
@@ -242,45 +258,44 @@ impl Iterator for ContourSegments<'_> {
     type Item = Segment;
 
     fn next(&mut self) -> Option<Segment> {
-        if !self.began {
-            self.began = true;
-            return Some(Segment::MoveTo(self.start));
+        match self.stage {
+            Stage::Move => {
+                self.stage = Stage::Lines;
+                return Some(Segment::MoveTo(self.start));
+            }
+            Stage::Lines => {}
+            Stage::Done => return None,
         }
         while self.left > 0 {
             let p = self.points[self.offset % self.points.len()];
             self.offset += 1;
             self.left -= 1;
-            match p.kind {
-                PointKind::On => return Some(self.curve_to(p.point)),
-                PointKind::Quadratic => {
-                    if let Some(control) = self.pending.replace(p.point) {
-                        return Some(Segment::QuadTo(control, control.midpoint(p.point)));
-                    }
+            self.controls = match (p.kind, self.controls) {
+                (PointKind::On, _) => return Some(self.curve_to(p.point)),
+                (PointKind::Quadratic, Controls::One(control)) => {
+                    self.controls = Controls::One(p.point);
+                    return Some(Segment::QuadTo(control, control.midpoint(p.point)));
                 }
-                PointKind::Cubic => {
-                    if let Some(c1) = self.pending.replace(p.point) {
-                        self.cubic = Some(c1);
-                    }
+                (PointKind::Cubic, Controls::One(c1) | Controls::Two(_, c1)) => {
+                    Controls::Two(c1, p.point)
                 }
-            }
+                (PointKind::Quadratic | PointKind::Cubic, _) => Controls::One(p.point),
+            };
         }
-        if self.pending.is_some() {
+        if !matches!(self.controls, Controls::None) {
             return Some(self.curve_to(self.start));
         }
-        if self.closed {
-            return None;
-        }
-        self.closed = true;
+        self.stage = Stage::Done;
         Some(Segment::Close)
     }
 }
 
 impl ContourSegments<'_> {
     fn curve_to(&mut self, end: Point) -> Segment {
-        match (self.cubic.take(), self.pending.take()) {
-            (Some(c1), Some(c2)) => Segment::CubicTo(c1, c2, end),
-            (None, Some(control)) => Segment::QuadTo(control, end),
-            _ => Segment::LineTo(end),
+        match std::mem::replace(&mut self.controls, Controls::None) {
+            Controls::None => Segment::LineTo(end),
+            Controls::One(control) => Segment::QuadTo(control, end),
+            Controls::Two(c1, c2) => Segment::CubicTo(c1, c2, end),
         }
     }
 }

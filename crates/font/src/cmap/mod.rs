@@ -588,9 +588,9 @@ impl<'f> Charmap<'f> {
         }
     }
 
-    /// Priority among the selectable Unicode charmaps. Formats 14 and 15
-    /// supply variation sequences separately.
-    pub(crate) fn unicode_priority(&self) -> u8 {
+    /// 2 for a charmap of all of Unicode, 1 for one of a part of it, 0 for
+    /// any other.
+    fn unicode_priority(&self) -> u8 {
         match (self.platform(), self.encoding_id()) {
             (Platform::Windows, 10) | (Platform::Unicode, 4) => 2,
             (Platform::Unicode, 6)
@@ -701,6 +701,16 @@ impl<'f> Charmap<'f> {
             work: WorkBudget::new(self.work),
         }
     }
+}
+
+/// The last charmap of all of Unicode, else the last of a part of it, with its
+/// index.
+pub(crate) fn preferred_unicode<'a>(
+    charmaps: impl Iterator<Item = (usize, Charmap<'a>)>,
+) -> Option<(usize, Charmap<'a>)> {
+    charmaps
+        .filter(|(_, charmap)| charmap.unicode_priority() > 0)
+        .max_by_key(|(_, charmap)| charmap.unicode_priority())
 }
 
 /// The iterator of [`Charmap::mappings`].
