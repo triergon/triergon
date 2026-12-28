@@ -1313,21 +1313,9 @@ crate::storage::usage::storage!(CataloguePrepareJob, |s| [
 ]);
 crate::storage::usage::storage!(CatalogueCommit, |s| [s.document]);
 crate::storage::usage::storage!(CatalogueJob, |s| [s.raw, s.phase]);
-impl crate::storage::usage::Storage for CommitPhase {
-    fn storage_slots(&self) -> Result<usize> {
-        match self {
-            Self::Prepare(job) => job.storage_slots(),
-            Self::Document(job) => job.storage_slots(),
-            Self::Commit(document, _) => document.storage_slots(),
-            Self::Duplicate { .. } | Self::Done => Ok(0),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        match self {
-            Self::Prepare(job) => job.storage_owner(index),
-            Self::Document(job) => job.storage_owner(index),
-            Self::Commit(document, _) => document.storage_owner(index),
-            Self::Duplicate { .. } | Self::Done => Ok(None),
-        }
-    }
-}
+crate::storage::usage::storage_union!(CommitPhase {
+    Self::Prepare(job) => [job],
+    Self::Document(job) => [job],
+    Self::Commit(document, _) => [document],
+    Self::Duplicate { .. } | Self::Done => [],
+});

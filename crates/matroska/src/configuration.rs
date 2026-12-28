@@ -293,22 +293,10 @@ impl crate::storage::usage::Storage for Configuration {
     }
 }
 crate::storage::usage::storage!(ConfigurationJob, |s| [s.seal, s.states]);
-impl crate::storage::usage::Storage for Seal {
-    fn storage_slots(&self) -> Result<usize> {
-        use crate::storage::usage::{Tracks, slots};
-        match self {
-            Self::Pending(tracks) => slots(&[tracks, &Tracks(tracks.as_slice())]),
-            Self::Sealed(configuration) => configuration.storage_slots(),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        use crate::storage::usage::{Tracks, owner};
-        match self {
-            Self::Pending(tracks) => owner(&[tracks, &Tracks(tracks.as_slice())], index),
-            Self::Sealed(configuration) => configuration.storage_owner(index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(Seal {
+    Self::Pending(tracks) => [tracks, crate::storage::usage::Tracks(tracks.as_slice())],
+    Self::Sealed(configuration) => [configuration],
+});
 
 /// Where a track's effective initialization record comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -554,21 +542,7 @@ impl crate::storage::usage::Storage for StateEntries<'_> {
 }
 crate::storage::usage::storage!(StateCopyJob, |s| [s.copy, s.result]);
 crate::storage::usage::storage!(StateChangeJob, |s| [s.base, s.state, s.build]);
-impl crate::storage::usage::Storage for StateBuild {
-    fn storage_slots(&self) -> Result<usize> {
-        match self {
-            Self::Pending(entries) => {
-                crate::storage::usage::slots(&[entries, &StateEntries(entries.as_slice())])
-            }
-            Self::Complete(configuration) => configuration.storage_slots(),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        match self {
-            Self::Pending(entries) => {
-                crate::storage::usage::owner(&[entries, &StateEntries(entries.as_slice())], index)
-            }
-            Self::Complete(configuration) => configuration.storage_owner(index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(StateBuild {
+    Self::Pending(entries) => [entries, StateEntries(entries.as_slice())],
+    Self::Complete(configuration) => [configuration],
+});

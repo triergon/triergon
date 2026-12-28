@@ -817,43 +817,17 @@ crate::storage::usage::storage!(PacketBatchJob, |s| [
     s.configuration_change
 ]);
 
-impl crate::storage::usage::Storage for Staged {
-    fn storage_slots(&self) -> Result<usize> {
-        use crate::storage::usage::{Packets, slots};
-        match self {
-            Self::Single(packet) => Packets(std::slice::from_ref(packet)).storage_slots(),
-            Self::Laced(packets) => slots(&[packets, &Packets(packets.as_slice())]),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        use crate::storage::usage::{Packets, owner};
-        match self {
-            Self::Single(packet) => Packets(std::slice::from_ref(packet)).storage_owner(index),
-            Self::Laced(packets) => owner(&[packets, &Packets(packets.as_slice())], index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(Staged {
+    Self::Single(packet) => [crate::storage::usage::Packets(std::slice::from_ref(packet))],
+    Self::Laced(packets) => [packets, crate::storage::usage::Packets(packets.as_slice())],
+});
 
-// An inline union owns only its active variant. Every nested unique allocation
-// and shared retained owner still joins the same bounded deduplication proof.
-impl crate::storage::usage::Storage for SideJob {
-    fn storage_slots(&self) -> Result<usize> {
-        match self {
-            Self::Idle | Self::Restore(_) => Ok(0),
-            Self::Group(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::StateCopy(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::StateChange(job) => crate::storage::usage::Storage::storage_slots(job),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        match self {
-            Self::Idle | Self::Restore(_) => Ok(None),
-            Self::Group(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::StateCopy(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::StateChange(job) => crate::storage::usage::Storage::storage_owner(job, index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(SideJob {
+    Self::Idle | Self::Restore(_) => [],
+    Self::Group(job) => [job],
+    Self::StateCopy(job) => [job],
+    Self::StateChange(job) => [job],
+});
 
 #[cfg(test)]
 mod tests;

@@ -571,37 +571,15 @@ impl EpochRestoreJob {
 }
 crate::storage::usage::storage!(RestoredEpoch, |s| [s.configuration]);
 crate::storage::usage::storage!(EpochRestoreJob, |s| [s.configuration, s.boundary, s.phase]);
-/// The storage a phase holds, in the order the jobs it runs were listed.
-impl crate::storage::usage::Storage for Phase {
-    fn storage_slots(&self) -> Result<usize> {
-        crate::storage::usage::slots(&self.parts())
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        crate::storage::usage::owner(&self.parts(), index)
-    }
-}
-impl Phase {
-    fn parts(&self) -> [&dyn crate::storage::usage::Storage; 3] {
-        const NONE: Option<SharedBytes> = None;
-        match self {
-            Self::Group { job, .. } => [job, &NONE, &NONE],
-            Self::Block { source, .. } => match source {
-                Source::Group(group) => [group, &NONE, &NONE],
-                Source::Simple(data) => [data, &NONE, &NONE],
-            },
-            Self::State { group, job, .. } => [
-                group,
-                match job {
-                    StateJob::Copy(job) => job,
-                    StateJob::Change(job) => job,
-                },
-                &NONE,
-            ],
-            Self::Replay(configuration) => [configuration, &NONE, &NONE],
-            Self::Begin | Self::Envelope | Self::Done => [&NONE, &NONE, &NONE],
-        }
-    }
-}
+crate::storage::usage::storage_union!(Phase {
+    Self::Group { job, .. } => [job],
+    Self::Block { source: Source::Group(group), .. } => [group],
+    Self::Block { source: Source::Simple(data), .. } => [data],
+    Self::State { group, job: StateJob::Copy(job), .. } => [group, job],
+    Self::State { group, job: StateJob::Change(job), .. } => [group, job],
+    Self::Replay(configuration) => [configuration],
+    Self::Begin | Self::Envelope | Self::Done => [],
+});
 
 #[cfg(test)]
 mod tests;

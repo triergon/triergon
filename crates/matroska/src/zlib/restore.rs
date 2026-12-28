@@ -461,22 +461,11 @@ crate::storage::usage::storage!(RestoreJob, |s| [s.current, s.plan, s.job]);
 // live inflater are separate terms in the deduplicated pressure walk.
 crate::storage::usage::storage!(InflateSlot, |s| [s.0, &s.0.as_slice()[0]]);
 
-impl crate::storage::usage::Storage for Transform {
-    fn storage_slots(&self) -> Result<usize> {
-        match self {
-            Self::Copy(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::Stored(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::Inflate(job) => crate::storage::usage::Storage::storage_slots(job),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        match self {
-            Self::Copy(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::Stored(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::Inflate(job) => crate::storage::usage::Storage::storage_owner(job, index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(Transform {
+    Self::Copy(job) => [job],
+    Self::Stored(job) => [job],
+    Self::Inflate(job) => [job],
+});
 
 #[cfg(test)]
 mod tests;

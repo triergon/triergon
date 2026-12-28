@@ -1810,48 +1810,21 @@ impl Stream {
 }
 
 crate::storage::usage::storage!(Admission, |s| [s.catalogue]);
-impl Storage for State {
-    fn storage_slots(&self) -> Result<usize> {
-        use crate::storage::usage::{Storage, slots};
-        match self {
-            Self::Envelope | Self::ScanSimple(_) => Ok(0),
-            Self::Admission(job) => Storage::storage_slots(job),
-            Self::Ebml { job, .. } => Storage::storage_slots(job),
-            Self::Tracks { job, .. } => Storage::storage_slots(job),
-            Self::Document { job, .. } => Storage::storage_slots(job),
-            Self::Cues { job, .. } => Storage::storage_slots(job),
-            Self::Head { job, .. } => Storage::storage_slots(job),
-            Self::MergeHead {
-                source, entries, ..
-            } => slots(&[source, entries]),
-            Self::Simple(job) => Storage::storage_slots(job),
-            Self::Packet(job) => Storage::storage_slots(job),
-            Self::Cue { job, .. } => Storage::storage_slots(job),
-            Self::Epoch { job, .. } => Storage::storage_slots(job),
-            Self::VerifyMetadata(job) => Storage::storage_slots(job.source()),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        use crate::storage::usage::{Storage, owner};
-        match self {
-            Self::Envelope | Self::ScanSimple(_) => Ok(None),
-            Self::Admission(job) => Storage::storage_owner(job, index),
-            Self::Ebml { job, .. } => Storage::storage_owner(job, index),
-            Self::Tracks { job, .. } => Storage::storage_owner(job, index),
-            Self::Document { job, .. } => Storage::storage_owner(job, index),
-            Self::Cues { job, .. } => Storage::storage_owner(job, index),
-            Self::Head { job, .. } => Storage::storage_owner(job, index),
-            Self::MergeHead {
-                source, entries, ..
-            } => owner(&[source, entries], index),
-            Self::Simple(job) => Storage::storage_owner(job, index),
-            Self::Packet(job) => Storage::storage_owner(job, index),
-            Self::Cue { job, .. } => Storage::storage_owner(job, index),
-            Self::Epoch { job, .. } => Storage::storage_owner(job, index),
-            Self::VerifyMetadata(job) => Storage::storage_owner(job.source(), index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(State {
+    Self::Envelope | Self::ScanSimple(_) => [],
+    Self::Admission(job) => [job],
+    Self::Ebml { job, .. } => [job],
+    Self::Tracks { job, .. } => [job],
+    Self::Document { job, .. } => [job],
+    Self::Cues { job, .. } => [job],
+    Self::Head { job, .. } => [job],
+    Self::MergeHead { source, entries, .. } => [source, entries],
+    Self::Simple(job) => [job],
+    Self::Packet(job) => [job],
+    Self::Cue { job, .. } => [job],
+    Self::Epoch { job, .. } => [job],
+    Self::VerifyMetadata(job) => [job.source()],
+});
 /// The storage the reader holds, in the order the assessment adds it up.
 struct Graph<'a> {
     stream: &'a Stream,

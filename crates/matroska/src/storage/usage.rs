@@ -139,6 +139,29 @@ macro_rules! storage {
     };
 }
 pub(crate) use storage;
+// The same for a union, which holds the fields of its active variant only.
+macro_rules! storage_union {
+    ($ty:ty { $($variant:pat => [$($part:expr),* $(,)?]),* $(,)? }) => {
+        impl $crate::storage::usage::Storage for $ty {
+            fn storage_slots(&self) -> $crate::Result<usize> {
+                match self {
+                    $($variant => $crate::storage::usage::slots(
+                        &[$(&$part as &dyn $crate::storage::usage::Storage),*],
+                    ),)*
+                }
+            }
+            fn storage_owner(&self, index: usize) -> $crate::Result<Option<$crate::storage::usage::Owner>> {
+                match self {
+                    $($variant => $crate::storage::usage::owner(
+                        &[$(&$part as &dyn $crate::storage::usage::Storage),*],
+                        index,
+                    ),)*
+                }
+            }
+        }
+    };
+}
+pub(crate) use storage_union;
 
 /// The byte spans a track holds itself, and those with its packet decoder's steps.
 const TRACK_FIELDS: usize = 7;
