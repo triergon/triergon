@@ -23,7 +23,7 @@
       {
         "name": "framing-build-driver",
         "entry_points": [
-          "run_build"
+          "framing::run_build"
         ],
         "degree": "unit-tests",
         "needs": "Drive a framing job through yield, output, completion and refusal. Compare the output and error with direct stepping."
