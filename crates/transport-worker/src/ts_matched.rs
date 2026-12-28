@@ -13,7 +13,7 @@ use triergon_core::{
 use triergon_harness_protocol::digest::{fold, fold_framed, signed};
 use triergon_mpegts::reader::SeekEntity;
 use triergon_mpegts::reader::SeekOptions;
-use triergon_mpegts::{AccessUnit, Reader, ReaderConfig, SourceEpochs};
+use triergon_mpegts::{AccessUnit, Reader, SourceEpochs};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -124,12 +124,7 @@ fn execute(
         pool,
         FIRST_SOURCE,
         caps,
-        ReaderConfig {
-            format: input.format,
-            program: Some(input.program),
-            descriptor_namespace: input.namespace,
-            ..ReaderConfig::default()
-        },
+        input.reader_config(),
         32 * 1024,
         &[track],
     )?;
@@ -479,12 +474,7 @@ mod tests {
                 &pool,
                 FIRST_SOURCE,
                 caps,
-                ReaderConfig {
-                    format: input.format,
-                    program: Some(input.program),
-                    descriptor_namespace: input.namespace,
-                    ..ReaderConfig::default()
-                },
+                input.reader_config(),
                 32 * 1024,
                 &[track],
             )

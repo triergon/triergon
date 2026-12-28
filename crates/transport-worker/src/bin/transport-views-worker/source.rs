@@ -5,11 +5,13 @@ use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 
-use super::packets::probe_input;
-use super::reader::Stop;
+use super::input::{
+    SOURCE, Stop, capabilities, explain, packet_format, probe_input, refusal_detail,
+    report_refusal, supply,
+};
 use triergon_core::{
-    Budget, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId,
-    SourceLocation, Step, Time, WorkBudget, container::CodecId,
+    Budget, Bytes, Error, InputCursor, SourceId, SourceLocation, Step, Time, WorkBudget,
+    container::CodecId,
 };
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
 use triergon_harness_runner::{Operation, Outcome};
@@ -79,21 +81,13 @@ pub(super) fn operation<'a>(
     input: &'a [u8],
     arguments: &[OsString],
 ) -> Result<Operation<'a>, String> {
-    // A registered refusal case asks the worker to name its typed unsupported detail.
-    let (report_refusal, arguments) = match arguments.split_last() {
-        Some((last, rest)) if last == "--report-refusal" => (true, rest),
-        _ => (false, arguments),
-    };
+    let (report_refusal, arguments) = report_refusal(arguments);
     let [size, program, form, tail @ ..] = arguments else {
         return Err(format!(
             "{prefix} requires SIZE PROGRAM FORM [NAMESPACE] [ENTITY...]"
         ));
     };
-    let format = match size.to_str() {
-        Some("188") => PacketFormat::Ts188,
-        Some("192") => PacketFormat::M2ts192,
-        _ => return Err("expected packet size 188 or 192".into()),
-    };
+    let format = packet_format(size.to_str())?;
     let program = program
         .to_str()
         .and_then(|value| value.parse::<u16>().ok())
@@ -160,9 +154,9 @@ pub(super) fn operation<'a>(
     if input.is_empty() || input.len() > MAX_INPUT {
         return Err("invalid primary entity extent".into());
     }
-    let budget = Budget::new(MAX_INPUT + 64 * 1024 * 1024).map_err(err)?;
+    let budget = Budget::new(MAX_INPUT + 64 * 1024 * 1024).map_err(explain)?;
     let mut entities = vec![Entity {
-        bytes: Bytes::copy_from_slice(&budget, input).map_err(err)?,
+        bytes: Bytes::copy_from_slice(&budget, input).map_err(explain)?,
         base: 0,
         discontinuity: false,
     }];
@@ -186,7 +180,7 @@ pub(super) fn operation<'a>(
             return Err("invalid ordered entity extent".into());
         }
         entities.push(Entity {
-            bytes: Bytes::copy_from_slice(&budget, &bytes).map_err(err)?,
+            bytes: Bytes::copy_from_slice(&budget, &bytes).map_err(explain)?,
             base: (MAX_INPUT - remaining) as u64,
             discontinuity,
         });
@@ -223,7 +217,7 @@ struct Output<'a, 'b> {
 impl Output<'_, '_> {
     fn note(&mut self, line: std::fmt::Arguments<'_>) -> Result<(), String> {
         if let Some(trace) = &mut self.trace {
-            writeln!(trace, "{line}").map_err(|error| error.to_string())?;
+            writeln!(trace, "{line}").map_err(explain)?;
         }
         Ok(())
     }
@@ -235,7 +229,7 @@ impl Output<'_, '_> {
         let text = error.to_string();
         self.work.record(8, &[], text.as_bytes());
         if report {
-            self.work.unsupported = Some(super::reader::refusal_detail(&error));
+            self.work.unsupported = Some(refusal_detail(&error));
         }
         self.note(format_args!("refusal {text}"))
     }
@@ -308,19 +302,8 @@ impl PacketBody<'_> {
     }
 }
 
-fn err(error: Error) -> String {
-    error.to_string()
-}
-
 fn source_index(source: SourceId) -> usize {
     source.0 as usize - 1
-}
-
-fn capabilities(length: usize) -> SourceCapabilities {
-    SourceCapabilities {
-        length: Some(length as u64),
-        random_access: false,
-    }
 }
 
 fn map_step<T, U>(step: Step<T>, map: impl FnOnce(T) -> U) -> Step<U> {
@@ -383,21 +366,6 @@ fn view_poll(
     }))
 }
 
-fn supply(input: &mut InputCursor, bytes: &Bytes, request: InputRequest) -> Result<(), Error> {
-    let offset = usize::try_from(request.offset).map_err(|_| Error::Overflow)?;
-    let end = bytes.len().min(offset.saturating_add(request.maximum));
-    if offset < end {
-        input.provide_owned(InputWindow::new(
-            request.source,
-            request.token,
-            request.offset,
-            bytes.slice(offset..end)?,
-        )?)
-    } else {
-        input.finish(request.source, request.token)
-    }
-}
-
 fn input_context(
     input: &mut InputCursor,
     bytes: &Bytes,
@@ -422,7 +390,7 @@ impl Assembly {
     ) -> Result<Self, String> {
         Ok(Self {
             pid,
-            continuity: Continuity::new(pid).map_err(err)?,
+            continuity: Continuity::new(pid).map_err(explain)?,
             pes: PesAssembler::new(
                 pid,
                 video,
@@ -430,7 +398,7 @@ impl Assembly {
                 ParseLimits::default(),
                 epochs,
             )
-            .map_err(err)?,
+            .map_err(explain)?,
         })
     }
 
@@ -442,7 +410,7 @@ impl Assembly {
         request: &Request,
         output: &mut Output<'_, '_>,
     ) -> Result<(), String> {
-        let continuity = self.continuity.observe(&packet).map_err(err)?;
+        let continuity = self.continuity.observe(&packet).map_err(explain)?;
         match continuity {
             ContinuityOutcome::First | ContinuityOutcome::Continuous => {}
             ContinuityOutcome::Duplicate | ContinuityOutcome::Null => return Ok(()),
@@ -467,7 +435,7 @@ impl Assembly {
                 entity,
                 packet.payload_source_offset,
             )
-            .map_err(|refusal| err(refusal.error))?;
+            .map_err(|refusal| explain(refusal.error))?;
         self.drain(request, output, epochs, quantum, prefix.as_deref())
     }
 
@@ -503,7 +471,7 @@ impl Assembly {
                     self.pes.discard(epochs);
                     return Ok(());
                 }
-                Err(error) => return Err(err(error)),
+                Err(error) => return Err(explain(error)),
             }
         }
     }
@@ -911,7 +879,7 @@ impl<'a> View<'a> {
     fn new(request: &'a Request) -> Result<Self, Stop> {
         let budget = &request.budget;
         let bytes = &request.entities[0].bytes;
-        let mut input = InputCursor::new(budget, SourceId(1), capabilities(bytes.len()), WINDOW)?;
+        let mut input = InputCursor::new(budget, SOURCE, capabilities(bytes.len(), false), WINDOW)?;
         let limits = ParseLimits::default();
         let stream = if request.namespace == DescriptorNamespace::Unspecified {
             TransportStream::new(budget.clone(), request.format, limits, request.program)
@@ -1117,7 +1085,7 @@ impl<'a> View<'a> {
         self.entity += 1;
         self.input.continue_source(
             SourceId(self.entity as u64 + 1),
-            capabilities(next.bytes.len()),
+            capabilities(next.bytes.len(), false),
         )?;
         if next.discontinuity {
             self.stream.discontinuity()?;

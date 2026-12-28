@@ -88,4 +88,20 @@ pub mod pes;
 
 pub mod stream;
 
+pub(crate) mod carrier;
+mod unframed;
+
 pub mod input;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::{Error, Result};
+
+/// Fails with `Cancelled` once `cancel` is set.
+#[inline]
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}

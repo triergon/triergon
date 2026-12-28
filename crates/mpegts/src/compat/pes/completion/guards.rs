@@ -3,7 +3,7 @@ use crate::SourceEpochs;
 use crate::compat::pes::PacketCompletion;
 use crate::stream::TransportStream;
 use crate::stream::test_source::{Item, Run, new_source, record};
-use triergon_core::{InputRequest, InputWindow, SourceCapabilities, SourceFailure};
+use triergon_core::{Bytes, InputRequest, InputWindow, SourceCapabilities, SourceFailure, Step};
 macro_rules! fixture {
     ($name:literal) => {
         include_bytes!(concat!("../../../../tests/data/", $name))
@@ -341,6 +341,43 @@ fn decoded_payload_cannot_replace_physical_bytes() {
     let mut p = p.clone();
     p.payload = Some(Bytes::copy_from_slice(&budget, b"different").unwrap());
     assert!(observe(&mut v, &TraceEvent::Transport(p), SourceId(1), c).is_err());
+}
+#[test]
+fn a_section_must_be_the_payload_of_its_carriers() {
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    let (completion, run) = admitted(BASIC, &budget);
+    let mut carriers = completion.carriers.as_slice().to_vec();
+    let section = run
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Event(TraceEvent::Section(section), _, _) => Some(section),
+            _ => None,
+        })
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut held = 0;
+    let count = |_: &ObservedCarrier| {
+        held += 1;
+        Ok(())
+    };
+    confirm_section(section, &carriers, &cancel, count).unwrap();
+    assert_eq!(held, 1);
+    assert_eq!(
+        confirm_section(section, &[], &cancel, |_| Ok(())),
+        Err(Error::Invalid("section source range has no carrier"))
+    );
+    let holder = carriers
+        .iter_mut()
+        .find(|carrier| carrier.packet.pid == section.pid())
+        .unwrap();
+    let mut payload = holder.packet.payload.as_deref().unwrap().to_vec();
+    payload.iter_mut().for_each(|byte| *byte ^= 0xff);
+    holder.packet.payload = Some(Bytes::copy_from_slice(&budget, &payload).unwrap());
+    assert_eq!(
+        confirm_section(section, &carriers, &cancel, |_| Ok(())),
+        Err(Error::Invalid("section differs from its carrier's payload"))
+    );
 }
 #[test]
 fn repeated_source_ordinal_is_sticky() {

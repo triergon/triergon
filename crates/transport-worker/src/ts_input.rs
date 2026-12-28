@@ -4,10 +4,10 @@ use crate::runner::{MAX_INPUT, Result};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, SourceCapabilities, SourceId};
-use triergon_mpegts::PacketFormat;
 use triergon_mpegts::compat::dts::UnlabelledCore;
 use triergon_mpegts::compat::pes::PcrPolicy;
 use triergon_mpegts::psi::DescriptorNamespace;
+use triergon_mpegts::{PacketFormat, ReaderConfig};
 
 /// Bound the preloaded entity list independently of the byte budget.
 const MAX_ENTITIES: usize = 64;
@@ -52,6 +52,16 @@ impl Request {
             pcr_policy: PcrPolicy::Strict,
             input: Bytes::copy_from_slice(pool, input).unwrap(),
             following: BudgetVec::new(pool),
+        }
+    }
+
+    /// The default reader settings for the selected program.
+    pub(crate) fn reader_config(&self) -> ReaderConfig {
+        ReaderConfig {
+            format: self.format,
+            program: Some(self.program),
+            descriptor_namespace: self.namespace,
+            ..ReaderConfig::default()
         }
     }
 

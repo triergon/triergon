@@ -2,13 +2,14 @@
 //! original carriers retained.
 use super::*;
 use crate::AssemblyStep;
-use crate::compat::pes::observer::{DemuxObserver, SourceContext};
+use crate::compat::carrier::{ObservedCarrier, confirm_packet, confirm_section};
+use crate::compat::pes::SourceContext;
 use crate::psi::{DESCRIPTOR_LENGTH, PMT_PROGRAM_IDENTITY, fields};
 use crate::psi::{
     Descriptors, PatReader, PmtReader, Section, SectionAssembler, SectionHeader, TableStep,
 };
 use crate::stream::{FaultKind, TraceFault};
-use crate::transport::{CarrierHeader, TransportPacket, pid};
+use crate::transport::{TransportPacket, pid};
 
 /// A PSI table the demuxer accepts and the source view refuses or defers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +99,21 @@ pub struct PsiCompatibilityRecord {
     /// The source context the section was admitted under.
     pub context: SourceContext,
 }
+impl PsiCompatibilityRecord {
+    /// A record whose own index is set when it is stored.
+    fn new(
+        policy: PsiCompatibility,
+        catalogue_evidence_index: usize,
+        context: SourceContext,
+    ) -> Self {
+        Self {
+            evidence_index: 0,
+            catalogue_evidence_index,
+            policy,
+            context,
+        }
+    }
+}
 /// One section a policy admitted, with its source status, bytes and carriers.
 #[derive(Debug)]
 pub struct PsiCompatibilityEvidence {
@@ -147,15 +163,10 @@ impl PsiCompatibilityEvidence {
             .map(|c| (&c.packet, c.context))
     }
 }
-#[derive(Clone, Debug)]
-struct Carrier {
-    packet: TransportPacket,
-    context: SourceContext,
-}
 #[derive(Debug)]
 struct SectionInput {
     section: Section,
-    carriers: BudgetVec<Carrier>,
+    carriers: BudgetVec<ObservedCarrier>,
     context: SourceContext,
 }
 #[derive(Clone, Copy, Debug)]
@@ -170,12 +181,11 @@ struct PartialPatRoute {
 #[derive(Debug)]
 pub(super) struct CompatibilityState {
     policies: PsiCompatibilityPolicies,
-    history: BudgetVec<Carrier>,
+    history: BudgetVec<ObservedCarrier>,
     evidence: BudgetVec<PsiCompatibilityEvidence>,
     pending_source: Option<SectionInput>,
     route: Option<PartialPatRoute>,
     pat_identity: Option<(u16, u8, u8)>,
-    pat_seen: [u64; 4],
     demux_pmt: Option<SectionAssembler>,
     last_event: Option<(SourceId, SourceContext)>,
 }
@@ -188,7 +198,6 @@ impl CompatibilityState {
             pending_source: None,
             route: None,
             pat_identity: None,
-            pat_seen: [0; 4],
             demux_pmt: None,
             last_event: None,
         }
@@ -200,114 +209,30 @@ impl CompatibilityState {
         Ok(())
     }
 }
-fn cancelled(cancel: &AtomicBool) -> Result<()> {
-    if cancel.load(Ordering::Relaxed) {
-        Err(Error::Cancelled)
-    } else {
-        Ok(())
-    }
-}
+/// The header of a source section with table ID `id`, checked again from its bytes.
 fn common_header(section: &Section, id: u8, budget: &Budget) -> Result<SectionHeader> {
-    let b = section.bytes().as_ref();
     if !section.bytes().belongs_to(budget) {
         return Err(Error::ForeignPool);
     }
-    if b.len() < 12
-        || b.len() > 1024
-        || b[0] != id
-        || b.len() != 3 + usize::from(u16::from_be_bytes([b[1] & 15, b[2]]))
-        || b[1] & 0xc0 != 0x80
-        || b[6] > b[7]
-        || section.crc_remainder() != Some(0)
-        || PsiCrc32::of(b) != 0
-    {
-        return Err(Error::Invalid(
+    read_header(section.bytes().as_ref(), id)
+        .filter(|header| {
+            header.section_number <= header.last_section_number
+                && section.crc_remainder() == Some(0)
+        })
+        .ok_or(Error::Invalid(
             "PSI compatibility source section identity/CRC",
-        ));
-    }
-    Ok(fields::section_header(b, id))
-}
-fn validate_carrier(
-    packet: &TransportPacket,
-    context: SourceContext,
-    source: SourceId,
-    budget: &Budget,
-    format: PacketFormat,
-) -> Result<()> {
-    if !packet.source.belongs_to(budget) {
-        return Err(Error::ForeignPool);
-    }
-    DemuxObserver::transport_bounds(packet)?;
-    let full = packet.source.as_ref();
-    let prefix = format.prefix_bytes();
-    if full.len() != format.bytes()
-        || packet.prefix.as_ref().map(Bytes::as_ref) != (prefix != 0).then_some(&full[..prefix])
-    {
-        return Err(Error::Invalid("PSI compatibility declared carrier format"));
-    }
-    let raw = &full[prefix..];
-    let header = CarrierHeader::parse(raw).ok().filter(|header| {
-        header.pid == packet.pid
-            && header.pusi == packet.payload_unit_start
-            && header.cc == packet.continuity_counter
-            && !header.tei
-            && header.scrambling == 0
-    });
-    if packet.source_id != Some(source)
-        || raw.len() != 188
-        || !packet.source_offset.is_multiple_of(format.bytes() as u64)
-        || context.byte_run_epoch.is_some()
-        || header.is_none()
-        || packet.transport_error
-        || packet.scrambling != 0
-    {
-        return Err(Error::Invalid("PSI compatibility actual carrier identity"));
-    }
-    let control = (raw[3] >> 4) & 3;
-    if control == 0 {
-        return Err(Error::Invalid("PSI compatibility reserved carrier control"));
-    }
-    let start = if control & 2 != 0 {
-        5usize
-            .checked_add(usize::from(raw[4]))
-            .ok_or(Error::Overflow)?
-    } else {
-        4
-    };
-    if start > 188 {
-        return Err(Error::Invalid("PSI compatibility carrier payload start"));
-    }
-    if control & 1 != 0 {
-        let body = packet
-            .payload
-            .as_ref()
-            .ok_or(Error::Invalid("PSI compatibility payload missing"))?;
-        if packet.payload_source_offset
-            != packet
-                .source_offset
-                .checked_add((prefix + start) as u64)
-                .ok_or(Error::Overflow)?
-            || body.as_ref() != &raw[start..]
-        {
-            return Err(Error::Invalid(
-                "PSI compatibility original payload mismatch",
-            ));
-        }
-    } else if packet.payload.is_some() {
-        return Err(Error::Invalid("PSI compatibility unexpected payload"));
-    }
-    Ok(())
+        ))
 }
 impl SectionInput {
     fn capture(
         section: &Section,
         context: SourceContext,
-        history: &[Carrier],
+        history: &[ObservedCarrier],
         demux_only: bool,
         budget: &Budget,
         cancel: &AtomicBool,
     ) -> Result<Self> {
-        cancelled(cancel)?;
+        check_cancel(cancel)?;
         if context.byte_run_epoch.is_some()
             || section.source_ranges().is_empty()
             || section.source_ranges().len() > 1024
@@ -316,74 +241,16 @@ impl SectionInput {
             return Err(Error::Unsupported("PSI compatibility source range shape"));
         }
         let mut carriers = BudgetVec::new(budget);
-        let mut cursor = 0usize;
-        let mut bytes = 0usize;
-        let mut previous_end = None;
-        let mut copied_index = None;
-        for r in section.source_ranges() {
-            cancelled(cancel)?;
-            let end = r.end()?;
-            if r.bytes == 0 || previous_end.is_some_and(|old| old > r.offset) {
-                return Err(Error::Invalid("PSI compatibility nonphysical range order"));
-            }
-            previous_end = Some(end);
-            while let Some(c) = history.get(cursor) {
-                cancelled(cancel)?;
-                if c.packet
-                    .source_offset
-                    .checked_add(c.packet.source.len() as u64)
-                    .ok_or(Error::Overflow)?
-                    <= r.offset
-                {
-                    cursor += 1;
-                } else {
-                    break;
-                }
-            }
-            let c = history.get(cursor).ok_or(Error::Invalid(
-                "PSI compatibility actual carrier unavailable",
-            ))?;
-            if c.packet.pid != section.pid()
-                || c.packet.source_id != Some(r.entity)
-                || c.context.epochs != context.epochs
-                || c.context.source_event_ordinal > context.source_event_ordinal
+        confirm_section(section, history, cancel, |carrier| {
+            if carrier.context.epochs != context.epochs
+                || carrier.context.source_event_ordinal > context.source_event_ordinal
             {
                 return Err(Error::Invalid(
                     "PSI compatibility section/carrier context mismatch",
                 ));
             }
-            let payload = c.packet.payload.as_ref().ok_or(Error::Invalid(
-                "PSI compatibility carrier has no section payload",
-            ))?;
-            let payload_end = c
-                .packet
-                .payload_source_offset
-                .checked_add(payload.len() as u64)
-                .ok_or(Error::Overflow)?;
-            if r.offset < c.packet.payload_source_offset || end > payload_end {
-                return Err(Error::Invalid(
-                    "PSI compatibility range outside actual payload",
-                ));
-            }
-            let begin = usize::try_from(r.offset - c.packet.payload_source_offset)
-                .map_err(|_| Error::Overflow)?;
-            let output_end = bytes.checked_add(r.bytes).ok_or(Error::Overflow)?;
-            if section.bytes().as_ref().get(bytes..output_end)
-                != payload.as_ref().get(begin..begin + r.bytes)
-            {
-                return Err(Error::Invalid(
-                    "PSI compatibility literal section bytes differ",
-                ));
-            }
-            bytes = output_end;
-            if copied_index != Some(cursor) {
-                carriers.try_push(c.clone()).map_err(|e| e.error)?;
-                copied_index = Some(cursor);
-            }
-        }
-        if bytes != section.bytes().len() {
-            return Err(Error::Invalid("PSI compatibility exact range accounting"));
-        }
+            carriers.try_push(carrier.clone()).map_err(|e| e.error)
+        })?;
         let last = carriers
             .as_slice()
             .last()
@@ -407,150 +274,6 @@ struct DecodedPmt {
     pcr_pid: u16,
     streams: BudgetVec<Stream>,
     descriptor_stop: Option<usize>,
-}
-fn decode_rejected_pmt(
-    input: &SectionInput,
-    policy: PsiCompatibility,
-    budget: &Budget,
-    limits: ParseLimits,
-    cancel: &AtomicBool,
-) -> Result<DecodedPmt> {
-    let h = common_header(&input.section, 2, budget)?;
-    if !h.current_next || h.extension == 0 {
-        return Err(Error::Unsupported(
-            "PSI compatibility requires current nonzero PMT",
-        ));
-    }
-    let raw = input.section.bytes().as_ref();
-    if raw.len() < 16 || raw[10] & 0x0c != 0 {
-        return Err(Error::Invalid("PSI compatibility PMT header bounds"));
-    }
-    if raw[10] & 3 != 0 || raw[11] != 0 {
-        return Err(Error::Unsupported(
-            "PSI compatibility program descriptors unobserved",
-        ));
-    }
-    match policy {
-        PsiCompatibility::PmtNonzeroSection
-            if h.section_number != 0 || h.last_section_number != 0 => {}
-        PsiCompatibility::PmtDescriptorStopsAfterStreamIdentity
-            if h.section_number == 0 && h.last_section_number == 0 => {}
-        _ => {
-            return Err(Error::Invalid(
-                "PSI compatibility policy/wire section mismatch",
-            ));
-        }
-    }
-    let mut streams = BudgetVec::new(budget);
-    let mut at = 12usize;
-    let mut stop = None;
-    let mut descriptors = 0usize;
-    while at < raw.len() - 4 {
-        cancelled(cancel)?;
-        let head = raw
-            .get(at..at + 5)
-            .ok_or(Error::Invalid("PSI compatibility ES header truncated"))?;
-        let pid = fields::pid([head[1], head[2]]);
-        let end = at
-            .checked_add(5)
-            .and_then(|n| n.checked_add(fields::length([head[3], head[4]])))
-            .ok_or(Error::Overflow)?;
-        if end > raw.len() - 4
-            || !pid::ELEMENTARY.contains(&pid)
-            || !matches!(head[0], stream_type::H264 | stream_type::HEVC)
-        {
-            return Err(Error::Unsupported(
-                "PSI compatibility ES identity/extent outside observed profile",
-            ));
-        }
-        if streams.as_slice().iter().any(|s: &Stream| s.pid == pid) {
-            return Err(Error::Invalid("PSI compatibility duplicate/excess ES"));
-        }
-        if streams.len() >= limits.streams {
-            return Err(Error::Policy("PSI compatibility stream limit"));
-        }
-        let desc = &raw[at + 5..end];
-        let mut language = BudgetVec::new(budget);
-        let mut hearing_impaired = false;
-        let mut visual_impaired = false;
-        let mut walked = 0usize;
-        for item in Descriptors::new(desc) {
-            cancelled(cancel)?;
-            descriptors = descriptors.checked_add(1).ok_or(Error::Overflow)?;
-            if descriptors > limits.descriptors {
-                return Err(Error::Policy("PSI compatibility descriptor limit"));
-            }
-            let d = match item {
-                Ok(d) => d,
-                Err(Error::Invalid(DESCRIPTOR_LENGTH))
-                    if policy == PsiCompatibility::PmtDescriptorStopsAfterStreamIdentity
-                        && stop.is_none() =>
-                {
-                    stop = Some(at + 5 + walked);
-                    if end != raw.len() - 4 {
-                        return Err(Error::Unsupported(
-                            "PSI compatibility streams after malformed descriptor unobserved",
-                        ));
-                    }
-                    break;
-                }
-                Err(e) => return Err(e),
-            };
-            if !matches!(d.tag, descriptor_tag::ISO_639_LANGUAGE | OPAQUE_PRIVATE_TAG) {
-                return Err(Error::Unsupported(
-                    "PSI compatibility descriptor interpretation unobserved",
-                ));
-            }
-            if d.tag == descriptor_tag::ISO_639_LANGUAGE && language.is_empty() {
-                for entry in d.languages()? {
-                    cancelled(cancel)?;
-                    if entry.language_code.contains(&0) {
-                        return Err(Error::Unsupported(
-                            "PSI compatibility embedded NUL language",
-                        ));
-                    }
-                    if !language.is_empty() {
-                        language.try_push(b',').map_err(|e| e.error)?;
-                    }
-                    language.try_extend_from_slice(&entry.language_code)?;
-                    hearing_impaired |= entry.audio_type == 2;
-                    visual_impaired |= entry.audio_type == 3;
-                }
-            }
-            walked = walked.checked_add(d.source.len()).ok_or(Error::Overflow)?;
-        }
-        streams
-            .try_push(Stream {
-                pid,
-                stream_type: head[0],
-                codec_tag: head[0].into(),
-                codec: if head[0] == 0x1b {
-                    CatalogueCodec::Avc
-                } else {
-                    CatalogueCodec::Hevc
-                },
-                language,
-                hearing_impaired,
-                visual_impaired,
-                dvb_initialization: None,
-                evidence: 0,
-            })
-            .map_err(|e| e.error)?;
-        at = end;
-    }
-    if at != raw.len() - 4
-        || (policy == PsiCompatibility::PmtDescriptorStopsAfterStreamIdentity && stop.is_none())
-    {
-        return Err(Error::Invalid(
-            "PSI compatibility actual descriptor rejection not present",
-        ));
-    }
-    Ok(DecodedPmt {
-        header: h,
-        pcr_pid: fields::pid([raw[8], raw[9]]),
-        streams,
-        descriptor_stop: stop,
-    })
 }
 impl Catalogue {
     /// Select at least one PSI compatibility policy before observing input.
@@ -603,28 +326,19 @@ impl Catalogue {
             .ok_or(Error::Overflow)?;
         u64::try_from(units).map_err(|_| Error::Overflow)
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "keeps source status, wire header and demux observation context distinct"
-    )]
+    /// Keeps one admitted section, numbered after the ones before it.
     fn store_compat_evidence(
-        &mut self,
+        &self,
         s: &mut CompatibilityState,
-        input: SectionInput,
-        policy: PsiCompatibility,
-        status: PsiCompatibilitySourceStatus,
-        header: SectionHeader,
-        descriptor_stop: Option<usize>,
-        catalogue_index: usize,
-        context: SourceContext,
-    ) -> Result<PsiCompatibilityRecord> {
+        mut evidence: PsiCompatibilityEvidence,
+    ) -> Result<()> {
         if s.evidence.len() >= self.limits.source_spans {
             return Err(Error::Policy("PSI compatibility evidence limit"));
         }
         if let Some(previous) = s.evidence.as_slice().last() {
             let old_offset = previous.input.section.source_ranges()[0].offset;
-            let new_offset = input.section.source_ranges()[0].offset;
-            if (context.source_event_ordinal, new_offset)
+            let new_offset = evidence.input.section.source_ranges()[0].offset;
+            if (evidence.record.context.source_event_ordinal, new_offset)
                 <= (previous.record.context.source_event_ordinal, old_offset)
             {
                 return Err(Error::Invalid(
@@ -632,22 +346,8 @@ impl Catalogue {
                 ));
             }
         }
-        let record = PsiCompatibilityRecord {
-            evidence_index: s.evidence.len(),
-            catalogue_evidence_index: catalogue_index,
-            policy,
-            context,
-        };
-        s.evidence
-            .try_push(PsiCompatibilityEvidence {
-                record,
-                source_status: status,
-                header,
-                input,
-                descriptor_stop,
-            })
-            .map_err(|e| e.error)?;
-        Ok(record)
+        evidence.record.evidence_index = s.evidence.len();
+        s.evidence.try_push(evidence).map_err(|e| e.error)
     }
     fn commit_current_pat_section(
         &mut self,
@@ -656,10 +356,10 @@ impl Catalogue {
         context: SourceContext,
         inner: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<PsiCompatibilityRecord> {
+    ) -> Result<()> {
         let policy = PsiCompatibility::CurrentPatSectionBeforeWholeTable;
         s.require(policy)?;
-        let h = common_header(section, 0, &self.budget)?;
+        let h = common_header(section, fields::PAT_TABLE_ID, &self.budget)?;
         if section.pid() != pid::PAT || !h.current_next || h.last_section_number == 0 {
             return Err(Error::Invalid(
                 "PSI compatibility requires actual incomplete current PAT section",
@@ -674,12 +374,8 @@ impl Catalogue {
             cancel,
         )?;
         let mut reader = PatReader::new(section, &self.budget, self.limits)?;
-        let decoded = match reader.poll(inner, cancel)? {
-            TableStep::Output(t) => t,
-            TableStep::Yield => return Err(Error::Invalid("reserved PSI PAT work exhausted")),
-            TableStep::Done => {
-                return Err(Error::Invalid("PSI compatibility PAT result missing"));
-            }
+        let TableStep::Output(decoded) = reader.poll(inner, cancel)? else {
+            return Err(Error::Internal("PSI compatibility PAT work exhausted"));
         };
         if let Some(identity) = s.pat_identity
             && identity != (h.extension, h.version, h.last_section_number)
@@ -694,7 +390,7 @@ impl Catalogue {
             section.source_ranges(),
         )?;
         for entry in decoded.programs.as_slice() {
-            cancelled(cancel)?;
+            check_cancel(cancel)?;
             if entry.is_network_pid() {
                 continue;
             }
@@ -719,21 +415,137 @@ impl Catalogue {
             }
         }
         s.pat_identity = Some((h.extension, h.version, h.last_section_number));
-        s.pat_seen[usize::from(h.section_number) / 64] |= 1u64 << (h.section_number % 64);
         // Actual Strict incompleteness is intentionally retained in pending_pat.
         self.store_compat_evidence(
             s,
-            input,
-            policy,
-            PsiCompatibilitySourceStatus::IncompleteCurrentPat {
-                section_number: h.section_number,
-                last_section_number: h.last_section_number,
+            PsiCompatibilityEvidence {
+                record: PsiCompatibilityRecord::new(policy, index, context),
+                source_status: PsiCompatibilitySourceStatus::IncompleteCurrentPat {
+                    section_number: h.section_number,
+                    last_section_number: h.last_section_number,
+                },
+                header: h,
+                input,
+                descriptor_stop: None,
             },
-            h,
-            None,
-            index,
-            context,
         )
+    }
+    /// Reads a PMT the source view rejected up to the point `policy` admits.
+    fn decode_rejected_pmt(
+        &self,
+        input: &SectionInput,
+        policy: PsiCompatibility,
+        cancel: &AtomicBool,
+    ) -> Result<DecodedPmt> {
+        let (budget, limits) = (&self.budget, self.limits);
+        let h = common_header(&input.section, fields::PMT_TABLE_ID, budget)?;
+        if !h.current_next || h.extension == 0 {
+            return Err(Error::Unsupported(
+                "PSI compatibility requires current nonzero PMT",
+            ));
+        }
+        let raw = input.section.bytes().as_ref();
+        if raw.len() < 16 || raw[10] & 0x0c != 0 {
+            return Err(Error::Invalid("PSI compatibility PMT header bounds"));
+        }
+        if raw[10] & 3 != 0 || raw[11] != 0 {
+            return Err(Error::Unsupported(
+                "PSI compatibility program descriptors unobserved",
+            ));
+        }
+        match policy {
+            PsiCompatibility::PmtNonzeroSection
+                if h.section_number != 0 || h.last_section_number != 0 => {}
+            PsiCompatibility::PmtDescriptorStopsAfterStreamIdentity
+                if h.section_number == 0 && h.last_section_number == 0 => {}
+            _ => {
+                return Err(Error::Invalid(
+                    "PSI compatibility policy/wire section mismatch",
+                ));
+            }
+        }
+        let mut streams = BudgetVec::new(budget);
+        let mut at = 12usize;
+        let mut stop = None;
+        let mut descriptors = 0usize;
+        while at < raw.len() - 4 {
+            check_cancel(cancel)?;
+            let head = raw
+                .get(at..at + 5)
+                .ok_or(Error::Invalid("PSI compatibility ES header truncated"))?;
+            let pid = fields::pid([head[1], head[2]]);
+            let end = at
+                .checked_add(5)
+                .and_then(|n| n.checked_add(fields::length([head[3], head[4]])))
+                .ok_or(Error::Overflow)?;
+            if end > raw.len() - 4
+                || !pid::ELEMENTARY.contains(&pid)
+                || !matches!(head[0], stream_type::H264 | stream_type::HEVC)
+            {
+                return Err(Error::Unsupported(
+                    "PSI compatibility ES identity/extent outside observed profile",
+                ));
+            }
+            if streams.as_slice().iter().any(|s: &Stream| s.pid == pid) {
+                return Err(Error::Invalid("PSI compatibility duplicate/excess ES"));
+            }
+            if streams.len() >= limits.streams {
+                return Err(Error::Policy("PSI compatibility stream limit"));
+            }
+            let start = at + 5;
+            let mut walked = 0usize;
+            for item in Descriptors::new(&raw[start..end]) {
+                check_cancel(cancel)?;
+                descriptors = descriptors.checked_add(1).ok_or(Error::Overflow)?;
+                if descriptors > limits.descriptors {
+                    return Err(Error::Policy("PSI compatibility descriptor limit"));
+                }
+                let d = match item {
+                    Ok(d) => d,
+                    Err(Error::Invalid(DESCRIPTOR_LENGTH))
+                        if policy == PsiCompatibility::PmtDescriptorStopsAfterStreamIdentity
+                            && stop.is_none() =>
+                    {
+                        stop = Some(start + walked);
+                        if end != raw.len() - 4 {
+                            return Err(Error::Unsupported(
+                                "PSI compatibility streams after malformed descriptor unobserved",
+                            ));
+                        }
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                };
+                if !matches!(d.tag, descriptor_tag::ISO_639_LANGUAGE | OPAQUE_PRIVATE_TAG) {
+                    return Err(Error::Unsupported(
+                        "PSI compatibility descriptor interpretation unobserved",
+                    ));
+                }
+                walked = walked.checked_add(d.source.len()).ok_or(Error::Overflow)?;
+            }
+            let entry = ElementaryStream::unchecked(
+                head[0],
+                pid,
+                input.section.bytes().slice(start..start + walked)?,
+            );
+            streams
+                .try_push(self.read_stream(&entry, &[], 0, cancel)?)
+                .map_err(|e| e.error)?;
+            at = end;
+        }
+        if at != raw.len() - 4
+            || (policy == PsiCompatibility::PmtDescriptorStopsAfterStreamIdentity && stop.is_none())
+        {
+            return Err(Error::Invalid(
+                "PSI compatibility actual descriptor rejection not present",
+            ));
+        }
+        Ok(DecodedPmt {
+            header: h,
+            pcr_pid: fields::pid([raw[8], raw[9]]),
+            streams,
+            descriptor_stop: stop,
+        })
     }
     fn commit_rejected_pmt(
         &mut self,
@@ -743,7 +555,7 @@ impl Catalogue {
         context: SourceContext,
         policy: PsiCompatibility,
         cancel: &AtomicBool,
-    ) -> Result<PsiCompatibilityRecord> {
+    ) -> Result<()> {
         s.require(policy)?;
         let expected = match policy {
             PsiCompatibility::PmtDescriptorStopsAfterStreamIdentity => {
@@ -778,7 +590,7 @@ impl Catalogue {
                 "PSI compatibility actual Strict rejection mismatch",
             ));
         }
-        let parsed = decode_rejected_pmt(&input, policy, &self.budget, self.limits, cancel)?;
+        let parsed = self.decode_rejected_pmt(&input, policy, cancel)?;
         if parsed.header.extension != self.program
             || self
                 .programs
@@ -795,7 +607,7 @@ impl Catalogue {
             input.section.source_ranges(),
         )?;
         for mut stream in parsed.streams {
-            cancelled(cancel)?;
+            check_cancel(cancel)?;
             stream.evidence = index;
             self.publish_stream(stream, "PSI compatibility stream limit")?;
         }
@@ -804,7 +616,7 @@ impl Catalogue {
             .as_mut_slice()
             .iter_mut()
             .find(|p| p.program == selected_program)
-            .ok_or(Error::Invalid("PSI compatibility program disappeared"))?
+            .ok_or(Error::Internal("PSI compatibility program missing"))?
             .pcr_pid = parsed.pcr_pid;
         if self.pending_pmt != Some((parsed.header.extension, parsed.header.version)) {
             return Err(Error::Invalid(
@@ -814,23 +626,22 @@ impl Catalogue {
         // This resolves only the optional demux catalogue. The actual Strict
         // error stays in source_status and the caller's unchanged source trace.
         self.pending_pmt = None;
-        let pid = input.section.pid();
         self.store_compat_evidence(
             s,
-            input,
-            policy,
-            PsiCompatibilitySourceStatus::RejectedPmt {
-                kind: diagnostic.kind,
-                error: diagnostic.error,
-                location: diagnostic.location,
-                pid,
-                source_event_ordinal: context.source_event_ordinal,
-                epochs: context.epochs,
+            PsiCompatibilityEvidence {
+                record: PsiCompatibilityRecord::new(policy, index, context),
+                source_status: PsiCompatibilitySourceStatus::RejectedPmt {
+                    kind: diagnostic.kind,
+                    error: diagnostic.error,
+                    location: diagnostic.location,
+                    pid: input.section.pid(),
+                    source_event_ordinal: context.source_event_ordinal,
+                    epochs: context.epochs,
+                },
+                header: parsed.header,
+                input,
+                descriptor_stop: parsed.descriptor_stop,
             },
-            parsed.header,
-            parsed.descriptor_stop,
-            index,
-            context,
         )
     }
     fn commit_demux_routed_pmt(
@@ -869,14 +680,8 @@ impl Catalogue {
             return Err(Error::SourceMismatch);
         }
         let mut reader = PmtReader::new(section, &self.budget, self.limits)?;
-        let map = match reader.poll(inner, cancel)? {
-            TableStep::Output(m) => m,
-            TableStep::Yield => return Err(Error::Invalid("reserved PSI PMT work exhausted")),
-            TableStep::Done => {
-                return Err(Error::Invalid(
-                    "PSI compatibility routed PMT result missing",
-                ));
-            }
+        let TableStep::Output(map) = reader.poll(inner, cancel)? else {
+            return Err(Error::Internal("PSI compatibility PMT work exhausted"));
         };
         if map.header.extension != route.program || !map.header.current_next {
             return Err(Error::Invalid(
@@ -885,19 +690,19 @@ impl Catalogue {
         }
         let header = map.header;
         let metadata_index = self.pmt(&map, cancel)?;
+        let policy = PsiCompatibility::CurrentPatSectionBeforeWholeTable;
         self.store_compat_evidence(
             s,
-            input,
-            PsiCompatibility::CurrentPatSectionBeforeWholeTable,
-            PsiCompatibilitySourceStatus::NotRoutedByStrictIncompletePat {
-                pat_source_event_ordinal: route.context.source_event_ordinal,
+            PsiCompatibilityEvidence {
+                record: PsiCompatibilityRecord::new(policy, metadata_index, context),
+                source_status: PsiCompatibilitySourceStatus::NotRoutedByStrictIncompletePat {
+                    pat_source_event_ordinal: route.context.source_event_ordinal,
+                },
+                header,
+                input,
+                descriptor_stop: None,
             },
-            header,
-            None,
-            metadata_index,
-            context,
-        )?;
-        Ok(())
+        )
     }
     fn observe_psi_carrier(
         &mut self,
@@ -908,7 +713,15 @@ impl Catalogue {
         inner: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        validate_carrier(packet, context, source, &self.budget, self.format)?;
+        confirm_packet(packet, source, self.format, &self.budget, inner, cancel)?;
+        if !packet
+            .source_offset
+            .is_multiple_of(self.format.bytes() as u64)
+        {
+            return Err(Error::Invalid(
+                "PSI compatibility carrier off the packet grid",
+            ));
+        }
         let is_psi = packet.pid == pid::PAT
             || self
                 .programs
@@ -931,7 +744,7 @@ impl Catalogue {
             ));
         }
         s.history
-            .try_push(Carrier {
+            .try_push(ObservedCarrier {
                 packet: packet.clone(),
                 context,
             })
@@ -943,9 +756,12 @@ impl Catalogue {
                 return Err(Error::SourceMismatch);
             }
             if let Some(body) = packet.payload.as_ref() {
-                s.demux_pmt
-                    .as_mut()
-                    .ok_or(Error::Invalid("PSI compatibility assembler missing"))?
+                // An error here ends the catalogue, so only success returns the assembler.
+                let mut assembler = s
+                    .demux_pmt
+                    .take()
+                    .ok_or(Error::Internal("PSI compatibility assembler missing"))?;
+                assembler
                     .push(
                         body.clone(),
                         packet.payload_unit_start,
@@ -954,37 +770,44 @@ impl Catalogue {
                     )
                     .map_err(|e| e.error)?;
                 loop {
-                    let step = s
-                        .demux_pmt
-                        .as_mut()
-                        .ok_or(Error::Invalid("PSI compatibility assembler lost"))?
-                        .poll(inner, cancel)?;
-                    match step {
+                    match assembler.poll(inner, cancel)? {
                         AssemblyStep::Output(section) => {
                             self.commit_demux_routed_pmt(s, &section, context, inner, cancel)?;
                         }
                         AssemblyStep::NeedPayload => break,
-                        AssemblyStep::Yield => {
-                            return Err(Error::Invalid("reserved PSI section work exhausted"));
-                        }
-                        AssemblyStep::Finished => {
-                            return Err(Error::Invalid(
-                                "PSI compatibility assembler finished before end",
+                        AssemblyStep::Yield | AssemblyStep::Finished => {
+                            return Err(Error::Internal(
+                                "PSI compatibility section work exhausted",
                             ));
                         }
                     }
                 }
+                s.demux_pmt = Some(assembler);
             }
         }
 
         Ok(())
+    }
+    /// Whether `section` repeats the complete one-section PAT that last listed the selected
+    /// program, whichever PAT the source accepted since.
+    fn repeats_selected_pat(&self, section: &Section) -> bool {
+        let raw = section.bytes().as_ref();
+        self.selected_carriage
+            && self.pending_pat.is_none()
+            && raw.get(6..8) == Some(&[0, 0][..])
+            && self
+                .programs
+                .as_slice()
+                .iter()
+                .find(|entry| entry.program == self.program)
+                .is_some_and(|entry| self.is_whole_evidence(entry.evidence, raw))
     }
     fn observe_psi_section(
         &mut self,
         s: &mut CompatibilityState,
         section: &Section,
         context: SourceContext,
-        prior_pending_pat: Option<(u16, u8)>,
+        repeats_pat: bool,
         inner: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<()> {
@@ -993,24 +816,8 @@ impl Catalogue {
             return Ok(());
         }
         let is_pat = section.pid() == pid::PAT && raw[0] == fields::PAT_TABLE_ID;
-        // A repeated complete, byte-identical PAT may have no second
-        // Strict PatTable event. Only the explicit selected view uses
-        // the previously validated complete table as that proof. A
-        // different body/version or an already pending table never
-        // takes this path; physical source provenance is still checked.
-        if self.selected_carriage
-            && prior_pending_pat.is_none()
-            && is_pat
-            && raw[6] == 0
-            && raw[7] == 0
-            && self
-                .programs
-                .as_slice()
-                .iter()
-                .find(|p| p.program == self.program)
-                .and_then(|p| self.evidence.as_slice().get(p.evidence))
-                .is_some_and(|e| e.bytes.len() == 1 && e.bytes.as_slice()[0].as_ref() == raw)
-        {
+        // The source need not report a table for a repeat, so its section is the evidence.
+        if is_pat && repeats_pat {
             let checked = SectionInput::capture(
                 section,
                 context,
@@ -1066,9 +873,9 @@ impl Catalogue {
                 self.observe_inner(event, cancel)?;
             }
             TraceEvent::Section(section) => {
-                let prior_pending_pat = self.pending_pat;
+                let repeats_pat = self.repeats_selected_pat(section);
                 self.observe_inner(event, cancel)?;
-                self.observe_psi_section(s, section, context, prior_pending_pat, inner, cancel)?;
+                self.observe_psi_section(s, section, context, repeats_pat, inner, cancel)?;
             }
             TraceEvent::Diagnostic(fault)
                 if s.pending_source.is_some() && fault.kind == FaultKind::Psi =>
@@ -1087,7 +894,7 @@ impl Catalogue {
                 let pending = s
                     .pending_source
                     .take()
-                    .ok_or(Error::Invalid("PSI compatibility source pending lost"))?;
+                    .ok_or(Error::Internal("PSI compatibility source section missing"))?;
                 self.commit_rejected_pmt(s, pending, fault, context, policy, cancel)?;
             }
             TraceEvent::ProgramMap { map, .. } => {
@@ -1117,7 +924,7 @@ impl Catalogue {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        cancelled(cancel)?;
+        check_cancel(cancel)?;
         if let Some(e) = self.fault {
             return Err(e);
         }
@@ -1178,7 +985,7 @@ impl Catalogue {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        cancelled(cancel)?;
+        check_cancel(cancel)?;
         self.validate_terminal_witness(end, input)?;
         let cost = self.required_psi_compatibility_finish_work()?;
         if !work.try_charge(cost) {
@@ -1200,8 +1007,7 @@ impl Catalogue {
                     .contains(PsiCompatibility::CurrentPatSectionBeforeWholeTable)
                     || state
                         .pat_identity
-                        .is_none_or(|identity| identity.0 != tsid || identity.1 != version)
-                    || state.pat_seen.iter().all(|v| *v == 0))
+                        .is_none_or(|identity| identity.0 != tsid || identity.1 != version))
             {
                 return Err(Error::Unsupported(
                     "PSI compatibility pending PAT has no actual section coverage",
@@ -1224,7 +1030,7 @@ impl Catalogue {
                 }
             }
             for record in state.evidence.as_slice() {
-                cancelled(cancel)?;
+                check_cancel(cancel)?;
                 for carrier in record.input.carriers.as_slice() {
                     if carrier.packet.source_id != Some(end.location.source)
                         || carrier

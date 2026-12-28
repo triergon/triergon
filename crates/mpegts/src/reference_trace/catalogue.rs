@@ -8,6 +8,8 @@
 //!
 //! The bounded catalogue preserves H.222.0 source validation. Compatibility
 //! observations carry their source status, and only accepted tables activate routes.
+use crate::compat::check_cancel;
+use crate::compat::input::ends_at_cursor;
 use crate::psi::{DESCRIPTOR_LENGTH, PMT_PROGRAM_IDENTITY, fields};
 use crate::psi::{
     DescriptorNamespace, ElementaryStream, PatTable, ProgramAssociation, ProgramMap, PsiCrc32,
@@ -16,7 +18,7 @@ use crate::psi::{
 use crate::stream::{MediaEntityEnd, TraceEvent};
 use crate::transport::pid;
 use crate::{PacketFormat, ParseLimits, SourceRange};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, Bytes, Error, InputCursor, Result, SourceId, WorkBudget};
 
 /// A user-private descriptor tag the catalogue accepts and leaves uninterpreted.
@@ -148,6 +150,24 @@ pub struct Catalogue {
     format: PacketFormat,
     selected_carriage: bool,
 }
+
+/// The most sections, ranges and programs one PAT may bring, and streams a catalogue holds.
+const MAX_PAT_SECTIONS: usize = 256;
+const MAX_SOURCE_SPANS: usize = 4096;
+const MAX_PROGRAMS: usize = 64;
+const MAX_STREAMS: usize = 64;
+
+/// The header of a whole PSI section with table ID `id`: its length fields agree, it is at
+/// most 1024 bytes long and its CRC is valid.
+fn read_header(raw: &[u8], id: u8) -> Option<SectionHeader> {
+    ((12..=1024).contains(&raw.len())
+        && raw[0] == id
+        && raw[1] & 0xc0 == 0x80
+        && raw.len() == 3 + fields::length([raw[1], raw[2]])
+        && PsiCrc32::of(raw) == 0)
+        .then(|| fields::section_header(raw, id))
+}
+
 impl Catalogue {
     /// A catalogue of `program` for TS188 AVC and HEVC streams; see
     /// [`new_selected_carriage`](Self::new_selected_carriage) for audio and M2TS.
@@ -156,7 +176,10 @@ impl Catalogue {
     /// `limits` allow more than 64 programs, 64 streams or 4096 source spans.
     pub fn new(budget: Budget, limits: ParseLimits, program: u16) -> Result<Self> {
         limits.validate()?;
-        if limits.programs > 64 || limits.streams > 64 || limits.source_spans > 4096 {
+        if limits.programs > MAX_PROGRAMS
+            || limits.streams > MAX_STREAMS
+            || limits.source_spans > MAX_SOURCE_SPANS
+        {
             return Err(Error::Unsupported(
                 "demux catalogue limits exceed 64 programs, 64 streams or 4096 source spans",
             ));
@@ -280,7 +303,10 @@ impl Catalogue {
     /// Work units for atomically admitting one bounded source event.
     /// Returns `Unsupported` for an over-limit PAT or `Overflow` if the count exceeds `u64`.
     pub fn required_work(event: &TraceEvent) -> Result<u64> {
-        if matches!(event,TraceEvent::Pat(t) if t.source_sections.len()>256 || t.source_ranges.len()>4096 || t.programs.len()>64)
+        if matches!(event, TraceEvent::Pat(table)
+            if table.source_sections.len() > MAX_PAT_SECTIONS
+                || table.source_ranges.len() > MAX_SOURCE_SPANS
+                || table.programs.len() > MAX_PROGRAMS)
         {
             return Err(Error::Unsupported(
                 "demux catalogue PAT exceeds the section, range or program bound",
@@ -317,9 +343,7 @@ impl Catalogue {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if let Some(e) = self.fault {
             return Err(e);
         }
@@ -372,8 +396,13 @@ impl Catalogue {
                 .map(|(_, index)| index),
             _ => None,
         };
-        index
-            .and_then(|index| self.evidence.as_slice().get(index))
+        index.is_some_and(|index| self.is_whole_evidence(index, raw))
+    }
+    /// Whether the evidence at `index` is the one section `raw`.
+    fn is_whole_evidence(&self, index: usize, raw: &[u8]) -> bool {
+        self.evidence
+            .as_slice()
+            .get(index)
             .is_some_and(|e| e.bytes.len() == 1 && e.bytes.as_slice()[0].as_ref() == raw)
     }
     fn retain(&mut self, backings: &[Bytes], ranges: &[SourceRange]) -> Result<usize> {
@@ -461,18 +490,6 @@ impl Catalogue {
         }
         Ok(())
     }
-    fn section_matches(raw: &[u8], header: SectionHeader, number: u8, minimum: usize) -> bool {
-        (minimum..=1024).contains(&raw.len())
-            && raw.len() == 3 + fields::length([raw[1], raw[2]])
-            && raw[1] & 0xc0 == 0x80
-            && raw[0] == header.table_id
-            && raw[6] == number
-            && raw[7] == header.last_section_number
-            && u16::from_be_bytes([raw[3], raw[4]]) == header.extension
-            && (raw[5] >> 1) & 31 == header.version
-            && raw[5] & 1 != 0
-            && PsiCrc32::of(raw) == 0
-    }
     fn pat(&mut self, table: &PatTable, cancel: &AtomicBool) -> Result<()> {
         let h = table.header;
         if h.table_id != fields::PAT_TABLE_ID
@@ -489,14 +506,17 @@ impl Catalogue {
         let mut position = 0;
         let mut previous = None;
         for (section, b) in table.source_sections.as_slice().iter().enumerate() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if !b.belongs_to(&self.budget) {
                 return Err(Error::ForeignPool);
             }
             let raw = b.as_ref();
-            if !Self::section_matches(raw, h, section as u8, 12) || (raw.len() - 12) % 4 != 0 {
+            let expected = SectionHeader {
+                section_number: section as u8,
+                ..h
+            };
+            if read_header(raw, fields::PAT_TABLE_ID) != Some(expected) || (raw.len() - 12) % 4 != 0
+            {
                 return Err(Error::Invalid(
                     "demux catalogue PAT section disagrees with the source table",
                 ));
@@ -558,9 +578,7 @@ impl Catalogue {
             self.accepted_pmt = None;
         }
         for e in table.programs.as_slice() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if e.is_network_pid() {
                 continue;
             }
@@ -619,7 +637,8 @@ impl Catalogue {
             || !h.current_next
             || h.section_number != 0
             || h.last_section_number != 0
-            || !Self::section_matches(raw, h, 0, 16)
+            || raw.len() < 16
+            || read_header(raw, fields::PMT_TABLE_ID) != Some(h)
         {
             return Err(Error::Invalid(
                 "demux catalogue PMT disagrees with the source section",
@@ -654,9 +673,7 @@ impl Catalogue {
         }
         let mut at = start;
         for stream in map.streams.as_slice() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             let encoded = raw.get(at..at + 5).ok_or(Error::Invalid(
                 "demux catalogue PMT stream header is truncated",
             ))?;
@@ -738,9 +755,7 @@ impl Catalogue {
         let mut dvb_initialization =
             (codec == CatalogueCodec::DvbSubtitle).then(|| BudgetVec::new(&self.budget));
         for descriptor in stream.descriptors() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             let descriptor = descriptor?;
             if descriptor.tag == descriptor_tag::DVB_SUBTITLING
                 && let Some(pages) = &mut dvb_initialization
@@ -863,10 +878,8 @@ impl Catalogue {
         }
         if end.program != self.program
             || end.format != self.format
-            || end.location.source != input.source()
             || self.entity.is_some_and(|s| s != input.source())
-            || end.location.offset != input.position()
-            || end.token != input.token()
+            || !ends_at_cursor(end, input)
         {
             return Err(Error::Invalid(
                 "demux catalogue entity end disagrees with the input cursor",
@@ -994,7 +1007,7 @@ mod tests {
             Err(Error::Cancelled)
         );
         assert!(view.evidence().is_empty());
-        cancel.store(false, Ordering::Relaxed);
+        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
         assert!(
             view.observe(&e, &mut WorkBudget::new(4096), &cancel)
                 .unwrap()

@@ -24,10 +24,7 @@ pub(super) fn run(
     control: bool,
     out: &mut Output<'_, '_>,
 ) -> Result<(), Stop> {
-    let caps = SourceCapabilities {
-        length: Some(bytes.len() as u64),
-        random_access: false,
-    };
+    let caps = capabilities(bytes.len(), false);
     let mut cursor = InputCursor::new(pool, SOURCE, caps, 32 * 1024)?;
     let limits = ParseLimits::default();
     if control {
@@ -40,7 +37,7 @@ pub(super) fn run(
     let mut tally = Tally::default();
     loop {
         match completion.poll_source(&mut cursor, &mut WorkBudget::new(WORK), &CANCEL)? {
-            Step::NeedInput(request) => provide(&mut cursor, bytes, request)?,
+            Step::NeedInput(request) => supply(&mut cursor, bytes, request)?,
             Step::Ready(mut step) => {
                 let context = step.context();
                 let grant = step.required_work()?;
@@ -446,7 +443,7 @@ fn control_only(
                     return Ok(());
                 }
             }
-            Step::NeedInput(request) => provide(cursor, bytes, request)?,
+            Step::NeedInput(request) => supply(cursor, bytes, request)?,
             Step::End(_) => {
                 let end = source
                     .media_entity_end(cursor, &mut WorkBudget::new(WORK), cancel)?

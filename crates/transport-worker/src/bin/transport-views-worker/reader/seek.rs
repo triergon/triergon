@@ -8,20 +8,17 @@ use triergon_core::container::{
 };
 use triergon_core::{Budget, Bytes, Rounding, Step, Time, TimeBase, WorkBudget};
 use triergon_harness_protocol::digest::{fold, fold_framed, signed};
-use triergon_mpegts::{AccessUnit, PacketFormat, Reader, ReaderConfig, SourceEpochs};
+use triergon_mpegts::{AccessUnit, Reader, ReaderConfig, SourceEpochs};
 
-use super::{CAPACITY, SOURCE, WINDOW, WORK, capabilities, explain, supply};
+use super::{CAPACITY, WINDOW, WORK};
+use crate::input::{SOURCE, capabilities, explain, packet_format, supply};
 use triergon_harness_runner::{Operation, Totals};
 
 pub(super) fn operation<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, String> {
     let [size, program, pid, target, policy, options @ ..] = args else {
         return Err("expected SIZE PROGRAM PID PTS90 POLICY [REPEAT_PTS90] [epoch=CLOCK:CONFIG epoch-start=BYTES]".into());
     };
-    let format = match *size {
-        "188" => PacketFormat::Ts188,
-        "192" => PacketFormat::M2ts192,
-        _ => return Err("expected TS188 or M2TS192".into()),
-    };
+    let format = packet_format(Some(size))?;
     let policy = match *policy {
         "previous" => SeekPolicy::PreviousRandomAccess,
         "preroll" => SeekPolicy::PlaybackPreroll,

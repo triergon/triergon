@@ -17,7 +17,8 @@ use triergon_mpegts::stream::{FaultKind, TraceEvent, TransportStream};
 use triergon_mpegts::transport::{Continuity, ContinuityOutcome, PacketFormat, TransportPacket};
 use triergon_mpegts::{AssemblyStep, ParseLimits, SourceRange};
 
-use super::packets::{self, Carrier, GRANT, SOURCE};
+use super::input::{SOURCE, explain, packet_format};
+use super::packets::{self, Carrier, GRANT};
 use triergon_harness_runner::{Operation, Totals};
 
 #[derive(Clone, Copy)]
@@ -43,7 +44,7 @@ pub(super) fn operation<'a>(
         return Err("expected FORMAT PROGRAM NAMESPACE strict|compatible".into());
     };
     let case = Case {
-        format: packets::format(size)?,
+        format: packet_format(size.to_str())?,
         program: program
             .to_str()
             .and_then(|s| s.parse().ok())
@@ -161,14 +162,14 @@ fn projected(
         case.program,
         case.namespace,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(explain)?;
     let mut view = Catalogue::new_selected_carriage(budget, limits, case.program, case.format)
-        .map_err(|e| e.to_string())?;
+        .map_err(explain)?;
     let cancel = AtomicBool::new(false);
     let compatible = matches!(case.policy, Policy::Compatible);
     if compatible {
         view.enable_psi_compatibility(PsiCompatibilityPolicies::ALL)
-            .map_err(|e| e.to_string())?;
+            .map_err(explain)?;
     }
     let mut ordinal = 0;
     let mut observed = Vec::new();
@@ -287,8 +288,7 @@ fn check_evidence(
             let (carrier, context) = evidence
                 .carrier(carrier_index)
                 .ok_or("missing PSI evidence carrier")?;
-            let location =
-                usize::try_from(carrier.source_offset).map_err(|error| error.to_string())?;
+            let location = usize::try_from(carrier.source_offset).map_err(explain)?;
             if carrier.source_id != Some(SOURCE)
                 || data.get(location..location.saturating_add(carrier.source.len()))
                     != Some(carrier.source.as_ref())
@@ -401,7 +401,7 @@ fn check_ranges(
     mut expected: impl Iterator<Item = u8>,
 ) -> Result<(), String> {
     for range in ranges {
-        let start = usize::try_from(range.offset).map_err(|error| error.to_string())?;
+        let start = usize::try_from(range.offset).map_err(explain)?;
         let span = data
             .get(start..start.saturating_add(range.bytes))
             .ok_or("PSI range outside source")?;
@@ -678,7 +678,7 @@ impl<'a> Tables<'a> {
         let Some(pid) = self.pids.get_mut(&packet.pid) else {
             return Ok(());
         };
-        for section in pid.sections(packet, cancel).map_err(|e| e.to_string())? {
+        for section in pid.sections(packet, cancel).map_err(explain)? {
             let result = if section.pid() == 0 {
                 self.collect_pat(&section, cancel).map(|()| None)
             } else {
@@ -706,7 +706,7 @@ fn standalone(
 ) -> Result<(), String> {
     let budget = packets::budget()?;
     let cancel = AtomicBool::new(false);
-    let mut tables = Tables::new(&budget, case.namespace).map_err(|e| e.to_string())?;
+    let mut tables = Tables::new(&budget, case.namespace).map_err(explain)?;
     let clean = packets::walk(data, case.format, 4096, &budget, |carrier| {
         tables.push(carrier, &cancel, |_| Ok(()))
     })?;
@@ -763,18 +763,14 @@ fn source_stream(
     let mut visual_impaired = false;
     for descriptor in stream.descriptors().map_while(Result::ok) {
         if descriptor.tag == 10 && language.is_empty() {
-            for entry in descriptor.languages().map_err(|e| e.to_string())? {
+            for entry in descriptor.languages().map_err(explain)? {
                 append_language(&mut language, &entry.language_code);
                 hearing_impaired |= entry.audio_type == 2;
                 visual_impaired |= entry.audio_type == 3;
             }
         }
         if codec == "dvb_subtitle" && descriptor.tag == 0x59 {
-            for service in descriptor
-                .dvb_subtitling()
-                .map_err(|e| e.to_string())?
-                .services()
-            {
+            for service in descriptor.dvb_subtitling().map_err(explain)?.services() {
                 append_language(&mut language, &service.language_code);
                 pages.extend(service.composition_page_id.to_be_bytes());
                 pages.extend(service.ancillary_page_id.to_be_bytes());
@@ -800,7 +796,7 @@ pub(super) fn published_codec_tag(stream: &ElementaryStream) -> Result<u32, Stri
     let mut tag = u32::from(stream.stream_type);
     for descriptor in stream.descriptors().map_while(Result::ok) {
         if descriptor.tag == 5 {
-            let registration = descriptor.registration().map_err(|e| e.to_string())?;
+            let registration = descriptor.registration().map_err(explain)?;
             if matches!(
                 (&registration.format_identifier, stream.codec()),
                 (b"HEVC", Some(CodecId::Hevc)) | (b"EAC3", Some(CodecId::Eac3))
@@ -827,12 +823,12 @@ fn descriptors(
 ) -> Result<(), String> {
     let budget = packets::budget()?;
     let cancel = AtomicBool::new(false);
-    let mut tables = Tables::new(&budget, case.namespace).map_err(|e| e.to_string())?;
+    let mut tables = Tables::new(&budget, case.namespace).map_err(explain)?;
     let clean = packets::walk(data, case.format, 4096, &budget, |carrier| {
         tables.push(carrier, &cancel, |map| {
             for stream in map.streams.as_slice() {
                 for descriptor in stream.descriptors() {
-                    let descriptor = descriptor.map_err(|e| e.to_string())?;
+                    let descriptor = descriptor.map_err(explain)?;
                     let mut words = vec![
                         map.header.extension.into(),
                         map.header.version.into(),
@@ -841,7 +837,7 @@ fn descriptors(
                     ];
                     match descriptor.tag {
                         0x28 => {
-                            let avc = descriptor.avc_video().map_err(|e| e.to_string())?;
+                            let avc = descriptor.avc_video().map_err(explain)?;
                             words.push(avc.profile_idc.into());
                             words.extend(avc.constraint_set_flags.map(u64::from));
                             words.extend::<[u64; 5]>([
@@ -853,7 +849,7 @@ fn descriptors(
                             ]);
                         }
                         0x38 => {
-                            let hevc = descriptor.hevc_video().map_err(|e| e.to_string())?;
+                            let hevc = descriptor.hevc_video().map_err(explain)?;
                             words.extend([
                                 hevc.profile_space.into(),
                                 hevc.high_tier.into(),

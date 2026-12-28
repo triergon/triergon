@@ -1,6 +1,5 @@
-//! Original explicit DVB-signalled finite-PES admission. No inner decoder/AU
-//! parsing or source namespace inference. The demux packet keeps the complete
-//! PES data field, including identifier/stream ID/tail bytes and opaque faults.
+//! Admission of a DVB subtitle stream (ETSI EN 300 743) by its PMT signalling. Its packets
+//! carry the whole PES data field, which nothing here parses.
 use super::{DemuxObserver, DemuxScope};
 use crate::pes::stream_id;
 use crate::psi::{DescriptorNamespace, Descriptors, descriptor_tag, stream_type};
@@ -44,8 +43,6 @@ fn preflight(
     if bytes > limits.section_bytes {
         return Err(limit(bytes, limits.section_bytes));
     }
-    // Allocation-free bounded syntax actions, <=4096 bytes / configured entries.
-    // No stream body is scanned, copied or retained by this preflight.
     let mut count = 0_usize;
     let mut subtitle_entries = 0;
     let mut subtitle_descriptors = 0;
@@ -75,8 +72,6 @@ fn preflight(
             "DVB subtitle PES requires one single-service descriptor and no program descriptors",
         ));
     }
-    // The exact ordered TLV remains the caller's source. No service/language
-    // selection, codec mapping, namespace backfill or inner segment validation.
     Ok(())
 }
 
