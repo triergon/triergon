@@ -65,28 +65,22 @@ impl Clock {
         if slots.is_empty() {
             return;
         }
-        let mut ends = [None; 255];
-        let ends = &mut ends[..slots.len()];
+        // Packet ends, held in `pts` until the starts are known.
         let forwards = page.end_of_stream && self.next.is_some() || page.granule.is_none();
-        if let (false, Some(granule)) = (forwards, page.granule) {
-            let mut end = Some(granule);
-            for (slot, saved) in slots
-                .iter_mut()
-                .map(AsMut::as_mut)
-                .zip(ends.iter_mut())
-                .rev()
-            {
-                *saved = end;
-                end = end
-                    .zip(duration(slot))
-                    .and_then(|(end, d)| end.checked_sub(d));
-            }
+        let mut end = page.granule.filter(|_| !forwards);
+        for slot in slots.iter_mut().map(AsMut::as_mut).rev() {
+            slot.pts = end;
+            end = end
+                .zip(duration(slot))
+                .and_then(|(end, d)| end.checked_sub(d));
         }
         let mut end = self.next;
         let trims = timeline.trims();
-        for (slot, &backward) in slots.iter_mut().map(AsMut::as_mut).zip(&*ends) {
+        for slot in slots.iter_mut().map(AsMut::as_mut) {
             let duration = duration(slot);
-            end = backward.or_else(|| end.zip(duration).and_then(|(end, d)| end.checked_add(d)));
+            end = slot
+                .pts
+                .or_else(|| end.zip(duration).and_then(|(end, d)| end.checked_add(d)));
             slot.pts = end.zip(duration).and_then(|(end, d)| end.checked_sub(d));
             if trims
                 && let (Some(pts), Some(d)) = (slot.pts, duration)
