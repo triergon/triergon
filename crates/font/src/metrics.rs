@@ -1,10 +1,35 @@
 //! The face-wide tables: `head`, `hhea` and `vhea`, `maxp`, `OS/2`, and `hmtx`
 //! and `vmtx` (OpenType).
 
-use crate::Bounds;
 use crate::read::{Reader, u16_at, u32_at};
 use crate::sfnt::Table;
 use triergon_core::{Error, Result};
+
+/// A box in font units as a table stores it: the `head` box of all glyphs, or
+/// one glyph's `glyf` header box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bounds {
+    /// The left edge.
+    pub x_min: i16,
+    /// The bottom edge.
+    pub y_min: i16,
+    /// The right edge.
+    pub x_max: i16,
+    /// The top edge.
+    pub y_max: i16,
+}
+
+impl Bounds {
+    /// Reads a box as the tables store it: `xMin`, `yMin`, `xMax`, `yMax`.
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            x_min: r.i16()?,
+            y_min: r.i16()?,
+            x_max: r.i16()?,
+            y_max: r.i16()?,
+        })
+    }
+}
 
 /// The `head` fields a face needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +69,19 @@ pub(crate) fn head(data: &[u8]) -> Result<Head> {
         mac_style,
         long_offsets,
     })
+}
+
+/// The `hhea` line metrics, in font units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HorizontalHeader {
+    /// `ascender`.
+    pub ascender: i16,
+    /// `descender`.
+    pub descender: i16,
+    /// `lineGap`.
+    pub line_gap: i16,
+    /// `advanceWidthMax`.
+    pub advance_max: u16,
 }
 
 /// The `hhea` fields a face needs, or those of `vhea`, which has the same

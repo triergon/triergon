@@ -22,9 +22,10 @@ use tables::{ADJUSTMENTS, STYLES};
 
 use crate::cmap::Charmap;
 use crate::fixed::{Scale, pix_floor};
+use crate::load::{Advances, control_box};
 use crate::outline::Outline;
 use crate::work::{WORK_LIMIT, may_clear};
-use crate::{Advances, Font, GlyphId, GlyphMetrics, control_box};
+use crate::{Font, GlyphId, GlyphMetrics};
 use triergon_core::{Budget, BudgetVec, Charged, Error, Result, WorkBudget};
 
 /// The unrounded 16.16 scales to 26.6 pixels and pixels per em.

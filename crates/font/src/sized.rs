@@ -10,9 +10,10 @@ use crate::autofit::Autofit;
 use crate::bytecode::{Bytecode, GlyphPoints, Hinter, INSTCTRL, Phantoms, Programs, Push, Tables};
 use crate::fixed::{Scale, div_fix, mul_div, mul_fix, pix_ceil, pix_floor, pix_round, wrap32};
 use crate::glyf::{self, Glyf};
+use crate::load::Advances;
 use crate::name::NameRecord;
 use crate::outline::{Outline, Point};
-use crate::{Advances, Font, GlyphId, GlyphMetrics, Outlines, VerticalMetrics};
+use crate::{Font, GlyphId, GlyphMetrics, Outlines, VerticalMetrics};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 
 /// The metrics of a size: the scales from font units to 26.6 pixels, the
