@@ -96,8 +96,8 @@ enum EsdsPhase {
     UrlLength,
     Url(u8),
     Ocr(u8),
-    Done,
 }
+/// Reads an `esds` child as FFmpeg does, up to the descriptor after its ES descriptor.
 #[derive(Debug)]
 struct EsdsDemand {
     span: Bytes,
@@ -106,17 +106,17 @@ struct EsdsDemand {
     phase: EsdsPhase,
     flags: u8,
 }
+/// Offset of `child`'s payload in the bytes of `parent`.
+fn payload_offset(parent: &BoxView, child: &BoxView) -> Result<usize> {
+    let start = child.header().payload_range()?.start;
+    let offset = start
+        .checked_sub(parent.header().start)
+        .ok_or(Error::Overflow)?;
+    usize::try_from(offset).map_err(|_| Error::Overflow)
+}
 impl EsdsDemand {
     fn new(parent: &BoxView, child: &BoxView) -> Result<Self> {
-        let start = usize::try_from(
-            child
-                .header()
-                .payload_range()?
-                .start
-                .checked_sub(parent.header().start)
-                .ok_or(Error::Overflow)?,
-        )
-        .map_err(|_| Error::Overflow)?;
+        let start = payload_offset(parent, child)?;
         // A real parent view bounds every access, including attempted cross-child
         // reads. No EOF zero fill or read into an unowned neighbour is possible.
         Ok(Self {
@@ -136,13 +136,12 @@ impl EsdsDemand {
             EsdsPhase::Tag(false)
         }
     }
+    /// `true` when the descriptors are read, after which it is not polled again; `false`
+    /// when the budget ran out.
     fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
-            }
-            if matches!(self.phase, EsdsPhase::Done) {
-                return Ok(true);
             }
             if !work.try_charge(1) {
                 return Ok(false);
@@ -180,7 +179,7 @@ impl EsdsDemand {
                             "private diagnostic esds DecoderConfigDescriptor not admitted",
                         ));
                     } else {
-                        EsdsPhase::Done
+                        return Ok(true);
                     }
                 }
                 EsdsPhase::Id { left, es } => {
@@ -229,10 +228,23 @@ impl EsdsDemand {
                         EsdsPhase::Tag(false)
                     }
                 }
-                EsdsPhase::Done => return Err(Error::Invalid("ESDS diagnostic state invariant")),
             };
         }
     }
+}
+/// What a [`PrivateDiagnosticJob`] does next.
+#[derive(Debug)]
+enum Walk {
+    /// Finds the next child box.
+    Next,
+    /// Inspects a child box.
+    Child(BoxView),
+    /// Reads the descriptors of an `esds` child.
+    Esds(BoxView, EsdsDemand),
+    /// Every child is inspected.
+    End,
+    Taken,
+    Failed(Error),
 }
 /// Walks the child boxes of a track's single raw-video entry and collects the messages
 /// FFmpeg logs for them.
@@ -240,17 +252,14 @@ impl EsdsDemand {
 pub struct PrivateDiagnosticJob {
     pool: Budget,
     parent: BoxView,
-    children: Option<BoxChildren>,
-    pending: Option<BoxView>,
-    esds: Option<EsdsDemand>,
+    children: BoxChildren,
+    walk: Walk,
     output: BudgetVec<ReceiverDiagnostic>,
+    /// Messages of the last inspected child that are not yet in `output`.
     emitting: [Option<ReceiverDiagnostic>; 2],
     demux_size: usize,
     demux_failure: Option<i32>,
     ordinal: u32,
-    done: bool,
-    finished: bool,
-    failed: Option<Error>,
 }
 impl PrivateDiagnosticJob {
     /// Starts a walk over the children of `table`'s one entry. Fails with
@@ -266,17 +275,13 @@ impl PrivateDiagnosticJob {
         Ok(Self {
             pool: pool.clone(),
             parent: table.raw().clone(),
-            children: Some(table.descriptions()[0].extensions(EntryLayout::Visual, limits)?),
-            pending: None,
-            esds: None,
+            children: table.descriptions()[0].extensions(EntryLayout::Visual, limits)?,
+            walk: Walk::Next,
             output: BudgetVec::new(pool),
             emitting: [None, None],
             demux_size: 0,
             demux_failure: None,
             ordinal: 0,
-            done: false,
-            finished: false,
-            failed: None,
         })
     }
     fn event(
@@ -299,18 +304,15 @@ impl PrivateDiagnosticJob {
     /// configuration, a `vpcC` of version 1, or an `esds` whose ES descriptor is followed
     /// by a decoder configuration descriptor.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
-        if let Some(e) = self.failed {
-            return Err(e);
+        if let Walk::Failed(error) = self.walk {
+            return Err(error);
         }
         let value = self.inner(work, cancel);
-        if let Err(e) = value
-            && !matches!(e, Error::Backpressure { .. })
+        if let Err(error) = value
+            && !matches!(error, Error::Backpressure { .. })
         {
-            self.failed = Some(e);
-            self.pending = None;
-            self.esds = None;
+            self.walk = Walk::Failed(error);
             self.emitting = [None, None];
-            self.children = None;
         }
         value
     }
@@ -319,209 +321,174 @@ impl PrivateDiagnosticJob {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if self.finished {
-                return Err(Error::Invalid("private diagnostics already taken"));
-            }
-            if let Some(i) = self.emitting.iter().position(Option::is_some) {
-                if !work.try_charge(1) {
-                    return Ok(BuildStatus::Yield);
-                }
-                let event = self.emitting[i]
-                    .take()
-                    .ok_or(Error::Invalid("diagnostic emission invariant"))?;
-                if let Err(error) = self.output.try_push(event) {
-                    self.emitting[i] = Some(error.value);
-                    return Err(error.error);
-                }
-                continue;
-            }
-            if self.done {
-                return Ok(BuildStatus::Ready);
-            }
-            if let Some(reader) = &mut self.esds {
-                if !reader.poll(work, cancel)? {
-                    return Ok(BuildStatus::Yield);
-                }
-                let reader = self
-                    .esds
-                    .take()
-                    .ok_or(Error::Invalid("diagnostic reader invariant"))?;
-                let raw = self
-                    .pending
-                    .take()
-                    .ok_or(Error::Invalid("diagnostic ESDS source invariant"))?;
-                let consumed = reader.at.checked_sub(reader.start).ok_or(Error::Overflow)?;
-                if consumed > raw.payload().len() {
-                    let span = reader.span.slice(reader.start..reader.at)?;
-                    self.emitting[0] = Some(
-                        self.event(
-                            &raw,
-                            DiagnosticKind::AttemptedChildOverread {
-                                atom: *b"esds",
-                                bytes: u64::try_from(consumed - raw.payload().len())
-                                    .map_err(|_| Error::Overflow)?,
-                            },
-                            Some(span),
-                            true,
-                        ),
-                    );
-                }
-                continue;
-            }
-            if self.pending.is_none() {
-                let Some(children) = &mut self.children else {
-                    return Err(Error::Invalid("diagnostic child cursor invariant"));
-                };
-                match children.poll(work)? {
-                    Next::Yield => return Ok(BuildStatus::Yield),
-                    Next::End => {
-                        self.children = None;
-                        self.done = true;
-                        continue;
-                    }
-                    Next::Item(raw) => {
-                        self.ordinal = self.ordinal.checked_add(1).ok_or(Error::Overflow)?;
-                        self.pending = Some(raw);
-                    }
-                }
-            }
-            if !work.try_charge(1) {
+            if !self.emit(work)? {
                 return Ok(BuildStatus::Yield);
             }
-            let raw = self
-                .pending
-                .take()
-                .ok_or(Error::Invalid("diagnostic pending invariant"))?;
-            let body = raw.payload();
-            if body.is_empty() || self.demux_failure.is_some() {
-                continue;
+            match std::mem::replace(&mut self.walk, Walk::Next) {
+                Walk::Next => match self.children.poll(work)? {
+                    Next::Yield => return Ok(BuildStatus::Yield),
+                    Next::End => self.walk = Walk::End,
+                    Next::Item(raw) => {
+                        self.ordinal = self.ordinal.checked_add(1).ok_or(Error::Overflow)?;
+                        self.walk = Walk::Child(raw);
+                    }
+                },
+                Walk::Child(raw) => {
+                    if !work.try_charge(1) {
+                        self.walk = Walk::Child(raw);
+                        return Ok(BuildStatus::Yield);
+                    }
+                    self.walk = self.inspect(raw)?;
+                }
+                Walk::Esds(raw, mut reader) => {
+                    if !reader.poll(work, cancel)? {
+                        self.walk = Walk::Esds(raw, reader);
+                        return Ok(BuildStatus::Yield);
+                    }
+                    let consumed = reader.at.checked_sub(reader.start).ok_or(Error::Overflow)?;
+                    if consumed > raw.payload().len() {
+                        let kind = DiagnosticKind::AttemptedChildOverread {
+                            atom: *b"esds",
+                            bytes: u64::try_from(consumed - raw.payload().len())
+                                .map_err(|_| Error::Overflow)?,
+                        };
+                        let span = reader.span.slice(reader.start..reader.at)?;
+                        self.emitting[0] = Some(self.event(&raw, kind, Some(span), true));
+                    }
+                }
+                Walk::End => {
+                    self.walk = Walk::End;
+                    return Ok(BuildStatus::Ready);
+                }
+                Walk::Taken => return Err(Error::Invalid("private diagnostics already taken")),
+                Walk::Failed(error) => return Err(error),
             }
-            match raw.header().kind {
-                k if k == *b"avcC" || k == *b"hvcC" || k == *b"av1C" => {
-                    if !is_field_envelope(body) {
-                        if self.demux_size > 1 {
-                            self.emitting[0] = Some(self.event(
-                                &raw,
-                                DiagnosticKind::IgnoredAdditionalConfiguration,
-                                None,
-                                false,
-                            ));
-                        } else {
-                            self.demux_size = body.len();
-                        }
-                    }
-                }
-                k if k == *b"dOps" => {
-                    if self.demux_size != 0 {
-                        return Err(Error::Unsupported("private diagnostic Opus context"));
-                    }
-                    if body[0] != 0 {
+        }
+    }
+    /// Moves the last child's messages to the output; `false` when the budget ran out.
+    fn emit(&mut self, work: &mut WorkBudget) -> Result<bool> {
+        for slot in &mut self.emitting {
+            let Some(event) = slot.take() else { continue };
+            if !work.try_charge(1) {
+                *slot = Some(event);
+                return Ok(false);
+            }
+            if let Err(error) = self.output.try_push(event) {
+                *slot = Some(error.value);
+                return Err(error.error);
+            }
+        }
+        Ok(true)
+    }
+    /// Records the messages and the effect of one child box, and what the walk does next.
+    fn inspect(&mut self, raw: BoxView) -> Result<Walk> {
+        let body = raw.payload();
+        if body.is_empty() || self.demux_failure.is_some() {
+            return Ok(Walk::Next);
+        }
+        match raw.header().kind {
+            k if k == *b"avcC" || k == *b"hvcC" || k == *b"av1C" => {
+                if !is_field_envelope(body) {
+                    if self.demux_size > 1 {
                         self.emitting[0] = Some(self.event(
                             &raw,
-                            DiagnosticKind::UnsupportedOpusVersion,
-                            None,
-                            false,
-                        ));
-                        self.demux_failure = Some(super::INVALID_DATA_RESULT);
-                        continue;
-                    }
-                    if body.len() < 11 {
-                        return Err(Error::Unsupported("private diagnostic Opus context"));
-                    }
-                    self.demux_size = 19;
-                }
-                k if k == *b"vpcC" => {
-                    if body.len() < 5 {
-                        self.emitting[0] = Some(self.event(
-                            &raw,
-                            DiagnosticKind::EmptyVpConfiguration,
-                            None,
-                            true,
-                        ));
-                        self.demux_failure = Some(super::INVALID_DATA_RESULT);
-                    } else if body[0] != 1 {
-                        self.emitting[0] = Some(self.event(
-                            &raw,
-                            DiagnosticKind::UnsupportedVpVersion(body[0]),
+                            DiagnosticKind::IgnoredAdditionalConfiguration,
                             None,
                             false,
                         ));
                     } else {
-                        return Err(Error::Unsupported(
-                            "private diagnostic vpcC version 1 effects not admitted",
-                        ));
+                        self.demux_size = body.len();
                     }
                 }
-                k if k == *b"esds" => {
-                    self.esds = Some(EsdsDemand::new(&self.parent, &raw)?);
-                    self.pending = Some(raw);
-                }
-                k if k == *b"ddts" => {
-                    let at = usize::try_from(
-                        raw.header()
-                            .payload_range()?
-                            .start
-                            .checked_sub(self.parent.header().start)
-                            .ok_or(Error::Overflow)?,
-                    )
-                    .map_err(|_| Error::Overflow)?;
-                    let end = at.checked_add(20).ok_or(Error::Overflow)?;
-                    let span = self.parent.bytes().slice(at..end)?;
-                    let b = span.as_ref();
-                    let rate = i32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-                    if rate <= 0 {
-                        self.emitting[0] = Some(self.event(
-                            &raw,
-                            DiagnosticKind::InvalidDtsRate(rate),
-                            Some(span),
-                            body.len() < 20,
-                        ));
-                        self.demux_failure = Some(super::INVALID_DATA_RESULT);
-                        continue;
-                    }
-                    let layout = u16::from_be_bytes([b[17], b[18]]);
-                    let mut slot = 0;
-                    if layout > 255 {
-                        self.emitting[slot] = Some(self.event(
-                            &raw,
-                            DiagnosticKind::UnsupportedDtsLayout(layout),
-                            Some(span.clone()),
-                            body.len() < 20,
-                        ));
-                        slot += 1;
-                    }
-                    if body.len() < 20 {
-                        self.emitting[slot] = Some(self.event(
-                            &raw,
-                            DiagnosticKind::AttemptedChildOverread {
-                                atom: *b"ddts",
-                                bytes: (20 - body.len()) as u64,
-                            },
-                            Some(span),
-                            true,
-                        ));
-                    }
-                }
-                _ => {}
             }
+            k if k == *b"dOps" => {
+                if self.demux_size != 0 {
+                    return Err(Error::Unsupported("private diagnostic Opus context"));
+                }
+                if body[0] != 0 {
+                    self.emitting[0] =
+                        Some(self.event(&raw, DiagnosticKind::UnsupportedOpusVersion, None, false));
+                    self.demux_failure = Some(super::INVALID_DATA_RESULT);
+                    return Ok(Walk::Next);
+                }
+                if body.len() < 11 {
+                    return Err(Error::Unsupported("private diagnostic Opus context"));
+                }
+                self.demux_size = 19;
+            }
+            k if k == *b"vpcC" => {
+                if body.len() < 5 {
+                    self.emitting[0] =
+                        Some(self.event(&raw, DiagnosticKind::EmptyVpConfiguration, None, true));
+                    self.demux_failure = Some(super::INVALID_DATA_RESULT);
+                } else if body[0] != 1 {
+                    self.emitting[0] = Some(self.event(
+                        &raw,
+                        DiagnosticKind::UnsupportedVpVersion(body[0]),
+                        None,
+                        false,
+                    ));
+                } else {
+                    return Err(Error::Unsupported(
+                        "private diagnostic vpcC version 1 effects not admitted",
+                    ));
+                }
+            }
+            k if k == *b"esds" => {
+                let reader = EsdsDemand::new(&self.parent, &raw)?;
+                return Ok(Walk::Esds(raw, reader));
+            }
+            k if k == *b"ddts" => {
+                let at = payload_offset(&self.parent, &raw)?;
+                let end = at.checked_add(20).ok_or(Error::Overflow)?;
+                let span = self.parent.bytes().slice(at..end)?;
+                let b = span.as_ref();
+                let rate = i32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                if rate <= 0 {
+                    self.emitting[0] = Some(self.event(
+                        &raw,
+                        DiagnosticKind::InvalidDtsRate(rate),
+                        Some(span),
+                        body.len() < 20,
+                    ));
+                    self.demux_failure = Some(super::INVALID_DATA_RESULT);
+                    return Ok(Walk::Next);
+                }
+                let layout = u16::from_be_bytes([b[17], b[18]]);
+                let short = body.len() < 20;
+                let layout = (layout > 255).then(|| {
+                    let kind = DiagnosticKind::UnsupportedDtsLayout(layout);
+                    self.event(&raw, kind, Some(span.clone()), short)
+                });
+                let overread = short.then(|| {
+                    let kind = DiagnosticKind::AttemptedChildOverread {
+                        atom: *b"ddts",
+                        bytes: (20 - body.len()) as u64,
+                    };
+                    self.event(&raw, kind, Some(span.clone()), true)
+                });
+                self.emitting = [layout, overread];
+            }
+            _ => {}
         }
+        Ok(Walk::Next)
     }
     /// Takes the result after [`poll`](Self::poll) returned `Ready`. Fails with
     /// `Error::Invalid` before then or when called again, and with `Error::Cancelled` when
     /// `cancel` is set.
     pub fn try_finish(&mut self, cancel: &AtomicBool) -> Result<PrivateDiagnostics> {
-        if let Some(e) = self.failed {
-            return Err(e);
+        if let Walk::Failed(error) = self.walk {
+            return Err(error);
         }
         if cancel.load(Ordering::Relaxed) {
-            self.failed = Some(Error::Cancelled);
+            self.walk = Walk::Failed(Error::Cancelled);
             self.output.clear();
             return Err(Error::Cancelled);
         }
-        if !self.done || self.finished || self.emitting.iter().any(Option::is_some) {
+        if !matches!(self.walk, Walk::End) || self.emitting.iter().any(Option::is_some) {
             return Err(Error::Invalid("private diagnostics not ready"));
         }
-        self.finished = true;
+        self.walk = Walk::Taken;
         let events = std::mem::replace(&mut self.output, BudgetVec::new(&self.pool));
         Ok(PrivateDiagnostics {
             source_table: self.parent.clone(),
