@@ -1,25 +1,16 @@
 //! Hand-built FLAC streams for the tests.
 
 use triergon_bitstream::crc::{Crc8, Crc16A52};
+use triergon_harness_test_support::bits::BitWriter;
 
 /// MSB-first bit writer.
 #[derive(Default)]
-pub struct Bits {
-    bytes: Vec<u8>,
-    used: u32,
-}
+pub struct Bits(BitWriter);
 
 impl Bits {
     /// The low `width` bits of `value`.
     pub fn put(&mut self, value: i64, width: u32) -> &mut Self {
-        for bit in (0..width).rev() {
-            if self.used == 0 {
-                self.bytes.push(0);
-            }
-            let last = self.bytes.last_mut().unwrap();
-            *last |= (((value >> bit) & 1) as u8) << (7 - self.used);
-            self.used = (self.used + 1) % 8;
-        }
+        self.0.put(value as u64, width);
         self
     }
 
@@ -38,7 +29,7 @@ impl Bits {
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+        self.0.into_bytes()
     }
 }
 

@@ -21,10 +21,6 @@ mod spectra;
 mod tables;
 mod window;
 
-#[cfg(test)]
-#[path = "../tests/support/bits.rs"]
-mod test_bits;
-
 use triergon_bitstream::LsbReader;
 use triergon_codec::SampleFormat;
 use triergon_codec::mdct::Imdct;

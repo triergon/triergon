@@ -460,7 +460,7 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_bits::Bits;
+    use triergon_harness_test_support::bits::LsbBitWriter as Bits;
 
     fn tree(lengths: &[u8]) -> Result<Tree, DecodeError> {
         let budget = Budget::new(1 << 20).unwrap();
@@ -475,7 +475,7 @@ mod tests {
         for bit in codewords.iter().flat_map(|word| word.bytes()) {
             out.put(u64::from(bit == b'1'), 1);
         }
-        out.bytes
+        out.into_bytes()
     }
 
     #[test]
@@ -562,7 +562,7 @@ mod tests {
         for (width, value) in fields {
             out.put(u64::from(value), width);
         }
-        out.bytes
+        out.into_bytes()
     }
 
     #[test]

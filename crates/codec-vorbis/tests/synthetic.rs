@@ -3,10 +3,7 @@
 use triergon_codec::{AudioDecoder, AudioFrame, Budget, Concealment};
 use triergon_codec_vorbis::{DecodeError, Decoder, Limits};
 
-#[path = "support/bits.rs"]
-mod bits;
-
-use bits::Bits;
+use triergon_harness_test_support::bits::LsbBitWriter as Bits;
 
 fn identification(channels: u8, sizes: u8) -> Vec<u8> {
     let mut id = b"\x01vorbis".to_vec();
@@ -62,7 +59,7 @@ fn setup(channels: u32, residue_end: u64, minimum: u64, coupled: bool) -> Vec<u8
     b.put(1, 1).put(0, 16).put(0, 16).put(0, 8);
     b.put(1, 1); // framing
     let mut packet = b"\x05vorbis".to_vec();
-    packet.extend_from_slice(&b.bytes);
+    packet.extend(b.into_bytes());
     packet
 }
 
@@ -80,7 +77,7 @@ fn audio(channels: u32, mode: u64, y: u64, residue: &[u64]) -> Vec<u8> {
     for &bit in residue {
         b.put(bit, 1);
     }
-    b.bytes
+    b.into_bytes()
 }
 
 /// The three headers Xiph-laced, as a configuration.

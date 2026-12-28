@@ -8,25 +8,20 @@ use triergon_codec_ac3::{
     AudioFrame, CrcPolicy, DecodeError, Decoder, DecoderOptions, Feature, Limits, NoiseMode,
     Speaker, StreamType, Syntax, access_unit_len, parse_header,
 };
+use triergon_harness_test_support::bits;
 
+/// A syncframe's fields, zero-padded to the frame's length.
 #[derive(Default)]
-struct BitWriter {
-    bits: Vec<bool>,
-}
+struct BitWriter(bits::BitWriter);
 
 impl BitWriter {
     fn put(&mut self, v: u32, n: u32) {
-        for k in (0..n).rev() {
-            self.bits.push((v >> k) & 1 != 0);
-        }
+        self.0.put(u64::from(v), n);
     }
     fn bytes(&self, len: usize) -> Vec<u8> {
-        let mut out = vec![0u8; len];
-        for (i, &b) in self.bits.iter().enumerate() {
-            if b {
-                out[i / 8] |= 0x80 >> (i % 8);
-            }
-        }
+        let mut out = self.0.bytes().to_vec();
+        assert!(out.len() <= len, "fields longer than the frame");
+        out.resize(len, 0);
         out
     }
 }
