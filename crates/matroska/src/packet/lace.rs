@@ -220,6 +220,7 @@ impl LaceJob {
                             .filter(|_| self.at < self.range.end)
                             .ok_or(Error::Truncated)?,
                     ) + 1;
+                    // RFC 9559 section 10.3: a lace does not hold a single frame.
                     if count < 2 {
                         return Err(Error::Invalid("lacing requires multiple frames"));
                     }
