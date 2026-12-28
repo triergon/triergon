@@ -619,8 +619,13 @@ impl<S: Source, B: OutputBuffer> Playback<S, B> {
         let engine = &mut active.engine;
         selection.validate(engine)?;
         engine.check_track_count()?;
-        if !engine.permits_track(track, MediaKind::Video) {
-            return Err(Error::Invalid("seek target must be source video"));
+        if !(engine.permits_track(track, MediaKind::Video)
+            || matches!(engine, Engine::Matroska(_))
+                && engine.permits_track(track, MediaKind::Audio))
+        {
+            return Err(Error::Invalid(
+                "seek target must be source video, or Matroska audio",
+            ));
         }
         let epoch = self.epoch.checked_add(1).ok_or(Error::Overflow)?;
         let intent = SeekIntent {

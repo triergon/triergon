@@ -2,7 +2,6 @@
 
 use crate::{Result, SeekIntent, TrackKey};
 use std::sync::atomic::AtomicBool;
-use triergon_core::container::{MediaKind, TrackInfo};
 use triergon_core::source::InputReceiver;
 use triergon_core::{
     Backpressure, Error, InputToken, InputWindow, SourceFailure, SourceId, Step, WorkBudget,
@@ -40,7 +39,7 @@ impl MkvEngine {
     ) -> Result<Step<MkvEvent, Backpressure>> {
         self.reader.step(w, c)
     }
-    /// Repositions the reader at the Cue of the video track before the target.
+    /// Repositions the reader at the Cue of the track before the target.
     pub(crate) fn begin_seek(&mut self, intent: &SeekIntent) -> Result<()> {
         let TrackKey::Matroska(number) = intent.track else {
             return Err(Error::Invalid("seek track format"));
@@ -49,8 +48,8 @@ impl MkvEngine {
             .reader
             .tracks()
             .iter()
-            .position(|t| t.number == number && t.kind() == MediaKind::Video)
-            .ok_or(Error::Invalid("seek needs source video track"))?;
+            .position(|t| t.number == number)
+            .ok_or(Error::Invalid("seek track is not in the Segment"))?;
         self.reader.seek_for_playback(
             at,
             intent

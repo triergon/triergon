@@ -189,6 +189,48 @@ fn matroska_seek_keeps_audio_preroll_before_the_video_keyframe() {
     );
 }
 
+#[test]
+fn matroska_seek_on_an_audio_track_lands_at_or_before_the_target() {
+    // Eight AAC-LC packets at 48 kHz and no video track.
+    let raw = include_bytes!("../fixtures/mkv-feed/aac-mpeg4-lc.mkv");
+    let mut player = matroska_player(raw);
+    let track = first_packet(&mut player).event().track().unwrap();
+    let target = Time::new(1, 10).unwrap();
+    assert!(
+        player
+            .seek_and_select(
+                track,
+                target,
+                Selection::All,
+                &mut WorkBudget::new(1),
+                &off()
+            )
+            .unwrap()
+    );
+
+    let outputs = collect(&mut player, 1).unwrap();
+    let landing = outputs
+        .iter()
+        .find_map(|output| match output.event() {
+            Event::Matroska(triergon_matroska::Event::Seek(receipt)) => Some(receipt.actual_ns),
+            _ => None,
+        })
+        .unwrap();
+    assert!((0..=100_000_000).contains(&landing));
+    let first = outputs
+        .iter()
+        .find_map(|output| match output.event() {
+            Event::Matroska(triergon_matroska::Event::Packet(packet))
+                if output.event().track() == Some(track) =>
+            {
+                packet.packet.pts_ns
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(first <= 100_000_000);
+}
+
 fn matroska_player(raw: &[u8]) -> QueuedPlayer<ByteSource> {
     let pool = pool();
     let bytes = triergon_core::Bytes::copy_from_slice(&pool, raw).unwrap();

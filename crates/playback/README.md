@@ -121,8 +121,8 @@ which of the two times delivery and seeking (`ClockChoice::Source`, the default,
 or `ClockChoice::Demux`). MP4 packets carry demux times only on a plan indexed by
 `compat::mov`; TS tracks only when selected through `compat::pes`.
 
-**Seeking.** `Player::seek_and_select` seeks to a time on a video track: Matroska
-through its Cues, MP4 and TS by replaying from the start. MP4 plans a seek from
+**Seeking.** `Player::seek_and_select` seeks to a time on a video track, or in a Matroska file
+without video on an audio track: Matroska through its Cues, MP4 and TS by replaying from the start. MP4 plans a seek from
 its tables first: `Player::prepare_mp4_sync_seek` (source clock) or
 `prepare_mp4_demux_seek` (demux clock) give a job to `poll`. The two methods
 return `Error::Invalid` if the player uses the other clock. Use the seek
@@ -132,7 +132,7 @@ respectively, while the player still uses the command's clock.
 `mp4::Mp4RangePlayer` plays and seeks a complete file by byte ranges.
 A seek starts a new generation: outputs from before it fail `may_deliver`, and
 packets before the target arrive as `Delivery::DecodeOnly`.
-After a Matroska seek, packet delivery for the seek's video track starts at the
+After a Matroska seek, packet delivery for the seek's track starts at the
 resolved keyframe. Audio preroll and configuration events from the replayed
 Clusters still reach the caller.
 
