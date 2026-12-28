@@ -8,7 +8,7 @@ use crate::{
         clocks::{MediaClock, SchedulingClock},
         edit_list::{DurationBasis, EditCursor},
         encoded_edits::EncodedEditPlan,
-        view::PacketProjector,
+        view::{PacketProjector, PacketView},
     },
     interleave::{SourceTrack, TrackSampleCursor},
     movie::EditList,
@@ -24,6 +24,36 @@ pub(crate) struct PreviousClock {
     pub(crate) signed_dts: i64,
     pub(crate) duration: u32,
     pub(crate) source_known: bool,
+}
+impl PreviousClock {
+    /// The clock of `sample`, decoded at `dts` and reported as `demux`.
+    pub(crate) fn of(sample: &Sample, dts: i128, demux: &PacketView) -> Self {
+        Self {
+            sample: sample.ordinal,
+            dts,
+            signed_dts: demux.dts_field.signed_ticks(),
+            duration: sample.duration_ticks,
+            source_known: sample.dts_ticks.is_some(),
+        }
+    }
+    /// The decode time of the next sample where the source states none: the end of this
+    /// one. Packets are `offset` media ticks earlier than their samples.
+    pub(crate) fn end(&self, offset: i128) -> Result<(i128, ClockOrigin)> {
+        let dts = self
+            .dts
+            .checked_add(i128::from(self.duration))
+            .ok_or(Error::Overflow)?;
+        // Keep decode accumulation in media ticks. The index checks the
+        // witness against the projected DTS of the two adjacent packets.
+        let origin = PredecessorClock {
+            predecessor_sample: self.sample,
+            predecessor_demux_dts_ticks: self.dts.checked_sub(offset).ok_or(Error::Overflow)?,
+            predecessor_duration_ticks: self.duration,
+            predecessor_source_dts_known: self.source_known,
+            derived_dts_ticks: dts.checked_sub(offset).ok_or(Error::Overflow)?,
+        };
+        Ok((dts, ClockOrigin::PredecessorEnd(origin)))
+    }
 }
 // A layout-matched charged box adds 0.456% to an end-of-file index seek.
 #[repr(transparent)]
@@ -254,28 +284,7 @@ impl<'a> Slot<'a> {
             if previous.sample.checked_add(1) != Some(sample.ordinal) {
                 return Err(Error::Unsupported("predecessor source ordinal gap"));
             }
-            let dts = previous
-                .dts
-                .checked_add(i128::from(previous.duration))
-                .ok_or(Error::Overflow)?;
-            // Keep decode accumulation in media ticks. The index checks the
-            // witness against the projected DTS of the two adjacent packets.
-            let edit_start = i128::from(self.fragment_edit_offset());
-            let predecessor_dts = previous
-                .dts
-                .checked_sub(edit_start)
-                .ok_or(Error::Overflow)?;
-            let derived_dts = dts.checked_sub(edit_start).ok_or(Error::Overflow)?;
-            return Ok((
-                dts,
-                ClockOrigin::PredecessorEnd(PredecessorClock {
-                    predecessor_sample: previous.sample,
-                    predecessor_demux_dts_ticks: predecessor_dts,
-                    predecessor_duration_ticks: previous.duration,
-                    predecessor_source_dts_known: previous.source_known,
-                    derived_dts_ticks: derived_dts,
-                }),
-            ));
+            return previous.end(i128::from(self.fragment_edit_offset()));
         }
         let start = match source {
             Source::Complete => Some(ClockOrigin::CompleteMediaStart),
@@ -388,13 +397,7 @@ impl<'a> Slot<'a> {
                 }
             }
             if sample.fragment_flags.is_some() || source.is_front() {
-                self.previous_clock = Some(PreviousClock {
-                    sample: sample.ordinal,
-                    dts,
-                    signed_dts: demux.dts_field.signed_ticks(),
-                    duration: sample.duration_ticks,
-                    source_known: sample.dts_ticks.is_some(),
-                });
+                self.previous_clock = Some(PreviousClock::of(&sample, dts, &demux));
             }
             let edit = self
                 .fragment_edit()
