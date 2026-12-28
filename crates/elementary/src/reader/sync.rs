@@ -1,6 +1,6 @@
 //! Synchronisation: finding a header that the frames after it confirm.
 use super::{Format, Next, Phase, Reader, Then};
-use crate::input::{Flow, Wait};
+use crate::input::{Flow, Wait, ready};
 use crate::syntax::{Length, Probe};
 use crate::tags::{TRAILING_DECIDE, Trailing, trailing};
 use std::sync::atomic::AtomicBool;
@@ -193,7 +193,14 @@ impl<F: Format> Reader<F> {
                 self.phase = Phase::Sync { at, scanned };
                 return Ok(Flow::Wait(wait));
             }
-            Flow::Ready(SyncResult::End) => return self.sync_exhausted(),
+            // The source ended without a sync.
+            Flow::Ready(SyncResult::End) => {
+                return match self.seeking {
+                    Some(seeking) => self.seek_exhausted(seeking),
+                    None if self.opened.is_none() => Err(Error::Invalid("no frame in the source")),
+                    None => Ok(Flow::Wait(Wait::End)),
+                };
+            }
             Flow::Ready(SyncResult::DropPrefix) => Then::Sync {
                 scanned: scanned + at as u64,
             },
@@ -248,9 +255,7 @@ impl<F: Format> Reader<F> {
             if matches!(search, SyncSearch::Opening { .. }) && *at >= SCAN_CHUNK {
                 return Ok(Flow::Ready(SyncResult::DropPrefix));
             }
-            if let Flow::Wait(wait) = self.need(*at + F::PROBE, work, cancel)? {
-                return Ok(Flow::Wait(wait));
-            }
+            ready!(self.need(*at + F::PROBE, work, cancel)?);
             let at_end = self.input.ended();
             let view = self.input.view();
             let candidate = match scan(&view[..view.len().min(stop)], *at, F::SYNC, work) {
@@ -268,9 +273,7 @@ impl<F: Format> Reader<F> {
                     header
                 }
                 Probe::Short if !at_end => {
-                    if let Flow::Wait(wait) = self.need(candidate + F::PROBE, work, cancel)? {
-                        return Ok(Flow::Wait(wait));
-                    }
+                    ready!(self.need(candidate + F::PROBE, work, cancel)?);
                     continue;
                 }
                 _ => {
@@ -282,23 +285,10 @@ impl<F: Format> Reader<F> {
                 Ok(true) => return Ok(Flow::Ready(SyncResult::Header(header))),
                 Ok(false) => *at += 1,
                 Err(len) => {
-                    if let Flow::Wait(wait) = self.need(len, work, cancel)? {
-                        return Ok(Flow::Wait(wait));
-                    }
+                    ready!(self.need(len, work, cancel)?);
                 }
             }
         }
-    }
-
-    /// The source ended without a sync.
-    fn sync_exhausted(&mut self) -> Result<Next> {
-        if let Some(seeking) = self.seeking {
-            return self.seek_exhausted(seeking);
-        }
-        if self.opened.is_none() {
-            return Err(Error::Invalid("no frame in the source"));
-        }
-        Ok(Flow::Wait(Wait::End))
     }
 }
 

@@ -29,6 +29,17 @@ pub(crate) enum Flow<T> {
     Wait(Wait),
 }
 
+/// The value of a [`Flow`]; a wait returns to the caller's caller.
+macro_rules! ready {
+    ($flow:expr) => {
+        match $flow {
+            Flow::Ready(value) => value,
+            Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
+        }
+    };
+}
+pub(crate) use ready;
+
 impl<T> From<Step<T>> for Flow<T> {
     fn from(step: Step<T>) -> Self {
         match step {

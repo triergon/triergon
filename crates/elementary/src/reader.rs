@@ -6,7 +6,7 @@
 //! consuming them, so a step that runs out of input or work resumes where it stopped.
 //! Bytes between frames go where the format's [`Gap`](crate::syntax::Gap) policy puts
 //! them, which is where FFmpeg's demuxer for that format puts them.
-use crate::input::{Flow, Input, Wait};
+use crate::input::{Flow, Input, Wait, ready};
 use crate::stream::{Limits, Packet, ReaderEvent, SeekDetail, Track};
 use crate::syntax::{Prelude, Probe, Syntax};
 use crate::tags::{
@@ -106,7 +106,7 @@ pub struct Reader<F: Format> {
     packet_time_base: TimeBase,
     audio_start: Option<u64>,
     audio_end: Option<u64>,
-    seeking: Option<Seeking<F::FrameClock>>,
+    seeking: Option<Seeking>,
     last_seek: Option<SeekDetail>,
     /// A confirmed new sequence follows the packet just delivered.
     sequence_pending: bool,
@@ -250,9 +250,7 @@ impl<F: Format> Reader<F> {
     // --- Opening ------------------------------------------------------------------
 
     fn leading(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Next> {
-        if let Flow::Wait(wait) = self.need(ID3V2_HEADER, work, cancel)? {
-            return Ok(Flow::Wait(wait));
-        }
+        ready!(self.need(ID3V2_HEADER, work, cancel)?);
         self.phase = match id3v2(self.input.view()) {
             Leading::Tag(len) => self.keep(len, Owner::Tag(TagKind::Id3v2), Then::Leading)?,
             Leading::No | Leading::Short => Phase::Prelude,
@@ -305,7 +303,7 @@ impl<F: Format> Reader<F> {
                 Prelude::Keep(len) => {
                     let phase = self.keep(len, Owner::Format, Then::Prelude)?;
                     if matches!(phase, Phase::Discard { .. }) {
-                        self.format.omit()?;
+                        self.format.keep(None)?;
                     }
                     break phase;
                 }
@@ -360,10 +358,8 @@ impl<F: Format> Reader<F> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Next> {
-        match self.need(len, work, cancel)? {
-            Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-            Flow::Ready(false) => return Err(Error::Truncated),
-            Flow::Ready(true) => {}
+        if !ready!(self.need(len, work, cancel)?) {
+            return Err(Error::Truncated);
         }
         // Reserve the entries before taking their bytes so backpressure can retry.
         match owner {
@@ -381,7 +377,7 @@ impl<F: Format> Reader<F> {
                 len: len as u64,
                 bytes: Some(bytes),
             })?,
-            Owner::Format => self.format.keep(bytes)?,
+            Owner::Format => self.format.keep(Some(bytes))?,
         }
         self.phase = Self::resume(then);
         Ok(Flow::Ready(None))
@@ -417,9 +413,7 @@ impl<F: Format> Reader<F> {
         let mut start = offset;
         let mut phase = Phase::Frame(Cut::found(header));
         if let Some(len) = self.format.inspect_first(&header) {
-            if let Flow::Wait(wait) = self.need(len, work, cancel)? {
-                return Ok(Flow::Wait(wait));
-            }
+            ready!(self.need(len, work, cancel)?);
             let view = self.input.view();
             let frame = &view[..len.min(view.len())];
             let length = self.input.capabilities().length;
@@ -469,10 +463,8 @@ impl<F: Format> Reader<F> {
     }
 
     fn trailing(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Next> {
-        let at_end = match self.need(TRAILING_DECIDE, work, cancel)? {
-            Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-            Flow::Ready(_) => self.input.ended(),
-        };
+        ready!(self.need(TRAILING_DECIDE, work, cancel)?);
+        let at_end = self.input.ended();
         let kind = match trailing(self.input.view(), self.input.remaining_in_source(), at_end) {
             Trailing::Tag(kind) => kind,
             _ => TagKind::Ape,
@@ -485,17 +477,14 @@ impl<F: Format> Reader<F> {
             (_, None) => {
                 let room = (self.limits.retained_metadata_bytes - self.retained)
                     .min(self.limits.frame_bytes);
-                match self.need(room.saturating_add(1), work, cancel)? {
-                    Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                    Flow::Ready(true) => {
-                        self.phase = Phase::DrainTag {
-                            offset: self.input.position(),
-                            kind,
-                        };
-                        return Ok(Flow::Ready(None));
-                    }
-                    Flow::Ready(false) => self.input.view().len() as u64,
+                if ready!(self.need(room.saturating_add(1), work, cancel)?) {
+                    self.phase = Phase::DrainTag {
+                        offset: self.input.position(),
+                        kind,
+                    };
+                    return Ok(Flow::Ready(None));
                 }
+                self.input.view().len() as u64
             }
         };
         self.phase = self.keep(len, Owner::Tag(kind), Then::End)?;

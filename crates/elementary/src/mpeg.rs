@@ -113,7 +113,6 @@ impl MpegAudio {
 
 impl Syntax for MpegAudio {
     type Header = MpegAudioHeader;
-    type FrameClock = std::convert::Infallible;
     const PROBE: usize = 4;
     const SYNC: u8 = 0xff;
     const GAP: Gap = Gap::PrependToNext;
@@ -251,7 +250,7 @@ impl Syntax for MpegAudio {
         }
     }
 
-    fn plan_seek(&self, target: u64, context: SeekContext) -> Plan<Self::FrameClock> {
+    fn plan_seek(&self, target: u64, context: SeekContext) -> Plan {
         if target == 0 && self.info.is_some() {
             return Plan::Scan(context.audio_start);
         }

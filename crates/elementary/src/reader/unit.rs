@@ -2,10 +2,11 @@
 //! it.
 use super::sync::{Scan, SyncResult, SyncSearch, scan};
 use super::{Format, Next, Phase, Reader, Then};
-use crate::input::{Flow, Wait};
+use crate::input::{Flow, Wait, ready};
 use crate::stream::Packet;
 use crate::syntax::{Gap, Length, Probe};
 use crate::tags::{TRAILING_DECIDE, TRAILING_PROBE, Trailing, trailing};
+use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{Event, SeekPolicy};
 use triergon_core::{Error, Result, WorkBudget};
@@ -61,37 +62,14 @@ impl<H: Copy> Cut<H> {
     }
 }
 
-/// What follows a delimited unit.
-#[derive(Clone, Copy, Debug)]
-enum After {
-    /// The next unit, with this many bytes before its header.
-    Frame {
-        lead: usize,
-    },
-    /// Drop bytes, then the next unit.
-    Drop(usize),
-    Trailing,
-    End,
-}
-
-impl After {
-    /// Bytes to drop after the unit, and what follows them.
-    fn then<H>(self) -> (u64, Then<H>) {
-        match self {
-            After::Frame { lead } => (0, Then::Frame(lead)),
-            After::Drop(len) => (len as u64, Then::Frame(0)),
-            After::Trailing => (0, Then::Trailing),
-            After::End => (0, Then::End),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 struct Unit<H> {
     len: usize,
     header: H,
     complete: bool,
-    after: After,
+    /// Bytes to drop after the unit, and what follows them.
+    gap: usize,
+    then: Then<H>,
 }
 
 /// A searched frame's end, or a later start when damage obscures that end.
@@ -129,10 +107,8 @@ impl<F: Format> Reader<F> {
             let mut frame = if let Some(frame) = cut.current {
                 frame
             } else {
-                let at_end = match self.need(cut.frame + F::PROBE, work, cancel)? {
-                    Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                    Flow::Ready(_) => self.input.ended(),
-                };
+                ready!(self.need(cut.frame + F::PROBE, work, cancel)?);
+                let at_end = self.input.ended();
                 let view = self.input.view();
                 if at_end && cut.frame >= view.len() {
                     // Bytes after the last frame that start none (FFmpeg delivers them).
@@ -142,7 +118,8 @@ impl<F: Format> Reader<F> {
                             len: lead.min(view.len()),
                             header,
                             complete: false,
-                            after: After::End,
+                            gap: 0,
+                            then: Then::End,
                         })),
                     });
                 }
@@ -156,12 +133,13 @@ impl<F: Format> Reader<F> {
                 };
                 *cut.current.insert(Frame::first(header))
             };
-            let framed = |len, complete, after| {
+            let framed = |len, complete, gap, then| {
                 Ok(Flow::Ready(Some(Unit {
                     len,
                     header: frame.unit,
                     complete,
-                    after,
+                    gap,
+                    then,
                 })))
             };
             let end = match frame.end {
@@ -169,10 +147,9 @@ impl<F: Format> Reader<F> {
                 None => match self.format.length(&frame.header) {
                     Length::Known(len) => cut.frame + len,
                     Length::Search { minimum } => {
-                        match self.search_end(cut, frame.header, minimum, work, cancel)? {
-                            Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                            Flow::Ready(Boundary::End(end)) => end,
-                            Flow::Ready(Boundary::RecoverAt(next)) => {
+                        match ready!(self.search_end(cut, frame.header, minimum, work, cancel)?) {
+                            Boundary::End(end) => end,
+                            Boundary::RecoverAt(next) => {
                                 if let Some(seeking) = &mut self.seeking {
                                     seeking.scanned += next as u64;
                                 }
@@ -194,32 +171,28 @@ impl<F: Format> Reader<F> {
             }
             frame.end = Some(end);
             cut.current = Some(frame);
-            let mut at_end = match self.need(end + F::PROBE.max(TRAILING_PROBE), work, cancel)? {
-                Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                Flow::Ready(_) => self.input.ended(),
-            };
+            ready!(self.need(end + F::PROBE.max(TRAILING_PROBE), work, cancel)?);
+            let mut at_end = self.input.ended();
             let view_len = self.input.view().len();
             if end > view_len {
-                return framed(view_len, false, After::End);
+                return framed(view_len, false, 0, Then::End);
             }
             if end == view_len && at_end {
                 let complete = match self.format.length(&frame.header) {
                     Length::Known(_) => true,
                     Length::Search { minimum } => end - cut.frame >= minimum,
                 };
-                return framed(end, complete, After::End);
+                return framed(end, complete, 0, Then::End);
             }
             let mut decision =
                 trailing(&self.input.view()[end..], self.remaining_after(end), at_end);
             if decision == Trailing::Undecided {
-                at_end = match self.need(end + TRAILING_DECIDE, work, cancel)? {
-                    Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                    Flow::Ready(_) => self.input.ended(),
-                };
+                ready!(self.need(end + TRAILING_DECIDE, work, cancel)?);
+                at_end = self.input.ended();
                 decision = trailing(&self.input.view()[end..], self.remaining_after(end), at_end);
             }
             if let Trailing::Tag(_) = decision {
-                return framed(end, true, After::Trailing);
+                return framed(end, true, 0, Then::Trailing);
             }
             if let Probe::Header(next) = self.format.probe(&self.input.view()[end..]) {
                 if self.continues(&next) {
@@ -230,38 +203,25 @@ impl<F: Format> Reader<F> {
                         cut.current = Some(frame);
                         continue;
                     }
-                    return framed(end, true, After::Frame { lead: 0 });
+                    return framed(end, true, 0, Then::Frame(0));
                 }
-                if F::SEQUENCE_CLOCK_HZ != 0 {
-                    match self.confirmed_sequence(end, &next, work, cancel)? {
-                        Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                        Flow::Ready(true) => {
-                            self.sequence_pending = true;
-                            return framed(end, true, After::End);
-                        }
-                        Flow::Ready(false) => {}
-                    }
+                if F::SEQUENCE_CLOCK_HZ != 0
+                    && ready!(self.confirmed_sequence(end, &next, work, cancel)?)
+                {
+                    self.sequence_pending = true;
+                    return framed(end, true, 0, Then::End);
                 }
             }
-            let found = match self.resync(cut, end, work, cancel)? {
-                Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                Flow::Ready(found) => found,
-            };
+            let found = ready!(self.resync(cut, end, work, cancel)?);
             let view_len = self.input.view().len();
-            let (len, after) = match (F::GAP, found) {
-                (Gap::AppendToPrevious, Some(next)) => (next, After::Frame { lead: 0 }),
-                (Gap::AppendToPrevious, None) => (view_len, After::End),
-                (Gap::PrependToNext, Some(next)) => (end, After::Frame { lead: next - end }),
-                (Gap::PrependToNext, None) => (
-                    end,
-                    After::Frame {
-                        lead: view_len - end,
-                    },
-                ),
-                (Gap::Drop, Some(next)) => (end, After::Drop(next - end)),
-                (Gap::Drop, None) => (end, After::End),
+            let (len, gap, then) = match (F::GAP, found) {
+                (Gap::AppendToPrevious, Some(next)) => (next, 0, Then::Frame(0)),
+                (Gap::AppendToPrevious, None) => (view_len, 0, Then::End),
+                (Gap::PrependToNext, next) => (end, 0, Then::Frame(next.unwrap_or(view_len) - end)),
+                (Gap::Drop, Some(next)) => (end, next - end, Then::Frame(0)),
+                (Gap::Drop, None) => (end, 0, Then::End),
             };
-            return framed(len, true, after);
+            return framed(len, true, gap, then);
         }
     }
 
@@ -281,10 +241,8 @@ impl<F: Format> Reader<F> {
             return Ok(Flow::Ready(false));
         };
         let after = end + len;
-        let at_end = match self.need(after + F::PROBE.max(TRAILING_PROBE), work, cancel)? {
-            Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-            Flow::Ready(_) => self.input.ended(),
-        };
+        ready!(self.need(after + F::PROBE.max(TRAILING_PROBE), work, cancel)?);
+        let at_end = self.input.ended();
         let view = self.input.view();
         Ok(Flow::Ready(view.get(after..).is_some_and(|rest| {
             matches!(self.format.probe(rest), Probe::Header(_))
@@ -332,10 +290,7 @@ impl<F: Format> Reader<F> {
                     let end = self.tail_end(cut.frame, minimum);
                     let boundary = if cut.gap != 0
                         && view.get(cut.gap..end).is_some_and(|frame| {
-                            matches!(self.format.probe(frame), Probe::Header(header)
-                                if matches!(self.format.length(&header), Length::Search { minimum }
-                                    if frame.len() >= minimum)
-                                    && self.format.checks(frame))
+                            self.whole_frame(frame).is_some() && self.format.checks(frame)
                         }) {
                         Boundary::RecoverAt(cut.gap)
                     } else if self
@@ -357,12 +312,13 @@ impl<F: Format> Reader<F> {
             };
             match self.format.probe(&view[candidate..]) {
                 Probe::Header(next) if self.continues(&next) => {
-                    if self.format.numbers_on(&header, &next)
+                    let numbering = self.format.numbering(&header, &next);
+                    if numbering == Ordering::Equal
                         || self.format.checks(&view[cut.frame..candidate])
                     {
                         return Ok(Flow::Ready(Boundary::End(candidate)));
                     }
-                    if self.format.follows_gap(&header, &next)
+                    if numbering == Ordering::Greater
                         && let Some(start) = self.confirm_recovery(&mut cut.gap, next, candidate)
                     {
                         return Ok(Flow::Ready(Boundary::RecoverAt(start)));
@@ -396,22 +352,27 @@ impl<F: Format> Reader<F> {
             return None;
         }
         let frame = &self.input.view()[start..candidate];
-        let Probe::Header(header) = self.format.probe(frame) else {
-            return None;
-        };
-        let Length::Search { minimum } = self.format.length(&header) else {
-            return None;
-        };
-        if frame.len() < minimum {
-            return None;
-        }
+        let header = self.whole_frame(frame)?;
         (self.format.checks(frame)
             || self
                 .format
                 .max_frame_size()
                 .is_some_and(|max| frame.len() <= max)
-                && self.format.numbers_on(&header, &next))
-        .then_some(start)
+                && self.format.numbering(&header, &next) == Ordering::Equal)
+            .then_some(start)
+    }
+
+    /// The header `frame` starts with, when `frame` has room for a frame of it.
+    fn whole_frame(&self, frame: &[u8]) -> Option<F::Header> {
+        match self.format.probe(frame) {
+            Probe::Header(header)
+                if matches!(self.format.length(&header), Length::Search { minimum }
+                    if frame.len() >= minimum) =>
+            {
+                Some(header)
+            }
+            _ => None,
+        }
     }
 
     /// The end of the last frame when the search reached the end of the source: before
@@ -476,7 +437,6 @@ impl<F: Format> Reader<F> {
                 .format
                 .ticks_per_sample(&header, self.packet_time_base.denominator());
         }
-        let (extra, then) = unit.after.then();
         // Every other stage of a seek jumps or lands at a sync, before a unit is read.
         if let Some(seeking) = self.seeking.as_mut() {
             let preroll = match seeking.policy {
@@ -486,15 +446,15 @@ impl<F: Format> Reader<F> {
             let reach = pts + i64::from(duration) * (1 + preroll);
             let target = i64::try_from(seeking.target).map_err(|_| Error::Overflow)?;
             if reach <= target
-                && (!matches!(unit.after, After::End)
+                && (!matches!(unit.then, Then::End)
                     || F::SEQUENCE_CLOCK_HZ != 0 && self.sequence_pending)
             {
                 // Before the target: read past the unit without delivering it.
                 self.next_pts = pts + i64::from(duration);
                 seeking.scanned += unit.len as u64;
                 self.phase = Phase::Discard {
-                    left: unit.len as u64 + extra,
-                    then,
+                    left: (unit.len + unit.gap) as u64,
+                    then: unit.then,
                 };
                 return Ok(Flow::Ready(None));
             }
@@ -522,10 +482,13 @@ impl<F: Format> Reader<F> {
         };
         self.next_pts = pts + i64::from(duration);
         self.last = Some(header);
-        self.phase = if extra > 0 {
-            Phase::Discard { left: extra, then }
+        self.phase = if unit.gap > 0 {
+            Phase::Discard {
+                left: unit.gap as u64,
+                then: unit.then,
+            }
         } else {
-            Self::resume(then)
+            Self::resume(unit.then)
         };
         Ok(Flow::Ready(Some(Event::Packet(packet))))
     }

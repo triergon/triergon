@@ -38,7 +38,6 @@ fn starts_unit(header: &Ac3FrameHeader) -> bool {
 
 impl Syntax for Ac3 {
     type Header = Ac3FrameHeader;
-    type FrameClock = std::convert::Infallible;
     /// [`ac3::probe_header`] reads at most twelve bytes.
     const PROBE: usize = 12;
     const SYNC: u8 = 0x0b;

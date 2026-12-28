@@ -6,9 +6,8 @@
 //! retention limit, PADDING by its length only; STREAMINFO and SEEKTABLE are also
 //! read. A stream without the marker starts at its first frame.
 use crate::stream::Limits;
-use crate::syntax::{
-    FrameClock, Gap, Length, Plan, Prelude, Probe, SeekContext, Syntax, TrackFacts,
-};
+use crate::syntax::{Gap, Length, Plan, Prelude, Probe, SeekContext, Syntax, TrackFacts};
+use std::cmp::Ordering;
 use triergon_bitstream::crc::Crc16A52;
 use triergon_core::container::{CodecId, SeekMethod};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result};
@@ -86,22 +85,6 @@ enum Expect {
     Frames,
 }
 
-/// Converts a coded frame or sample number to the first sample of its frame.
-#[derive(Clone, Copy, Debug)]
-#[allow(
-    unreachable_pub,
-    reason = "The sealed format trait names the FLAC clock type."
-)]
-pub struct FlacClock(u32);
-
-impl FrameClock<FlacFrameHeader> for FlacClock {
-    fn first_sample(self, header: &FlacFrameHeader) -> u64 {
-        // At most 52 bits: the coded number has at most 36 and the block size is at most
-        // 65536.
-        header.number * u64::from(self.0)
-    }
-}
-
 /// FLAC stream facts.
 #[derive(Debug)]
 pub struct Flac {
@@ -125,29 +108,6 @@ impl Flac {
     /// SEEKTABLE points in order, placeholders left out.
     pub fn seek_points(&self) -> &[FlacSeekPoint] {
         &self.seek_points
-    }
-
-    fn finish_block(&mut self, body: Option<Bytes>) -> Result<()> {
-        let Expect::Body { kind, len, last } = self.expect else {
-            return Err(Error::Internal("FLAC metadata body out of place"));
-        };
-        match (kind, body.as_ref()) {
-            (FlacBlockKind::StreamInfo, Some(bytes)) => {
-                self.stream_info = Some(FlacStreamInfo::parse(bytes)?);
-            }
-            (FlacBlockKind::StreamInfo, None) => {
-                return Err(Error::Invalid("FLAC STREAMINFO beyond the retention limit"));
-            }
-            (FlacBlockKind::SeekTable, Some(bytes)) if self.seek_points.is_empty() => {
-                self.read_seek_table(bytes)?;
-            }
-            _ => {}
-        }
-        self.metadata
-            .try_push(FlacMetadata { kind, len, body })
-            .map_err(|pushed| pushed.error)?;
-        self.expect = if last { Expect::Frames } else { Expect::Block };
-        Ok(())
     }
 
     /// Keep the whole points of a SEEKTABLE body; bytes after them are ignored.
@@ -185,30 +145,10 @@ impl Flac {
                 .stream_info
                 .is_some_and(|info| info.min_block_size != info.max_block_size)
     }
-
-    /// A fixed-block stream numbers its frames by the size of its first block.
-    fn frame_clock(&self, header: &FlacFrameHeader) -> FlacClock {
-        FlacClock(if self.numbers_samples(header) {
-            1
-        } else {
-            self.first
-                .map_or(header.block_size, |first| first.block_size)
-        })
-    }
-
-    fn successor_number(&self, header: &FlacFrameHeader) -> u64 {
-        header.number
-            + if self.numbers_samples(header) {
-                u64::from(header.block_size)
-            } else {
-                1
-            }
-    }
 }
 
 impl Syntax for Flac {
     type Header = FlacFrameHeader;
-    type FrameClock = FlacClock;
     /// The longest frame header: sync and codes, a seven-byte number, two bytes each of
     /// block size and sample rate, and the CRC-8.
     const PROBE: usize = 16;
@@ -247,12 +187,13 @@ impl Syntax for Flac {
         reference.blocking == next.blocking
     }
 
-    fn numbers_on(&self, header: &FlacFrameHeader, next: &FlacFrameHeader) -> bool {
-        next.number == self.successor_number(header)
-    }
-
-    fn follows_gap(&self, header: &FlacFrameHeader, next: &FlacFrameHeader) -> bool {
-        next.number > self.successor_number(header)
+    fn numbering(&self, header: &FlacFrameHeader, next: &FlacFrameHeader) -> Ordering {
+        let step = if self.numbers_samples(header) {
+            u64::from(header.block_size)
+        } else {
+            1
+        };
+        next.number.cmp(&(header.number + step))
     }
 
     fn max_frame_size(&self) -> Option<usize> {
@@ -270,7 +211,15 @@ impl Syntax for Flac {
     }
 
     fn first_sample(&self, header: &FlacFrameHeader) -> Option<u64> {
-        Some(self.frame_clock(header).first_sample(header))
+        // A fixed-block stream numbers its frames by the size of its first block.
+        let unit = if self.numbers_samples(header) {
+            1
+        } else {
+            self.first.as_ref().unwrap_or(header).block_size
+        };
+        // At most 52 bits: the coded number has at most 36 and the block size is at most
+        // 65536.
+        Some(header.number * u64::from(unit))
     }
 
     fn prelude(&mut self, view: &[u8], at_end: bool) -> Result<Prelude> {
@@ -320,7 +269,7 @@ impl Syntax for Flac {
             }
             Expect::Body { kind, len, .. } => {
                 if kind == FlacBlockKind::Padding || len == 0 {
-                    self.finish_block(None)?;
+                    self.keep(None)?;
                     Prelude::Skip(u64::from(len))
                 } else {
                     Prelude::Keep(u64::from(len))
@@ -347,12 +296,27 @@ impl Syntax for Flac {
         Ok(())
     }
 
-    fn keep(&mut self, bytes: Bytes) -> Result<()> {
-        self.finish_block(Some(bytes))
-    }
-
-    fn omit(&mut self) -> Result<()> {
-        self.finish_block(None)
+    fn keep(&mut self, body: Option<Bytes>) -> Result<()> {
+        let Expect::Body { kind, len, last } = self.expect else {
+            return Err(Error::Internal("FLAC metadata body out of place"));
+        };
+        match (kind, body.as_ref()) {
+            (FlacBlockKind::StreamInfo, Some(bytes)) => {
+                self.stream_info = Some(FlacStreamInfo::parse(bytes)?);
+            }
+            (FlacBlockKind::StreamInfo, None) => {
+                return Err(Error::Invalid("FLAC STREAMINFO beyond the retention limit"));
+            }
+            (FlacBlockKind::SeekTable, Some(bytes)) if self.seek_points.is_empty() => {
+                self.read_seek_table(bytes)?;
+            }
+            _ => {}
+        }
+        self.metadata
+            .try_push(FlacMetadata { kind, len, body })
+            .map_err(|pushed| pushed.error)?;
+        self.expect = if last { Expect::Frames } else { Expect::Block };
+        Ok(())
     }
 
     fn adopt(&mut self, header: &FlacFrameHeader, budget: &Budget) -> Result<TrackFacts> {
@@ -407,11 +371,7 @@ impl Syntax for Flac {
         })
     }
 
-    fn plan_seek(&self, target: u64, context: SeekContext) -> Plan<Self::FrameClock> {
-        let Some(first) = &self.first else {
-            return Plan::Scan(context.audio_start);
-        };
-        let clock = self.frame_clock(first);
+    fn plan_seek(&self, target: u64, context: SeekContext) -> Plan {
         let points = self.seek_points();
         let offset = |point: &FlacSeekPoint| {
             context
@@ -436,7 +396,6 @@ impl Syntax for Flac {
         Plan::Bisect {
             low,
             high,
-            clock,
             method: if below.is_some() {
                 SeekMethod::Index
             } else {
