@@ -8,8 +8,8 @@ use crate::step::{ParseStep, Required, check};
 use crate::{
     Error, Limits, Result, ebml,
     element::{
-        BLOCK_GROUP, ClusterCheckpoint, ElementEvent, ElementHeader, ElementReader, SIMPLE_BLOCK,
-        TIMESTAMP, replay::ReplayLocation,
+        BLOCK_GROUP, ClusterCheckpoint, ElementEvent, ElementReader, SIMPLE_BLOCK, TIMESTAMP,
+        replay::ReplayLocation,
     },
 };
 use std::num::NonZeroU64;
@@ -25,6 +25,25 @@ pub(crate) struct ValidatedCue {
     // Proof about the fully validated target Cluster prefix, not Cue trust.
     pub unchanged_state_prefix: bool,
 }
+/// What the first packet of a Block says about the Cue.
+#[derive(Clone, Copy, Debug)]
+enum FirstPacket {
+    Unread,
+    /// It is the keyframe the Cue references.
+    Landing,
+    Other,
+}
+/// Why a validation stopped.
+enum Refusal {
+    /// The Cue does not describe the source.
+    Cue(&'static str),
+    Source(Error),
+}
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        Self::Source(error)
+    }
+}
 #[derive(Debug)]
 #[allow(
     clippy::large_enum_variant,
@@ -36,7 +55,7 @@ enum Phase {
     Batch {
         job: PacketBatchJob,
         location: ReplayLocation,
-        matched: bool,
+        first: FirstPacket,
     },
     Replay(ReplayLocation),
     Done(ValidatedCue),
@@ -54,11 +73,11 @@ pub(crate) struct CueValidationJob {
     phase: Phase,
     remaining: u64,
     wanted: i64,
-    header: Option<ElementHeader>,
+    // Whether the Cue's Cluster has been entered, and where in it the Cue points.
+    entered: bool,
     relative: Option<u64>,
     cluster_time: Option<u64>,
     blocks: u64,
-    first: bool,
     failed: bool,
     cue_refuted: bool,
     segment_data: u64,
@@ -109,11 +128,10 @@ impl CueValidationJob {
             phase: Phase::Begin,
             remaining: limits.scan_bytes,
             wanted: 0,
-            header: None,
+            entered: false,
             relative: None,
             cluster_time: None,
             blocks: 0,
-            first: true,
             failed: false,
             cue_refuted: false,
             segment_data,
@@ -172,42 +190,38 @@ impl CueValidationJob {
                 received: self.configuration.generation,
             });
         }
-        let result = (|| {
-            reader.healthy_for_job(work, cancel)?;
-            self.advance(reader, work, cancel)
-        })();
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                // Until the Cluster's header is read, anything but a Cluster there
-                // is the Cue's error.
-                self.cue_refuted |= self.header.is_none()
-                    && matches!(
-                        error,
-                        Error::Invalid(_)
-                            | Error::Truncated
-                            | Error::Overflow
-                            | Error::Unsupported(_)
-                            | Error::Limit { .. }
-                    );
-                Err(error)
-            }
-            other => other,
-        }
+        let result = reader
+            .healthy_for_job(work, cancel)
+            .map_err(Refusal::from)
+            .and_then(|()| self.advance(reader, work, cancel))
+            .map_err(|refusal| match refusal {
+                Refusal::Cue(reason) => {
+                    self.cue_refuted = true;
+                    Error::Invalid(reason)
+                }
+                Refusal::Source(error) => {
+                    // Until the Cluster's header is read, anything but a Cluster
+                    // there is the Cue's error.
+                    self.cue_refuted = !self.entered
+                        && matches!(
+                            error,
+                            Error::Invalid(_)
+                                | Error::Truncated
+                                | Error::Overflow
+                                | Error::Unsupported(_)
+                                | Error::Limit { .. }
+                        );
+                    error
+                }
+            });
+        crate::step::finish_job_step!(self, ParseStep, result)
     }
     fn advance(
         &mut self,
         reader: &mut ElementReader,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<ParseStep<ValidatedCue>> {
+    ) -> std::result::Result<ParseStep<ValidatedCue>, Refusal> {
         loop {
             check(cancel)?;
             match &mut self.phase {
@@ -232,10 +246,9 @@ impl CueValidationJob {
                         ParseStep::Event(ElementEvent::Start(header)) => {
                             if header.id != CLUSTER
                                 || header.start != self.cue.cluster
-                                || self.header.is_some()
+                                || self.entered
                             {
-                                self.cue_refuted = true;
-                                return Err(Error::Invalid(
+                                return Err(Refusal::Cue(
                                     "cue target is not the requested Cluster",
                                 ));
                             }
@@ -254,16 +267,13 @@ impl CueValidationJob {
                                 .relative
                                 .is_some_and(|p| end.is_some_and(|end| p >= end))
                             {
-                                self.cue_refuted = true;
-                                return Err(Error::Invalid(
-                                    "cue relative position outside Cluster",
-                                ));
+                                return Err(Refusal::Cue("cue relative position outside Cluster"));
                             }
-                            self.header = Some(header);
+                            self.entered = true;
                         }
                         ParseStep::Event(ElementEvent::Leaf { header, data }) => {
-                            if self.header.is_none() {
-                                return Err(Error::Invalid("cue target is not Cluster"));
+                            if !self.entered {
+                                return Err(Refusal::Cue("cue target is not Cluster"));
                             }
                             match header.id {
                                 // A repeated Timestamp is passed over (RFC 8794 §12).
@@ -278,7 +288,6 @@ impl CueValidationJob {
                                         self.blocks.checked_add(1).ok_or(Error::Overflow)?;
                                     let replay =
                                         reader.block_replay_location(header, self.cluster_time)?;
-                                    self.first = true;
                                     let location = (header.id == BLOCK_GROUP).then(|| {
                                         crate::packet::block_group::GroupLocation {
                                             source: reader.request().source,
@@ -300,7 +309,7 @@ impl CueValidationJob {
                                     self.phase = Phase::Batch {
                                         job,
                                         location: replay,
-                                        matched: false,
+                                        first: FirstPacket::Unread,
                                     };
                                 }
                                 _ => (),
@@ -308,22 +317,20 @@ impl CueValidationJob {
                         }
                         ParseStep::Event(ElementEvent::Skipped(_)) => (),
                         ParseStep::Event(ElementEvent::End { .. }) => {
-                            self.cue_refuted = true;
-                            return Err(Error::Invalid(
+                            return Err(Refusal::Cue(
                                 "cue does not reference a random-access block",
                             ));
                         }
                         ParseStep::Finished => {
-                            self.cue_refuted = true;
-                            return Err(Error::Invalid("cue beyond packet data"));
+                            return Err(Refusal::Cue("cue beyond packet data"));
                         }
-                        other => return crate::step::pending(other),
+                        other => return Ok(crate::step::pending(other)?),
                     }
                 }
                 Phase::Batch {
                     job,
                     location,
-                    matched,
+                    first,
                 } => match Self::step_batch(
                     job,
                     &mut self.configuration,
@@ -331,10 +338,10 @@ impl CueValidationJob {
                     work,
                     cancel,
                 )? {
-                    ParseStep::Event(_) if *matched => (),
+                    ParseStep::Event(_) if !matches!(first, FirstPacket::Unread) => (),
                     ParseStep::Event(packet) => {
-                        if self.first
-                            && packet.packet.track == self.track
+                        *first = FirstPacket::Other;
+                        if packet.packet.track == self.track
                             && packet.packet.keyframe
                             && packet.packet.pts_ns == Some(self.wanted)
                         {
@@ -354,12 +361,10 @@ impl CueValidationJob {
                                     || self.cue.block == Some(self.blocks)
                                         && self.relative.is_some_and(|p| p != position);
                                 if passed || conflict {
-                                    self.cue_refuted = true;
-                                    return Err(Error::Invalid(
+                                    return Err(Refusal::Cue(
                                         "cue position disagrees with referenced block",
                                     ));
                                 }
-                                self.first = false;
                                 continue;
                             }
                             // From the first physical Cluster there is no
@@ -380,25 +385,22 @@ impl CueValidationJob {
                                     }
                                 };
                                 if state != self.cue.codec_state {
-                                    self.cue_refuted = true;
-                                    return Err(Error::Invalid(
+                                    return Err(Refusal::Cue(
                                         "cue CodecState does not match referenced block",
                                     ));
                                 }
                             }
-                            *matched = true;
-                        } else {
-                            self.first = false;
+                            *first = FirstPacket::Landing;
                         }
                     }
                     ParseStep::Finished => {
-                        self.phase = if *matched {
+                        self.phase = if matches!(first, FirstPacket::Landing) {
                             Phase::Replay(location.clone())
                         } else {
                             Phase::Envelope
                         };
                     }
-                    other => return crate::step::pending(other),
+                    other => return Ok(crate::step::pending(other)?),
                 },
                 Phase::Replay(location) => {
                     if !work.try_charge(1) {

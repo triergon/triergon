@@ -78,8 +78,9 @@ enum Publication {
     #[default]
     Ordinary,
     Verified,
+    /// A copy of `bytes` whose checksum failed, for want of a better one.
     Fallback {
-        at: u8,
+        bytes: usize,
     },
 }
 
@@ -109,6 +110,8 @@ impl Copies {
     // A complete SeekHead enumerates every level-one element (RFC 9559 §6.3).
     // A second SeekHead or any uncertain match requires normal selection.
     pub(super) fn uniquely_indexed(&self, header: ElementHeader, targets: &[(u64, u64)]) -> bool {
+        // As many as there are kinds of level-one element. A longer list repeats a
+        // kind and is left to the normal selection.
         const MAX_INSPECTED_TARGETS: usize = 8;
         if targets.len() > MAX_INSPECTED_TARGETS || self.has_fallback(header.id) {
             return false;
@@ -164,7 +167,7 @@ impl Copies {
     /// A fallback was already charged and cached when its body was read.
     pub(super) fn fallback_credit(&self) -> usize {
         match self.publication {
-            Publication::Fallback { at } => self.pending()[usize::from(at)].source.len(),
+            Publication::Fallback { bytes } => bytes,
             Publication::Ordinary | Publication::Verified => 0,
         }
     }
@@ -249,17 +252,18 @@ impl Stream {
         if matches!(self.copies.publication, Publication::Fallback { .. }) {
             return self.step_metadata::<D>(work, cancel).map(Some);
         }
-        let Some((at, copy)) = self
+        let Some(copy) = self
             .copies
             .pending()
             .iter()
-            .enumerate()
-            .find(|(_, copy)| include_cues || copy.header.id != CUES)
+            .find(|copy| include_cues || copy.header.id != CUES)
         else {
             return Ok(None);
         };
         let (header, source) = (copy.header, copy.source.clone());
-        self.copies.publication = Publication::Fallback { at: at as u8 };
+        self.copies.publication = Publication::Fallback {
+            bytes: source.len(),
+        };
         self.start_leaf_projected::<D>(header, source)?;
         self.step_metadata::<D>(work, cancel).map(Some)
     }

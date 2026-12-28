@@ -1110,16 +1110,23 @@ impl CataloguePrepareJob {
         }
     }
 }
-/// Where the commit of a document to the catalogue stands. The document job
-/// runs in `CatalogueJob::job` before Commit.
+/// Where the commit of a document to the catalogue stands.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the job holds its document workspace inline; a box would allocate per document"
+)]
 enum CommitPhase {
-    /// Refusing a second Attachments document.
-    Duplicate,
+    /// Refusing a second Attachments document: compared so far with `at` documents.
+    Duplicate {
+        at: usize,
+    },
     /// Making room in the catalogue for one more document.
-    Prepare,
+    Prepare(CataloguePrepareJob),
+    /// Parsing and validating the document.
+    Document(DocumentJob),
     /// Adding the validated document to the catalogue.
-    Commit(SharedDocument),
+    Commit(SharedDocument, Option<NonZeroU64>),
     Done,
 }
 #[derive(Debug)]
@@ -1131,11 +1138,6 @@ pub(crate) struct CatalogueJob {
     limits: crate::Limits,
     pool: Budget,
     phase: CommitPhase,
-    at: usize,
-    prepare: CataloguePrepareJob,
-    /// The document job; it finishes before the phase goes on.
-    job: Option<DocumentJob>,
-    timestamp_scale: Option<NonZeroU64>,
     failed: bool,
 }
 impl CatalogueJob {
@@ -1157,11 +1159,7 @@ impl CatalogueJob {
             source_offset,
             limits,
             pool: pool.clone(),
-            phase: CommitPhase::Duplicate,
-            at: 0,
-            prepare: CataloguePrepareJob::new(),
-            job: None,
-            timestamp_scale: None,
+            phase: CommitPhase::Duplicate { at: 0 },
             failed: false,
         })
     }
@@ -1187,40 +1185,33 @@ impl CatalogueJob {
     ) -> Result<ParseStep<CatalogueCommit>> {
         loop {
             check(cancel)?;
-            if let Some(job) = &mut self.job {
-                match job.step(work, cancel)? {
-                    ParseStep::Event(document) => {
-                        self.timestamp_scale = job.timestamp_scale;
-                        self.job = None;
-                        self.phase = CommitPhase::Commit(document);
-                        continue;
-                    }
-                    other => return crate::step::pending(other),
-                }
-            }
             match &mut self.phase {
-                CommitPhase::Duplicate => {
-                    if self.at == catalogue.documents.len() {
-                        self.phase = CommitPhase::Prepare;
+                CommitPhase::Duplicate { at } => {
+                    let Some(document) = catalogue.documents.get(*at) else {
+                        self.phase = CommitPhase::Prepare(CataloguePrepareJob::new());
                         continue;
-                    }
+                    };
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
-                    if self.kind == ATTACHMENTS
-                        && catalogue.documents[self.at].kind() == ATTACHMENTS
-                    {
+                    if self.kind == ATTACHMENTS && document.kind() == ATTACHMENTS {
                         return Err(Error::Invalid("duplicate Attachments"));
                     }
-                    self.at += 1;
+                    *at += 1;
                 }
-                CommitPhase::Prepare => {
-                    match self.prepare.step(catalogue, self.limits, work, cancel)? {
+                CommitPhase::Prepare(job) => {
+                    match job.step(catalogue, self.limits, work, cancel)? {
                         ParseStep::Event(storage) => self.start_document(catalogue, storage)?,
                         other => return crate::step::pending(other),
                     }
                 }
-                CommitPhase::Commit(document) => {
+                CommitPhase::Document(job) => match job.step(work, cancel)? {
+                    ParseStep::Event(document) => {
+                        self.phase = CommitPhase::Commit(document, job.timestamp_scale);
+                    }
+                    other => return crate::step::pending(other),
+                },
+                CommitPhase::Commit(document, timestamp_scale) => {
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
                     }
@@ -1252,7 +1243,7 @@ impl CatalogueJob {
                     let result = CatalogueCommit {
                         document: document.clone(),
                         structural_bytes,
-                        timestamp_scale: self.timestamp_scale,
+                        timestamp_scale: *timestamp_scale,
                     };
                     self.phase = CommitPhase::Done;
                     return Ok(ParseStep::Event(result));
@@ -1271,7 +1262,7 @@ impl CatalogueJob {
             .ok_or(Error::Policy("metadata nodes"))?;
         let attachments =
             crate::step::byte_allowance(self.limits.attachment_bytes, catalogue.attachments)?;
-        self.job = Some(DocumentJob::new(
+        self.phase = CommitPhase::Document(DocumentJob::new(
             self.kind,
             self.raw.clone(),
             DocumentLimits {
@@ -1321,19 +1312,22 @@ crate::storage::usage::storage!(CataloguePrepareJob, |s| [
     crate::storage::usage::Documents(s.replacement.as_ref().map_or(&[][..], BudgetVec::as_slice))
 ]);
 crate::storage::usage::storage!(CatalogueCommit, |s| [s.document]);
-crate::storage::usage::storage!(CatalogueJob, |s| [s.raw, s.prepare, s.job, s.phase]);
-/// The validated document waiting for its commit.
+crate::storage::usage::storage!(CatalogueJob, |s| [s.raw, s.phase]);
 impl crate::storage::usage::Storage for CommitPhase {
     fn storage_slots(&self) -> Result<usize> {
         match self {
-            Self::Commit(document) => document.storage_slots(),
-            _ => Ok(0),
+            Self::Prepare(job) => job.storage_slots(),
+            Self::Document(job) => job.storage_slots(),
+            Self::Commit(document, _) => document.storage_slots(),
+            Self::Duplicate { .. } | Self::Done => Ok(0),
         }
     }
     fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
         match self {
-            Self::Commit(document) => document.storage_owner(index),
-            _ => Ok(None),
+            Self::Prepare(job) => job.storage_owner(index),
+            Self::Document(job) => job.storage_owner(index),
+            Self::Commit(document, _) => document.storage_owner(index),
+            Self::Duplicate { .. } | Self::Done => Ok(None),
         }
     }
 }
