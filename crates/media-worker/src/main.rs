@@ -673,7 +673,12 @@ mod tests {
 
     /// The trims of the one packet of an audio track with CodecDelay `delay_ns`.
     fn trims_of(codec: &str, rate: f64, delay_ns: u64, padding_ns: i64) -> (u64, u64) {
-        let fields = [
+        // The entry is written here: the kit's own carries a CodecID, and the reader
+        // keeps the first of a repeated element.
+        let entry = [
+            uint(0xd7, 1),
+            uint(0x73c5, 1),
+            uint(0x83, Track::AUDIO),
             element(0x86, codec.as_bytes()),
             uint(0x56aa, delay_ns),
             element(0xe1, &element(0xb5, &rate.to_be_bytes())),
@@ -684,7 +689,7 @@ mod tests {
             element(0x75a2, &padding_ns.to_be_bytes()),
         ]
         .concat();
-        let tracks = element(0x1654_ae6b, &track(1, Track::AUDIO, &fields));
+        let tracks = element(0x1654_ae6b, &element(0xae, &entry));
         let mut reader =
             open_owned(mkv(&[tracks, cluster(0, element(0xa0, &group))].concat())).unwrap();
         let packet = reader
