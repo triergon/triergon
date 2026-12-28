@@ -89,11 +89,110 @@ enum Pending {
         slot: usize,
     },
 }
-fn source_result<T>(value: Result<T>, raw: &BoxView, fault: &mut Option<BoxView>) -> Result<T> {
-    if value.is_err() {
-        *fault = Some(raw.clone());
+impl Pending {
+    /// Starts the check of the `sgpd` (`description`) or `sbgp` box `raw` of type `kind`.
+    fn open(
+        raw: BoxView,
+        kind: RecoveryKind,
+        description: bool,
+        limits: RecoveryLimits,
+    ) -> Result<Self> {
+        let slot = kind.slot();
+        if !description {
+            return Ok(Self::Mappings {
+                source: RecoveryMappings::parse_with_kind(raw, limits, Some(kind))?,
+                row: 0,
+                covered: 0,
+                maximum: 0,
+                slot,
+            });
+        }
+        let source = RecoveryDescriptions::parse_with_kind(
+            raw,
+            RecoverySyntax::Versions0And1,
+            limits,
+            Some(kind),
+        )?;
+        if source.entry_count() != 0 && !matches!(source.fixed_entry_length(), 0 | 2) {
+            return Err(Error::Unsupported(
+                "encoded variable or extended recovery entries",
+            ));
+        }
+        Ok(Self::Descriptions {
+            offset: source.validation_start(),
+            source,
+            row: 0,
+            slot,
+        })
     }
-    value
+
+    fn raw(&self) -> &BoxView {
+        match self {
+            Self::Descriptions { source, .. } => source.raw(),
+            Self::Mappings { source, .. } => source.raw(),
+        }
+    }
+
+    /// Checks the box's rows against a table of `samples` samples; `false` when the
+    /// budget ran out.
+    fn poll(&mut self, samples: u64, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            match self {
+                Self::Descriptions {
+                    source,
+                    row,
+                    offset,
+                    ..
+                } => {
+                    if *row == source.entry_count() {
+                        return Ok(true);
+                    }
+                    let index = row.checked_add(1).ok_or(Error::Overflow)?;
+                    let mut lookup = source.validation_at(index, *offset)?;
+                    if lookup.poll(work, cancel)? == BuildStatus::Yield {
+                        return Ok(false);
+                    }
+                    let end = lookup.finish()?.source_range.end;
+                    let start = source.raw().header().payload_range()?.start;
+                    *offset = usize::try_from(end.checked_sub(start).ok_or(Error::Overflow)?)
+                        .map_err(|_| Error::Overflow)?;
+                    *row = index;
+                }
+                Self::Mappings {
+                    source,
+                    row,
+                    covered,
+                    maximum,
+                    ..
+                } => {
+                    if *row == source.run_count() {
+                        return Ok(true);
+                    }
+                    if !work.try_charge(1) {
+                        return Ok(false);
+                    }
+                    let (count, index) = source.run(*row)?;
+                    *row += 1;
+                    if count == 0 {
+                        continue;
+                    }
+                    if index >= 65536 {
+                        return Err(Error::Unsupported("encoded fragment recovery namespace"));
+                    }
+                    *covered = covered
+                        .checked_add(u64::from(count))
+                        .ok_or(Error::Overflow)?;
+                    if *covered > samples {
+                        return Err(Error::Invalid("encoded recovery exceeds samples"));
+                    }
+                    *maximum = (*maximum).max(index);
+                }
+            }
+        }
+    }
 }
 /// A track's sample groups as the context view read them: the checked `roll` and `prol`
 /// groups, or the first fault that stopped the check.
@@ -237,103 +336,26 @@ impl RecoveryWalk {
                 return Err(Error::Cancelled);
             }
             if let Some(pending) = &mut self.pending {
-                match pending {
-                    Pending::Descriptions {
-                        source,
-                        row,
-                        offset,
-                        ..
-                    } => {
-                        if *row != source.entry_count() {
-                            let index = row.checked_add(1).ok_or(Error::Overflow)?;
-                            let next = source.validation_at(index, *offset);
-                            let mut lookup =
-                                source_result(next, source.raw(), &mut self.error_backing)?;
-                            if source_result(
-                                lookup.poll(work, cancel),
-                                source.raw(),
-                                &mut self.error_backing,
-                            )? == BuildStatus::Yield
-                            {
-                                return Ok(None);
-                            }
-                            let entry = source_result(
-                                lookup.finish(),
-                                source.raw(),
-                                &mut self.error_backing,
-                            )?;
-                            *offset = usize::try_from(
-                                entry
-                                    .source_range
-                                    .end
-                                    .checked_sub(source.raw().header().payload_range()?.start)
-                                    .ok_or(Error::Overflow)?,
-                            )
-                            .map_err(|_| Error::Overflow)?;
-                            *row = index;
-                            continue;
-                        }
-                    }
-                    Pending::Mappings {
-                        source,
-                        row,
-                        covered,
-                        maximum,
-                        ..
-                    } => {
-                        if *row != source.run_count() {
-                            if !work.try_charge(1) {
-                                return Ok(None);
-                            }
-                            let (count, index) = source_result(
-                                source.run(*row),
-                                source.raw(),
-                                &mut self.error_backing,
-                            )?;
-                            if count == 0 {
-                                *row += 1;
-                                continue;
-                            }
-                            if index >= 65536 {
-                                return source_result(
-                                    Err(Error::Unsupported("encoded fragment recovery namespace")),
-                                    source.raw(),
-                                    &mut self.error_backing,
-                                );
-                            }
-                            *covered = covered
-                                .checked_add(u64::from(count))
-                                .ok_or(Error::Overflow)?;
-                            if *covered > self.facts.samples {
-                                return source_result(
-                                    Err(Error::Invalid("encoded recovery exceeds samples")),
-                                    source.raw(),
-                                    &mut self.error_backing,
-                                );
-                            }
-                            *maximum = (*maximum).max(index);
-                            *row += 1;
-                            continue;
-                        }
-                    }
+                let checked = pending
+                    .poll(self.facts.samples, work, cancel)
+                    .inspect_err(|_| self.error_backing = Some(pending.raw().clone()))?;
+                if !checked {
+                    return Ok(None);
                 }
-                match self
-                    .pending
-                    .take()
-                    .ok_or(Error::Invalid("recovery pending invariant"))?
-                {
-                    Pending::Descriptions { source, slot, .. } => {
+                match self.pending.take() {
+                    Some(Pending::Descriptions { source, slot, .. }) => {
                         self.facts.groups[slot].descriptions = Some(source);
                     }
-                    Pending::Mappings {
+                    Some(Pending::Mappings {
                         source,
                         maximum,
                         slot,
                         ..
-                    } => {
+                    }) => {
                         self.facts.groups[slot].mappings = Some(source);
                         self.maximum_indices[slot] = maximum;
                     }
+                    None => {}
                 }
                 continue;
             }
@@ -388,57 +410,12 @@ impl RecoveryWalk {
                     } else {
                         group.mappings.is_some()
                     };
-                    if duplicate {
-                        return source_result(
-                            Err(Error::Invalid("encoded duplicate recovery context")),
-                            &raw,
-                            &mut self.error_backing,
-                        );
-                    }
-                    let slot = kind.slot();
-                    self.pending = Some(if description {
-                        let source = source_result(
-                            RecoveryDescriptions::parse_with_kind(
-                                raw.clone(),
-                                RecoverySyntax::Versions0And1,
-                                self.limits,
-                                Some(kind),
-                            ),
-                            &raw,
-                            &mut self.error_backing,
-                        )?;
-                        if source.entry_count() != 0
-                            && !matches!(source.fixed_entry_length(), 0 | 2)
-                        {
-                            return source_result(
-                                Err(Error::Unsupported(
-                                    "encoded variable or extended recovery entries",
-                                )),
-                                &raw,
-                                &mut self.error_backing,
-                            );
-                        }
-                        let offset = source.validation_start();
-                        Pending::Descriptions {
-                            source,
-                            row: 0,
-                            offset,
-                            slot,
-                        }
+                    let opened = if duplicate {
+                        Err(Error::Invalid("encoded duplicate recovery context"))
                     } else {
-                        let source = source_result(
-                            RecoveryMappings::parse_with_kind(raw.clone(), self.limits, Some(kind)),
-                            &raw,
-                            &mut self.error_backing,
-                        )?;
-                        Pending::Mappings {
-                            source,
-                            row: 0,
-                            covered: 0,
-                            maximum: 0,
-                            slot,
-                        }
-                    });
+                        Pending::open(raw.clone(), kind, description, self.limits)
+                    };
+                    self.pending = Some(opened.inspect_err(|_| self.error_backing = Some(raw))?);
                 }
             }
         }
