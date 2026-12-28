@@ -25,6 +25,65 @@ struct ControlRoute {
     anchored: bool,
     sections: usize,
 }
+impl ControlRoute {
+    /// Assembles the payload of a `carrier` on the PMT PID, which must hold only this
+    /// program's PMT sections.
+    fn push(
+        &mut self,
+        carrier: &TransportPacket,
+        source: SourceId,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        self.touched = true;
+        let body = carrier
+            .payload
+            .as_ref()
+            .ok_or(Error::Internal("packet completion PMT payload missing"))?;
+        if carrier.payload_unit_start && body.as_ref().starts_with(&START_CODE_PREFIX) {
+            return Err(Error::Unsupported(
+                "packet completion PES start on declared PMT PID",
+            ));
+        }
+        self.anchored |= carrier.payload_unit_start;
+        if !self.anchored {
+            return Err(Error::Unsupported(
+                "packet completion unanchored PMT continuation",
+            ));
+        }
+        self.assembler
+            .push(
+                body.clone(),
+                carrier.payload_unit_start,
+                source,
+                carrier.payload_source_offset,
+            )
+            .map_err(|e| e.error)?;
+        loop {
+            match self.assembler.poll(work, cancel)? {
+                AssemblyStep::Output(section) => {
+                    let raw = section.bytes().as_ref();
+                    if section.crc_remainder() != Some(0)
+                        || raw.len() < 12
+                        || raw[0] != PMT_TABLE_ID
+                        || u16::from_be_bytes([raw[3], raw[4]]) != self.program
+                    {
+                        return Err(Error::Unsupported(
+                            "packet completion control PMT identity/CRC",
+                        ));
+                    }
+                    self.sections = self.sections.checked_add(1).ok_or(Error::Overflow)?;
+                }
+                AssemblyStep::NeedPayload => return Ok(()),
+                _ => {
+                    return Err(Error::Internal(
+                        "packet completion reserved PMT work exhausted",
+                    ));
+                }
+            }
+        }
+    }
+}
 /// Confirmation that one completely covered physical input contained only control traffic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoMediaConfirmation {
@@ -143,6 +202,11 @@ impl PacketCompletion {
             .ok_or(Error::Overflow)?;
         u64::try_from(units).map_err(|_| Error::Overflow)
     }
+    /// Fails when cancelled, or with the error that stopped the proof.
+    fn check_open(&self, cancel: &AtomicBool) -> Result<()> {
+        check_cancel(cancel)?;
+        self.fault.map_or(Ok(()), Err)
+    }
     fn block_empty(&mut self, error: Error) {
         if self.no_media_blocker.is_none() {
             self.no_media_blocker = Some(error);
@@ -221,63 +285,13 @@ impl PacketCompletion {
             || (actual.pid == pid::NULL && !actual.payload_unit_start)
         {
             // Null and no-payload carriers.
-        } else if let Some(index) = self
+        } else if let Some(route) = self
             .routes
-            .as_slice()
-            .iter()
-            .position(|r| r.pid == actual.pid)
+            .as_mut_slice()
+            .iter_mut()
+            .find(|route| route.pid == actual.pid)
         {
-            let route = &mut self.routes.as_mut_slice()[index];
-            route.touched = true;
-            let body = actual
-                .payload
-                .as_ref()
-                .ok_or(Error::Internal("packet completion PMT payload missing"))?;
-            if actual.payload_unit_start && body.as_ref().starts_with(&START_CODE_PREFIX) {
-                return Err(Error::Unsupported(
-                    "packet completion PES start on declared PMT PID",
-                ));
-            }
-            if !route.anchored && !actual.payload_unit_start {
-                return Err(Error::Unsupported(
-                    "packet completion unanchored PMT continuation",
-                ));
-            }
-            if actual.payload_unit_start {
-                route.anchored = true;
-            }
-            route
-                .assembler
-                .push(
-                    body.clone(),
-                    actual.payload_unit_start,
-                    source,
-                    actual.payload_source_offset,
-                )
-                .map_err(|e| e.error)?;
-            loop {
-                match route.assembler.poll(work, cancel)? {
-                    AssemblyStep::Output(section) => {
-                        let raw = section.bytes().as_ref();
-                        if section.crc_remainder() != Some(0)
-                            || raw.len() < 12
-                            || raw[0] != PMT_TABLE_ID
-                            || u16::from_be_bytes([raw[3], raw[4]]) != route.program
-                        {
-                            return Err(Error::Unsupported(
-                                "packet completion control PMT identity/CRC",
-                            ));
-                        }
-                        route.sections = route.sections.checked_add(1).ok_or(Error::Overflow)?;
-                    }
-                    AssemblyStep::NeedPayload => break,
-                    _ => {
-                        return Err(Error::Internal(
-                            "packet completion reserved PMT work exhausted",
-                        ));
-                    }
-                }
-            }
+            route.push(&actual, source, work, cancel)?;
         } else {
             self.block_empty(Error::Unsupported(
                 "packet completion physical payload needs validated PES observer",
@@ -464,7 +478,6 @@ impl PacketCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        check_cancel(cancel)?;
         self.check_origin(origin, context)?;
         let consumed = self.observe(event, origin.source, context, work, cancel)?;
         if consumed && self.origin.is_none() {
@@ -482,10 +495,7 @@ impl PacketCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        check_cancel(cancel)?;
-        if let Some(e) = self.fault {
-            return Err(e);
-        }
+        self.check_open(cancel)?;
         let cost = self.required_work(event)?;
         if !work.try_charge(cost) {
             return Ok(false);
@@ -551,10 +561,7 @@ impl PacketCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        check_cancel(cancel)?;
-        if let Some(e) = self.fault {
-            return Err(e);
-        }
+        self.check_open(cancel)?;
         if self.physical_end.is_some() || self.source_finished.is_some() {
             return Err(Error::Invalid("packet completion duplicate physical End"));
         }
@@ -577,28 +584,6 @@ impl PacketCompletion {
         self.physical_end = Some(end.clone());
         Ok(true)
     }
-    // Recheck physical EOF after the parser has issued Finished.
-    fn validate_finished(&self, input: &mut InputCursor, cancel: &AtomicBool) -> Result<()> {
-        check_cancel(cancel)?;
-        if let Some(e) = self.fault {
-            return Err(e);
-        }
-        let end = self.physical_end.as_ref().ok_or(Error::Invalid(
-            "packet completion missing real physical End",
-        ))?;
-        self.end_matches(end, input)?;
-        if self.source_finished.is_none() {
-            return Err(Error::Invalid("packet completion source has not Finished"));
-        }
-        // A later core failure can retain its old token/position. Re-read the
-        // actual terminal state; identity/advertised size alone are insufficient.
-        confirm_end(
-            input,
-            end.location,
-            cancel,
-            Error::Invalid("packet completion core terminal is not confirmed EOF"),
-        )
-    }
     /// Confirms, once, that every carrier up to the physical end was control traffic.
     /// `Ok(None)` leaves the confirmation available under a larger work grant.
     ///
@@ -610,10 +595,7 @@ impl PacketCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<NoMediaConfirmation>> {
-        check_cancel(cancel)?;
-        if let Some(e) = self.fault {
-            return Err(e);
-        }
+        self.check_open(cancel)?;
         if self.confirmation.is_some() {
             return Err(Error::Invalid(
                 "packet completion duplicate no-media receipt",
@@ -623,7 +605,20 @@ impl PacketCompletion {
         if !work.try_charge(cost) {
             return Ok(None);
         }
-        self.validate_finished(input, cancel)?;
+        let end = self.physical_end.as_ref().ok_or(Error::Invalid(
+            "packet completion missing real physical End",
+        ))?;
+        self.end_matches(end, input)?;
+        let source_finished = self
+            .source_finished
+            .ok_or(Error::Invalid("packet completion source has not Finished"))?;
+        // The source can fail after it reported its end, so read that end again.
+        confirm_end(
+            input,
+            end.location,
+            cancel,
+            Error::Invalid("packet completion core terminal is not confirmed EOF"),
+        )?;
         if let Some(e) = self.no_media_blocker {
             return Err(e);
         }
@@ -644,17 +639,11 @@ impl PacketCompletion {
                 ));
             }
         }
-        let end = self
-            .physical_end
-            .as_ref()
-            .ok_or(Error::Internal("packet completion lost End"))?;
         let confirmation = NoMediaConfirmation {
             source: end.location.source,
             source_bytes: end.location.offset,
             physical_carriers: self.carriers.len(),
-            source_finished: self
-                .source_finished
-                .ok_or(Error::Internal("packet completion lost Finished"))?,
+            source_finished,
         };
         self.confirmation = Some(confirmation);
         Ok(Some(confirmation))
