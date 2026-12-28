@@ -8,7 +8,10 @@ use std::{
 use triergon::{
     AnyReader, Backpressure, Blocking, Budget, BudgetVec, Bytes, CodecId, ContainerReader, Error,
     PacketInfo, Rounding, SourceId, TimeBase, TrackInfo, WorkBudget,
-    access::{AccessUnitLimits, AccessUnits},
+    framing::{
+        compat::nal::access::{AccessUnitLimits, AccessUnits},
+        run_build,
+    },
     isobmff::config::ConfigurationLimits,
     mpegts::{Reader, ReaderConfig, psi::DescriptorNamespace},
     open_seekable,
@@ -20,7 +23,6 @@ use triergon::{
     render::ass::{
         Fonts, Frame, Options as ScriptOptions, Renderer, Script, Settings, Size, Timestamp,
     },
-    run_build,
     session::{
         AudioSession, Canvas, PcmBlock, Published, QueueLimits, SessionState, VideoSession,
         audio_codec, audio_configuration, audio_decoder_in, video_codec, video_decoder_in,
@@ -229,9 +231,9 @@ impl<O: Observer> Decode<'_, O> {
         if self.framer.is_none() {
             return Err(Error::Invalid("no media packets").into());
         }
-        self.video.end_of_stream();
+        self.video.finish();
         self.step_video()?;
-        self.audio.end_of_stream();
+        self.audio.finish();
         while self.audio.state() == SessionState::Running {
             self.pull_audio(None)?;
         }

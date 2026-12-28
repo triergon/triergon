@@ -4,10 +4,10 @@ use std::fmt::Debug;
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
-use triergon::framing::{ac3 as framing, dts};
+use triergon::framing::{ac3 as framing, dts, run_build};
 use triergon::{
     AnyReader, Blocking, Budget, ContainerReader, Error, MediaKind, PacketInfo, SourceCapabilities,
-    SourceFormat, SourceId, Step, WorkBudget, open, run_build,
+    SourceFormat, SourceId, Step, WorkBudget, open,
 };
 use triergon_codec::{AudioFrame, DownmixLevels, SurroundEncoding, native_order, vorbis_order};
 use triergon_codec_aac::{AdtsHeader, adts};

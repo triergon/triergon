@@ -60,7 +60,7 @@ fn enqueue(
             ),
         "a full video queue accepted another access unit",
     )?;
-    session.end_of_stream();
+    session.finish();
     require(
         session.feed(units[0].1, Some(units[0].0)) == Err(Error::Invalid("decode lane has ended")),
         "new input entered after end of stream",
@@ -143,7 +143,7 @@ fn produce(
         .latest()
         .ok_or("latest picture missing at EOF")?
         .clone();
-    clocked.flush();
+    clocked.reset();
     require(
         clocked.state() == SessionState::Starved
             && clocked

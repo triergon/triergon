@@ -206,7 +206,7 @@ fn lifecycle(input: &[u8], rows: &mut Rows<'_>) -> Result {
     let mut later = PcmBlock::default();
     let consumed = session.pull(None, 0, &mut later);
     block(rows, 2, consumed, &later)?;
-    session.end_of_stream();
+    session.finish();
     require(
         session.feed(after, None) == Err(Error::Invalid("decode lane has ended"))
             && session.pull(None, 0, &mut later) == 0
@@ -220,12 +220,12 @@ fn lifecycle(input: &[u8], rows: &mut Rows<'_>) -> Result {
         session.state() == SessionState::Ended && session.refusals() == 0,
         "a drained block did not end the lane",
     )?;
-    session.flush();
+    session.reset();
     require(
         session.state() == SessionState::Starved,
         "stop removed the audio decoder",
     )?;
-    session.end_of_stream();
+    session.finish();
     let mut empty = PcmBlock::default();
     require(
         session.pull(None, 0, &mut empty) == 0 && empty.samples.samples_per_channel() == 0,
@@ -254,7 +254,7 @@ fn refusals(input: &[u8], rows: &mut Rows<'_>) -> Result {
         ));
         lane.feed(&[0, 0], Some(0))?;
         lane.feed(&input[..5], Some(10 * MS))?;
-        lane.end_of_stream();
+        lane.finish();
         let mut pcm = PcmBlock::default();
         let consumed = lane.pull(None, 0, &mut pcm);
         if policy == OnRefusal::Fail {
@@ -275,12 +275,12 @@ fn refusals(input: &[u8], rows: &mut Rows<'_>) -> Result {
             "the session lost its last typed refusal",
         )?;
         rows.row(5, &words![mode, consumed, lane.refusals()])?;
-        lane.flush();
+        lane.reset();
         require(
             lane.refusals() == 0 && lane.last_refusal().is_none(),
             "stop kept diagnostics from the old generation",
         )?;
-        lane.end_of_stream();
+        lane.finish();
         let expected = if policy == OnRefusal::Fail {
             SessionState::Failed(REFUSED)
         } else {
